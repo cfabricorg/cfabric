@@ -204,19 +204,30 @@ def chapel_fusion_tuning(tmp, gpu):
     if not gpu or gpu.sm < 80:
         return
     rows, batch = 67, 11
-    for cols, packed, fmt, kind, add_bias, add_skip in [
-            (32, False, 'BF16', 'RELU', True, True),
-            (32, True, 'BF16', 'RELU', True, True),
-            (16, False, 'FP16', 'SILU', True, False),
-            (17, True, 'FP16', 'SILU', False, True)]:
-        args = dict(rows=rows, cols=cols, batch=batch, weights=fmt, packed=packed, activation=kind,
+    for cols, layout, fmt, kind, add_bias, add_skip in [
+            (32, 'row_major', 'BF16', 'RELU', True, True),
+            (32, 'packed', 'BF16', 'RELU', True, True),
+            (16, 'row_major', 'FP16', 'SILU', True, False),
+            (17, 'packed', 'FP16', 'SILU', False, True),
+            (32, 'auto', 'BF16', 'RELU', True, True),
+            (17, 'auto', 'FP16', 'SILU', False, True)]:
+        args = dict(rows=rows, cols=cols, batch=batch, weights=fmt, activation=kind,
+                    packed=layout == 'packed', weight_uses=1 if layout == 'auto' else None,
                     use_bias=add_bias, use_residual=add_skip, cache_dir=tmp/'tuning', repeats=2)
         first = compile_residual(**args)
         assert not first.cached and set(first.median_us) == {'fused', 'separate'}
         assert first.median_us[first.schedule] == min(first.median_us.values())
         plan = compile_residual(**args)
         assert plan.cached and plan.gpu.ctx is None and plan.steps == first.steps
-        assert plan.median_us == first.median_us and plan.packed == packed
+        assert plan.median_us == first.median_us
+        if layout == 'auto':
+            args['weight_uses'] = first.comparison.min_packed_uses or 1000
+            plan = compile_residual(**args)
+            assert plan.cached and plan.gpu.ctx is None and plan.profile_path == first.profile_path
+            assert plan.packed == (first.comparison.min_packed_uses is not None)
+            assert plan.comparison.estimated_us[plan.layout] == min(plan.comparison.estimated_us.values())
+        else:
+            assert plan.comparison is None and plan.layout == layout
         # A different one-hot weight in each row checks the selected layout and tails.
         w = (C.c_uint16*(rows*cols))()
         for r in range(rows):

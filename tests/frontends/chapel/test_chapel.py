@@ -811,6 +811,71 @@ class Chapel(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "sm_80"):
                 tune()
 
+    def test_cuda_weight_reuse(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device, \
+                mock.patch.object(tuner, "measure_fusion") as measure, \
+                mock.patch.object(tuner.subprocess, "check_output") as compile_ptx:
+            gpu = device.return_value
+            gpu.sm = 90
+            gpu.identity.return_value = {"uuid": "test"}
+            packer = "pack"
+
+            def kernel(cmd, **kwargs):
+                if cmd[-1].name == "pack_mma.c":
+                    return packer
+                if cmd[-1].name == "activate.chpl":
+                    return "apply"
+                layout = "packed" if "--gpu-tensor-cores=packed" in cmd else "row"
+                return layout + ("-plain" if "-sactivation=NONE" in cmd else "-fused")
+
+            compile_ptx.side_effect = kernel
+            def tune(uses, **kwargs):
+                return tuner.compile_residual(65, 32, 9, activation="RELU", cache_dir=d,
+                                              repeats=2, weight_uses=uses, **kwargs)
+
+            # Two calls per sample. Packing costs 9 us and saves 3 us per projection.
+            times = {"row_major-fused": [22000]*7, "row_major-separate": [20000]*7,
+                     "packed-fused": [14000]*7, "packed-separate": [16000]*7,
+                     "pack": [18000]*6 + [1000000]}
+            measure.return_value = times
+            single = tune(1)
+            self.assertFalse(single.cached)
+            self.assertEqual((single.layout, single.schedule), ("row_major", "separate"))
+            self.assertEqual([s[0] for s in single.steps], ["row-plain", "apply"])
+            self.assertIsNone(single.pack_ptx)
+            self.assertEqual(single.comparison.pack_us, 9)
+            self.assertEqual(single.comparison.estimated_us, {"row_major": 10, "packed": 16})
+            self.assertEqual(single.comparison.min_packed_uses, 4)
+            self.assertFalse(tune(3).packed)  # Equal cost keeps row-major.
+            reused = tune(4)
+            self.assertTrue(reused.cached)
+            self.assertEqual(reused.profile_path, single.profile_path)
+            self.assertEqual((reused.layout, reused.schedule), ("packed", "fused"))
+            self.assertEqual((reused.ptx, reused.pack_ptx), ("packed-fused", "pack"))
+            self.assertEqual(reused.comparison.estimated_us["packed"], 9.25)
+            self.assertEqual(reused.median_us, {"fused": 7, "separate": 8})
+            measure.assert_called_once()
+
+            # Neither a partial retune nor an invalid profile can select a layout.
+            measure.return_value = {k: v for k, v in times.items() if k != "pack"}
+            with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                tune(4, retune=True)
+            self.assertTrue(tune(4).cached)
+            times["row_major-fused"] = [12000]*7
+            measure.return_value = times
+            refreshed = tune(1000, retune=True)
+            self.assertIsNone(refreshed.comparison.min_packed_uses)
+            self.assertEqual(refreshed.ptx, "row-fused")
+            packer = "updated packer"
+            self.assertFalse(tune(1).cached)
+            for bad in (0, -1, 1.5, True):
+                with self.assertRaises(ValueError):
+                    tune(bad)
+            with self.assertRaises(ValueError):
+                tune(1, packed=True)
+
     def test_cuda_fusion_cli(self):
         with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
             import project_cuda as tuner

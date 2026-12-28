@@ -27,6 +27,7 @@ THREADS = (64, 128, 256)
 TRIALS = 7
 MATRIX_THREADS = 128
 LAYOUTS = ('row_major', 'packed')
+ACTIVATION_PATHS = ('fused', 'separate')
 
 
 def _encode(values, fmt):
@@ -276,7 +277,7 @@ def _cache_root(cache_dir):
     return root
 
 
-def _tune(profiles, key, kernels, names, measure, retune, profile_out):
+def _measurements(profiles, key, kernels, names, measure, retune, profile_out):
     profiles.mkdir(mode=0o700, exist_ok=True)
     key['ptx'] = {name: sha256(ptx.encode()).hexdigest() for name, ptx in kernels.items()}
     path = profiles/(_digest(key) + '.json')
@@ -293,10 +294,13 @@ def _tune(profiles, key, kernels, names, measure, retune, profile_out):
         path = Path(profile_out)
         _save(path, key, samples)
     medians = {k: statistics.median(v) for k, v in samples.items()}
+    return medians, cached, path
+
+
+def _winner(medians, repeats):
     # Compare integer times and break ties identically after a cache hit.
     best = min(medians, key=lambda k: (medians[k], k))
-    times = {k: v/key['repeats']/1000 for k, v in medians.items()}
-    return best, times, cached, path
+    return best, {k: v/repeats/1000 for k, v in medians.items()}
 
 
 def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
@@ -321,10 +325,33 @@ def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
         return measure_projections(gpu, cases, rows, cols, features, weights, repeats)
 
     names = {f'{s}-{t}' for s, _, t, _ in cases}
-    best, times, cached, path = _tune(root/'profiles', key, kernels, names, measure, retune, profile_out)
+    medians, cached, path = _measurements(root/'profiles', key, kernels, names, measure, retune, profile_out)
+    best, times = _winner(medians, repeats)
     schedule, threads = best.split('-')
     return Projection(gpu, rows, cols, features, weights, schedule, int(threads),
                       kernels[schedule], times, cached, path)
+
+
+@dataclass(frozen=True)
+class LayoutComparison:
+    weight_uses: int
+    pack_us: float
+    min_packed_uses: Optional[int]
+    estimated_us: dict
+
+
+def _choose_layout(medians, repeats, weight_uses):
+    """Charge one pack against all projections that share the matrix."""
+    best = {layout: min(medians[f'{layout}-{s}'] for s in ACTIVATION_PATHS) for layout in LAYOUTS}
+    pack = medians['pack']
+    saving = best['row_major'] - best['packed']
+    # All medians cover the same repeat count. Keep the comparison exact
+    # and prefer row-major on a tie to avoid allocating a packed copy.
+    threshold = pack//saving + 1 if saving > 0 else None
+    layout = 'packed' if threshold is not None and weight_uses >= threshold else 'row_major'
+    estimated = {'row_major': best['row_major']/repeats/1000,
+                 'packed': (best['packed'] + pack/weight_uses)/repeats/1000}
+    return layout, LayoutComparison(weight_uses, pack/repeats/1000, threshold, estimated)
 
 
 @dataclass(frozen=True)
@@ -343,6 +370,7 @@ class ResidualProjection:
     median_us: dict
     cached: bool
     profile_path: Path
+    comparison: Optional[LayoutComparison] = None
 
     @property
     def schedule(self):
@@ -351,6 +379,10 @@ class ResidualProjection:
     @property
     def packed(self):
         return self.pack_ptx is not None
+
+    @property
+    def layout(self):
+        return 'packed' if self.packed else 'row_major'
 
     @property
     def steps(self):
@@ -379,10 +411,10 @@ class ResidualProjection:
         return y
 
 
-def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False,
+def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False, weight_uses=None,
                      use_bias=True, use_residual=True, device=0, cache_dir=None,
                      retune=False, repeats=64, compiler=ROOT/'cfabric', profile_out=None):
-    """Choose one or two CUDA launches for a batched FP32 projection and activation."""
+    """Tune activation fusion. Set weight_uses to compare layouts for that many calls."""
     if any(type(n) is not int or not 0 < n < 2**31 for n in (rows, cols, batch, repeats)):
         raise ValueError('rows, cols, batch and repeats must be positive int32 values')
     if max(rows*cols, rows*batch, batch*cols) >= 2**31:
@@ -391,30 +423,51 @@ def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=Fa
         raise ValueError('expected BF16 or FP16 weights and a RELU or SILU activation')
     if any(type(flag) is not bool for flag in (packed, use_bias, use_residual)):
         raise ValueError('packed, use_bias and use_residual must be booleans')
+    if weight_uses is not None:
+        if type(weight_uses) is not int or weight_uses < 1:
+            raise ValueError('weight_uses must be a positive integer')
+        if packed:
+            raise ValueError('choose either packed=True or automatic layout with weight_uses')
+        layout = 'auto'
+    else:
+        layout = 'packed' if packed else 'row_major'
     gpu = Device(ordinal=device)
     if gpu.sm < 80:
         raise ValueError('CUDA Tensor Core projections require sm_80 or later')
     root = _cache_root(cache_dir)
-    layout = 'packed' if packed else 'row_major'
     kernels = {}
     for name, src, flags in fusion_sources(activation, weights, layout, use_bias, use_residual):
         option = '--gpu-cache=' + str(root/'ptx') if src.suffix == '.chpl' else '-I'+str(ROOT/'include')
         kernels[name] = subprocess.check_output([compiler, '--gpu=cuda', option, *flags, src], text=True)
-    key = dict(version=2, gpu=gpu.identity(), rows=rows, cols=cols, batch=batch, weights=weights,
-               packed=packed, activation=activation, use_bias=use_bias, use_residual=use_residual,
+    key = dict(gpu=gpu.identity(), rows=rows, cols=cols, batch=batch, weights=weights,
+               activation=activation, use_bias=use_bias, use_residual=use_residual,
                threads=MATRIX_THREADS, trials=TRIALS, repeats=repeats)
+    if layout == 'auto':
+        # Reuse the same verified measurements for different weight lifetimes.
+        key.update(version=3, layout='auto')
+        names = {f'{mode}-{s}' for mode in LAYOUTS for s in ACTIVATION_PATHS} | {'pack'}
+    else:
+        key.update(version=2, packed=packed)
+        names = set(ACTIVATION_PATHS)
 
     def measure():
         return measure_fusion(gpu, kernels, rows, cols, batch, weights, activation, repeats,
                               use_bias, use_residual)
 
-    best, times, cached, path = _tune(root/'fusion', key, kernels, {'fused', 'separate'},
-                                      measure, retune, profile_out)
+    medians, cached, path = _measurements(root/'fusion', key, kernels, names, measure, retune, profile_out)
+    prefix = ''
+    comparison = None
+    if layout == 'auto':
+        layout, comparison = _choose_layout(medians, repeats, weight_uses)
+        prefix = layout+'-'
+        medians = {s: medians[prefix+s] for s in ACTIVATION_PATHS}
+    best, times = _winner(medians, repeats)
     separate = best == 'separate'
     return ResidualProjection(gpu, rows, cols, batch, weights, activation, use_bias, use_residual,
-                              kernels['projection' if separate else 'fused'],
-                              kernels['apply'] if separate else None, kernels.get('pack'),
-                              times, cached, path)
+                              kernels[prefix+('projection' if separate else 'fused')],
+                              kernels['apply'] if separate else None,
+                              kernels['pack'] if layout == 'packed' else None,
+                              times, cached, path, comparison)
 
 
 def _fusion_summary(plan, paths):
