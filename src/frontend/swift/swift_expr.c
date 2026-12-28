@@ -3293,6 +3293,59 @@ static uint16_t sw_byte_storage(SwiftParser *p, uint16_t count, int line) {
     return sw_cap_call_checked(p, CF_RT_CAP_POOL8_ALLOC, args, 3, line);
 }
 
+static SwVal sw_stream_error(SwiftParser *p, SwVal stream, int line) {
+    int type = sw_protocol_requirement(p, "Error", line)->type_id;
+    uint16_t error = sw_objc_send(p, NULL, "streamError", stream.w[0], NULL, 0);
+    uint16_t present = sw_compare(CC_NE, error, sw_const(0));
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, sw_const(0));
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, present, WIRE_NONE, WIRE_NONE, done);
+    SwVal text = sw_foundation_text(p, sw_objc_send(p, NULL, "localizedDescription", error, NULL, 0), line);
+    SwVal domain = sw_foundation_text(p, sw_objc_send(p, NULL, "domain", error, NULL, 0), line);
+    SwVal value = {.type = sw_type_intern(p, SW_T_NS_ERROR, 0, 0), .n = 5,
+                   .w = {sw_objc_send(p, NULL, "code", error, NULL, 0), text.w[0], text.w[1], domain.w[0], domain.w[1]}};
+    sw_write_slot(slot, sw_error_status(p, value, line));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 3,
+                   .w = {present, sw_const(0), sw_read_slot(slot)}};
+}
+
+static SwVal sw_input_read(SwiftParser *p, SwVal stream, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, "&");
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected mutable UInt8 buffer");
+    SwVar *var = sw_var(p, p->lex.t.text, line);
+    sw_next(&p->lex);
+    SwVal buffer = sw_read_var(p, var);
+    if (!sw_mutable_receiver(p, buffer) || buffer.type < 0 || p->types[buffer.type].kind != SW_T_VALUE_ARRAY ||
+        p->types[p->types[buffer.type].inner].kind != SW_T_UINT8)
+        sw_die(line, "InputStream.read requires a mutable UInt8 array");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "maxLength");
+    uint16_t limit = sw_int_wire(p, sw_expr(p, 1), "maxLength", line);
+    sw_expect_sym(p, ")");
+    sw_index_check(sw_compare(CC_LS, limit, buffer.w[1]), line);
+    uint16_t size = sw_node(OP_MUX, FLAG_PURE, 0, limit, sw_const(1), limit, 0);
+    uint16_t bytes = sw_call_import(p, cf_objc_extern("malloc", '*', "Q"), &size, 1);
+    sw_require_objc(bytes, line);
+    uint16_t args[] = {bytes, limit};
+    uint16_t count = sw_objc_send(p, NULL, "read:maxLength:", stream.w[0], args, 2);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_GT, count, sw_const(0)), WIRE_NONE, WIRE_NONE, done);
+    sw_index_check(sw_compare(CC_LS, count, limit), line);
+    /* Preserve snapshots and the unread tail on a short read. */
+    uint16_t copy = sw_byte_storage(p, buffer.w[1], line);
+    sw_unpack_bytes(p, copy, bytes, count, line);
+    uint16_t tail = sw_node(OP_SUB, FLAG_PURE, 0, buffer.w[1], count, WIRE_NONE, 0);
+    sw_array_copy_dynamic(p, sw_array_elem_addr(p, copy, count, line),
+                          sw_array_elem_addr(p, buffer.w[0], count, line), tail, line);
+    sw_lv_store_wires(p, buffer, (SwVal){.type = buffer.type, .n = 2, .w = {copy, buffer.w[1]}}, line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_call_import(p, cf_objc_extern("free", 'v', "*"), &bytes, 1);
+    return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {count}};
+}
+
 static SwVal sw_repeated_array(SwiftParser *p, int type, int line) {
     if (p->types[type].kind != SW_T_VALUE_ARRAY || p->types[p->types[type].inner].kind != SW_T_UINT8)
         sw_die(line, "repeated array constructor requires UInt8 elements");
@@ -7270,7 +7323,9 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_INPUT_STREAM) {
-            if (!strcmp(field, "hasBytesAvailable")) {
+            if (!strcmp(field, "read")) v = sw_input_read(p, v, line);
+            else if (!strcmp(field, "streamError")) v = sw_stream_error(p, v, line);
+            else if (!strcmp(field, "hasBytesAvailable")) {
                 uint16_t ready = sw_objc_send(p, NULL, field, v.w[0], NULL, 0);
                 v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {ready}};
             } else {

@@ -220,6 +220,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"inputStreamWithData:", "NSInputStream", '@', "@", false},
         {"open", NULL, 'v', "", false},
         {"close", NULL, 'v', "", false},
+        {"read:maxLength:", NULL, 'q', "*Q", false},
+        {"streamError", NULL, '@', "", false},
         {"hasBytesAvailable", NULL, 'B', "", false},
         {"setHTTPBody:", NULL, 'v', "@", false},
         {"allHTTPHeaderFields", NULL, '@', "", false},
