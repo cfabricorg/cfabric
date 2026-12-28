@@ -1869,8 +1869,87 @@ SwVal sw_process_environment(SwiftParser *p, int line) {
     return result;
 }
 
-/* No Objective-C ivars or overrides. class_createInstance zeroes the extra
- * storage after NSObject for the Swift fields and their ownership count. */
+/* Adapt the one-shot Foundation redirect block to Swift (URLRequest?) -> Void.
+ * Its copy survives until the delegate supplies a decision. */
+static uint16_t sw_url_cstring(const char *text);
+
+static void sw_register_redirect(SwiftParser *p, SwClass *cd, uint16_t cls, int line) {
+    for (int i = 0; i < cd->nmethods; i++) {
+        SwFunc *m = &cd->methods[i];
+        char (*labels)[48] = cd->method_labels[i];
+        if (strcmp(m->name, "urlSession") || m->nparams != 5 ||
+            strcmp(labels[0], "_") || strcmp(labels[1], "task") ||
+            strcmp(labels[2], "willPerformHTTPRedirection") || strcmp(labels[3], "newRequest") ||
+            strcmp(labels[4], "completionHandler")) continue;
+        SwType callback = p->types[m->ptypes[4]];
+        int request = sw_type_intern(p, SW_T_URL_REQUEST, 0, 0);
+        int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, request);
+        if (callback.kind != SW_T_CALLBACK || callback.ref != optional + 1 ||
+            p->types[callback.inner].kind != SW_T_UNIT || m->has_result || m->inout_mask ||
+            p->types[m->ptypes[0]].kind != SW_T_URL_SESSION ||
+            p->types[m->ptypes[1]].kind != SW_T_URL_TASK ||
+            p->types[m->ptypes[2]].kind != SW_T_HTTP_RESPONSE || m->ptypes[3] != request)
+            sw_die(line, "unsupported URLSession redirect delegate signature");
+        if (!cd->redirect_core) {
+            if (g_cf.core_count + 2 > MAX_CORES) sw_die(line, "too many redirect callbacks");
+            cd->redirect_core = g_cf.core_count++;
+            cd->redirect_method = i;
+            if (!p->redirect_completion) p->redirect_completion = g_cf.core_count++;
+        }
+        const char *name = "URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:";
+        uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->redirect_core);
+        uint16_t args[] = {cls, sw_objc_lookup(p, "sel_registerName", name), imp, sw_url_cstring("v@:@@@@@?")};
+        sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), args, 4), line);
+        return;
+    }
+}
+
+static IPCore *sw_url_entry(SwiftParser *p, unsigned id, int n, int ret) {
+    IPCore *core = &g_cf.cores[id];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), "__swift_url_%u", id);
+    core->is_static = core->is_defined = true;
+    core->ret_type = (CType){.base = ret};
+    core->num_params = n;
+    core->param_offset = cf_reserve_param_types(n);
+    for (int j = 0; j < n; j++) {
+        g_cf.param_types[core->param_offset + j] = (CType){.base = TY_I64};
+        (void)sw_new_slot(core);
+    }
+    core->start_node = g_cf.node_count;
+    p->core = core;
+    return core;
+}
+
+static void sw_emit_redirect(SwiftParser *p, SwClass *cd) {
+    IPCore *core;
+    if (cd) {
+        SwFunc *m = &cd->methods[cd->redirect_method];
+        core = sw_url_entry(p, cd->redirect_core, 7, TY_VOID);
+        uint16_t block = sw_read_slot(6);
+        uint16_t copy = sw_call_import(p, cf_objc_extern("_Block_copy", '@', "@"), &block, 1);
+        uint16_t env = sw_alloc_words(p, 2, "redirect handler", m->body_line);
+        uint16_t code = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p->redirect_completion);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, code, 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, copy, 8);
+        uint16_t closure = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(0), env, WIRE_NONE, 0);
+        uint16_t args[] = {sw_read_slot(0), sw_read_slot(2), sw_read_slot(3), sw_read_slot(4), sw_read_slot(5), closure};
+        sw_call_raw(p, m->core, args, 6, m->body_line);
+    } else {
+        core = sw_url_entry(p, p->redirect_completion, 3, TY_I64);
+        uint16_t block = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(2), WIRE_NONE, WIRE_NONE, 8);
+        uint16_t invoke = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), block, WIRE_NONE, WIRE_NONE, 16);
+        uint16_t request = sw_node(OP_MUX, FLAG_PURE, 0, sw_read_slot(1), sw_const(0), sw_read_slot(0), 0);
+        uint16_t args[] = {block, request};
+        sw_call_target(p, 0, invoke, args, 2, SW_TYPE_INT, NULL, 0, 0);
+        sw_call_import(p, cf_objc_extern("_Block_release", 'v', "@"), &block, 1);
+    }
+    sw_node(OP_RET, 0, 0, cd ? WIRE_NONE : sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    sw_batch_boundary();
+}
+
+/* class_createInstance zeroes the extra storage after NSObject. */
 uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line) {
     char name[96];
     snprintf(name, sizeof(name), "CFabricSwift_%d_%s", cd->type_id, cd->name);
@@ -1891,6 +1970,7 @@ uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line) {
         sw_require_objc(params[1], line);
         sw_call_import(p, cf_objc_extern("class_addProtocol", 'B', "@@"), params, 2);
     }
+    sw_register_redirect(p, cd, cls, line);
     sw_call_import(p, cf_objc_extern("objc_registerClassPair", 'v', "@"), &cls, 1);
     uint16_t size = sw_call_import(p, cf_objc_extern("class_getInstanceSize", 'Q', "@"), &cls, 1);
     sw_require_objc(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, size, sw_const(8), WIRE_NONE, 0), line);
@@ -2501,19 +2581,8 @@ static SwVal sw_url_protocol_request(SwiftParser *p, uint16_t state) {
 }
 
 static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
-    IPCore *core = &g_cf.cores[cd->url_callbacks + which];
-    cf_reset_core(core);
-    snprintf(core->name, sizeof(core->name), "__swift_url_%d_%d", cd->type_id, which);
-    core->is_static = core->is_defined = true;
-    core->ret_type = (CType){.base = !which ? TY_U8 : which == 1 ? TY_I64 : TY_VOID};
-    core->num_params = which < 2 ? 3 : 2;
-    core->param_offset = cf_reserve_param_types(core->num_params);
-    for (int j = 0; j < core->num_params; j++) {
-        g_cf.param_types[core->param_offset + j] = (CType){.base = TY_I64};
-        (void)sw_new_slot(core);
-    }
-    core->start_node = g_cf.node_count;
-    p->core = core;
+    IPCore *core = sw_url_entry(p, cd->url_callbacks + which, which < 2 ? 3 : 2,
+                                 !which ? TY_U8 : which == 1 ? TY_I64 : TY_VOID);
     int line = cd->url_line;
     uint16_t result = WIRE_NONE;
     if (which < 2) {
@@ -2565,8 +2634,10 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 
 void sw_emit_url_callbacks(SwiftParser *p) {
     IPCore *saved = p->core;
+    if (p->redirect_completion) sw_emit_redirect(p, NULL);
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
+        if (cd->redirect_core) sw_emit_redirect(p, cd);
         if (!cd->url_callbacks) continue;
         for (int j = 0; j < 5; j++) sw_url_callback(p, cd, j);
     }
@@ -2747,6 +2818,12 @@ static SwVal sw_session_load(SwiftParser *p, SwVal session, int bytes, int line)
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "for");
     SwVal input = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_URL_REQUEST, 0, 0), line);
+    int has_delegate = sw_accept_sym(p, ",");
+    SwVal delegate = {0};
+    if (has_delegate) {
+        sw_foundation_label(p, "delegate");
+        delegate = sw_expr(p, 1);
+    }
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t context;
@@ -2754,6 +2831,7 @@ static SwVal sw_session_load(SwiftParser *p, SwVal session, int bytes, int line)
     uint16_t args[] = {input.w[0], block};
     uint16_t task = sw_objc_send(p, NULL, "dataTaskWithRequest:completionHandler:", session.w[0], args, 2);
     sw_require_objc(task, line);
+    if (has_delegate) sw_task_delegate_set(p, (SwVal){.n = 1, .w = {task}}, delegate, line);
     sw_objc_send(p, NULL, "resume", task, NULL, 0);
     uint16_t timeout = sw_wait_data_task(p, context, task, line);
     uint16_t objects[3];

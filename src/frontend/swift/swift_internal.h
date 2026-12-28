@@ -408,7 +408,8 @@ typedef struct {
     char name[48];
     int main_actor, observable, url_protocol, nsobject;
     uint32_t objc_class_off;
-    unsigned url_callbacks;
+    unsigned url_callbacks, redirect_core;
+    int redirect_method;
     int url_line;
     int type_id;
     int nfields;
@@ -704,6 +705,7 @@ typedef struct {
     unsigned directory_handler_count;
     int loop_depth;
     int in_actor_method, in_isolated_function;
+    unsigned redirect_completion;
     int actor_self_id;
     uint64_t pending_shared_fields;
     unsigned class_init_mask_slot; /* zero outside a managed throwing initializer */

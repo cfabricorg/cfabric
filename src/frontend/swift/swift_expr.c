@@ -5061,6 +5061,11 @@ SwVal sw_primary(SwiftParser *p) {
                                              p->types[local->type].kind == SW_T_MAIN_CALLBACK ||
                                              p->types[local->type].kind == SW_T_INOUT_CALLBACK))
                 return sw_read_var(p, local);
+            if (!local && (!strcmp(tok.text, "data") || !strcmp(tok.text, "bytes"))) {
+                SwVar *receiver = sw_find_var(p, "self");
+                if (receiver && receiver->type >= 0 && p->types[receiver->type].kind == SW_T_URL_SESSION)
+                    return sw_session_load(p, sw_read_var(p, receiver), !strcmp(tok.text, "bytes"), line);
+            }
             if (!local && p->initializing_value) {
                 int owner = p->initializing_value->type;
                 SwStruct *sd = &p->structs[p->types[owner].ref];
