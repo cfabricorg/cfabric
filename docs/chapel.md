@@ -80,6 +80,12 @@ Place options before the input path. A Boolean flag such as `-sdebug`
 sets `config param debug = false;` to true. Quote expressions containing
 shell metacharacters. Unknown and duplicate settings are errors.
 
+An `if` statement with a parameter condition is resolved before GPU loop
+matching. Only the selected branch contributes code, types and packed
+input formats. A conditional expression such as
+`const x = if enabled then a[i] else b[i];` requires a parameter condition.
+Ordinary runtime `if` statements remain available on the host.
+
 ## Numerical C interop
 
 `use CTypes;` enables typed `c_ptr(T)` and `c_ptrConst(T)` formals for

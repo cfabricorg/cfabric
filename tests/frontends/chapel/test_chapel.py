@@ -61,6 +61,49 @@ class Chapel(unittest.TestCase):
         self.reject("proc main() { config param a = 0; }", "config")
         self.reject("param n = 3; n = 4;", "cannot modify")
 
+    def test_param_branches(self):
+        src = """
+            config param width = 8;
+            proc value(): int {
+                if width > 8 then return 42;
+                else if width == 8 {
+                    param enabled = true;
+                    if enabled then return 23;
+                } else return -1;
+            }
+            if false { var bad = missing(); }
+            if width == 8 then writeln(0);
+            writeln(value());
+            writeln(if width < 16 then 1 else if width == 16 then 2 else 3);
+            if true { var a: [0..<3] int; writeln(a.size); }
+        """
+        self.check(src, "0\n23\n1\n3")
+        self.check(src, "42\n2\n3", "-swidth=16")
+        self.check(src, "-1\n1\n3", "-swidth=4")
+        self.check("param a = false; if a && 1/0 == 0 then writeln(1); writeln(2);", "2")
+        self.check("var b = true; if b then writeln(42); else writeln(0);", "42")
+        self.reject("if true then writeln(bad);", "unknown")
+        self.reject("if false { writeln(1);", "inactive branch")
+        self.reject("if true { const k = 3; } writeln(k);", "unknown")
+
+    def test_param_gpu(self):
+        src = """use CTypes;
+            config param add = false;
+            export proc f(x: c_ptrConst(real(32)), y: c_ptr(real(32)), n: int(32)) {
+                forall i in 0..<n {
+                    param yes = add;
+                    if yes then y[i] = x[i] + x[i]; else y[i] = x[i];
+                }
+            }"""
+        for backend in ("cuda", "metal"):
+            opts = ["--gpu=" + backend, "--gpu-auto-loop", "--lang=chapel"]
+            for flag, body in [("true", "y[i] = x[i] + x[i];"), ("false", "y[i] = x[i];")]:
+                result = run(*opts, "-sadd=" + flag, "-e", src)
+                direct = run(*opts, "-e", src.replace("if yes then y[i] = x[i] + x[i]; else y[i] = x[i];", body))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(direct.returncode, 0, direct.stderr)
+                self.assertEqual(result.stdout, direct.stdout)
+
     def test_scalars(self):
         self.check("""
             proc square(x: int): int { return x * x; }

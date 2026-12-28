@@ -188,8 +188,91 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t) {
     return e;
 }
 
+static bool constant(Expr *e) {
+    switch (e->kind) {
+    case LITERAL: return true;
+    case UNARY: case CAST: return constant(e->left);
+    case BINARY: return constant(e->left) && constant(e->right);
+    default: return false;
+    }
+}
+
+static bool param_condition(Parser *p, Expr *test) {
+    check_value(p, BOOL, test);
+    if (!constant(test)) ch_error(p, test->token, "expected a param condition");
+    return !strcmp(ch_eval(p, test, BOOL)->token.text, "true");
+}
+
+/* Inactive branches can reference different types and packed conversions.
+ * Consume their tokens without resolving names or changing any bindings. */
+static void skip_group(Parser *p) {
+    enter(p);
+    const char *end = at(p, "{") ? "}" : at(p, "[") ? "]" : ")";
+    pop(p);
+    while (!take(p, end)) {
+        if (p->token.kind == END || at(p, "}") || at(p, "]") || at(p, ")"))
+            ch_error(p, p->token, "expected '%s' in inactive branch", end);
+        if (at(p, "{") || at(p, "[") || at(p, "(")) skip_group(p);
+        else pop(p);
+    }
+    p->depth--;
+}
+
+static void skip_expr(Parser *p) {
+    enter(p);
+    Lexeme start = p->token;
+    while (p->token.kind != END && !at(p, "then") && !at(p, "else") &&
+           !at(p, "do") && !at(p, ";") && !at(p, ",") && !at(p, ")") &&
+           !at(p, "]") && !at(p, "{") && !at(p, "}")) {
+        if (take(p, "if")) {
+            skip_expr(p);
+            expect(p, "then");
+            skip_expr(p);
+            expect(p, "else");
+            skip_expr(p);
+        } else if (at(p, "(") || at(p, "[")) skip_group(p);
+        else pop(p);
+    }
+    if (p->token.text == start.text) ch_error(p, start, "expected expression in inactive branch");
+    p->depth--;
+}
+
+static void skip_statement(Parser *p) {
+    enter(p);
+    if (at(p, "{")) skip_group(p);
+    else if (take(p, "if")) {
+        skip_expr(p);
+        if (!at(p, "{")) expect(p, "then");
+        skip_statement(p);
+        if (take(p, "else")) skip_statement(p);
+    } else if (take(p, "for") || take(p, "forall") || take(p, "foreach") || take(p, "while")) {
+        skip_expr(p);
+        if (!at(p, "{")) expect(p, "do");
+        skip_statement(p);
+    } else {
+        while (!take(p, ";")) {
+            if (p->token.kind == END || at(p, "}") || at(p, ")") || at(p, "]"))
+                ch_error(p, p->token, "expected ';' in inactive branch");
+            if (at(p, "{") || at(p, "(") || at(p, "[")) skip_group(p);
+            else pop(p);
+        }
+    }
+    p->depth--;
+}
+
 static Expr *primary(Parser *p) {
     Lexeme t = p->token;
+    if (take(p, "if")) {
+        bool test = param_condition(p, expression(p, 1));
+        expect(p, "then");
+        Expr *value = NULL;
+        if (test) value = expression(p, 1);
+        else skip_expr(p);
+        expect(p, "else");
+        if (!test) return expression(p, 1);
+        skip_expr(p);
+        return value;
+    }
     if (take(p, "(")) {
         Expr *e = expression(p, 1);
         expect(p, ")");
@@ -332,7 +415,7 @@ static Stmt *body(Parser *p, bool single) {
         while (!take(p, "}")) {
             if (p->token.kind == END) ch_error(p, p->token, "missing '}'");
             *tail = statement(p);
-            tail = &(*tail)->next;
+            while (*tail) tail = &(*tail)->next;
         }
     }
     p->scope = scope;
@@ -366,15 +449,6 @@ static Domain *named_domain(Parser *p) {
         return s->domain;
     }
     return NULL;
-}
-
-static bool constant(Expr *e) {
-    switch (e->kind) {
-    case LITERAL: return true;
-    case UNARY: case CAST: return constant(e->left);
-    case BINARY: return constant(e->left) && constant(e->right);
-    default: return false;
-    }
 }
 
 static const char *setting(Parser *p, Lexeme name) {
@@ -505,7 +579,29 @@ static Stmt *statement(Parser *p) {
         s->kind = !strcmp(s->token.text, "if") ? IF_STMT : WHILE_STMT;
         s->value = expression(p, 1);
         check_value(p, BOOL, s->value);
-        s->body = body(p, take(p, s->kind == IF_STMT ? "then" : "do"));
+        bool single = take(p, s->kind == IF_STMT ? "then" : "do");
+        if (s->kind == IF_STMT && constant(s->value)) {
+            bool test = param_condition(p, s->value);
+            if (!single && !at(p, "{")) ch_error(p, p->token, "expected 'then' or '{'");
+            if (test) s->body = body(p, single);
+            else skip_statement(p);
+            if (take(p, "else")) {
+                if (test) skip_statement(p);
+                else s->body = body(p, true);
+            }
+            /* Expose the selected statements directly to grid matching.
+             * Keep a lexical block when an array needs scope-exit cleanup. */
+            p->depth--;
+            for (Stmt *d = s->body; d; d = d->next) {
+                if (d->kind == DECL && d->symbol->domain) {
+                    s->kind = BLOCK;
+                    s->value = NULL;
+                    return s;
+                }
+            }
+            return s->body;
+        }
+        s->body = body(p, single);
         if (s->kind == IF_STMT && take(p, "else")) s->other = body(p, true);
     } else {
         if (at(p, "var") || at(p, "const") || at(p, "param")) declaration(p, s, false);
@@ -556,6 +652,7 @@ static Stmt *statement(Parser *p) {
         expect(p, ";");
     }
     p->depth--;
+    if (s->kind == DECL && s->symbol->param) return NULL;
     return s;
 }
 
@@ -706,7 +803,7 @@ void ch_parse(Parser *p) {
             fn = &(*fn)->next;
         } else {
             *main = statement(p);
-            main = &(*main)->next;
+            while (*main) main = &(*main)->next;
         }
     }
     for (int i = 0; i < p->options->count; i++)
