@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `ModelUsage.swift:695` calls `.map` on a grouped dictionary. CFabric expects `.mapValues` here. |
+| MaiCore | 147 | `Reminders.swift:151` fails to resolve `change` in `try await change { value in … }`. |
 | MaiCLI | 120 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -79,7 +79,7 @@ EOF
 build/sdk-probe/run
 ```
 
-In isolation, 18 of 147 MaiCore files compiled. This probe omits declarations
+In isolation, 20 of 147 MaiCore files compiled. This probe omits declarations
 from sibling files, so missing types such as `AgentMessage` and `JSONValue`
 also count as failures. The comparison suite runs
 `MessagePinning.swift` unchanged with two conforming structs. It checks
@@ -105,11 +105,26 @@ getters even when the extension precedes the actor. Compiling just
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
 With `CFABRIC_SWIFT_TRACE_PHASES=1`, the 147-file build passes signature
-resolution, conformance checks and actor lowering. It stops while compiling
-the body of `providerTotals`. CFabric can count entries per group using
-`mapValues(\.count)`. This call needs the actual arrays of models for each
-provider. The first error leaves subsequent bodies unchecked. No MaiCore
-object is produced.
+resolution, conformance checks and actor lowering. The body pass now
+handles the grouping in `ModelUsage.providerTotals` and reaches
+`ReminderStore.add`. Its call to `change<Result>` takes a throwing
+closure with an `inout Snapshot` parameter. CFabric reports an unknown
+variable at the method name. Later bodies and deferred closures remain
+unchecked. No MaiCore object is produced.
+
+Local native probes ran the redirect policy with synthetic responses.
+A 303 changed POST to GET and cleared the body. A 307 preserved POST and
+its body. Both retained the same-origin authorization header, and the
+policy rejected changes of host or port. A separate probe ran
+`ProviderHTTPTransport.body(of:)` on a five-byte memory stream. No live
+HTTP transfer was tested. Repeated byte arrays and stream reads use a
+bounded pool of 131,072 elements. A successful read copies the destination
+to preserve snapshots. Large streams and concurrent use of shared arenas
+still need work.
+
+The extracted `ReminderDate` parser and formatter round-tripped UTC
+timestamps with and without fractional seconds and rejected an invalid
+leap day.
 
 Function-local `async let` calls currently execute inline. The provider
 status code can await multiple results together, but the requests run
@@ -320,16 +335,15 @@ union of current, renamed and legacy tool names against Apple Swift.
    and stand-ins for `recallDefinition` and `messagesParameter`. The declaration
    pass also accepts the nested struct and enum at lines 563 and 679.
    CFabric defers the value type of `[String: JSONValue]?` in
-   `AgentConversationContext.swift:16` until field layout. The build stops
-   before checking the closure's schema edits or resolving the full
-   recursive `JSONValue` model. A separate probe takes the seven case
+   `AgentConversationContext.swift:16` until field layout. The complete target passes this
+   phase. A separate probe takes the seven case
    declarations from `AgentModels.swift` and compares recursive equality
    and a recursive sum with Apple Swift. A second comparison includes the
    original `encode(to:)` method and checks the resulting JSON for all seven
    cases. The declaration pass records both enum initializers and accepts
    the `Any` return type of `jsonObject`. Initializer signatures and bodies
-   are checked later. The full enum still needs throwing initializers,
-   `JSONSerialization`, and single-value decoding with `JSONDecoder`.
+   are checked later. End-to-end round trips through the full module
+   still require a successful build.
    Delayed enum payload layout lets `ContentPart.toolResult` refer to
    `ToolResult` before `ToolResultImportance` is declared in `Tooling.swift`.
    The array of `ContentPart` inside `ToolResult` has a fixed two-word
@@ -361,8 +375,8 @@ union of current, renamed and legacy tool names against Apple Swift.
    `Set<URL>` fields in `AgentInstructionsContext` now parse, including
    their empty defaults. Mutable local sets and isolated set fields support
    insertion and removal. Native macOS supports `FileManager.default`,
-   `fileExists(atPath:)` and `currentDirectoryPath`. MaiCore still needs
-   relative paths, `standardizedFileURL`, directory creation and JSON decoding.
+   `fileExists(atPath:)` and `currentDirectoryPath`. The transport also uses
+   `temporaryDirectory` and explicit POSIX permissions at creation.
    CFabric accepts the throwing actor initializer signature and the
    `deinit` block that closes the log at dispatcher shutdown. The full
    body still depends on `FileManager` and other Foundation types.
