@@ -32,6 +32,9 @@ extern unsigned short cf_cuda_to_bf16(float x);
 /* Low nibble first. Expand four signed E2M1 codes to four packed IEEE
  * binary16 values, including negative zero, without a memory lookup. */
 extern unsigned long long cf_cuda_unpack_e2m1x4(unsigned short codes);
+/* Architecture-specific Blackwell PTX. Scale all four values by one
+ * nonnegative E4M3 block scale. Returns four packed binary16 weights. */
+extern unsigned long long cf_cuda_scaled_e2m1x4(unsigned short codes, unsigned char scale);
 extern float cf_cuda_from_f16(unsigned short x);
 extern float cf_cuda_from_bf16(unsigned short x);
 extern unsigned cf_cuda_pack_f16(float lo, float hi);

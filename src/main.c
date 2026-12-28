@@ -380,6 +380,7 @@ static void print_usage(void) {
         "  --gpu-threads=<N>       Threads per launch or CUDA block (default: 1)\n"
         "  --gpu-blocks=<N>        CUDA blocks per grid (default: 1)\n"
         "  --gpu-persistent-dump   Emit the persistent kernel form (testing)\n"
+        "  --gpu-sm=<arch>         Target CUDA 100a, 110a or 120a (PTX 9.0)\n"
         "  --gpu-inline-args       Pass void CUDA kernel arguments as a by-value slot array\n"
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
@@ -4883,6 +4884,13 @@ static int run_cli(int argc, char **argv) {
         }
         if (strcmp(a, "--gpu-run") == 0) { g_cf.cli_flags |= CLI_GPU_RUN; continue; }
         if (strcmp(a, "--gpu-persistent-dump") == 0) { g_cf.cli_flags |= CLI_GPU_PERSIST; continue; }
+        if (!strncmp(a, "--gpu-sm=", 9)) {
+            if (!strcmp(a + 9, "100a")) g_cf.gpu_sm = 100;
+            else if (!strcmp(a + 9, "110a")) g_cf.gpu_sm = 110;
+            else if (!strcmp(a + 9, "120a")) g_cf.gpu_sm = 120;
+            else cf_die(0, "--gpu-sm expects 100a, 110a or 120a");
+            continue;
+        }
         if (strcmp(a, "--gpu-inline-args") == 0) { g_cf.gpu_inline_args = true; continue; }
         if (strcmp(a, "--gpu-auto-loop") == 0) { g_cf.cli_flags |= CLI_GPU_AUTOLOOP; continue; }
         if (strncmp(a, "--gpu-kernel=", 13) == 0) {
@@ -5034,6 +5042,8 @@ static int run_cli(int argc, char **argv) {
     }
     bool stdin_source = input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) && !strcmp(input_arg, "-");
     if (stdin_source && g_language == CF_LANG_AUTO) g_language = stdin_language;
+    if (g_cf.gpu_sm && g_cf.target_arch != ARCH_CUDA)
+        cf_die(0, "--gpu-sm requires --gpu=cuda");
     if (g_cf.gpu_inline_args && (g_cf.target_arch != ARCH_CUDA ||
         (g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_PERSIST))))
         cf_die(0, "--gpu-inline-args requires standalone --gpu=cuda source emission");

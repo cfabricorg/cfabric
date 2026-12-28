@@ -227,6 +227,23 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
                    args[0], name + 3, idx);
         return true;
     }
+    bool scaled = count == 2 && !strcmp(name, "scaled_e2m1x4");
+    if (scaled && !g_cf.gpu_sm)
+        cf_die(0, "GPU/CUDA: cf_cuda_scaled_e2m1x4 requires --gpu-sm=100a, 110a or 120a");
+    if (scaled || (g_cf.gpu_sm && count == 1 && !strcmp(name, "unpack_e2m1x4"))) {
+        gpu_printf("  {\n    .reg .b8 x,y;\n    .reg .b16 u;\n    .reg .b32 lo,hi;\n"
+                   "    cvt.u16.u64 u, %%r%u;\n    mov.b16 {x,y}, u;\n"
+                   "    cvt.rn.f16x2.e2m1x2 lo, x;\n"
+                   "    cvt.rn.f16x2.e2m1x2 hi, y;\n", args[0]);
+        if (scaled)
+            gpu_printf("    .reg .b8 s;\n    .reg .b32 scale;\n"
+                       "    cvt.u8.u64 s, %%r%u;\n    mov.b16 u, {s,s};\n"
+                       "    cvt.rn.f16x2.e4m3x2 scale, u;\n"
+                       "    mul.rn.f16x2 lo, lo, scale;\n"
+                       "    mul.rn.f16x2 hi, hi, scale;\n", args[1]);
+        gpu_printf("    mov.b64 %%r%u, {lo,hi};\n  }\n", idx);
+        return true;
+    }
     if (count == 1 && !strcmp(name, "unpack_e2m1x4")) {
         /* All eight magnitudes have a zero low byte in binary16.
          * PRMT selects a high byte per nibble. The sign bit is inverted

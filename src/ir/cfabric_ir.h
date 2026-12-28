@@ -1301,6 +1301,7 @@ typedef struct {
 #ifndef CF_EMBED
     struct CfDebug *debug;      /* allocated only for -g output */
 #endif
+    unsigned  gpu_sm;           /* Explicit architecture-specific PTX target, zero for portable PTX */
     bool      gpu_inline_args;  /* CUDA source ABI for by-value argument slots */
     bool      size_report;      /* --size-report: rank emitted functions by code size */
     bool      no_simd;          /* --no-simd: scalar code, retaining the target FP ABI */

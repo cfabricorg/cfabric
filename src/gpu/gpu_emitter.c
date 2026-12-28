@@ -1878,7 +1878,9 @@ void cf_gpu_emit_source(void) {
             }
         }
         gpu_printf("// CFabric PTX - generated, do not edit\n");
-        gpu_printf(".version 7.0\n.target sm_%u\n.address_size 64\n\n", sm);
+        if (g_cf.gpu_sm)
+            gpu_printf(".version 9.0\n.target sm_%ua\n.address_size 64\n\n", g_cf.gpu_sm);
+        else gpu_printf(".version 7.0\n.target sm_%u\n.address_size 64\n\n", sm);
         if (alloc) gpu_printf(".extern .func (.param .b64 p) malloc(.param .b64 size);\n");
         if (release) gpu_printf(".extern .func free(.param .b64 p);\n");
         if (g_cf.str_used) {
