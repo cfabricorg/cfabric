@@ -337,6 +337,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_TEXT_RANGE) return 4;
+    if (t->kind == SW_T_RAW_BUFFER) return 2;
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_REVERSED_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_KEYS || t->kind == SW_T_ENUMERATED || t->kind == SW_T_LAZY_COMPACT || t->kind == SW_T_REVERSED_ARRAY) return 2;
     if (t->kind == SW_T_DATE_INTERVAL || t->kind == SW_T_SESSION_BYTES) return 2;
     if (t->kind == SW_T_STRIDE || t->kind == SW_T_VALUE_SLICE || t->kind == SW_T_STRING_INDICES) return 3; /* base, endIndex, startIndex */
@@ -1745,6 +1746,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
         sw_type_display(p, ty->inner, inner, sizeof(inner));
         snprintf(out, cap, "Unsafe%sPointer<%s>", ty->ref ? "Mutable" : "", inner);
     }
+    else if (ty->kind == SW_T_RAW_BUFFER) snprintf(out, cap, "UnsafeRawBufferPointer");
     else if (ty->kind == SW_T_RAW_POINTER) snprintf(out, cap, "%s", ty->ref ? "UnsafeMutableRawPointer" : "UnsafeRawPointer");
     else if (ty->kind == SW_T_UNMANAGED)
         snprintf(out, cap, "Unmanaged<%s>", p->classes[p->types[ty->inner].ref].name);

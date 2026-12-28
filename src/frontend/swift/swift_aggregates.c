@@ -1912,6 +1912,24 @@ uint16_t sw_character_predicate(SwiftParser *p, SwVal item, int line) {
     return test;
 }
 
+SwVal sw_with_data_bytes(SwiftParser *p, SwVal data, int line) {
+    int parens = sw_accept_sym(p, "(");
+    sw_expect_sym(p, "{");
+    char name[48] = "$0";
+    int declared = sw_transform_parameter(p, name);
+    unsigned first = p->var_count;
+    SwVal buffer = {.type = sw_type_intern(p, SW_T_RAW_BUFFER, 0, 0), .n = 2,
+                    .w = {sw_packed_bytes(p, data, 0, line), data.w[1]}};
+    sw_transform_binding(p, name, buffer, line);
+    SwVal result = sw_transform_body(p, declared, buffer.type, 0, line);
+    if (declared >= 0) result = sw_convert(p, result, declared, line);
+    sw_expect_sym(p, "}");
+    if (parens) sw_expect_sym(p, ")");
+    p->var_count = first;
+    result.lv_var = NULL;
+    return result;
+}
+
 SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     int parens = sw_accept_sym(p, "(");
     if (flat && parens && p->lex.t.kind == SW_ID &&

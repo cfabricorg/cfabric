@@ -7633,6 +7633,22 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_unmanaged_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "withUnsafeBytes")) {
+            v = sw_with_data_bytes(p, v, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_RAW_BUFFER) {
+            if (!strcmp(field, "baseAddress")) {
+                int pointer = sw_type_intern(p, SW_T_RAW_POINTER, 0, 0);
+                v = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, pointer), .n = 2,
+                            .w = {sw_compare(CC_NE, v.w[0], sw_const(0)), v.w[0]}};
+            } else if (!strcmp(field, "count"))
+                v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
+            else if (!strcmp(field, "isEmpty"))
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_EQ, v.w[1], sw_const(0))}};
+            else sw_die(line, "unknown raw buffer property '%s'", field);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "removeSubrange")) {
             if (!sw_mutable_receiver(p, v)) sw_die(line, "removeSubrange requires mutable Data");
             sw_expect_sym(p, "(");
