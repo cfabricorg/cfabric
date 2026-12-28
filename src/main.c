@@ -387,6 +387,9 @@ static void print_usage(void) {
         "  --gpu-sm=<arch>         Target CUDA 100a, 110a or 120a (PTX 9.0)\n"
         "  --gpu-inline-args       Pass void CUDA kernel arguments as a by-value slot array\n"
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
+#if CF_FRONTEND_CHAPEL
+        "  --gpu-schedule=auto|thread|warp  Select a Chapel CUDA row reduction schedule\n"
+#endif
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
         "  -                      Read source from stdin (default C, --lang=ts for TypeScript)\n"
         "  --lang=objc            Compile Objective-C (.m or .objc) with Clang on macOS\n"
@@ -604,6 +607,15 @@ static bool chapel_input(int argc, char **argv) {
 
 static int chapel_option(int argc, char **argv, int i, ChapelOptions *options) {
     const char *arg = argv[i];
+    if (!strncmp(arg, "--gpu-schedule=", 15)) {
+        ChapelSchedule schedule;
+        if (!strcmp(arg + 15, "auto")) schedule = CH_SCHEDULE_AUTO;
+        else if (!strcmp(arg + 15, "thread")) schedule = CH_SCHEDULE_THREAD;
+        else if (!strcmp(arg + 15, "warp")) schedule = CH_SCHEDULE_WARP;
+        else cf_die(0, "--gpu-schedule expects auto, thread or warp");
+        if (options) options->schedule = schedule;
+        return 1;
+    }
     if (!strncmp(arg, "-M", 2) && strcmp(arg, "-MT") && strcmp(arg, "-MD") &&
         strcmp(arg, "-MMD") && strcmp(arg, "-MP") && chapel_input(argc, argv)) {
         const char *dir = arg[2] ? arg + 2 : i + 1 < argc ? argv[i + 1] : NULL;
@@ -5991,6 +6003,13 @@ static int run_cli(int argc, char **argv) {
             cf_die(0, "--lang=wrenvm currently runs on the host target only");
         return cf_wrenvm_run(input_arg, source);
     }
+#endif
+#if CF_FRONTEND_CHAPEL
+    if (chapel_options.schedule && (lang != CF_LANG_CHAPEL || g_cf.target_arch != ARCH_CUDA ||
+        !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)))
+        cf_die(0, "--gpu-schedule requires Chapel --gpu=cuda --gpu-auto-loop");
+    if (chapel_options.schedule == CH_SCHEDULE_THREAD && g_cf.gpu_tensor_cores)
+        cf_die(0, "--gpu-schedule=thread is incompatible with --gpu-tensor-cores");
 #endif
     if (g_cf.gpu_tensor_cores && (lang != CF_LANG_CHAPEL || g_cf.target_arch != ARCH_CUDA ||
         !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)))

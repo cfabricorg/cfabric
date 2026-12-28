@@ -159,10 +159,9 @@ static bool contiguous_dot(Parser *p, Expr *sum, int id) {
     return true;
 }
 
-/* One SIMD group per contiguous row. Packed vector loads require only
- * element alignment, so a sliced pointer or odd row offset remains valid. */
-static bool metal_dot_shape(Expr *sum) {
-    if (!sum->right || sum->right->type != I32 || sum->type != F32) return false;
+/* One input vector and a contiguous weight row, with optional widening. */
+static bool row_dot_shape(Expr *sum) {
+    if (!sum->right || sum->type != F32) return false;
     Expr *product = sum->left;
     if (product->kind != BINARY || strcmp(product->token.text, "*")) return false;
     Expr *x = product->left, *w = product->right;
@@ -177,6 +176,12 @@ static bool metal_dot_shape(Expr *sum) {
         index->left->kind != VARIABLE || index->left->symbol == sum->symbol ||
         index->right->kind != VARIABLE || index->right->symbol != sum->symbol) return false;
     return true;
+}
+
+/* Packed vector loads require only element alignment, so a sliced
+ * pointer or odd row offset remains valid. */
+static bool metal_dot_shape(Expr *sum) {
+    return row_dot_shape(sum) && sum->right->type == I32;
 }
 
 static void metal_vectors(Parser *p, Expr *sum, bool aligned) {
@@ -780,6 +785,23 @@ static void cuda_matrix(Parser *p, Stmt *rows) {
     emit(p, "} }\nreturn;\n}\n");
 }
 
+/* The Thor crossover tracks the bytes of weights read by a row. Only
+ * dispatch on a single dot with a grid-uniform bound available before
+ * the row loop. A row-local value cannot select a converged shuffle. */
+static Expr *cuda_row_bound(Stmt *loop, int *cutoff) {
+    Expr *bound = NULL;
+    for (Stmt *s = loop->body; s; s = s->next) {
+        Expr *sum = s->value;
+        if (!sum || sum->kind != REDUCE) continue;
+        if (bound || !row_dot_shape(sum)) return NULL;
+        bound = sum->right;
+        if (bound->kind != LITERAL && !(bound->kind == VARIABLE &&
+            bound->symbol->id < loop->symbol->id)) return NULL;
+        *cutoff = sum->left->right->kind == PACKED_LOAD ? 32 : 16;
+    }
+    return bound;
+}
+
 static void grid_loop(Parser *p, Stmt *loop) {
     if (g_cf.gpu_tensor_cores) cuda_matrix(p, loop);
     int iv = loop->symbol->id;
@@ -790,11 +812,24 @@ static void grid_loop(Parser *p, Stmt *loop) {
     /* Each full warp owns one output and walks adjacent reduction indices.
      * With a partial warp, use the regular one-thread-per-output schedule.
      * Every lane, including lanes with no elements, must reach the shuffle. */
-    Stmt *warp_store = g_cf.target_arch == ARCH_CUDA ? simd_store(loop) : NULL;
+    ChapelSchedule schedule = p->options->schedule;
+    Stmt *warp_store = g_cf.target_arch == ARCH_CUDA && schedule != CH_SCHEDULE_THREAD ?
+                       simd_store(loop) : NULL;
+    int cutoff = 0;
+    Expr *bound = warp_store && schedule == CH_SCHEDULE_AUTO ? cuda_row_bound(loop, &cutoff) : NULL;
+    if (bound && bound->kind == LITERAL) {
+        if (strtoll(bound->token.text, NULL, 10) <= cutoff) warp_store = NULL;
+        bound = NULL;
+    }
     if (warp_store) {
         emit(p, "long long ch_lane = 0, ch_width = 1;\n"
-                "if ((cf_cuda_block_size() & 31) == 0) {\n"
-                "ch_width = 32; ch_lane = cf_cuda_lane();\n"
+                "if ((cf_cuda_block_size() & 31) == 0");
+        if (bound) {
+            emit(p, " && ");
+            expr(p, bound);
+            emit(p, " > %d", cutoff);
+        }
+        emit(p, ") {\nch_width = 32; ch_lane = cf_cuda_lane();\n"
                 "ch_step >>= 5; v%d >>= 5;\n}\n", iv);
     }
     emit(p, "while (v%d < ch_end) {\n", iv);

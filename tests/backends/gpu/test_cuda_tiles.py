@@ -181,6 +181,28 @@ def chapel_formats(tmp, gpu):
         print('All nine Chapel input and weight formats passed for matrix and unrolled vector')
 
 
+def chapel_schedule(tmp, gpu):
+    # FP32 serial addition loses the first unit, while the warp tree
+    # cancels the two large terms before adding the two units together.
+    rows = 139
+    for fmt, limit, one in [('FP32', 16, 1.), ('FP16', 32, 0x3c00), ('BF16', 32, 0x3f80)]:
+        ptx = compile_ptx(tmp/'auto.ptx', ROOT/'examples/chapel/project.chpl',
+                          '--gpu-auto-loop', '--gpu-schedule=auto', '-sweightFormat=' + fmt)
+        if not gpu:
+            continue
+        weight = C.c_float if fmt == 'FP32' else C.c_uint16
+        for cols in (0, limit, limit+1, 73):
+            x = (C.c_float * max(cols, 4))(2**24, 1, -2**24, 1)
+            w = (weight * max(1, rows*cols))(*([one] * (rows*cols)))
+            for threads in (64, 63):
+                y = (C.c_float * rows)(*([math.nan] * rows))
+                gpu.run(ptx, [x, w, y], [(0, 0), (1, 0), (2, 0), rows, cols], 1, threads)
+                expected = 0 if not cols else 2 if cols > limit and threads == 64 else 1
+                assert list(y) == [expected]*rows, (fmt, cols, threads, list(y)[:4])
+    if gpu:
+        print('Chapel automatic CUDA schedules, cutoffs and partial warps passed')
+
+
 def chapel_matrix(tmp, gpu):
     pack = compile_ptx(tmp/'pack.ptx', ROOT/'examples/gpu/pack_mma.c')
     for fmt in ('bf16', 'f16'):
@@ -393,6 +415,7 @@ def test_cuda_tiles():
         blackwell(Path(d), gpu)
         nvfp4_matrix(Path(d), gpu)
         chapel_formats(Path(d), gpu)
+        chapel_schedule(Path(d), gpu)
         chapel_matrix(Path(d), gpu)
     if not gpu:
         print('CUDA tile compilation passed, no CUDA device')

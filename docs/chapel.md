@@ -602,6 +602,27 @@ cc -O2 -DPROJECT_CUDA -DPROJECT_FIXED_COLS=2048 -Iinclude bench/chapel_project.c
 
 ### Short vector projections on Thor
 
+For automatic CUDA selection, compile the ordinary vector projection once.
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-schedule=auto -sweightFormat=BF16 -o /tmp/auto.ptx examples/chapel/project.chpl
+```
+
+For a single contiguous row dot product, `auto` assigns one thread per
+output up to 16 FP32 weights or 32 BF16/FP16 weights, then uses a warp.
+These are Thor heuristics. A literal bound such as `-sfixedCols=8` selects
+the schedule at compile time. With a scalar argument as the bound, the
+same kernel chooses once per launch before its grid-stride loop. The
+choice changes FP32 summation order. For 128-thread blocks, launch
+`ceil(rows / 128)` blocks for short rows or `ceil(rows / 4)` for long
+rows. Either grid covers every row. Skip the launch for zero rows.
+
+Use `--gpu-schedule=thread` to keep each reduction on one thread or
+`--gpu-schedule=warp` for the default cooperative mapping. Partial
+warps always use one thread per row. Automatic selection leaves other
+reductions and matrix grids on their existing schedules. Explicitly
+unrolled dots have no reduction to schedule.
+
 Run `python3 bench/chapel_cuda_specialization.py` with a CUDA device to
 compare the dynamic reduction, a fixed bound and full unrolling. The
 [Thor samples](../bench/chapel_cuda_specialization_thor.csv) use 16,384

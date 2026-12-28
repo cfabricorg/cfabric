@@ -655,6 +655,37 @@ class Chapel(unittest.TestCase):
         result = run("-sweightFormat=999", "--gpu=metal", "--gpu-auto-loop", EXAMPLES / "project.chpl")
         self.assertNotEqual(result.returncode, 0)
 
+    def test_cuda_schedule(self):
+        opts = ["--gpu=cuda", "--gpu-auto-loop"]
+        src = EXAMPLES / "project.chpl"
+        for fmt, limit in (("FP32", 16), ("BF16", 32), ("FP16", 32)):
+            flags = [*opts, "-sweightFormat=" + fmt]
+            for n in (limit, limit + 1):
+                fixed = [*flags, f"-sfixedCols={n}"]
+                auto = run(*fixed, "--gpu-schedule=auto", src)
+                self.assertEqual(auto.returncode, 0, auto.stderr)
+                forced = "thread" if n <= limit else "warp"
+                self.assertEqual(auto.stdout, run(*fixed, "--gpu-schedule=" + forced, src).stdout)
+                self.assertEqual("shfl.sync" in auto.stdout, n > limit)
+            self.assertEqual(run(*flags, src).stdout, run(*flags, "--gpu-schedule=warp", src).stdout)
+            for width in ("int(32)", "int(64)"):
+                dynamic = run(*flags, "--gpu-schedule=auto", "-sColumnCount=" + width, src)
+                self.assertEqual(dynamic.returncode, 0, dynamic.stderr)
+                self.assertIn("shfl.sync", dynamic.stdout)
+                self.assertIn(f", {limit};", dynamic.stdout.split("%laneid")[0])
+        # A local bound has no value before entering the grid loop.
+        local = (REFERENCE / "project.chpl").read_text().replace(
+            "y[row] =", "const end = cols; y[row] =").replace("0..<cols", "0..<end")
+        for source in ([EXAMPLES / "project_batch.chpl"], ["--lang=chapel", "-e", local]):
+            normal = run(*opts, *source)
+            self.assertEqual(normal.returncode, 0, normal.stderr)
+            self.assertEqual(normal.stdout, run(*opts, "--gpu-schedule=auto", *source).stdout)
+        for args in ([*opts, "--gpu-schedule=other"], ["--gpu=metal", "--gpu-auto-loop", "--gpu-schedule=auto"],
+                     ["--gpu=cuda", "--gpu-schedule=auto"], [*opts, "--gpu-schedule=thread", "--gpu-tensor-cores"]):
+            bad = run(*args, src)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("--gpu-schedule", bad.stderr)
+
     def test_unrolled_projection(self):
         opts = ["--gpu=metal", "--gpu-auto-loop", "-sinputFormat=FP16", "-sweightFormat=BF16"]
         src = EXAMPLES / "project.chpl"
