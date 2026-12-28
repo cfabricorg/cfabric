@@ -3894,16 +3894,16 @@ static SwVal sw_endian(SwiftParser *p, SwVal v, int swap) {
     return (SwVal){.type = v.type, .n = 1, .w = {bits}};
 }
 
-static uint16_t sw_numeric_format_literal(SwiftParser *p, int *floating, int line) {
+static uint16_t sw_numeric_format_literal(SwiftParser *p, char *layout, int line) {
     SwToken fmt = p->lex.t;
     if (fmt.kind != SW_STR || fmt.interp || fmt.value > SW_MAX_STRING ||
         (size_t)fmt.value != strlen(fmt.text)) sw_die(line, "expected a literal numeric format");
-    int conversion = 0;
+    unsigned count = 0;
     for (const char *s = fmt.text; *s; s++) {
         if (*s != '%') continue;
         s++;
         if (*s == '%') continue;
-        if (conversion) sw_die(line, "expected one numeric conversion");
+        if (count == MAX_CALL_ARGS - 3) sw_die(line, "too many numeric conversions");
         s += strspn(s, "-+ #0");
         s += strspn(s, "0123456789");
         if (*s == '.') {
@@ -3911,50 +3911,60 @@ static uint16_t sw_numeric_format_literal(SwiftParser *p, int *floating, int lin
             s += strspn(s, "0123456789");
         }
         if (!*s || !strchr("diuoxXfFeEgG", *s)) sw_die(line, "unsupported numeric format");
-        conversion = *s;
+        layout[count++] = strchr("fFeEgG", *s) ? 'f' : 'i';
     }
-    if (!conversion) sw_die(line, "missing numeric conversion");
+    if (!count) sw_die(line, "missing numeric conversion");
     sw_next(&p->lex);
-    *floating = strchr("fFeEgG", conversion) != NULL;
+    layout[count] = 0;
     uint32_t off = cf_store_literal(fmt.text, fmt.value + 1);
     return sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
 }
 
 static SwVal sw_numeric_format(SwiftParser *p, int line) {
     sw_foundation_label(p, "format");
-    int fp;
+    char layout[MAX_CALL_ARGS];
     uint16_t format;
-    if (p->lex.t.kind == SW_STR) format = sw_numeric_format_literal(p, &fp, line);
+    if (p->lex.t.kind == SW_STR) format = sw_numeric_format_literal(p, layout, line);
     else {
         /* Validate both literals before selecting the variadic ABI. */
         uint16_t condition = sw_bool_wire(p, sw_expr(p, 2), "format condition", line);
         sw_expect_sym(p, "?");
-        uint16_t yes = sw_numeric_format_literal(p, &fp, line);
+        uint16_t yes = sw_numeric_format_literal(p, layout, line);
         sw_expect_sym(p, ":");
-        int other;
-        uint16_t no = sw_numeric_format_literal(p, &other, line);
-        if (fp != other) sw_die(line, "format branches require the same numeric argument type");
+        char other[MAX_CALL_ARGS];
+        uint16_t no = sw_numeric_format_literal(p, other, line);
+        if (strcmp(layout, other)) sw_die(line, "format branches require the same numeric argument type");
         format = sw_node(OP_MUX, FLAG_PURE, 0, yes, no, condition, 0);
     }
-    sw_expect_sym(p, ",");
-    SwVal value = sw_expr(p, 1);
+    uint16_t args[MAX_CALL_ARGS];
+    int count = (int)strlen(layout);
+    for (int i = 0; i < count; i++) {
+        sw_expect_sym(p, ",");
+        SwVal value = sw_expr(p, 1);
+        if (layout[i] == 'f') {
+            if (value.type != SW_TYPE_DOUBLE && value.type != SW_TYPE_FLOAT)
+                sw_die(line, "floating-point format requires a floating-point argument");
+            args[i + 3] = sw_double_bits(p, value.w[0], 1);
+        } else args[i + 3] = sw_int_wire(p, value, "integer format", line);
+    }
     sw_expect_sym(p, ")");
-    if (fp && value.type != SW_TYPE_DOUBLE && value.type != SW_TYPE_FLOAT)
-        sw_die(line, "floating-point format requires a floating-point argument");
-    uint16_t arg = fp ? sw_double_bits(p, value.w[0], 1) : sw_int_wire(p, value, "integer format", line);
     uint16_t buffer = sw_stack_buffer(p, p->string_limit + 1);
     CType ptr = {.base = TY_I8, .ptr_depth = 1};
     CType types[] = {ptr, {.base = TY_U64}, ptr};
     int id = sw_extern_id(p, "snprintf", (CType){.base = TY_I32}, 3, types);
     g_cf.externs[id].is_variadic = 1;
-    uint16_t args[] = {buffer, sw_const(p->string_limit + 1), format, arg};
-    for (int i = 0; i < 4; i++) {
-        int floating = fp && i == 3;
-        uint16_t node = sw_node(OP_ARG, floating ? FLAG_FLOAT : 0, floating ? 0 : i, args[i], WIRE_NONE, WIRE_NONE, 8);
-        g_cf.nodes[node].next = i == 3 ? 0 : UINT16_MAX;
+    args[0] = buffer;
+    args[1] = sw_const(p->string_limit + 1);
+    args[2] = format;
+    int gp = 0, fp = 0;
+    for (int i = 0; i < count + 3; i++) {
+        int floating = i >= 3 && layout[i - 3] == 'f';
+        uint16_t node = sw_node(OP_ARG, floating ? FLAG_FLOAT : 0, floating ? fp++ : gp++,
+                                args[i], WIRE_NONE, WIRE_NONE, 8);
+        g_cf.nodes[node].next = i < 3 ? UINT16_MAX : i - 3;
     }
-    uint16_t len = sw_node(OP_EXTERN_CALL, 0, 4, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
-    g_cf.nodes[len].next = 1;
+    uint16_t len = sw_node(OP_EXTERN_CALL, 0, count + 3, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+    g_cf.nodes[len].next = count;
     p->core->has_calls = true;
     sw_index_check(sw_compare(CC_LS, len, sw_const(p->string_limit)), line);
     uint16_t dst = sw_field_arena_alloc_words(p, len, line);
