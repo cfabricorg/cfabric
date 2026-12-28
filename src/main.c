@@ -389,6 +389,7 @@ static void print_usage(void) {
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
 #if CF_FRONTEND_CHAPEL
         "  --gpu-schedule=auto|thread|warp  Select a Chapel CUDA row reduction schedule\n"
+        "  --gpu-profile=<file>    Apply a measured Chapel CUDA projection schedule\n"
         "  --gpu-cache=<dir>       Reuse Chapel GPU kernel source across compilations\n"
 #endif
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
@@ -608,6 +609,14 @@ static bool chapel_input(int argc, char **argv) {
 
 static int chapel_option(int argc, char **argv, int i, ChapelOptions *options) {
     const char *arg = argv[i];
+    if (!strncmp(arg, "--gpu-profile=", 14)) {
+        if (!arg[14]) cf_die(0, "--gpu-profile requires a profile file");
+        if (options) {
+            if (options->profile_path) cf_die(0, "select one --gpu-profile");
+            options->profile_path = arg + 14;
+        }
+        return 1;
+    }
     if (!strncmp(arg, "--gpu-cache=", 12)) {
         if (!arg[12]) cf_die(0, "--gpu-cache requires a directory");
         if (options) {
@@ -1387,6 +1396,10 @@ static bool same_file(const char *input, const char *output) {
     return stat(input, &src) == 0 && stat(output, &dst) == 0 &&
            src.st_dev == dst.st_dev && src.st_ino == dst.st_ino;
 }
+
+#if CF_FRONTEND_CHAPEL
+#include "frontend/chapel/profile.inc"
+#endif
 
 static void check_debug_output(const char *output) {
     if (!debug_path) return;
@@ -5182,6 +5195,7 @@ static int run_cli(int argc, char **argv) {
         for (uint32_t i = 0; i < g_cf.inc_dir_count; i++) cf_safe_add_root(g_cf.inc_dirs[i]);
 #if CF_FRONTEND_CHAPEL
         for (int i = 0; i < chapel_options.dir_count; i++) cf_safe_add_root(chapel_options.dirs[i]);
+        if (chapel_options.profile_path) cf_safe_add_input(chapel_options.profile_path);
 #endif
 #if CF_FRONTEND_VALA
         for (unsigned i = 0; i < vala_cli.vapidir_count; i++) cf_safe_add_root(vala_cli.vapidir[i]);
@@ -6015,6 +6029,17 @@ static int run_cli(int argc, char **argv) {
     }
 #endif
 #if CF_FRONTEND_CHAPEL
+    ChapelProfile profile = {0};
+    if (chapel_options.profile_path) {
+        if (lang != CF_LANG_CHAPEL || g_cf.target_arch != ARCH_CUDA ||
+            !(g_cf.cli_flags & CLI_GPU_AUTOLOOP))
+            cf_die(0, "--gpu-profile requires Chapel --gpu=cuda --gpu-auto-loop");
+        if (chapel_options.schedule || g_cf.gpu_tensor_cores || g_cf.gpu_inline_args)
+            cf_die(0, "--gpu-profile selects the schedule and requires the standard vector projection ABI");
+        if (out_path && same_file(chapel_options.profile_path, out_path))
+            cf_die(0, "--gpu-profile input and output must be different files");
+        chapel_read_profile(&chapel_options, &profile);
+    }
     if (chapel_options.cache_dir && (lang != CF_LANG_CHAPEL || !gpu_mode ||
         !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)))
         cf_die(0, "--gpu-cache requires a Chapel GPU target with --gpu-auto-loop");
@@ -6243,6 +6268,9 @@ static int run_cli(int argc, char **argv) {
         if (g_cf.cli_flags & CLI_GPU_PERSIST) cf_gpu_emit_persistent();
         const char *text = cf_gpu_source();
         size_t len = cf_gpu_source_len();
+#if CF_FRONTEND_CHAPEL
+        if (chapel_options.profile_path) chapel_report_profile(&profile, chapel_options.schedule);
+#endif
         if (out_path) {
             if (!cf_write_file(out_path, text, len))
                 cf_die(0, "cannot write GPU source file '%s': %s", out_path, strerror(errno));

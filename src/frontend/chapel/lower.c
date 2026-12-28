@@ -1,6 +1,7 @@
 #include "chapel.h"
 #include "internal.h"
 #include "cfabric_ir.h"
+#include "util.h"
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -930,11 +931,22 @@ void ch_lower(Parser *p) {
 
 #include "metal.inc"
 
+static void check_profile_ptx(Parser *p) {
+    if (!p->options->profile_ptx) return;
+    uint8_t digest[32];
+    cf_sha256(cf_gpu_source(), cf_gpu_source_len(), digest);
+    char actual[65];
+    for (int i = 0; i < 32; i++) sprintf(actual + 2*i, "%02x", digest[i]);
+    if (strcmp(actual, p->options->profile_ptx))
+        ch_error(p, p->token, "--gpu-profile does not match the generated PTX, retune this projection");
+}
+
 void chapel_compile_pipeline(const char *source, const char *path, const ChapelOptions *options) {
     Parser p = {.options = options, .path = path, .cursor = source, .line_start = source, .line = 1};
     ch_parse(&p);
     const char *cache = options->cache_dir ? ch_cache_path(&p, source) : NULL;
     if (cache && ch_cache_load(cache)) {
+        check_profile_ptx(&p);
         ch_destroy(&p);
         return;
     }
@@ -948,6 +960,7 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
     cf_compile_pipeline(p.code);
     g_cf.metal_body = NULL;
     free(metal.code);
+    check_profile_ptx(&p);
     if (cache) ch_cache_store(cache);
     ch_destroy(&p);
 }

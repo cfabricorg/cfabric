@@ -677,6 +677,43 @@ measurements without launching any probes. Use `--retune` or
 `retune=True` to replace a profile after a successful run. Changes in
 clock settings or competing workloads can affect the measurements.
 
+#### Rebuilding a tuned kernel offline
+
+On the machine with the target GPU, export a named copy of the
+measurements with `--profile-out`. This works on both fresh runs and cache
+hits. The JSON summary also reports the file in `profile`. Python callers
+can pass `profile_out=...` and read `project.profile_path`.
+
+```sh
+python3 examples/chapel/project_cuda.py --rows 16384 --cols 33 \
+  --weights BF16 --profile-out projection.json -o measured.ptx
+```
+
+Give that file to CFabric on the build machine. The native compiler
+reads the profile directly and requires no GPU, CUDA driver or Python
+interpreter. Existing JSON files from the tuner's `profiles/` directory
+also work.
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-profile=projection.json \
+  -o rebuilt.ptx examples/chapel/project.chpl
+cmp measured.ptx rebuilt.ptx
+```
+
+CFabric checks the profile checksum, chooses the lowest median batch
+time, and applies the recorded input and weight formats. Omit
+`--gpu-schedule` and any conflicting format settings. Before writing
+output, CFabric checks the generated PTX against the measured kernel's
+digest, including on a `--gpu-cache` hit. If compiler changes, source
+edits or extra flags change the PTX, retune with the intended build.
+
+The compiler reports `blocks`, `threads`, dimensions, formats and the
+measured device UUID, compute capability and driver API version on
+stderr. Use that launch geometry with the recorded shape. The caller
+is responsible for matching the target device. The generated PTX keeps
+the five argument slots and accepts runtime dimensions. The profile
+selects a schedule for one shape and does not check dimensions at launch.
+
 #### Comparing profiles with automatic scheduling
 
 The [Thor measurements](../bench/chapel_cuda_autotune_thor.csv) compare

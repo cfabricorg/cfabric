@@ -166,6 +166,9 @@ def chapel_tuning(tmp, gpu):
         hit = compile_projection(**args)
         assert hit.cached and hit.gpu.ctx is None and hit.ptx == first.ptx
         assert (hit.threads, hit.blocks) == (first.threads, first.blocks)
+        native = compile_ptx(tmp/'profile.ptx', ROOT/'examples/chapel/project.chpl',
+                             '--gpu-auto-loop', '--gpu-profile=' + str(hit.profile_path))
+        assert native == hit.ptx
         # Exercise the selected PTX with different data from the timing set.
         one = {'FP32': 1., 'FP16': 0x3c00, 'BF16': 0x3f80}
         x = ((C.c_float if features == 'FP32' else C.c_uint16)*cols)(*([one[features]]*cols))

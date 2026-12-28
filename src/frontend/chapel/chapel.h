@@ -10,6 +10,8 @@ typedef struct {
     int dir_count;
     ChapelSchedule schedule;
     const char *cache_dir;
+    const char *profile_path;
+    const char *profile_ptx;
     int argc;
     char **argv;
 } ChapelOptions;

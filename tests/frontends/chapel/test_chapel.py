@@ -1,6 +1,7 @@
 """Run standard Chapel source through CFabric's dedicated frontend."""
 from pathlib import Path
 import importlib.util
+import json
 import platform
 import re
 import shutil
@@ -607,6 +608,71 @@ class Chapel(unittest.TestCase):
                 result = run("--link", "-o", binary, harness, obj)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 subprocess.run([binary], check=True, timeout=10)
+
+    def test_native_cuda_profile(self):
+        # Use the real compiler and profile writer with synthetic timing
+        # data so this cross-compilation test also runs without a GPU.
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device, \
+                mock.patch.object(tuner, "measure_projections") as measure:
+            device.return_value.identity.return_value = dict(name="Test GPU", uuid="ab"*16, sm=90, driver=12000)
+            path = Path(d)/"winner.json"
+            src = EXAMPLES / "project.chpl"
+            flags = ["--gpu=cuda", "--gpu-auto-loop", "--gpu-profile=" + str(path)]
+            cached = [*flags, "--gpu-cache=" + str(Path(d)/"native")]
+            for winner, threads in (("warp", 64), ("thread", 256), ("warp", 128)):
+                times = {f"{s}-{t}": [9000]*7 for s in tuner.LANES for t in tuner.THREADS}
+                times[f"{winner}-{threads}"] = [8000]*4 + [1000000]*3
+                measure.return_value = times
+                plan = tuner.compile_projection(131, 37, features="FP16", weights="BF16",
+                                                cache_dir=d, profile_out=path, retune=True)
+                self.assertEqual((plan.schedule, plan.threads), (winner, threads))
+                for opts in (cached, cached, [*flags, "--safe"], [*flags, "-sProjectionConfig.weightFormat=BF16"]):
+                    result = run(*opts, src)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, plan.ptx)
+                    self.assertIn(f"schedule={winner} blocks={plan.blocks} threads={threads}", result.stderr)
+                    self.assertIn("features=FP16 weights=BF16", result.stderr)
+                self.assertIn("cache hit", run(*cached, src).stderr)
+            # A tie must yield the same lexical winner in both implementations.
+            measure.return_value = {name: [1000]*7 for name in times}
+            plan = tuner.compile_projection(2**31-1, 17, cache_dir=d, profile_out=path)
+            result = run(*cached, src)
+            self.assertEqual(result.stdout, plan.ptx)
+            self.assertIn("schedule=thread blocks=16777216 threads=128", result.stderr)
+
+            # Reject mismatched code before overwriting an existing output.
+            out = Path(d)/"out.ptx"
+            out.write_text("unchanged")
+            for flag, msg in (("-sweightFormat=BF16", "requires -sweightFormat"),
+                              ("-sfixedCols=8", "does not match"),
+                              ("--gpu-sm=110a", "does not match"),
+                              ("--gpu-schedule=auto", "selects the schedule")):
+                bad = run(*cached, flag, "-o", out, src)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn(msg, bad.stderr)
+                self.assertEqual(out.read_text(), "unchanged")
+            bad = run(*flags, "-o", path, src)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("different files", bad.stderr)
+            record = json.loads(path.read_text())
+            # Reordering JSON fields leaves the canonical checksum unchanged.
+            record["key"] = dict(reversed(list(record["key"].items())))
+            path.write_text(json.dumps(record))
+            self.assertEqual(run(*cached, src).stdout, plan.ptx)
+            record["key"]["cols"] += 1
+            path.write_text(json.dumps(record))
+            self.assertIn("checksum mismatch", run(*cached, src).stderr)
+            record["samples_ns"]["thread-128"].pop()
+            tuner._save(path, record["key"], record["samples_ns"])
+            self.assertIn("invalid --gpu-profile", run(*cached, src).stderr)
+            record["samples_ns"]["thread-128"].append(1000)
+            record["samples_ns"]["thread-512"] = [1000]*7
+            tuner._save(path, record["key"], record["samples_ns"])
+            self.assertIn("invalid --gpu-profile", run(*cached, src).stderr)
+            path.write_text("invalid")
+            self.assertIn("expected JSON", run(*flags, src).stderr)
 
     def test_cuda_tuning_profiles(self):
         with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
