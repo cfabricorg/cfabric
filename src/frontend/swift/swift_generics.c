@@ -1879,6 +1879,8 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
     for (int pi = 0; pi < nproto; pi++) {
         SwProtocol *pr = &p->protocols[protos[pi]];
         for (int k = 0; k < pr->nbindings; k++) {
+            /* Refinements retain an associated type and are checked below. */
+            if (p->types[pr->binding_types[k]].kind == SW_T_ASSOC) continue;
             int j = 0;
             while (j < naliases && strcmp(alias_names[j], pr->binding_names[k])) j++;
             if (j == naliases || alias_types[j] != pr->binding_types[k])

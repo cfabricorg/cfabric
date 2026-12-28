@@ -3365,7 +3365,7 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
             if (k < pr->nbindings) {
                 used[k] = 1;
                 mapped[a] = pr->binding_types[k];
-                continue;
+                if (p->types[mapped[a]].kind != SW_T_ASSOC) continue;
             }
             int slot = 0;
             while (slot < pr->nassocs && strcmp(pr->assoc_names[slot], name)) slot++;
@@ -3375,9 +3375,12 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
                 pr->assoc_proto[slot] = base->assoc_proto[a];
                 pr->nassocs++;
             } else if (base->assoc_proto[a] >= 0) {
-                if (pr->assoc_proto[slot] >= 0 && pr->assoc_proto[slot] != base->assoc_proto[a])
-                    sw_die(pr->decl_line, "multiple constraints on inherited associated type '%s' are unsupported", name);
-                pr->assoc_proto[slot] = base->assoc_proto[a];
+                if (pr->assoc_proto[slot] >= 0 && pr->assoc_proto[slot] != base->assoc_proto[a]) {
+                    SwProtocol *constraint = &p->protocols[pr->assoc_proto[slot]];
+                    sw_resolve_parent(p, constraint);
+                    if (!constraint->inherits[base->assoc_proto[a]])
+                        sw_die(pr->decl_line, "incompatible inherited constraints on '%s'", name);
+                } else pr->assoc_proto[slot] = base->assoc_proto[a];
             }
             if (base->assoc_element[a]) {
                 if (pr->assoc_element[slot] && pr->assoc_element[slot] != base->assoc_element[a])
@@ -4433,8 +4436,24 @@ void sw_protocol_def(SwiftParser *p) {
             int k = pr->nbindings++;
             strcpy(pr->binding_names[k], p->lex.t.text);
             sw_next(&p->lex);
-            sw_expect_sym(p, "==");
-            pr->binding_types[k] = sw_parse_type(p);
+            if (sw_accept_sym(p, ":")) {
+                if (p->lex.t.kind != SW_ID) sw_die(line, "expected protocol constraint");
+                int pline = p->lex.t.line;
+                SwProtocol *constraint = sw_protocol_requirement(p, p->lex.t.text, pline);
+                if (!constraint) {
+                    constraint = sw_new_protocol(p, p->lex.t.text, pline);
+                    constraint->unresolved_line = pline;
+                }
+                sw_next(&p->lex);
+                if (pr->nassocs == SW_MAX_ASSOCS) sw_die(line, "too many associated types");
+                int slot = pr->nassocs++;
+                strcpy(pr->assoc_names[slot], pr->binding_names[k]);
+                pr->assoc_proto[slot] = (int)(constraint - p->protocols);
+                pr->binding_types[k] = sw_type_intern(p, SW_T_ASSOC, idx, slot);
+            } else {
+                sw_expect_sym(p, "==");
+                pr->binding_types[k] = sw_parse_type(p);
+            }
         } while (sw_accept_sym(p, ","));
     }
     sw_expect_sym(p, "{");
