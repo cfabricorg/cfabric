@@ -1092,7 +1092,7 @@ SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt,
     sw_labeled_args(p, args, &nargs, line, labels);
     SwGenMethod *chosen = &gt->init;
     int overload = -1;
-    if (gt->has_init && !gt->init.is_generic) {
+    if (gt->has_init) {
         for (int i = -1; i < gt->nmethods; i++) {
             SwGenMethod *candidate = i < 0 ? &gt->init : &gt->methods[i];
             if (strcmp(candidate->name, "init") || candidate->nparams != (int)nargs) continue;
@@ -1442,6 +1442,11 @@ void sw_declare_generic_init_template(SwiftParser *p, SwGenericType *gt,
     snprintf(gm->name, sizeof(gm->name), "init");
     gm->is_generic = 1;
     gm->gen_index = gi;
+    gm->nparams = g->nparams;
+    memcpy(gm->labels, g->param_labels, sizeof(gm->labels));
+    if (g->has_result) sw_die(line, "init cannot declare a return type");
+    if (p->types[ret_type].kind == SW_T_EFFECT_RESULT && (p->types[ret_type].ref & SW_ASYNC))
+        sw_die(line, "async class initializers are unsupported");
     gm->nouter = gt->ntypes;
     gm->line = line;
     gm->sig_pos = sig.pos;
@@ -1607,23 +1612,27 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             !strcmp(p->lex.t.text, "init")) {
             int iline = p->lex.t.line;
             sw_next(&p->lex);
-            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-                if (gt->has_init) sw_die(iline, "overloaded generic initializer templates are unsupported");
-                sw_declare_generic_init_template(p, gt, &gt->init, iline);
-                gt->has_init = 1;
-                continue;
-            }
-            if (gt->has_init && (gt->init.is_generic || gt->nmethods == SW_MAX_METHODS))
-                sw_die(iline, "cannot add initializer to generic class '%s'", gt->name);
+            if (gt->has_init && gt->nmethods == SW_MAX_METHODS)
+                sw_die(iline, "too many initializers in generic class '%s'", gt->name);
             SwGenMethod *gm = gt->has_init ? &gt->methods[gt->nmethods] : &gt->init;
-            memset(gm, 0, sizeof(*gm));
-            strcpy(gm->name, "init");
-            gm->line = iline;
-            sw_template_signature(p, gm, iline);
-            if (gm->has_result) sw_die(iline, "init cannot declare a return type");
-            if (p->types[gm->ret_type].kind == SW_T_EFFECT_RESULT &&
-                (p->types[gm->ret_type].ref & SW_ASYNC))
-                sw_die(iline, "async class initializers are unsupported");
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                sw_declare_generic_init_template(p, gt, gm, iline);
+            } else {
+                memset(gm, 0, sizeof(*gm));
+                strcpy(gm->name, "init");
+                gm->line = iline;
+                sw_template_signature(p, gm, iline);
+                if (gm->has_result) sw_die(iline, "init cannot declare a return type");
+                if (p->types[gm->ret_type].kind == SW_T_EFFECT_RESULT &&
+                    (p->types[gm->ret_type].ref & SW_ASYNC))
+                    sw_die(iline, "async class initializers are unsupported");
+                SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+                gm->body_pos = body.pos;
+                gm->body_line = body.line;
+                gm->body_tok = body.t;
+                sw_skip_block(p);
+                (void)sw_accept_sym(p, ";");
+            }
             if (gt->has_init) {
                 for (int i = -1; i < gt->nmethods; i++) {
                     SwGenMethod *other = i < 0 ? &gt->init : &gt->methods[i];
@@ -1633,13 +1642,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                 }
                 gt->nmethods++;
             }
-            SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
-            gm->body_pos = body.pos;
-            gm->body_line = body.line;
-            gm->body_tok = body.t;
             gt->has_init = 1;
-            sw_skip_block(p);
-            (void)sw_accept_sym(p, ";");
             continue;
         }
         int is_mutating = 0;

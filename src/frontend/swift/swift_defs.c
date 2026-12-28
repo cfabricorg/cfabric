@@ -3375,7 +3375,7 @@ int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     SwGeneric *generic = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
     int effects = generic && (!generic->owner_kind || generic->owner_kind == SW_GENERIC_ACTOR ||
         generic->owner_kind == 1 || generic->owner_kind == 2 ||
-        generic->owner_kind == 5);
+        generic->owner_kind == 5 || !strcmp(generic->name, "init"));
     return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL, NULL, effects);
 }
 
