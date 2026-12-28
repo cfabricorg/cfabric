@@ -820,6 +820,7 @@ class Chapel(unittest.TestCase):
             device.assert_called_once_with(ordinal=2)
             self.assertFalse(first.cached)
             self.assertEqual((first.schedule, first.median_us["separate"]), ("separate", 4))
+            self.assertEqual(first.separate_wins, 6)
             self.assertEqual([(k, b, t) for k, _, b, t in first.steps],
                              [("plain", 2, 128), ("apply", 5, 128)])
             self.assertEqual(first.steps[1][1], [(4, 0), 585])
@@ -851,6 +852,13 @@ class Chapel(unittest.TestCase):
             self.assertFalse(tune().cached)
             gpu.identity.return_value["driver"] += 1
             self.assertFalse(tune().cached)
+            # A faster median with five wins, a tie and a loss keeps fusion.
+            measure.return_value = {"fused": [9000]*7, "separate": [8000]*5+[9000, 10000]}
+            for packed in (False, True):
+                noisy = tune(packed=packed, retune=True)
+                self.assertEqual((noisy.schedule, noisy.separate_wins, noisy.packed), ("fused", 5, packed))
+                self.assertLess(noisy.median_us["separate"], noisy.median_us["fused"])
+                self.assertEqual(tune(packed=packed).steps, noisy.steps)
             measure.return_value = {"fused": [2000]*7, "separate": [2000]*7}
             fused = tune(retune=True)
             self.assertEqual(fused.schedule, "fused")
@@ -945,6 +953,7 @@ class Chapel(unittest.TestCase):
             self.assertEqual((reused.layout, reused.schedule), ("packed", "fused"))
             self.assertEqual((reused.ptx, reused.pack_ptx), ("packed-fused", "pack"))
             self.assertEqual(reused.comparison.estimated_us["packed"], 9.25)
+            self.assertEqual(reused.comparison.packed_wins, 6)
             self.assertEqual(reused.median_us, {"fused": 7, "separate": 8})
             # An explicitly supplied older profile remains usable without a probe.
             legacy = Path(d)/"old-layout.json"
@@ -953,6 +962,32 @@ class Chapel(unittest.TestCase):
             tuner._save(legacy, dict(key, version=3), times)
             self.assertEqual(tune(4, profile_in=legacy).steps, reused.steps)
             measure.assert_called_once()
+
+            # Five wins at four uses. The sixth packing charge ties, so a
+            # fifth use is needed. Changing uses reuses the same trials.
+            slow = dict(times, pack=[18000]*5+[24000, 1000000])
+            measure.return_value = slow
+            noisy = tune(4, retune=True)
+            self.assertEqual(noisy.layout, "row_major")
+            self.assertEqual(noisy.comparison.median_min_packed_uses, 4)
+            self.assertEqual(noisy.comparison.min_packed_uses, 5)
+            self.assertEqual(noisy.comparison.packed_wins, 5)
+            self.assertTrue(tune(5).packed)
+            self.assertEqual(measure.call_count, 2)
+            # Old profiles lack paired pack times. Charge their median in each trial.
+            tuner._save(legacy, dict(key, version=3), slow)
+            self.assertTrue(tune(4, profile_in=legacy).packed)
+
+            # Compare the selected activation paths, never the faster but
+            # inconsistent split kernel. Two losses prevent packing forever.
+            measure.return_value = {**times, "packed-separate": [9000]*5+[22000]*2,
+                                    "packed-fused": [14000]*5+[20000, 21000]}
+            unstable = tune(2**64-1, retune=True)
+            self.assertEqual(unstable.comparison.schedules, {"row_major": "separate", "packed": "fused"})
+            self.assertEqual(unstable.comparison.packed_wins, 5)
+            self.assertIsNone(unstable.comparison.min_packed_uses)
+            self.assertEqual(unstable.comparison.median_min_packed_uses, 4)
+            self.assertEqual(unstable.layout, "row_major")
 
             # Neither a partial retune nor an invalid profile can select a layout.
             measure.return_value = {k: v for k, v in times.items() if k != "pack"}
@@ -1097,13 +1132,17 @@ class Chapel(unittest.TestCase):
             auto = str(Path(d)/"auto.ptx")
             once = invoke("-o", auto, "--weight-uses", "1")
             self.assertEqual(once["layout"], "row_major")
+            self.assertEqual(once["separate_wins"], 0)
             self.assertEqual(once["comparison"], dict(weight_uses=1, min_packed_uses=3, pack_us=8,
+                                                      median_min_packed_uses=3, packed_wins=0,
+                                                      schedules={"row_major": "fused", "packed": "separate"},
                                                       estimated_us={"row_major": 10, "packed": 14}))
             self.assertNotIn("prepare", once)
             self.assertFalse(Path(d, "auto.pack.ptx").exists())
             many = invoke("-o", auto, "--weight-uses", "4")
             self.assertTrue(many["cached"])
             self.assertEqual((many["layout"], many["schedule"]), ("packed", "separate"))
+            self.assertEqual((many["separate_wins"], many["comparison"]["packed_wins"]), (7, 7))
             self.assertEqual(many["comparison"]["estimated_us"]["packed"], 8)
             self.assertEqual(len(many["launches"]), 2)
             self.assertIn(".entry cf_k_0", Path(many["prepare"]["ptx"]).read_text())

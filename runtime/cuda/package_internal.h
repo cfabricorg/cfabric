@@ -43,29 +43,36 @@ static inline uint64_t cf_package_median(const uint64_t *samples) {
     return cf_package_nth(samples, CF_CUDA_GRAPH_TRIALS, CF_CUDA_GRAPH_TRIALS / 2);
 }
 
-/* Each time fits in int64_t. Charge capture once and prefer direct on ties. */
-static inline uint64_t cf_package_break_even(uint64_t direct, uint64_t replay,
-                                             uint64_t first, uint64_t capture) {
-    if (direct <= replay) return 0;
-    uint64_t setup = capture + (first > replay ? first - replay : 0);
-    return setup / (direct - replay) + 1;
+enum { CF_PACKAGE_REQUIRED_WINS = CF_CUDA_GRAPH_TRIALS - 1 };
+
+/* Each time fits in int64_t. Divide instead of multiplying by the use count. */
+static inline uint64_t cf_package_break_even(uint64_t baseline, uint64_t candidate,
+                                             uint64_t setup, uint64_t first) {
+    if (baseline <= candidate) return 0;
+    if (first > candidate) setup += first - candidate;
+    return setup / (baseline - candidate) + 1;
 }
 
-/* Match Python AutoGraph. Keep each trial's four observations together and
- * require a strict saving both at the medians and in all but one trial. */
-static inline uint64_t cf_package_graph_threshold(const CfCudaGraphTimings *t) {
-    uint64_t median = cf_package_break_even(cf_package_median(t->direct), cf_package_median(t->graph),
-                                            cf_package_median(t->first), cf_package_median(t->capture));
-    if (!median) return 0;
+/* Packing and replay both charge setup once. Only graphs have a cold replay.
+ * Old packages can require a median-only choice to match their selected PTX. */
+static inline uint64_t cf_package_reuse_threshold(const uint64_t *baseline, const uint64_t *candidate,
+                                                  const uint64_t *setup, const uint64_t *first,
+                                                  bool paired) {
+    uint64_t median = cf_package_break_even(cf_package_median(baseline), cf_package_median(candidate),
+                                            cf_package_median(setup), first ? cf_package_median(first) : 0);
+    if (!median || !paired) return median;
     uint64_t limits[CF_CUDA_GRAPH_TRIALS];
     int count = 0;
     for (int i = 0; i < CF_CUDA_GRAPH_TRIALS; i++) {
-        uint64_t n = cf_package_break_even(t->direct[i], t->graph[i], t->first[i], t->capture[i]);
+        uint64_t n = cf_package_break_even(baseline[i], candidate[i], setup[i], first ? first[i] : 0);
         if (n) limits[count++] = n;
     }
-    const int required = CF_CUDA_GRAPH_TRIALS - 1;
-    if (count < required) return 0;
-    uint64_t paired = cf_package_nth(limits, count, required - 1);
-    return median > paired ? median : paired;
+    if (count < CF_PACKAGE_REQUIRED_WINS) return 0;
+    uint64_t limit = cf_package_nth(limits, count, CF_PACKAGE_REQUIRED_WINS - 1);
+    return median > limit ? median : limit;
+}
+
+static inline uint64_t cf_package_graph_threshold(const CfCudaGraphTimings *t) {
+    return cf_package_reuse_threshold(t->direct, t->graph, t->capture, t->first, true);
 }
 #endif

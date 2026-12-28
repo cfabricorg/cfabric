@@ -31,7 +31,7 @@ MATRIX_THREADS = 128
 LAYOUTS = ('row_major', 'packed')
 ACTIVATION_PATHS = ('fused', 'separate')
 GRAPH_SAMPLES = {'direct', 'capture', 'first', 'graph'}
-GRAPH_REQUIRED_WINS = TRIALS - 1
+REQUIRED_WINS = TRIALS - 1
 VECTOR_SAMPLES = {f'{s}-{t}' for s in LANES for t in THREADS}
 LAYOUT_SAMPLES = {f'{mode}-{s}' for mode in LAYOUTS for s in ACTIVATION_PATHS} | {'pack'}
 
@@ -540,20 +540,49 @@ class LayoutComparison:
     pack_us: float
     min_packed_uses: Optional[int]
     estimated_us: dict
+    median_min_packed_uses: Optional[int]
+    packed_wins: int
+    schedules: dict
 
 
-def _choose_layout(medians, repeats, weight_uses):
-    """Charge one pack against all projections that share the matrix."""
-    best = {layout: min(medians[f'{layout}-{s}'] for s in ACTIVATION_PATHS) for layout in LAYOUTS}
+def _break_even(baseline, candidate, setup):
+    """First use count giving a strict saving after a one-time cost."""
+    return setup // (baseline - candidate) + 1 if baseline > candidate else None
+
+
+def _paired_threshold(median_min, thresholds, uses):
+    limits = sorted(n for n in thresholds if n is not None)
+    wins = sum(n <= uses for n in limits)
+    if median_min is None or len(limits) < REQUIRED_WINS:
+        return None, wins
+    return max(median_min, limits[REQUIRED_WINS-1]), wins
+
+
+def _activation_choice(samples, medians, prefix, paired):
+    fused, separate = prefix+'fused', prefix+'separate'
+    wins = sum(s < f for f, s in zip(samples[fused], samples[separate]))
+    split = medians[separate] < medians[fused] and (not paired or wins >= REQUIRED_WINS)
+    return ('separate' if split else 'fused'), wins
+
+
+def _choose_layout(profile, medians, schedules, weight_uses, paired):
+    """Compare the two selected activation paths, charging one pack per matrix."""
+    samples, repeats = profile.samples, profile.key['repeats']
+    row, packed = (f'{layout}-{schedules[layout]}' for layout in LAYOUTS)
     pack = medians['pack']
-    saving = best['row_major'] - best['packed']
-    # All medians cover the same repeat count. Keep the comparison exact
-    # and prefer row-major on a tie to avoid allocating a packed copy.
-    threshold = pack//saving + 1 if saving > 0 else None
+    median_min = _break_even(medians[row], medians[packed], pack)
+    # Older snapshots measured packing separately. Charge the same median
+    # in each trial instead of pairing unrelated packing and projection times.
+    fees = samples['pack'] if profile.key['version'] == 4 else [pack]*TRIALS
+    trials = zip(samples[row], samples[packed], fees)
+    threshold, wins = _paired_threshold(median_min, (_break_even(*t) for t in trials), weight_uses)
+    if not paired:
+        threshold = median_min
     layout = 'packed' if threshold is not None and weight_uses >= threshold else 'row_major'
-    estimated = {'row_major': best['row_major']/repeats/1000,
-                 'packed': (best['packed'] + pack/weight_uses)/repeats/1000}
-    return layout, LayoutComparison(weight_uses, pack/repeats/1000, threshold, estimated)
+    estimated = {'row_major': medians[row]/repeats/1000,
+                 'packed': (medians[packed] + pack/weight_uses)/repeats/1000}
+    return layout, LayoutComparison(weight_uses, pack/repeats/1000, threshold, estimated,
+                                    median_min, wins, schedules)
 
 
 @dataclass(frozen=True)
@@ -575,6 +604,8 @@ class ResidualProjection:
     comparison: Optional[LayoutComparison] = None
     cache_dir: Optional[Path] = field(default=None, repr=False)
     _profile: Optional[_TimingProfile] = field(default=None, repr=False, compare=False)
+    separate_wins: int = 0
+    _paired: bool = field(default=True, repr=False)
     features = 'FP32'
 
     @property
@@ -724,9 +755,7 @@ def _measure_graph(launch, y, count):
 
 def _graph_break_even(direct, graph, first, capture):
     """First call count giving a strict saving, including one cold replay."""
-    if direct <= graph:
-        return None
-    return (capture + max(0, first - graph)) // (direct - graph) + 1
+    return _break_even(direct, graph, capture + max(0, first - graph))
 
 
 def _choose_graph(profile, uses, cached, *, native=False):
@@ -736,12 +765,7 @@ def _choose_graph(profile, uses, cached, *, native=False):
     # Each index is one trial, including its own capture and first replay.
     # The sixth finite threshold lets one outlier disagree at any use count.
     trials = zip(samples['direct'], samples['graph'], samples['first'], samples['capture'])
-    thresholds = [_graph_break_even(*trial) for trial in trials]
-    limits = sorted(n for n in thresholds if n is not None)
-    wins = sum(n <= uses for n in limits)
-    threshold = None
-    if median_min is not None and len(limits) >= GRAPH_REQUIRED_WINS:
-        threshold = max(median_min, limits[GRAPH_REQUIRED_WINS-1])
+    threshold, wins = _paired_threshold(median_min, (_graph_break_even(*t) for t in trials), uses)
     extra = max(0, medians['first'] - medians['graph'])
     setup = medians['capture'] + extra
     estimates = {'direct': medians['direct']/1000, 'graph': (medians['graph'] + setup/uses)/1000}
@@ -904,23 +928,28 @@ def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=Fa
     return _residual_plan(gpu, profile, kernels, cached, root, weight_uses)
 
 
-def _residual_plan(gpu, profile, kernels, cached, root, weight_uses):
+def _residual_plan(gpu, profile, kernels, cached, root, weight_uses, *, paired=True):
     key, medians = profile.key, profile.medians
     layout = 'packed' if key.get('packed') else 'row_major'
     prefix = ''
     comparison = None
     if weight_uses is not None:
-        layout, comparison = _choose_layout(medians, key['repeats'], weight_uses)
+        choices = {mode: _activation_choice(profile.samples, medians, mode+'-', paired)
+                   for mode in LAYOUTS}
+        schedules = {mode: choice[0] for mode, choice in choices.items()}
+        layout, comparison = _choose_layout(profile, medians, schedules, weight_uses, paired)
+        best, wins = choices[layout]
         prefix = layout+'-'
-        medians = {s: medians[prefix+s] for s in ACTIVATION_PATHS}
-    best, times = _winner(medians, key['repeats'])
+    else:
+        best, wins = _activation_choice(profile.samples, medians, prefix, paired)
+    times = {s: medians[prefix+s]/key['repeats']/1000 for s in ACTIVATION_PATHS}
     separate = best == 'separate'
     return ResidualProjection(gpu, key['rows'], key['cols'], key['batch'], key['weights'],
                               key['activation'], key['use_bias'], key['use_residual'],
                               kernels[prefix+('projection' if separate else 'fused')],
                               kernels['apply'] if separate else None,
                               kernels['pack'] if layout == 'packed' else None,
-                              times, cached, profile.path, comparison, root, profile)
+                              times, cached, profile.path, comparison, root, profile, wins, paired)
 
 
 @dataclass(frozen=True)
@@ -944,6 +973,11 @@ def _package_plan(path, gpu, identity, record, binaries):
     key, samples, uses = record['key'], record['samples_ns'], record['weight_uses']
     if not isinstance(key, dict):
         raise ValueError('invalid packaged CUDA profile')
+    # A deployed plan contains only its winning kernels. Preserve the median
+    # choice for original packages even when newer tuning would pick another.
+    paired = 'selection' in record
+    if paired and (record['selection'] != 'paired-v1' or key['version'] == 1):
+        raise ValueError('invalid packaged CUDA selection policy')
     if key['version'] == 1:
         expected = _vector_spec(key['rows'], key['cols'], key['features'], key['weights'], key['repeats'])
         if uses is not None:
@@ -970,7 +1004,7 @@ def _package_plan(path, gpu, identity, record, binaries):
     try:
         if key['version'] == 1:
             return _vector_plan(gpu, profile, kernels, True, None)
-        return _residual_plan(gpu, profile, kernels, True, None, uses)
+        return _residual_plan(gpu, profile, kernels, True, None, uses, paired=paired)
     except KeyError as error:
         raise ValueError(f'missing selected PTX kernel {error}') from error
 
@@ -1037,7 +1071,10 @@ def save_package(path, *plans, graph=None):
     records = []
     for plan in plans:
         layout = plan.comparison if isinstance(plan, ResidualProjection) else None
-        records.append(dict(snapshot(plan), weight_uses=layout.weight_uses if layout else None))
+        record = dict(snapshot(plan), weight_uses=layout.weight_uses if layout else None)
+        if isinstance(plan, ResidualProjection) and plan._paired:
+            record['selection'] = 'paired-v1'
+        records.append(record)
     data = dict(format='cfabric-chapel-cuda-v1', plans=records, ptx=_selected_ptx(plans),
                 graph=snapshot(graph) if graph is not None else None)
     # Check compatibility before replacing an existing deployment.
@@ -1071,7 +1108,8 @@ def _fusion_summary(plan, paths):
     launches = [kernel(name, ptx, blocks, threads)
                 for name, (ptx, _, blocks, threads) in zip(('project_residual', 'apply'), plan.steps)]
     result = dict(batch=plan.batch, activation=plan.activation, use_bias=plan.use_bias,
-                  use_residual=plan.use_residual, layout=plan.layout, launches=launches)
+                  use_residual=plan.use_residual, layout=plan.layout, launches=launches,
+                  separate_wins=plan.separate_wins)
     if plan.comparison is not None:
         result['comparison'] = asdict(plan.comparison)
     if plan.packed:

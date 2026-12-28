@@ -678,6 +678,55 @@ def native_package(tmp, path, *args, data=b'', failure=None):
     return result
 
 
+def native_layout_selection(tmp, gpu, original):
+    path = tmp/'layout-package.json'
+    # Older packages contain only the median winner. Keep that PTX usable
+    # even when the new policy would need a different kernel.
+    legacy = json.loads(original)['package']
+    record = legacy['plans'][1]
+    del record['selection']
+    record['key']['version'] = 3
+    record['samples_ns']['packed-separate'] = [75]*4 + [200]*3
+    project_cuda._write_json(path, dict(package=legacy, checksum=project_cuda._digest(legacy)))
+    snapshot = path.read_bytes()
+    with patch('project_cuda.Device', return_value=gpu):
+        restored = project_cuda.load_package(path)
+    down = restored.plans[1]
+    assert down.packed and down.schedule == 'separate' and down.separate_wins == 4
+    assert native_package(tmp, path).stdout.splitlines()[2] == b'8 16 1 separate 128 packed'
+    save_package(path, *restored.plans)
+    assert path.read_bytes() == snapshot
+    record['selection'] = 'paired-v1'
+    project_cuda._write_json(path, dict(package=legacy, checksum=project_cuda._digest(legacy)))
+    native_package(tmp, path, failure=b'missing selected PTX')
+    with patch('project_cuda.Device', return_value=gpu), TestCase().assertRaisesRegex(ValueError, 'missing selected PTX'):
+        project_cuda.load_package(path)
+
+    # V3 measured packing separately. Its median packing fee is paid
+    # after five calls. The sixth paired fee in V4 needs one more use.
+    profile = tmp/'layout-profile.json'
+    for version, split, fees, uses, expected in (
+            (4, [75]*5+[200]*2, [100]*7, 1000, b'fused 128 row_major'),
+            (4, [75]*7, [100]*5+[125, 250], 5, b'fused 128 row_major'),
+            (4, [75]*7, [100]*5+[125, 250], 6, b'separate 128 packed'),
+            (3, [75]*7, [100]*5+[125, 250], 5, b'separate 128 packed')):
+        samples = {**record['samples_ns'], 'packed-separate': split, 'pack': fees}
+        project_cuda._save(profile, dict(record['key'], version=version), samples)
+        with patch('project_cuda.Device', return_value=gpu):
+            down = compile_residual(8, 16, 1, use_bias=False, activation='RELU',
+                                    weight_uses=uses, cache_dir=tmp/'native', profile_in=profile)
+        save_package(path, down)
+        assert native_package(tmp, path).stdout.splitlines()[1] == b'8 16 1 ' + expected
+
+    fixed = dict(fused=[100]*7, separate=[75]*5+[100, 200])
+    with patch('project_cuda.Device', return_value=gpu), \
+            patch('project_cuda.measure_fusion', return_value=fixed):
+        down = compile_residual(8, 16, 1, use_bias=False, activation='RELU', packed=True,
+                                cache_dir=tmp/'native')
+    save_package(path, down)
+    assert native_package(tmp, path).stdout.splitlines()[1] == b'8 16 1 fused 128 packed'
+
+
 def chapel_native_reader(tmp):
     subprocess.run(['make', '-s', 'build/chapel_cuda_native'], cwd=ROOT, check=True)
     subprocess.run(['cc', '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', '-Iinclude',
@@ -690,7 +739,7 @@ def chapel_native_reader(tmp):
     gpu.identity = lambda: dict(uuid='ab'*16, driver=12000, sm=90, name='test')
     vector = {name: [100]*7 for name in project_cuda.VECTOR_SAMPLES}
     fusion = {name: [100]*7 for name in project_cuda.LAYOUT_SAMPLES}
-    fusion['packed-separate'] = [75]*4 + [200]*3
+    fusion['packed-separate'] = [75]*6 + [200]
     path = tmp/'native.json'
     with patch('project_cuda.Device', return_value=gpu), \
             patch('project_cuda.measure_projections', return_value=vector), \
@@ -719,6 +768,12 @@ def chapel_native_reader(tmp):
     reject(lambda p: p['plans'][1]['samples_ns']['pack'].pop(), b'timings')
     reject(lambda p: p['plans'][0]['key'].update(cols=True), b'invalid plan')
     reject(lambda p: p['plans'][0]['key']['gpu'].update(sm=80), b'invalid plan')
+    reject(lambda p: p['plans'][0].update(selection='paired-v1'), b'invalid plan')
+    reject(lambda p: p['plans'][1].update(selection='unknown'), b'invalid plan')
+    with patch('project_cuda.Device', return_value=gpu), TestCase().assertRaisesRegex(ValueError, 'selection'):
+        project_cuda.load_package(path)
+
+    native_layout_selection(tmp, gpu, original)
     path.write_bytes(original[:100])
     native_package(tmp, path, failure=b'JSON')
     # Keep both hosts' timings under the same graph key. The C loader
@@ -822,7 +877,12 @@ def chapel_fusion_tuning(tmp, gpu):
                     use_bias=add_bias, use_residual=add_skip, cache_dir=tmp/'tuning', repeats=2)
         first = compile_residual(**args)
         assert not first.cached and set(first.median_us) == {'fused', 'separate'}
-        assert first.median_us[first.schedule] == min(first.median_us.values())
+        samples = json.loads(first.profile_path.read_bytes())['samples_ns']
+        prefix = first.layout+'-' if layout == 'auto' else ''
+        fused, split = samples[prefix+'fused'], samples[prefix+'separate']
+        wins = sum(s < f for s, f in zip(split, fused))
+        assert first.separate_wins == wins
+        assert (first.schedule == 'separate') == (wins >= 6 and sorted(split)[3] < sorted(fused)[3])
         plan = compile_residual(**args)
         assert plan.cached and plan.gpu.ctx is None and plan.steps == first.steps
         assert plan.median_us == first.median_us
@@ -831,7 +891,12 @@ def chapel_fusion_tuning(tmp, gpu):
             plan = compile_residual(**args)
             assert plan.cached and plan.gpu.ctx is None and plan.profile_path == first.profile_path
             assert plan.packed == (first.comparison.min_packed_uses is not None)
-            assert plan.comparison.estimated_us[plan.layout] == min(plan.comparison.estimated_us.values())
+            cost, n = plan.comparison, args['weight_uses']
+            row = samples['row_major-'+cost.schedules['row_major']]
+            packed = samples['packed-'+cost.schedules['packed']]
+            wins = sum(n*r > fee+n*p for r, p, fee in zip(row, packed, samples['pack']))
+            assert cost.packed_wins == wins
+            assert plan.packed == (wins >= 6 and 0 < (cost.median_min_packed_uses or 0) <= n)
         else:
             assert plan.comparison is None and plan.layout == layout
         # A different one-hot weight in each row checks the selected layout and tails.

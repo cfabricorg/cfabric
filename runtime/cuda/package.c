@@ -195,7 +195,25 @@ static bool vector(const Json *j, size_t key, size_t times, CfCudaPackage *p, Cf
     return plan->project != NULL;
 }
 
-static bool residual(const Json *j, size_t key, size_t times, size_t uses, unsigned version,
+typedef struct {
+    uint64_t samples[CF_CUDA_GRAPH_TRIALS];
+    bool separate;
+} ActivationChoice;
+
+static bool activation_choice(const Json *j, size_t times, const char *fused, const char *separate,
+                              bool paired, ActivationChoice *choice) {
+    uint64_t split[CF_CUDA_GRAPH_TRIALS];
+    if (!read_samples(j, times, fused, choice->samples) || !read_samples(j, times, separate, split))
+        return false;
+    int wins = 0;
+    for (int i = 0; i < CF_CUDA_GRAPH_TRIALS; i++) wins += split[i] < choice->samples[i];
+    choice->separate = (!paired || wins >= CF_PACKAGE_REQUIRED_WINS) &&
+                       cf_package_median(split) < cf_package_median(choice->samples);
+    if (choice->separate) memcpy(choice->samples, split, sizeof(split));
+    return true;
+}
+
+static bool residual(const Json *j, size_t key, size_t times, size_t uses, unsigned version, bool paired,
                      CfCudaPackage *p, CfPackagePlan *plan) {
     CfCudaPlan *m = &plan->info;
     size_t map = json_get(j, key, "ptx"), activation = json_get(j, key, "activation");
@@ -214,22 +232,29 @@ static bool residual(const Json *j, size_t key, size_t times, size_t uses, unsig
     m->blocks = cf_package_blocks((uint64_t)m->rows * 2, m->threads);
     if (version == 2) {
         static const char *const names[] = {"fused", "projection", "apply", "pack"};
-        uint64_t fused = median(j, times, "fused"), separate = median(j, times, "separate");
-        if (!flag(j, json_get(j, key, "packed"), &m->packed) || !fused || !separate ||
+        ActivationChoice choice;
+        if (!flag(j, json_get(j, key, "packed"), &m->packed) ||
+            !activation_choice(j, times, "fused", "separate", paired, &choice) ||
             fields(j, times) != 2 || !candidates(j, map, names, m->packed ? 4 : 3)) return false;
-        m->separate = separate < fused;
+        m->separate = choice.separate;
     } else {
         static const char *const names[] = {"row_major-fused", "row_major-projection",
                                             "packed-fused", "packed-projection", "apply", "pack"};
-        uint64_t rf = median(j, times, "row_major-fused"), rs = median(j, times, "row_major-separate");
-        uint64_t pf = median(j, times, "packed-fused"), ps = median(j, times, "packed-separate");
-        uint64_t pack = median(j, times, "pack"), n = number(j, uses);
-        if ((version != 3 && version != 4) || !n || !rf || !rs || !pf || !ps || !pack ||
+        ActivationChoice row, packed;
+        uint64_t pack[CF_CUDA_GRAPH_TRIALS], n = number(j, uses);
+        if ((version != 3 && version != 4) || !n || !read_samples(j, times, "pack", pack) ||
+            !activation_choice(j, times, "row_major-fused", "row_major-separate", paired, &row) ||
+            !activation_choice(j, times, "packed-fused", "packed-separate", paired, &packed) ||
             !equals(j, json_get(j, key, "layout"), "auto") ||
             fields(j, times) != 5 || !candidates(j, map, names, 6)) return false;
-        uint64_t row = rf < rs ? rf : rs, packed = pf < ps ? pf : ps;
-        m->packed = row > packed && n > pack / (row - packed);
-        m->separate = m->packed ? ps < pf : rs < rf;
+        if (version == 3) {
+            /* The old pack samples were collected before all projection trials. */
+            uint64_t fee = cf_package_median(pack);
+            for (int i = 0; i < CF_CUDA_GRAPH_TRIALS; i++) pack[i] = fee;
+        }
+        uint64_t threshold = cf_package_reuse_threshold(row.samples, packed.samples, pack, NULL, paired);
+        m->packed = threshold && n >= threshold;
+        m->separate = m->packed ? packed.separate : row.separate;
     }
     char name[32];
     const char *prefix = version == 2 ? "" : m->packed ? "packed-" : "row_major-";
@@ -243,16 +268,18 @@ static bool residual(const Json *j, size_t key, size_t times, size_t uses, unsig
 static bool read_plan(const Json *j, size_t record, CfCudaPackage *p, CfPackagePlan *plan) {
     size_t key = json_get(j, record, "key"), times = json_get(j, record, "samples_ns");
     size_t uses = json_get(j, record, "weight_uses");
+    size_t selection = json_get(j, record, "selection");
     unsigned version = dimension(j, json_get(j, key, "version"));
     CfCudaPlan *m = &plan->info;
     m->rows = dimension(j, json_get(j, key, "rows"));
     m->cols = dimension(j, json_get(j, key, "cols"));
     m->weights = format(j, json_get(j, key, "weights"));
-    if (fields(j, record) != 3 || !m->rows || !m->cols || !m->weights ||
+    if ((selection && (version == 1 || !equals(j, selection, "paired-v1"))) ||
+        fields(j, record) != (selection ? 4u : 3u) || !m->rows || !m->cols || !m->weights ||
         !dimension(j, json_get(j, key, "repeats")) || !device_key(j, key, p) ||
         (version < 3 && !json_is(j, uses, 'n'))) return false;
     if (version == 1) return vector(j, key, times, p, plan);
-    return residual(j, key, times, uses, version, p, plan);
+    return residual(j, key, times, uses, version, selection != 0, p, plan);
 }
 
 static bool pointer_slot(const Json *j, size_t item, unsigned *index) {
