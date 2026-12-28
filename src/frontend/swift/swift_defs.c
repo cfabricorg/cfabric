@@ -1371,6 +1371,40 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
         for (int i = 0; i < gt->ntypes; i++)
             if (!strcmp(token.text, gt->tnames[i])) return sw_parse_type(p);
     }
+    int template_alias = 0;
+    if (look.t.kind == SW_SYM && !strcmp(look.t.text, "<"))
+        for (int i = 0; i < p->module_alias_count; i++)
+            if (p->module_alias_bare[i] && !strcmp(token.text, p->module_alias_names[i])) {
+                template_alias = 1;
+                break;
+            }
+    /* A generic specialization can depend on conformances from extensions.
+     * Replay its arguments in the layout pass, after collecting extensions. */
+    if (!bracketed && p->collecting_declarations && p->generic_type_decl < 0 &&
+        !deferred->line && look.t.kind == SW_SYM && !strcmp(look.t.text, "<") &&
+        (template_alias || sw_gen_type_find(p, token.text))) {
+        int depth = 1;
+        sw_next(&look);
+        while (depth && look.t.kind != SW_EOF) {
+            if (look.t.kind == SW_SYM) {
+                if (!strcmp(look.t.text, "<")) depth++;
+                else if (!strcmp(look.t.text, ">")) depth--;
+                else if (!strcmp(look.t.text, ">>")) depth -= 2;
+                else if (!strcmp(look.t.text, "}")) break;
+            }
+            sw_next(&look);
+        }
+        if (!depth && (look.t.kind != SW_SYM || !strcmp(look.t.text, ";") || !strcmp(look.t.text, "}") ||
+                       !strcmp(look.t.text, "@") || !strcmp(look.t.text, ",") || !strcmp(look.t.text, ")"))) {
+            if (strlen(token.text) >= sizeof(deferred->name)) sw_die(token.line, "type name is too long");
+            strcpy(deferred->name, token.text);
+            deferred->line = token.line;
+            deferred->application_pos = p->lex.pos;
+            deferred->dict_key = -1;
+            p->lex = look;
+            return -1;
+        }
+    }
     int array = bracketed && dict_key < 0;
     if (!strcmp(token.text, "Unicode") || !strcmp(token.text, "ArraySlice") ||
         !strcmp(token.text, "UnsafePointer") || !strcmp(token.text, "UnsafeMutablePointer") ||
@@ -1421,6 +1455,16 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
 }
 
 int sw_resolve_stored_type(SwiftParser *p, const SwDeferredType *deferred) {
+    if (deferred->application_pos) {
+        SwLexer saved = p->lex;
+        p->lex.pos = deferred->application_pos;
+        p->lex.line = deferred->line;
+        p->lex.t = (SwToken){.kind = SW_ID, .line = deferred->line};
+        strcpy(p->lex.t.text, deferred->name);
+        int type = sw_parse_type(p);
+        p->lex = saved;
+        return type;
+    }
     int type = sw_type_lookup(p, deferred->name, deferred->line);
     if (sw_is_protocol(p, type) && p->protocols[p->types[type].ref].nassocs)
         sw_die(deferred->line, "protocol with associated types cannot be stored");

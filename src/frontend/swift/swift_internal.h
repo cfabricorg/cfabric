@@ -179,7 +179,7 @@ typedef struct {
 
 typedef struct {
     char name[48];
-    int line, optionals, array, dict_key;
+    int line, optionals, array, dict_key, application_pos;
 } SwDeferredType;
 
 typedef struct {
