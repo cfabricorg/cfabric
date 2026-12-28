@@ -158,6 +158,24 @@ Other layouts use the ordinary loop. The grid strides across output tiles,
 so a grid of `ceil(rows / 64)` blocks of 128 threads covers every batch.
 Partial row and batch tiles mask stores and borrow valid inputs for padding.
 
+For reused weights, `--gpu-tensor-cores=packed` changes the weight
+argument's layout. Convert the row-major matrix once before using it.
+The other arguments, including the unpadded dimensions, stay unchanged.
+
+```sh
+./cfabric --gpu=cuda -Iinclude examples/gpu/pack_mma.c -o pack.ptx
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-tensor-cores=packed examples/chapel/project_batch.chpl -o packed.ptx
+```
+
+[pack_mma](../examples/gpu/pack_mma.c) takes separate source and
+destination pointers followed by `rows` and `cols`. Round each extent up
+to a multiple of 16. Allocate the product of those extents in 16-bit words,
+and launch at least that many threads. Each 16 by 16 tile stores its left
+16 by 8 half in row-major order followed by the right half. This lets
+a warp fetch each fragment in a contiguous 128-byte stripe. Padding is
+zeroed. The scalar fallback also expects the packed layout. Keep the
+original matrix if other kernels still read its row-major representation.
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same

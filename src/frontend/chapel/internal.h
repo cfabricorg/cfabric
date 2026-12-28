@@ -71,6 +71,7 @@ typedef struct {
     bool metal, arrays, reducing, ctypes, math;
     bool min_used[F64 + 1], max_used[F64 + 1];
     int reduce_id;
+    Expr *packed_weight; /* matched weight load in the CUDA scalar fallback */
     struct Page *pages;
     Stmt *functions, *main;
     char *code;

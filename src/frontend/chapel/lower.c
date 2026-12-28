@@ -311,7 +311,15 @@ static void expr(Parser *p, Expr *e) {
         break;
     }
     case PACKED_LOAD:
-        if (p->metal) {
+        if (e == p->packed_weight) {
+            /* grid_matrix proved the index has the form row*K+i. Each
+             * 16x16 tile stores two planes of 16 rows by eight values. */
+            Expr *offset = e->left->left;
+            int row = offset->left->left->symbol->id, k = offset->right->symbol->id;
+            emit(p, "%s(v%d[(v%d&~15LL)*((ch_k+15)&~15LL)+(v%d/16)*256"
+                    "+(v%d&8)*16+(v%d&15)*8+(v%d&7)])",
+                 text, e->left->symbol->id, row, k, k, row, k);
+        } else if (p->metal) {
             bool half = !strcmp(text, "__builtin_cfabric_fp16");
             emit(p, "%s", half ? "float(as_type<half>(" : "as_type<float>(uint(");
             expr(p, e->left);
@@ -706,18 +714,26 @@ static void cuda_matrix(Parser *p, Stmt *rows) {
             "long long input=base+g<ch_batch ? base+g : base;\n"
             "for (long long tile=(__cf_tid()/32)*16; tile<ch_rows; "
             "tile+=(__cf_grid_threads()/32)*16) {\n"
-            "long long r=tile+g, lo=r<ch_rows?r:0, hi=r+8<ch_rows?r+8:0;\n"
+            "long long r=tile+g;\n"
             "cf_cuda_mma_zero();\n"
-            "for (long long k=0; k<ch_k; k+=16) {\n"
-            "const unsigned *a=(const unsigned *)(v%d+lo*ch_k+k)+pair;\n"
-            "const unsigned *d=(const unsigned *)(v%d+hi*ch_k+k)+pair;\n"
-            "const float *b=v%d+input*ch_k+k+2*pair;\n"
-            "unsigned long long a01=a[0]|((unsigned long long)d[0]<<32);\n"
-            "unsigned long long a23=a[4]|((unsigned long long)d[4]<<32);\n"
+            "for (long long k=0; k<ch_k; k+=16) {\n", weight);
+    if (g_cf.gpu_packed_mma) {
+        p->packed_weight = w;
+        emit(p, "const unsigned *a=(const unsigned *)(v%d+tile*ch_k+k*16)+cf_cuda_lane();\n"
+                "unsigned long long a01=a[0]|((unsigned long long)a[32]<<32);\n"
+                "unsigned long long a23=a[64]|((unsigned long long)a[96]<<32);\n", weight);
+    } else {
+        emit(p, "long long lo=r<ch_rows?r:0, hi=r+8<ch_rows?r+8:0;\n"
+                "const unsigned *a=(const unsigned *)(v%d+lo*ch_k+k)+pair;\n"
+                "const unsigned *d=(const unsigned *)(v%d+hi*ch_k+k)+pair;\n"
+                "unsigned long long a01=a[0]|((unsigned long long)d[0]<<32);\n"
+                "unsigned long long a23=a[4]|((unsigned long long)d[4]<<32);\n", weight, weight);
+    }
+    emit(p, "const float *b=v%d+input*ch_k+k+2*pair;\n"
             "unsigned long long b01=cf_cuda_pack_%s(b[0],b[1])|"
             "((unsigned long long)cf_cuda_pack_%s(b[8],b[9])<<32);\n"
             "cf_cuda_mma_accum_%s(a01,a23,b01);\n}\n",
-            weight, weight, weight, x->symbol->id, type, type, type);
+            x->symbol->id, type, type, type);
     for (int i = 0; i < 4; i++) {
         emit(p, "{ long long v%d=r+%d, v%d=base+pair*2+%d;\n"
                 "if (v%d<ch_batch && v%d<ch_rows) {\n", rows->symbol->id, i/2*8,

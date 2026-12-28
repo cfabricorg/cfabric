@@ -131,6 +131,7 @@ def nvfp4_matrix(tmp, gpu):
 
 
 def chapel_matrix(tmp, gpu):
+    pack = compile_ptx(tmp/'pack.ptx', ROOT/'examples/gpu/pack_mma.c')
     for fmt in ('bf16', 'f16'):
         for residual in (False, True):
             stem = 'project_residual' if residual else 'project_batch'
@@ -141,6 +142,8 @@ def chapel_matrix(tmp, gpu):
             scalar = compile_ptx(tmp/'scalar.ptx', source, *flags)
             assert 'mma.sync' not in scalar
             ptx = compile_ptx(tmp/'tensor.ptx', source, '--gpu-tensor-cores', *flags)
+            tiled = compile_ptx(tmp/'packed.ptx', source, '--gpu-tensor-cores=packed', *flags)
+            assert 'mma.sync' in tiled
             assert f'mma.sync.aligned.m16n8k16.row.col.f32.{fmt}.{fmt}.f32' in ptx
             assert '.local' not in ptx
             if not gpu or gpu.sm < 80:
@@ -169,6 +172,20 @@ def chapel_matrix(tmp, gpu):
                 slots.extend([(2, 4), rows, k, batch])
                 gpu.run(ptx, [x, w, y, bias, skip], slots, 1, threads)
                 assert y[0] == y[-1] == -9999
+                expected = bytes(y)
+                length = ((rows+15)//16)*((k+15)//16)*256
+                packed = (C.c_uint16*(length+2))()
+                packed[0] = packed[-1] = 12345
+                gpu.run(pack, [w, packed], [(0, 2*shift), (1, 2), rows, k],
+                        length//128+1, 128)
+                assert packed[0] == packed[-1] == 12345
+                C.memset(y, 0, C.sizeof(y))
+                y[0] = y[-1] = -9999
+                # Offset by 2 bytes only on the fallback alignment case.
+                if not shift:
+                    packed = (C.c_uint16*(length+1))(*packed[1:])
+                gpu.run(tiled, [x, packed, y, bias, skip], slots, 1, threads)
+                assert expected == bytes(y), (stem, fmt, rows, k, batch, 'packed')
                 for i in range(rows*batch):
                     t, r = divmod(i, rows)
                     ref = sum(x[t*k+j]*(((r*k+j)*3 % 13)-6) for j in range(k))

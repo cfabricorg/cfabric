@@ -1302,6 +1302,7 @@ typedef struct {
     struct CfDebug *debug;      /* allocated only for -g output */
 #endif
     unsigned  gpu_sm;           /* Explicit architecture-specific PTX target, zero for portable PTX */
+    bool      gpu_packed_mma;  /* prepacked 16 x 16 weight tiles */
     bool      gpu_tensor_cores; /* opt-in Chapel matrix projections with rounded inputs */
     bool      gpu_inline_args;  /* CUDA source ABI for by-value argument slots */
     bool      size_report;      /* --size-report: rank emitted functions by code size */
