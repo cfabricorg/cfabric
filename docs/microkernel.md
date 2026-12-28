@@ -57,7 +57,7 @@ cfpkg kernel microkernel run   <arch> [--release] [--cfabric PATH] [srcdir]
 # Discover targets and QEMU availability
 ./cfpkg kernel microkernel list
 
-# Compile all four architectures in parallel (dev profile)
+# Compile all five architectures in parallel (dev profile)
 ./cfpkg kernel microkernel build -j4
 
 # Build a subset or inspect the exact cfabric command without running it
@@ -76,11 +76,13 @@ cfpkg kernel microkernel: [build] rv64
 cfpkg kernel microkernel: [build] rv32
 cfpkg kernel microkernel: [build] arm32
 cfpkg kernel microkernel: [build] x64
+cfpkg kernel microkernel: [build] arm64
 cfpkg kernel microkernel: [PASS] rv64: 42 checks
 cfpkg kernel microkernel: [PASS] rv32: 42 checks
 cfpkg kernel microkernel: [PASS] arm32: 42 checks
 cfpkg kernel microkernel: [PASS] x64: 42 checks
-cfpkg kernel microkernel: 4 passed, 0 failed, 0 skipped
+cfpkg kernel microkernel: [PASS] arm64: 42 checks
+cfpkg kernel microkernel: 5 passed, 0 failed, 0 skipped
 ```
 
 Porting to another architecture = add an `[archs.<name>]` entry (backend,
@@ -117,6 +119,7 @@ entry and a HAL header selected from `src/kernel.c`.
 | `rv32` | QEMU virt, M-mode, `-bios none` | NS16550A @ `0x10000000` | SiFive test finisher |
 | `arm32` | QEMU virt cortex-a15, SVC, `-semihosting` | PL011 @ `0x09000000` | ARM semihosting `SYS_EXIT` |
 | `x64` | QEMU Multiboot1 long mode, `-no-reboot` | COM1 `0x3F8` | ACPI poweroff |
+| `arm64` | QEMU virt cortex-a72, EL1, raw `ARM\x64` Image | PL011 @ `0x09000000` | PSCI `SYSTEM_OFF` |
 
 The kernel prints `MICROKERNEL BOOT <arch>`, one `KTEST PASS <name>` line
 per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
@@ -124,7 +127,7 @@ per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
 
 ## Milestone status
 
-All four targets run 42 checks (`MICROKERNEL PASS 42/42`): the 25 M0 compiler
+All five targets run 42 checks (`MICROKERNEL PASS 42/42`): the 25 M0 compiler
 checks, the 5 M1 kernel checks, 3 M2 user-mode/isolation checks, 3 M3
 user-IPC/pointer-validation checks, 3 M4 capability/yield/sleep checks and 3
 M5 user-heap checks.
@@ -134,10 +137,11 @@ M5 user-heap checks.
 | `rv64`, `rv32` | CLINT machine timer (5 ms quantum) | `mtvec` -> `__attribute__((interrupt))`, `mret` |
 | `x64` | 8259 PIC IRQ0 + PIT (~100 Hz) | IDT gates -> `lidt`/`iretq` wrapper |
 | `arm32` | ARM generic timer (CNTP PPI 30) + GIC-400 (~100 Hz) | runtime vector table + `VBAR`, IRQ / undefined wrappers |
+| `arm64` | ARM generic timer (CNTP PPI 30) + GICv2 (~1 kHz) | runtime 2 KiB-aligned vector table + `VBAR_EL1`, EL1 IRQ / sync wrappers, `eret` |
 
 ## Kernel compiler support
 
-M1 adds two features to the C frontend and all four backends:
+M1 adds two features to the C frontend and all five backends:
 
 - **Trap/context intrinsics**, callable like `mmio_*`:
   `karch_csr_read/write/set/clear(csr[, value])` with a constant CSR number,
@@ -161,21 +165,33 @@ M1 adds two features to the C frontend and all four backends:
     in a 64-byte frame; returning restores the banked state and executes
     `subs pc, lr, #4` (IRQ) or `movs pc, lr` (undefined, which skips the
     faulting instruction).
+  - ARM64 `__attribute__((interrupt("irq")))` / `("sync")` emit a 272-byte
+    frame (`x0..x30`, `SP_EL0`, `ELR_EL1`, `SPSR_EL1`), call the C body with
+    the frame pointer in `x0`, restore architectural state and return with
+    `eret`. The ARM64 HAL builds a runtime 2 KiB-aligned 16-entry vector table
+    in an aligned buffer, loads `VBAR_EL1`, and routes IRQ and EL0 sync
+    exceptions through these wrappers. `mk_trap_sync` reads `ESR_EL1`: EC
+    `0x15` (SVC from AArch64) dispatches syscalls, other EL0 faults kill the
+    task, and EL1 traps (e.g. undefined instruction) advance `ELR_EL1` by 4.
 
 Additional intrinsics: `karch_cp15_read/write` (ARM32 MRC/MCR p15),
 `karch_cpsr_read` (ARM32 MRS CPSR), `karch_idt_load`/`karch_lgdt`/`karch_ltr`/
-`karch_set_cr3` (x86-64 privileged ops), `karch_syscall(nr, arg)` and
-`karch_enter_user(entry, sp)` (all four targets).
+`karch_set_cr3` (x86-64 privileged ops), `karch_a64_sysreg_read/write(enc)`
+(ARM64 MRS/MSR with packed 16-bit `op0/op1/CRn/CRm/op2` encoding),
+`karch_a64_isb()` and `karch_a64_tlbi_vmalle1()` (ARM64 barriers/TLB flush),
+`karch_syscall(nr, arg)` and `karch_enter_user(entry, sp)` (all five
+targets).
 
 The scheduler switches contexts both cooperatively and from the timer trap
 handler; endpoints implement synchronous blocking IPC (two tasks ping-pong
 values 1..20). On ARM32 the vector table is built at runtime in an aligned
 buffer and loaded through `VBAR`; trap handlers read GIC IAR/EOIR and rearm
-CNTP.
+CNTP. On ARM64 the equivalent 2 KiB-aligned vector table is loaded through
+`VBAR_EL1` (GICv2 + generic timer, ~1 kHz).
 
-## M2 (all four targets): user mode, page tables and syscalls
+## M2 (all five targets): user mode, page tables and syscalls
 
-`src/core/m2_user.c` builds a fresh page table per user task (Sv39 on rv64, Sv32 on rv32, ARM short descriptors on arm32) from an
+`src/core/m2_user.c` builds a fresh page table per user task (Sv39 on rv64, Sv32 on rv32, ARM short descriptors on arm32, 4 KiB-granule 39-bit AArch64 tables on arm64, x86-64 4-level tables) from an
 aligned pool (identity-mapped code and stack pages, everything else
 unmapped), writes `satp` when the scheduler switches to that task, and enters
 U-mode via `karch_enter_user` (clears `mstatus.MPP`, sets `MPIE`/`UXL`,
@@ -205,10 +221,22 @@ to ring 3; syscalls use `rax`=nr, `rdx`=arg, result in `rax`. The isolation
 test runs UD2 from ring 3 (an unmapped store would require an error-code
 trap-frame variant), which the fault gate classifies by CS.RPL and kills.
 
+On arm64, each task gets a root L1 table plus L2/L3 tables: identity blocks
+cover GICv2, PL011, the string-pool metadata page, globals/pool and boot stack;
+L3 tables cover the kernel code image and globals. User stack/heap pages are
+EL0 RW (`AP[1]=1`, UXN/PXN set); the shared user code page clears UXN so EL0 can
+execute it (execute permission is controlled by UXN/PXN; user data pages stay
+EL0-only). The scheduler switches `TTBR0_EL1` and runs `tlbi vmalle1` per task.
+`karch_syscall` emits `svc #0` (`x8`=nr, `x0`=arg, result `x0`; SVC sets ELR
+past the instruction so no `elr += 4`); `karch_enter_user` sets
+`SP_EL0=usp`, `SPSR_EL1=0` (EL0t), `ELR_EL1=entry` and executes `eret`. User
+faults (e.g. an EL0 store to supervisor memory) arrive via the lower-EL sync
+vector and kill the task.
+
 Checks (on all targets): `user_syscall`, `user_fault_killed`,
 `user_after_fault`.
 
-## M3 (all four targets): user IPC and pointer validation
+## M3 (all five targets): user IPC and pointer validation
 
 `m2_user.c` also provides syscalls `3` (`sys_ipc_send(msg*)`) and `4`
 (`sys_ipc_recv(msg*)`) over the kernel endpoints from M1. A message is a pair
@@ -225,7 +253,7 @@ Checks (on all targets): `user_ipc_sum` (sender and receiver tasks exchange
 exit cleanly), `user_badptr_rejected` (send/recv with a supervisor address
 returns `-1` and the task reports success).
 
-## M4 (all four targets): capabilities, yield, sleep and ticks
+## M4 (all five targets): capabilities, yield, sleep and ticks
 
 Each task has a 32-bit endpoint capability mask (`mk_task.cap_mask`, default
 `0xF`; tests can restrict a spawned task with `sched_prepare_caps(mask)`).
@@ -237,8 +265,9 @@ The scheduler gains an `MK_SLEEPING` task state and a per-task `wake_tick`.
 On every timer tick, `sched_on_tick()` wakes sleeping tasks whose deadline
 has passed (`(int32_t)(g_tick_count - wake_tick) >= 0`, wrap-safe). New
 syscalls: `5` = `sys_yield()` (voluntary reschedule, returns 0), `6` =
-`sys_sleep(ms)` (blocks until the tick deadline, 100 Hz ticks, minimum one
-tick), and `7` = `sys_ticks()` (monotonic tick counter).
+`sys_sleep(ms)` (blocks until the tick deadline, `MK_TICKS_PER_SEC` ticks:
+100 Hz on rv/rv32/arm32/x64, 1 kHz on arm64, minimum one tick), and `7` =
+`sys_ticks()` (monotonic tick counter).
 
 Checks (on all targets): `user_caps_enforced` (a task with mask `0x2` is
 denied endpoint 0 for send and recv but receives from endpoint 1 via another
@@ -248,12 +277,13 @@ resumes in user mode). The load cache in the IR optimizer now treats
 `OP_SYSCALL` as a memory clobber so values copied out to a user buffer are
 reloaded after the syscall.
 
-## M5 (all four targets): multi-page user heaps
+## M5 (all five targets): multi-page user heaps
 
 Each user task can be given a heap of contiguous 4 KiB pages when its page
 table is built (`sched_prepare_heap(base, pages)` plus the builder's
 `g_m2_want_heap`). The pages are mapped user-accessible RW on rv64 (Sv39),
-rv32 (Sv32), arm32 (short-descriptor L2 AP=11) and x64 (4-level PTE U=1), and
+rv32 (Sv32), arm32 (short-descriptor L2 AP=11), x64 (4-level PTE U=1) and
+arm64 (L3 page AP[1]=1, UXN/PXN), and
 allocated from the same per-test aligned page pool as task stacks. Syscalls
 `8` = `sys_heap()` and `9` = `sys_heap_pages()` expose the heap base and page
 count to user mode. Because heap pages are ordinary validated user mappings,
@@ -286,9 +316,9 @@ the tests away; every target is little-endian.
   isolation.
 - **M3 (done, all targets)** — user IPC syscalls with copy-in/copy-out and
   user-pointer validation.
-- **M4 (done, all targets)** — per-task endpoint capabilities, cooperative
+- **M4 (done, all five targets)** — per-task endpoint capabilities, cooperative
   yield, timer sleep and tick clock.
-- **M5 (done, all targets)** — multi-page per-task user heaps with
+- **M5 (done, all five targets)** — multi-page per-task user heaps with
   `sys_heap()` / `sys_heap_pages()` and heap-based IPC validation.
 - **M6 (ideas)** — endpoint creation/transfer between tasks, timer timeouts on
   IPC, heap growth (`sys_brk`), and a small in-kernel shell or test launcher.

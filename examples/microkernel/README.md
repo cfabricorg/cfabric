@@ -2,8 +2,8 @@
 
 A tiny freestanding microkernel used as an end-to-end compiler test **and as
 the reference example of compiling a multiplatform kernel with `cfpkg`**:
-one C99 translation unit is compiled by `cfabric --bare-metal` for four
-architectures (`rv64`, `rv32`, `arm32`, `x64`), booted under QEMU, checked
+one C99 translation unit is compiled by `cfabric --bare-metal` for five
+architectures (`rv64`, `rv32`, `arm32`, `x64`, `arm64`), booted under QEMU, checked
 against a deterministic transcript, and shut down cleanly.
 
 `cfpkg kernel microkernel` reads `microkernel.toml`, builds each architecture
@@ -25,8 +25,9 @@ examples/microkernel/
 ```
 
 Targets: `rv64` and `rv32` (QEMU virt, M-mode, NS16550A UART), `arm32` (QEMU
-virt cortex-a15, PL011 UART, semihosting), `x64` (Multiboot1 long mode, COM1).
-Missing QEMU binaries are skipped.
+virt cortex-a15, PL011 UART, semihosting), `x64` (Multiboot1 long mode, COM1),
+and `arm64` (QEMU virt cortex-a72, EL1, raw `ARM\x64` Image, PL011 UART, PSCI
+shutdown). Missing QEMU binaries are skipped.
 
 ## Build and test with cfpkg
 
@@ -54,11 +55,13 @@ cfpkg kernel microkernel: [build] rv64
 cfpkg kernel microkernel: [build] rv32
 cfpkg kernel microkernel: [build] arm32
 cfpkg kernel microkernel: [build] x64
+cfpkg kernel microkernel: [build] arm64
 cfpkg kernel microkernel: [PASS] rv64: 42 checks
 cfpkg kernel microkernel: [PASS] rv32: 42 checks
 cfpkg kernel microkernel: [PASS] arm32: 42 checks
 cfpkg kernel microkernel: [PASS] x64: 42 checks
-cfpkg kernel microkernel: 4 passed, 0 failed, 0 skipped
+cfpkg kernel microkernel: [PASS] arm64: 42 checks
+cfpkg kernel microkernel: 5 passed, 0 failed, 0 skipped
 ```
 
 Images and fingerprints land in `examples/microkernel/build/<dev|release>/<arch>/`
@@ -88,23 +91,24 @@ HAL surface (console, trap/timer entry, MMU/paging hooks for user mode,
 ## Milestones
 
 - **M0**: boot, console, pure-C compiler suite, clean shutdown on
-  rv64/rv32/arm32/x64; cfpkg orchestration, caching, parallel build and QEMU
-  transcript validation.
-- **M1 (all four targets)**: `__attribute__((interrupt))` trap entry, timer
+  rv64/rv32/arm32/x64/arm64; cfpkg orchestration, caching, parallel build and
+  QEMU transcript validation.
+- **M1 (all five targets)**: `__attribute__((interrupt))` trap entry, timer
   IRQ, preemptive round-robin scheduler, context switch and blocking
   synchronous endpoint IPC.
-- **M2 (all four targets)**: user-mode tasks with per-task page tables
-  (Sv39 / Sv32 / ARM short descriptors / x86-64 4-level), syscalls (`ecall`
-  on RISC-V, `svc` on ARM32, `int 0x80` on x86-64; `sys_write`, `sys_exit`),
+- **M2 (all five targets)**: user-mode tasks with per-task page tables
+  (Sv39 / Sv32 / ARM short descriptors / x86-64 4-level / AArch64 39-bit
+  4 KiB), syscalls (`ecall` on RISC-V, `svc` on ARM32/ARM64, `int 0x80` on
+  x86-64; `sys_write`, `sys_exit`),
   timer preemption while in user mode and fault isolation (a faulting user
   task is killed while the kernel and later tasks continue).
-- **M3 (all four targets)**: user-pointer validation in syscalls and blocking
+- **M3 (all five targets)**: user-pointer validation in syscalls and blocking
   user-to-user IPC through kernel endpoints (`sys_ipc_send`, `sys_ipc_recv`)
   with copy-in/copy-out of small messages and concurrent user tasks.
-- **M4 (all four targets)**: per-task endpoint capability masks, cooperative
+- **M4 (all five targets)**: per-task endpoint capability masks, cooperative
   `sys_yield()`, timer-driven `sys_sleep(ms)` with scheduler wakeups, and a
   monotonic tick clock (`sys_ticks()`).
-- **M5 (all four targets)**: multi-page per-task user heaps (`sys_heap()`,
+- **M5 (all five targets)**: multi-page per-task user heaps (`sys_heap()`,
   `sys_heap_pages()`), mapped as user RW pages in each task's page table and
   usable with the existing validated IPC copy-in/copy-out.
 
@@ -153,9 +157,11 @@ Compiler-provided (no header needed, callable like the `mmio_*` intrinsics):
 | `karch_cp15_read(enc)` / `karch_cp15_write(enc, v)` | ARM32: MRC/MCR p15 (`enc = crn<<8\|crm<<4\|opc2`) |
 | `karch_cpsr_read()` | ARM32: MRS CPSR (used for IRQ save/restore) |
 | `karch_idt_load(desc)` | x86-64: `lidt` a 10-byte IDT descriptor |
-| `karch_syscall(nr, arg)` | rv32/rv64: `a3=nr, a0=arg; ecall`; arm32: `r3=nr, r0=arg; svc #0`; x64: `rax=nr, rdx=arg; int 0x80`; returns in `a0`/`r0`/`rax` |
-| `karch_enter_user(entry, sp)` | rv32/rv64: clear MPP, set MPIE (+UXL on rv64), enable PMP, `mret`; arm32: System-mode SP/LR setup, `SPSR=USR`, exception return; x64: `iretq` to ring 3 (SS 0x1B, CS 0x23) |
-| `karch_syscall(nr, arg)` syscalls | `1` = `sys_write(byte)` (returns 0), `2` = `sys_exit(code)`, `3` = `sys_ipc_send(msg*)` (`{ep, val}` copied in, capability-checked, returns 0 or -1), `4` = `sys_ipc_recv(msg*)` (`{ep}` in, `val` copied out, capability-checked, returns 0 or -1), `5` = `sys_yield()`, `6` = `sys_sleep(ms)`, `7` = `sys_ticks()` (100 Hz tick counter), `8` = `sys_heap()` (base of task heap), `9` = `sys_heap_pages()` |
+| `karch_a64_sysreg_read(enc)` / `karch_a64_sysreg_write(enc, v)` | ARM64: MRS/MSR using packed `op0<<14\|op1<<11\|CRn<<7\|CRm<<3\|op2` encoding |
+| `karch_a64_isb()` / `karch_a64_tlbi_vmalle1()` | ARM64: instruction barrier / full stage-1 TLB invalidate (`dsb ish; tlbi vmalle1; dsb ish; isb`) |
+| `karch_syscall(nr, arg)` | rv32/rv64: `a3=nr, a0=arg; ecall`; arm32: `r3=nr, r0=arg; svc #0`; x64: `rax=nr, rdx=arg; int 0x80`; arm64: `x8=nr, x0=arg; svc #0`; returns in `a0`/`r0`/`rax`/`x0` |
+| `karch_enter_user(entry, sp)` | rv32/rv64: clear MPP, set MPIE (+UXL on rv64), enable PMP, `mret`; arm32: System-mode SP/LR setup, `SPSR=USR`, exception return; x64: `iretq` to ring 3 (SS 0x1B, CS 0x23); arm64: `SP_EL0=sp`, `SPSR_EL1=EL0t`, `ELR_EL1=entry`, `eret` |
+| `karch_syscall(nr, arg)` syscalls | `1` = `sys_write(byte)` (returns 0), `2` = `sys_exit(code)`, `3` = `sys_ipc_send(msg*)` (`{ep, val}` copied in, capability-checked, returns 0 or -1), `4` = `sys_ipc_recv(msg*)` (`{ep}` in, `val` copied out, capability-checked, returns 0 or -1), `5` = `sys_yield()`, `6` = `sys_sleep(ms)`, `7` = `sys_ticks()` (100 Hz tick counter; 1 kHz on arm64), `8` = `sys_heap()` (base of task heap), `9` = `sys_heap_pages()` |
 | `karch_lgdt(desc)` / `karch_ltr(sel)` / `karch_set_cr3(root)` | x86-64 GDT load, task register load (TSS selector 0x28), CR3 switch |
 | `karch_irq_enable()` / `karch_irq_disable()` | enable/disable maskable interrupts on every target |
 | `karch_ctx_switch(&old_sp, new_sp)` | save callee-saved context, switch stacks, resume the new context at its own post-switch point |
@@ -171,7 +177,10 @@ Trap frames (`cf_trap_frame`):
   handlers survive preemption across context switches.
   `__attribute__((interrupt("irq")))` and `__attribute__((interrupt("undef")))`
   select the ARM exception mode/return sequence.
+- **arm64**: `uint64_t x[31]` (x0..x30), `sp_el0`, `elr`, `spsr` (272
+  bytes). `__attribute__((interrupt("irq")))` / `("sync")` select the IRQ or
+  lower-EL synchronous wrapper (both return with `eret`).
 
 A brand-new task stack is prepared by writing a small context frame whose
-first word is a trampoline address (14 words on rv/x64, 10 words on arm32; see
-`src/core/sched.c`).
+first word is a trampoline address (14 words on rv/x64/arm64, 10 words on
+arm32; see `src/core/sched.c`).
