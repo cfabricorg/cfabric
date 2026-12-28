@@ -118,7 +118,12 @@ def nvfp4_matrix(tmp, gpu):
     assert '.local' not in ptx and 'ld.v4' not in ptx and 'st.v4' not in ptx
     if not gpu or gpu.sm != sm or gpu.version < 13000:
         return
-    rows, k = 64, 512
+    for rows in (1, 23, 31, 64):
+        check_nvfp4(gpu, ptx, rows, 512)
+    print('NVFP4 weight-only, FP16 MMA, register accumulation and tails passed')
+
+
+def check_nvfp4(gpu, ptx, rows, k):
     x = (C.c_float*(8*k))(*((i*37 % 13)-6 for i in range(8*k)))
     w = (C.c_uint8*(rows*k//2))(*((i*23+i//17) % 256 for i in range(rows*k//2)))
     scales = (C.c_uint8*(rows*k//16))(*(48+(i*19 % 24) for i in range(rows*k//16)))
@@ -136,7 +141,6 @@ def nvfp4_matrix(tmp, gpu):
                 e, m = divmod(scales[i//16], 8)
                 ref += x[t*k+j] * mag[v & 7] * (-1 if v & 8 else 1) * (8+m)*2.**(e-10)
             assert out[1+t*rows+r] == ref, (r, t, out[1+t*rows+r], ref)
-    print('NVFP4 weight-only, FP16 MMA and register accumulation passed')
 
 
 def chapel_matrix(tmp, gpu):

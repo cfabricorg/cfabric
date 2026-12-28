@@ -143,8 +143,9 @@ and read the four FP32 results with `cf_cuda_mma_read(0)` through
 per lane in the current function. Keep one tile live and finish it before
 zeroing the next. The [NVFP4 example](../examples/gpu/nvfp4_tile.c)
 uses scaled E2M1 weights and FP16 activations. It does not quantize
-activations to FP4. Launch a whole number of 32-thread warps on dimensions
-divisible by 16, one warp per 16 outputs across eight inputs.
+activations to FP4. Use K divisible by 16 and whole 32-thread warps.
+Launch one warp per 16 outputs across eight inputs, rounding the final
+tile up. Missing channels borrow a valid weight row and skip their stores.
 
 ```sh
 ./cfabric --gpu=cuda --gpu-sm=110a -Iinclude examples/gpu/nvfp4_tile.c -o nvfp4.ptx
