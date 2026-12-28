@@ -251,8 +251,19 @@ class Chapel(unittest.TestCase):
             self.assertIn(f"float4 x[{width}]", result.stdout)
             self.assertIn(f"t < {width}; t++) ch_acc[r][t]", result.stdout)
         for marker in ("// cf_matrix x w batch cols", "simd_sum(",
-                       "+= ch_width", "ch_end + base + r"):
+                       "+= ch_width", "ch_end + base + r", "ch_t += 4",
+                       "ch_t * ch_cols", "(ch_t + t) * ch_end", "cf_simdgroup_matrix 8 8 8",
+                       "defined(CFABRIC_SIMDGROUP_MATRIX)", "__METAL_VERSION__ >= 310",
+                       "simdgroup_float8x8 a0", "simdgroup_bfloat8x8 b0",
+                       "simdgroup_multiply_accumulate(c10, a1, b0, c10)",
+                       "simdgroup_store(c11", "ulong2(0), true", "ch_start = ("):
             self.assertIn(marker, result.stdout)
+        fp16 = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e",
+                   code.replace("bf16", "fp16"))
+        self.assertEqual(fp16.returncode, 0, fp16.stderr)
+        self.assertIn("simdgroup_half8x8 b0", fp16.stdout)
+        self.assertIn("__METAL_VERSION__ >= 230", fp16.stdout)
+        self.assertNotIn("simdgroup_bfloat8x8", fp16.stdout)
         for bad in (code.replace("t*rows", "t*cols"),
                     code.replace("t*cols", "row*cols"),
                     code.replace("row*cols", "row*batch"),

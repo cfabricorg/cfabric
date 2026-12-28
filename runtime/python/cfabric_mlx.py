@@ -10,7 +10,8 @@ _TYPES = {"f32": mx.float32, "f16": mx.float16, "bf16": mx.bfloat16,
           "u16": mx.uint16, "i32": mx.int32, "i64": mx.int64}
 
 
-def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True):
+def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True,
+                   simdgroup_matrix=False):
     """Compile once. View shapes are inferred. Supply named axes for raw inputs."""
     compiler = compiler or Path(__file__).resolve().parents[2] / "cfabric"
     metal = subprocess.check_output(
@@ -32,6 +33,10 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
     matrix = re.search(r"^// cf_matrix (\w+) (\w+) (\w+) (\w+)$", metal, re.M)
     if bool(matrix_grid) != bool(matrix):
         raise ValueError("incomplete matrix grid metadata")
+    if simdgroup_matrix:
+        if not (cooperative and matrix and "// cf_simdgroup_matrix 8 8 8\n" in metal):
+            raise ValueError("simdgroup_matrix requires a cooperative dense matrix grid")
+        metal = "#define CFABRIC_SIMDGROUP_MATRIX 1\n" + metal + "\n#undef CFABRIC_SIMDGROUP_MATRIX\n"
     if matrix:
         x, w, batch, cols = matrix.groups()
         for arg, axes in ((x, (batch, cols)), (w, (extent, cols))):
@@ -107,8 +112,10 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
         if 0 in shape or (matrix and not sizes[cols]):
             return mx.zeros(shape, dtype=outputs[0])
         groups = rows
-        if (tile and (not matrix or 1 <= sizes[batch] <= 4)
-                and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0):
+        if simdgroup_matrix and sizes[batch] >= 8 and rows % 8 == 0 and sizes[cols] % 8 == 0:
+            block = 16 if rows % 16 == 0 and sizes[batch] % 16 == 0 else 8
+            groups = (rows // block) * (sizes[batch] // block)
+        elif tile and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0:
             groups //= int(tile[1])
         threads = min(groups, (2**32 - 1) // lanes) * lanes
         return kernel(inputs=list(tensors), grid=(threads, 1, 1),

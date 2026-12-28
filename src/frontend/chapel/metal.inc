@@ -61,6 +61,67 @@ static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
     emit(p, "}\n}\nreturn;\n}\n");
 }
 
+static const char *metal_matrix_type(Expr *operand) {
+    if (operand->kind != PACKED_LOAD) return "float";
+    return !strcmp(operand->token.text, "__builtin_cfabric_fp16") ? "half" : "bfloat";
+}
+
+/* Emit named fragments so the Metal compiler sees a fixed register block.
+ * Each extra fragment along one axis reuses the other operand. */
+static void metal_mma_block(Parser *p, Stmt *rows, Stmt *store, int n) {
+    Expr *mul = store->value->left;
+    int side = n * 8;
+    emit(p, "long ch_tiles = ch_end / %d;\n"
+            "for (long tile = v%d; tile < ch_tiles * (v%d / %d); tile += ch_step) {\n"
+            "long t = (tile / ch_tiles) * %d, r = (tile %% ch_tiles) * %d;\n",
+            side, rows->symbol->id, rows->body->high->symbol->id, side, side, side);
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++)
+            emit(p, "simdgroup_float8x8 c%d%d = make_filled_simdgroup_matrix<float, 8, 8>(0.f);\n", i, j);
+    emit(p, "for (long k = 0; k < ch_cols; k += 8) {\n");
+    for (int i = 0; i < n; i++) {
+        emit(p, "simdgroup_%s8x8 a%d;\nsimdgroup_%s8x8 b%d;\n"
+                "simdgroup_load(a%d, ch_x + (t + %d) * ch_cols + k, ch_cols);\n"
+                "simdgroup_load(b%d, ch_w + (r + %d) * ch_cols + k, ch_cols, ulong2(0), true);\n",
+                metal_matrix_type(mul->left), i, metal_matrix_type(mul->right), i, i, 8*i, i, 8*i);
+    }
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++)
+            emit(p, "simdgroup_multiply_accumulate(c%d%d, a%d, b%d, c%d%d);\n", i, j, i, j, i, j);
+    emit(p, "}\ndevice float *out = v%d + t * ch_end + r;\n", store->symbol->id);
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++)
+            emit(p, "simdgroup_store(c%d%d, out + %d * ch_end + %d, ch_end);\n", i, j, 8*i, 8*j);
+    emit(p, "}\n");
+}
+
+/* One uniform SIMD group computes X[8,K] * transpose(W[8,K]).
+ * Keep the original argument slots and grid stride, even for wrappers
+ * that launch fewer groups than there are output tiles. The host opts
+ * in after checking device support and accepting a different sum tree. */
+static void metal_matrix_mma(Parser *p, Stmt *rows, Stmt *store, Symbol *xs, Symbol *ws) {
+    Expr *sum = store->value;
+    const char *xt = metal_matrix_type(sum->left->left);
+    const char *wt = metal_matrix_type(sum->left->right);
+    int version = !strcmp(xt, "bfloat") || !strcmp(wt, "bfloat") ? 310 : 230;
+    int batch = rows->body->high->symbol->id, cols = sum->right->symbol->id;
+    emit(p, "long ch_start = 0;\n// cf_simdgroup_matrix 8 8 8\n"
+            "#if defined(CFABRIC_SIMDGROUP_MATRIX) && __METAL_VERSION__ >= %d\n"
+            "if (ch_width == 32 && ch_end > 0 && (ch_end & 7) == 0 && "
+            "v%d >= 8 && v%d > 0 && (v%d & 7) == 0 && "
+            "((uint64_t(v%d) | uint64_t(v%d) | uint64_t(v%d)) & 15) == 0) {\n",
+            version, batch, cols, cols, xs->id, ws->id, store->symbol->id);
+    emit(p, "long ch_cols = v%d;\n"
+            "device const %s *ch_x = (device const %s *)v%d;\n"
+            "device const %s *ch_w = (device const %s *)v%d;\n",
+            cols, xt, xt, xs->id, wt, wt, ws->id);
+    emit(p, "if ((ch_end & 15) == 0 && (v%d & 15) == 0) {\n", batch);
+    metal_mma_block(p, rows, store, 2);
+    emit(p, "} else {\n");
+    metal_mma_block(p, rows, store, 1);
+    emit(p, "}\nch_start = (v%d / 8) * 8;\n}\n#endif\n", batch);
+}
+
 /* Keep each inner loop statically bounded, including for a short batch.
  * Each input vector feeds four rows and each weight feeds width inputs. */
 static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
@@ -70,23 +131,26 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
     Symbol *cols = sum->right->symbol, *batch = rows->body->high->symbol;
     emit(p, "// cf_matrix %s %s %s %s\n// cf_row_tile 4 %s\n",
          xs->name.text, ws->name.text, batch->name.text, cols->name.text, cols->name.text);
+    metal_matrix_mma(p, rows, store, xs, ws);
     emit(p, "if (ch_width == 32 && ch_end > 0 && (ch_end & 3) == 0 && "
             "v%d > 0 && (v%d & 3) == 0 && "
             "(uint64_t(v%d) & %d) == 0 && (uint64_t(v%d) & %d) == 0) {\n",
             cols->id, cols->id, xs->id, xs->type == U16 ? 7 : 15,
             ws->id, ws->type == U16 ? 7 : 15);
     int iv = rows->symbol->id;
+    emit(p, "for (long ch_t = ch_start; ch_t < v%d; ch_t += 4) {\n"
+            "long ch_live = min(4L, long(v%d) - ch_t);\n", batch->id, batch->id);
     for (int width = 1; width <= 4; width++) {
-        emit(p, "if (v%d == %d) {\n"
+        emit(p, "if (ch_live == %d) {\n"
                 "uint ch_cols = uint(v%d) / 4;\n"
                 "for (long tile = v%d; tile < ch_end / 4; tile += ch_step) {\n"
                 "long base = tile * 4;\n"
-                "device const auto *ch_x = (device const %s *)v%d;\n"
+                "device const auto *ch_x = (device const %s *)v%d + ch_t * ch_cols;\n"
                 "device const auto *ch_w = (device const %s *)v%d + base * ch_cols;\n"
                 "float ch_acc[4][%d] = {{0}};\n"
                 "for (uint k = uint(ch_lane); k < ch_cols; k += 32) {\n"
                 "float4 x[%d];\n#pragma unroll\nfor (uint t = 0; t < %d; t++) x[t] = ",
-                batch->id, width, cols->id, iv, xs->type == U16 ? "ushort4" : "float4", xs->id,
+                width, cols->id, iv, xs->type == U16 ? "ushort4" : "float4", xs->id,
                 ws->type == U16 ? "ushort4" : "float4", ws->id, width, width, width);
         metal_vector_load(p, x, "ch_x[t * ch_cols + k]");
         emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\nfloat4 w = ");
@@ -95,10 +159,10 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
                 "}\n}\n#pragma unroll\nfor (uint t = 0; t < %d; t++) {\n"
                 "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
                 "float value = simd_sum(ch_acc[r][t]);\n"
-                "if (!ch_lane) v%d[t * ch_end + base + r] = value;\n"
-                "}\n}\n}\nreturn;\n}\n", width, width, store->symbol->id);
+                "if (!ch_lane) v%d[(ch_t + t) * ch_end + base + r] = value;\n"
+                "}\n}\n}\n}\n", width, width, store->symbol->id);
     }
-    emit(p, "}\n");
+    emit(p, "}\nreturn;\n}\n");
 }
 
 static void metal_grid(Parser *p, Stmt *entry) {
