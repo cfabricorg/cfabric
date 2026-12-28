@@ -346,6 +346,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     if (t->kind == SW_T_SCALAR || t->kind == SW_T_SCALAR_VIEW ||
         t->kind == SW_T_SCALAR_ARRAY || t->kind == SW_T_SCALAR_SLICE) return 2;
     if (t->kind == SW_T_UNKEYED_DECODING) return 2;
+    if (t->kind == SW_T_DECODER && p->json_user_info) return 2;
     if (t->kind == SW_T_DECODER || t->kind == SW_T_SINGLE_DECODING)
         return cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG) ? 1 : 2;
     if (t->kind == SW_T_CHARACTER_SET || t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_USER_INFO_KEY || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;

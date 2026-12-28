@@ -2212,7 +2212,9 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang, uint32_
             v.lv_base = obj;
             v.lv_byte_off = cd->field_off[fi] * 8;
         } else {
-            sw_die(line, "member assignment on a non-struct value");
+            if (v.type >= 0 && p->types[v.type].kind == SW_T_JSON_DECODER && !strcmp(field, "userInfo") && p->json_user_info)
+                v = sw_decoder_info(p, v, line);
+            else sw_die(line, "member assignment on a non-struct value");
         }
         *saw_field = 1;
     }
@@ -3055,7 +3057,8 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             }
             int line = p->lex.t.line;
             sw_next(&p->lex);
-            SwVal index = sw_expr(p, 1);
+            SwVal index = lv.type >= 0 && p->types[lv.type].kind == SW_T_DICT ?
+                sw_typed_expr(p, p->types[lv.type].ref) : sw_expr(p, 1);
             if (lv.type >= 0 && p->types[lv.type].kind == SW_T_DICT && sw_accept_sym(p, ",")) {
                 sw_dict_default_modify(p, lv, index, line);
                 goto assigned;

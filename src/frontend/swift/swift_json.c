@@ -116,6 +116,23 @@ static void json_double(SwiftParser *p, SwVal *data, SwVal v, unsigned success, 
     data->w[1] = sw_node(OP_ADD, FLAG_PURE, 0, data->w[1], len, WIRE_NONE, 0);
 }
 
+SwVal sw_decoder_info(SwiftParser *p, SwVal decoder, int line) {
+    int key = sw_type_intern(p, SW_T_USER_INFO_KEY, 0, 0);
+    int type = sw_dict_type(p, key, sw_type_intern(p, SW_T_ANY, 0, 0), line);
+    uint16_t base = decoder.w[decoder.n - 1];
+    SwVal info = {.type = type, .n = 2, .lv_base = base, .lv_byte_off = 8, .lv_mem = 1};
+    unsigned slots[] = {sw_new_slot(p->core), sw_new_slot(p->core)};
+    uint32_t done = cf_new_label(line);
+    for (int j = 0; j < 2; j++) sw_write_slot(slots[j], sw_const(0));
+    sw_node(OP_BRZ, 0, 0, base, WIRE_NONE, WIRE_NONE, done);
+    for (int j = 0; j < 2; j++)
+        sw_write_slot(slots[j], sw_node(OP_MEM_LD, 0, MEM_I64, base, WIRE_NONE, WIRE_NONE, 8 + 8*j));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    for (int j = 0; j < 2; j++) info.w[j] = sw_read_slot(slots[j]);
+    if (p->types[decoder.type].kind == SW_T_DECODER) info.lv_mem = 0;
+    return info;
+}
+
 SwVal sw_new_json_encoder(SwiftParser *p, int line) {
     int type = sw_type_intern(p, SW_T_JSON_ENCODER, 0, 0);
     if (!p->json_date_strategy && !p->json_formatting) return (SwVal){.type = type, .n = 1, .w = {sw_const(0)}};

@@ -3175,11 +3175,13 @@ static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
         if (p->types[receiver.type].kind == SW_T_SINGLE_DECODING)
             return json_checked_read(p, receiver.w[0], type, line);
         if (type != SW_TYPE_INT && type != SW_TYPE_BOOL) {
-            int saved = p->json_date_reader;
+            int saved = p->json_date_reader, config = p->json_config;
+            if (p->json_user_info) p->json_config = receiver.w[0] + 1;
             if (p->json_custom_dates)
                 p->json_date_reader = 1 + sw_node(OP_MEM_LD, 0, MEM_I64, receiver.w[0], WIRE_NONE, WIRE_NONE, 0);
             SwVal result = json_checked_read(p, json_parse_data(p, data, line), type, line);
             p->json_date_reader = saved;
+            p->json_config = config;
             return result;
         }
     }
@@ -4953,9 +4955,10 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->imports_foundation && !strcmp(tok.text, "JSONDecoder") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
             uint16_t config = sw_const(0);
-            if (p->json_custom_dates) {
-                config = sw_field_arena_alloc_words(p, sw_const(1), line);
-                sw_node(OP_MEM_ST, 0, MEM_I64, config, WIRE_NONE, sw_const(0), 0);
+            if (p->json_custom_dates || p->json_user_info) {
+                int count = p->json_user_info ? 3 : 1;
+                config = sw_field_arena_alloc_words(p, sw_const(count), line);
+                for (int j = 0; j < count; j++) sw_node(OP_MEM_ST, 0, MEM_I64, config, WIRE_NONE, sw_const(0), 8*j);
             }
             return (SwVal){.type = sw_type_intern(p, SW_T_JSON_DECODER, 0, 0), .n = 1, .w = {config}};
         }
@@ -7172,7 +7175,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             }
             if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
                 sw_next(&p->lex);
-                SwVal key = sw_expr(p, 1);
+                SwVal key = sw_typed_expr(p, p->types[v.type].ref);
                 if (sw_accept_sym(p, ",")) {
                     if (sw_default_append_follows(p->lex)) return sw_dict_default_modify(p, v, key, line);
                     sw_expect_word(p, "default");
@@ -7861,12 +7864,18 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = json_keyed_member(p, v, field, line);
             continue;
         }
+        if (p->json_user_info && v.type >= 0 && !strcmp(field, "userInfo") &&
+            (p->types[v.type].kind == SW_T_DECODER || p->types[v.type].kind == SW_T_JSON_DECODER)) {
+            v = sw_decoder_info(p, v, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DECODER) {
             if (strcmp(field, "singleValueContainer")) sw_die(line, "unsupported Decoder member '%s'", field);
             if (!p->try_mode) sw_die(line, "singleValueContainer requires try");
             sw_expect_sym(p, "(");
             sw_expect_sym(p, ")");
             v.type = sw_type_intern(p, SW_T_SINGLE_DECODING, 0, 0);
+            v.n = sw_type_nvals(p, v.type);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SINGLE_DECODING && !strcmp(field, "decodeNil")) {
