@@ -26,7 +26,7 @@ from cfabric_cuda import Device, GraphCaptureError
 TYPES = {'FP32': C.c_float, 'FP16': C.c_uint16, 'BF16': C.c_uint16}
 LANES = {'thread': 1, 'warp': 32}
 THREADS = (64, 128, 256)
-UNROLL_LIMIT = 64
+UNROLL_LIMIT = 32
 TRIALS = 7
 MATRIX_THREADS = 128
 LAYOUTS = ('row_major', 'packed')
@@ -202,6 +202,9 @@ class VectorComparison:
     block_wins: dict
     threads: dict
     schedule_wins: dict
+    fixed_schedule_wins: dict
+    candidates: dict
+    specialization_wins: dict
 
 
 @dataclass(frozen=True)
@@ -221,7 +224,12 @@ class Projection:
     _profile: Optional[_TimingProfile] = field(default=None, repr=False, compare=False)
     comparison: Optional[VectorComparison] = None
     _paired: bool = field(default=True, repr=False)
+    specialization: str = 'dynamic'
     batch = 1
+
+    @property
+    def fixed_cols(self):
+        return None if self.specialization == 'dynamic' else self.cols
 
     @property
     def blocks(self):
@@ -262,7 +270,9 @@ def _measure(gpu, cases, repeats, verify, *, before_trial=None):
     for trial in range(TRIALS):
         if before_trial:
             before_trial()
-        shift = trial % len(names)
+        # Spread the starting point across the whole list when tuning more
+        # launches than trials (12 or 15 for specialized vector profiles).
+        shift = trial * len(names) // TRIALS if len(names) > TRIALS else trial % len(names)
         for name in names[shift:] + names[:shift]:
             times = samples[name]
             steps, buffers = cases[name]
@@ -411,7 +421,7 @@ def _valid_samples(samples, names):
                 for times in samples.values()))
 
 
-def _read_profile(path, names):
+def _read_profile(path, names, *, legacy_vector=False):
     """Validate a timing snapshot independently of any local tuning cache."""
     try:
         record = json.loads(path.read_text())
@@ -420,6 +430,8 @@ def _read_profile(path, names):
         checksum = record['checksum']
     except (OSError, ValueError, TypeError, KeyError) as error:
         raise ValueError(f'cannot read CUDA profile {path}: {error}') from error
+    if legacy_vector and isinstance(key, dict) and key.get('version') == 1:
+        names = VECTOR_SAMPLES
     if not isinstance(key, dict) or not _valid_samples(samples, names):
         raise ValueError(f'invalid CUDA profile timings in {path}')
     if checksum != _digest([key, samples]):
@@ -533,11 +545,15 @@ def _wins(candidate, baseline):
     return sum(c < b for c, b in zip(candidate, baseline))
 
 
-def _choose_vector(samples, medians, auto):
-    # Each block size competes against 128 within its own schedule. Pick
-    # the lowest qualifying median, breaking ties by the profile key.
+def _vector_samples(sources):
+    return {f'{name}-{size}' for name in sources for size in THREADS}
+
+
+def _choose_vector(samples, medians, auto, sources):
+    # Compare block sizes within each kernel, then choose a schedule for
+    # each reduction. Only verified launches take part in the final choice.
     block_wins, threads, selected = {}, {}, {}
-    for mode in LANES:
+    for mode in sources:
         base = mode+'-128'
         eligible = [base]
         for size in THREADS:
@@ -548,57 +564,91 @@ def _choose_vector(samples, medians, auto):
             if block_wins[name] >= REQUIRED_WINS and medians[name] < medians[base]:
                 eligible.append(name)
         selected[mode] = min(eligible, key=lambda k: (medians[k], k))
-        threads[mode] = int(selected[mode].split('-')[1])
+        threads[mode] = int(selected[mode].rsplit('-', 1)[1])
 
-    # Compare the actual launches, keeping auto when a switch is inconclusive.
-    thread, warp = selected['thread'], selected['warp']
-    wins = dict(thread=_wins(samples[thread], samples[warp]),
-                warp=_wins(samples[warp], samples[thread]))
-    other = 'warp' if auto == 'thread' else 'thread'
-    switch = wins[other] >= REQUIRED_WINS and medians[selected[other]] < medians[selected[auto]]
-    return selected[other if switch else auto], VectorComparison(auto, block_wins, threads, wins)
+    def schedule(prefix):
+        thread, warp = selected[prefix+'thread'], selected[prefix+'warp']
+        wins = dict(thread=_wins(samples[thread], samples[warp]),
+                    warp=_wins(samples[warp], samples[thread]))
+        other = 'warp' if auto == 'thread' else 'thread'
+        base, candidate = selected[prefix+auto], selected[prefix+other]
+        switch = wins[other] >= REQUIRED_WINS and medians[candidate] < medians[base]
+        return candidate if switch else base, wins
+
+    dynamic, schedule_wins = schedule('')
+    candidates, fixed_wins = {'dynamic': dynamic}, {}
+    if 'fixed-thread' in selected:
+        candidates['fixed'], fixed_wins = schedule('fixed-')
+    if 'unrolled-thread' in selected:
+        candidates['unrolled'] = selected['unrolled-thread']
+
+    # Compare both specializations directly with the tuned dynamic launch.
+    # Require strict savings and prefer fixed over unrolled on an exact tie.
+    best, wins = dynamic, {}
+    for kind, name in candidates.items():
+        if kind == 'dynamic':
+            continue
+        wins[kind] = _wins(samples[name], samples[dynamic])
+        if wins[kind] >= REQUIRED_WINS and medians[name] < medians[best]:
+            best = name
+    return best, VectorComparison(auto, block_wins, threads, schedule_wins, fixed_wins, candidates, wins)
 
 
 def _vector_plan(gpu, profile, kernels, cached, root, *, paired=True):
     key, medians = profile.key, profile.medians
     if paired:
         auto = auto_schedule(key['cols'], key['weights'])
-        best, comparison = _choose_vector(profile.samples, medians, auto)
+        best, comparison = _choose_vector(profile.samples, medians, auto, key['ptx'])
     else:
         best = min(medians, key=lambda k: (medians[k], k))
         comparison = None
     times = {k: v/key['repeats']/1000 for k, v in medians.items()}
-    schedule, threads = best.split('-')
+    kernel, threads = best.rsplit('-', 1)
+    kind, _, schedule = kernel.rpartition('-')
     return Projection(gpu, key['rows'], key['cols'], key['features'], key['weights'],
-                      schedule, int(threads), kernels[schedule], times, cached, profile.path,
-                      root, profile, comparison, paired)
+                      schedule, int(threads), kernels[kernel], times, cached, profile.path,
+                      root, profile, comparison, paired, kind or 'dynamic')
 
 
-def _vector_spec(rows, cols, features, weights, repeats):
+def _vector_spec(rows, cols, features, weights, repeats, specialize):
     if any(type(n) is not int or not 0 < n < 2**31 for n in (rows, cols, repeats)):
         raise ValueError('rows, cols and repeats must be positive int32 values')
     if features not in TYPES or weights not in TYPES:
         raise ValueError('expected FP32, FP16 or BF16 storage')
-    return dict(version=1, rows=rows, cols=cols, features=features, weights=weights,
+    if type(specialize) is not bool:
+        raise ValueError('specialize must be a boolean')
+    return dict(version=5 if specialize else 1, rows=rows, cols=cols, features=features, weights=weights,
                 threads=list(THREADS), trials=TRIALS, repeats=repeats)
 
 
 def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
                        cache_dir=None, retune=False, repeats=64, compiler=ROOT/'cfabric',
-                       profile_out=None, profile_in=None):
-    """Time six configurations and select a block size and schedule from paired trials."""
+                       profile_out=None, profile_in=None, specialize=False):
+    """Tune the vector schedule and optionally compare compile-time widths."""
     _profile_options(profile_in, profile_out, retune)
-    key = _vector_spec(rows, cols, features, weights, repeats)
+    key = _vector_spec(rows, cols, features, weights, repeats, specialize)
+    sources = vector_sources(cols, specialize)
+    names = _vector_samples(sources)
+    if profile_in is not None:
+        # Determine the measured candidate set before compiling. Older named
+        # profiles need only the two dynamic kernels and no extra probes.
+        path = Path(profile_in)
+        stored, samples = _read_profile(path, names, legacy_vector=specialize)
+        if stored.get('version') == 1:
+            key['version'] = 1
+            sources = vector_sources(cols, False)
     gpu = Device(ordinal=device)
     root = _cache_root(cache_dir)
-    kernels = _vector_kernels(compiler, root, key, vector_sources(cols, specialize=False))
+    kernels = _vector_kernels(compiler, root, key, sources)
     key['gpu'] = gpu.identity()
+    if profile_in is not None:
+        _check_profile_key(path, stored, dict(key, ptx=_ptx_hashes(kernels)))
+        return _vector_plan(gpu, _TimingProfile(path, key=stored, samples=samples), kernels, True, root)
 
     def measure():
         return measure_projections(gpu, vector_cases(kernels), rows, cols, features, weights, repeats)
 
-    profile, cached = _measurements(root/'profiles', key, kernels, VECTOR_SAMPLES, measure, retune,
-                                    profile_out, profile_in)
+    profile, cached = _measurements(root/'profiles', key, kernels, names, measure, retune, profile_out)
     return _vector_plan(gpu, profile, kernels, cached, root)
 
 
@@ -1046,11 +1096,16 @@ def _package_plan(path, gpu, identity, record, binaries):
     paired = 'selection' in record
     if paired and record['selection'] != 'paired-v1':
         raise ValueError('invalid packaged CUDA selection policy')
-    if key['version'] == 1:
-        expected = _vector_spec(key['rows'], key['cols'], key['features'], key['weights'], key['repeats'])
+    vector = key['version'] in (1, 5)
+    if vector:
+        specialize = key['version'] == 5
+        if specialize and not paired:
+            raise ValueError('missing packaged CUDA selection policy')
+        expected = _vector_spec(key['rows'], key['cols'], key['features'], key['weights'], key['repeats'], specialize)
         if uses is not None:
             raise ValueError('unexpected layout selection for vector projection')
-        names, sources = VECTOR_SAMPLES, set(LANES)
+        sources = set(vector_sources(key['cols'], specialize))
+        names = _vector_samples(sources)
     else:
         if gpu.sm < 80:
             raise ValueError('CUDA Tensor Core projections require sm_80 or later')
@@ -1070,7 +1125,7 @@ def _package_plan(path, gpu, identity, record, binaries):
     kernels = {name: binaries[h] for name, h in hashes.items() if h in binaries}
     profile = _TimingProfile(path, key, samples)
     try:
-        if key['version'] == 1:
+        if vector:
             return _vector_plan(gpu, profile, kernels, True, None, paired=paired)
         return _residual_plan(gpu, profile, kernels, True, None, uses, paired=paired)
     except KeyError as error:

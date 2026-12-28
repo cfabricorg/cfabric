@@ -668,6 +668,66 @@ class Chapel(unittest.TestCase):
                     self.assertEqual(f"-sfixedCols={cols}" in sources[name], name not in tuner.LANES)
                     self.assertEqual("-sunroll" in sources[name], name == "unrolled-thread")
 
+    def test_cuda_specialized_profiles(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device, \
+                mock.patch.object(tuner, "measure_projections") as measure:
+            device.return_value.identity.return_value = dict(name="Test GPU", uuid="ab"*16, sm=90, driver=12000)
+            path = Path(d)/"specialized.json"
+
+            def tune(**opts):
+                return tuner.compile_projection(131, 17, weights="BF16", cache_dir=d, specialize=True, **opts)
+
+            base = {name: [100]*7 for name in tuner._vector_samples(tuner.vector_sources(17))}
+            # The fastest median only wins five times. Fixed warp wins six
+            # at its selected block size, including against tuned dynamic.
+            times = {**base, "fixed-warp-256": [80]*6+[110], "unrolled-thread-128": [50]*5+[100, 120]}
+            measure.return_value = times
+            first = tune(profile_out=path)
+            self.assertEqual((first.specialization, first.fixed_cols, first.schedule, first.threads),
+                             ("fixed", 17, "warp", 256))
+            self.assertEqual(first.comparison.specialization_wins, {"fixed": 6, "unrolled": 5})
+            self.assertEqual(first.comparison.candidates["dynamic"], "thread-128")
+            self.assertEqual(first.comparison.candidates["fixed"], "fixed-warp-256")
+            self.assertEqual(first.blocks, 17)
+            self.assertEqual(len(first.median_us), 15)
+            self.assertEqual(tune().steps, first.steps)
+            self.assertEqual(tune(profile_in=path).steps, first.steps)
+            measure.assert_called_once()
+            self.assertEqual(len(measure.call_args.args[1]), 15)
+            self.assertEqual(len(list((Path(d)/"profiles").iterdir())), 1)
+
+            # Compare unrolling with the selected dynamic kernel. A tied
+            # median keeps dynamic and a tie between specialists keeps fixed.
+            measure.return_value = {**times, "unrolled-thread-128": [80]*7}
+            self.assertEqual(tune(retune=True).specialization, "fixed")
+            measure.return_value = {**times, "thread-64": [70]*7, "unrolled-thread-128": [70]*7}
+            dynamic = tune(retune=True)
+            self.assertEqual((dynamic.specialization, dynamic.fixed_cols, dynamic.threads), ("dynamic", None, 64))
+            measure.return_value = {**times, "unrolled-thread-64": [40]*7}
+            short = tune(retune=True)
+            self.assertEqual((short.specialization, short.schedule, short.threads), ("unrolled", "thread", 64))
+            self.assertEqual(short.blocks, 3)
+            self.assertEqual(short.steps, tune().steps)
+            self.assertEqual(tune(profile_in=path).steps, first.steps)
+            package = Path(d)/"short.pkg"
+            tuner.save_package(package, short)
+            restored, = tuner.load_package(package).plans
+            self.assertEqual((restored.specialization, restored.steps), ("unrolled", short.steps))
+            self.assertEqual(list(json.loads(package.read_bytes())["package"]["ptx"].values()), [short.ptx])
+
+            # Reject an incomplete measurement without replacing a valid profile.
+            measure.return_value = {k: v for k, v in times.items() if k != "fixed-thread-64"}
+            with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                tune(retune=True)
+            self.assertEqual(tune().steps, short.steps)
+            measure.return_value = {name: [100]*7 for name in tuner.VECTOR_SAMPLES}
+            original = tuner.compile_projection(131, 17, weights="BF16", cache_dir=d, specialize=False)
+            self.assertFalse(original.cached)
+            self.assertEqual(tune(profile_in=original.profile_path).steps, original.steps)
+            self.assertEqual(tune().steps, short.steps)
+
     def test_native_cuda_profile(self):
         # Use the real compiler and profile writer with synthetic timing
         # data so this cross-compilation test also runs without a GPU.
