@@ -747,6 +747,8 @@ class Chapel(unittest.TestCase):
             self.assertEqual(tune().schedule, "warp")
             refreshed = tune(retune=True)
             self.assertEqual((refreshed.schedule, refreshed.blocks), ("thread", 1))
+            self.assertEqual(reused._profile.medians["thread-256"], 9000)
+            self.assertEqual(refreshed._profile.medians["thread-256"], 1000)
             self.assertEqual(tune().schedule, "thread")
             with self.assertRaises(TypeError):
                 refreshed([], [])

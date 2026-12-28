@@ -31,6 +31,20 @@ MATRIX_THREADS = 128
 LAYOUTS = ('row_major', 'packed')
 ACTIVATION_PATHS = ('fused', 'separate')
 GRAPH_SAMPLES = {'direct', 'capture', 'first', 'graph'}
+VECTOR_SAMPLES = {f'{s}-{t}' for s in LANES for t in THREADS}
+LAYOUT_SAMPLES = {f'{mode}-{s}' for mode in LAYOUTS for s in ACTIVATION_PATHS} | {'pack'}
+
+
+@dataclass(frozen=True)
+class _TimingProfile:
+    """Keep the exact measurements used to select a plan even after a cache refresh."""
+    path: Path
+    key: dict
+    samples: dict
+
+    @property
+    def medians(self):
+        return {k: statistics.median(v) for k, v in self.samples.items()}
 
 
 def _encode(values, fmt):
@@ -70,7 +84,7 @@ class AutoGraph:
     """Choose replay for this many calls to run or run.launch within a resident block."""
     uses: int
     retune: bool = False
-    profile_in: Optional[Path] = None
+    profile_in: Optional[Union[Path, _TimingProfile]] = None
     profile_out: Optional[Path] = None
 
     def __post_init__(self):
@@ -91,6 +105,7 @@ class GraphComparison:
     estimated_us: dict
     cached: bool
     profile_path: Path
+    _profile: Optional[_TimingProfile] = field(default=None, repr=False, compare=False)
 
 
 class ResidentProjection:
@@ -174,6 +189,7 @@ class Projection:
     cached: bool
     profile_path: Path
     cache_dir: Optional[Path] = field(default=None, repr=False)
+    _profile: Optional[_TimingProfile] = field(default=None, repr=False, compare=False)
     batch = 1
 
     @property
@@ -381,8 +397,7 @@ def _check_profile_key(path, stored, expected):
         raise ValueError(f'CUDA profile {path} does not match {", ".join(fields)}')
 
 
-def _save(path, key, samples):
-    record = dict(key=key, samples_ns=samples, checksum=_digest([key, samples]))
+def _write_json(path, record):
     out = tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False)
     temp = Path(out.name)
     try:
@@ -392,6 +407,10 @@ def _save(path, key, samples):
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _save(path, key, samples):
+    _write_json(path, dict(key=key, samples_ns=samples, checksum=_digest([key, samples])))
 
 
 def _cache_root(cache_dir):
@@ -435,8 +454,7 @@ def _measurements(profiles, key, kernels, names, measure, retune, profile_out, p
         # process has just refreshed the shared profile.
         path = Path(profile_out)
         _save(path, key, samples)
-    medians = {k: statistics.median(v) for k, v in samples.items()}
-    return medians, cached, path
+    return _TimingProfile(path, key, samples), cached
 
 
 def _winner(medians, repeats):
@@ -445,35 +463,45 @@ def _winner(medians, repeats):
     return best, {k: v/repeats/1000 for k, v in medians.items()}
 
 
+def _vector_plan(gpu, profile, kernels, cached, root):
+    key = profile.key
+    best, times = _winner(profile.medians, key['repeats'])
+    schedule, threads = best.split('-')
+    return Projection(gpu, key['rows'], key['cols'], key['features'], key['weights'],
+                      schedule, int(threads), kernels[schedule], times, cached, profile.path,
+                      root, profile)
+
+
+def _vector_spec(rows, cols, features, weights, repeats):
+    if any(type(n) is not int or not 0 < n < 2**31 for n in (rows, cols, repeats)):
+        raise ValueError('rows, cols and repeats must be positive int32 values')
+    if features not in TYPES or weights not in TYPES:
+        raise ValueError('expected FP32, FP16 or BF16 storage')
+    return dict(version=1, rows=rows, cols=cols, features=features, weights=weights,
+                threads=list(THREADS), trials=TRIALS, repeats=repeats)
+
+
 def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
                        cache_dir=None, retune=False, repeats=64, compiler=ROOT/'cfabric',
                        profile_out=None, profile_in=None):
     """Time six configurations on first use and return the fastest verified projection."""
     _profile_options(profile_in, profile_out, retune)
-    if any(type(n) is not int or not 0 < n < 2**31 for n in (rows, cols, repeats)):
-        raise ValueError('rows, cols and repeats must be positive int32 values')
-    if features not in TYPES or weights not in TYPES:
-        raise ValueError('expected FP32, FP16 or BF16 storage')
+    key = _vector_spec(rows, cols, features, weights, repeats)
     gpu = Device(ordinal=device)
     root = _cache_root(cache_dir)
     flags = [compiler, '--gpu=cuda', '--gpu-auto-loop', '--gpu-cache=' + str(root/'ptx'),
              '-sinputFormat=' + features, '-sweightFormat=' + weights]
     kernels = {s: subprocess.check_output([*flags, '--gpu-schedule=' + s, HERE/'project.chpl'],
                                           text=True) for s in LANES}
-    key = dict(version=1, gpu=gpu.identity(), rows=rows, cols=cols, features=features,
-               weights=weights, threads=list(THREADS), trials=TRIALS, repeats=repeats)
+    key['gpu'] = gpu.identity()
     cases = [(s, kernels[s], t, LANES[s]) for t in THREADS for s in LANES]
 
     def measure():
         return measure_projections(gpu, cases, rows, cols, features, weights, repeats)
 
-    names = {f'{s}-{t}' for s, _, t, _ in cases}
-    medians, cached, path = _measurements(root/'profiles', key, kernels, names, measure, retune,
-                                         profile_out, profile_in)
-    best, times = _winner(medians, repeats)
-    schedule, threads = best.split('-')
-    return Projection(gpu, rows, cols, features, weights, schedule, int(threads),
-                      kernels[schedule], times, cached, path, root)
+    profile, cached = _measurements(root/'profiles', key, kernels, VECTOR_SAMPLES, measure, retune,
+                                    profile_out, profile_in)
+    return _vector_plan(gpu, profile, kernels, cached, root)
 
 
 @dataclass(frozen=True)
@@ -516,6 +544,7 @@ class ResidualProjection:
     profile_path: Path
     comparison: Optional[LayoutComparison] = None
     cache_dir: Optional[Path] = field(default=None, repr=False)
+    _profile: Optional[_TimingProfile] = field(default=None, repr=False, compare=False)
     features = 'FP32'
 
     @property
@@ -663,15 +692,16 @@ def _measure_graph(launch, y, count):
     return samples
 
 
-def _choose_graph(medians, uses, count, cached, path):
+def _choose_graph(profile, uses, cached):
+    medians = profile.medians
     # The first replay can include driver setup. Charge only its excess over a warm launch.
     extra = max(0, medians['first'] - medians['graph'])
     setup = medians['capture'] + extra
     saving = medians['direct'] - medians['graph']
     threshold = setup//saving + 1 if saving > 0 else None
     estimates = {'direct': medians['direct']/1000, 'graph': (medians['graph'] + setup/uses)/1000}
-    return GraphComparison(uses, count, medians['capture']/1000, extra/1000, threshold,
-                           estimates, cached, path)
+    return GraphComparison(uses, profile.key['count'], medians['capture']/1000, extra/1000, threshold,
+                           estimates, cached, profile.path, profile)
 
 
 def _graph_key(plan, stages, count):
@@ -694,16 +724,17 @@ def _graph_key(plan, stages, count):
 
 def _restore_graph(plan, stages, options):
     """Resolve the launch mode during setup without touching the tuning cache."""
-    path = Path(options.profile_in)
-    stored, samples = _read_profile(path, GRAPH_SAMPLES)
-    count = stored.get('count')
+    profile = options.profile_in
+    if not isinstance(profile, _TimingProfile):
+        path = Path(profile)
+        profile = _TimingProfile(path, *_read_profile(path, GRAPH_SAMPLES))
+    count = profile.key.get('count')
     if type(count) is not int or count < 1:
-        raise ValueError(f'invalid CUDA graph launch count in {path}')
+        raise ValueError(f'invalid CUDA graph launch count in {profile.path}')
     key, kernels = _graph_key(plan, stages, count)
     key['ptx'] = _ptx_hashes(kernels)
-    _check_profile_key(path, stored, key)
-    medians = {k: statistics.median(v) for k, v in samples.items()}
-    return _choose_graph(medians, options.uses, count, True, path)
+    _check_profile_key(profile.path, profile.key, key)
+    return _choose_graph(profile, options.uses, True)
 
 
 def _tune_graph(plan, stages, launch, y, options, count):
@@ -711,14 +742,14 @@ def _tune_graph(plan, stages, launch, y, options, count):
         if not plan.gpu.supports_graphs:
             raise GraphCaptureError('CUDA driver lacks graph capture or replay support')
         key, kernels = _graph_key(plan, stages, count)
-        medians, cached, path = _measurements(
+        profile, cached = _measurements(
             _cache_root(plan.cache_dir)/'graphs', key, kernels, GRAPH_SAMPLES,
             lambda: _measure_graph(launch, y, count), options.retune, options.profile_out)
     except GraphCaptureError as error:
         if options.profile_out is None:
             raise
         raise RuntimeError(f'cannot export CUDA graph profile {options.profile_out}: {error}') from error
-    return _choose_graph(medians, options.uses, count, cached, path)
+    return _choose_graph(profile, options.uses, cached)
 
 
 @contextmanager
@@ -768,11 +799,8 @@ def resident_chain(*layers, graph=False):
         yield ResidentProjection(launch, x, outputs[-1], skips, tune, comparison)
 
 
-def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False, weight_uses=None,
-                     use_bias=True, use_residual=True, device=0, cache_dir=None,
-                     retune=False, repeats=64, compiler=ROOT/'cfabric', profile_out=None, profile_in=None):
-    """Tune activation fusion. Set weight_uses to compare layouts for that many calls."""
-    _profile_options(profile_in, profile_out, retune)
+def _residual_spec(rows, cols, batch, weights, activation, use_bias, use_residual,
+                   packed, weight_uses, repeats):
     if any(type(n) is not int or not 0 < n < 2**31 for n in (rows, cols, batch, repeats)):
         raise ValueError('rows, cols, batch and repeats must be positive int32 values')
     if max(rows*cols, rows*batch, batch*cols) >= 2**31:
@@ -789,6 +817,27 @@ def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=Fa
         layout = 'auto'
     else:
         layout = 'packed' if packed else 'row_major'
+    key = dict(rows=rows, cols=cols, batch=batch, weights=weights,
+               activation=activation, use_bias=use_bias, use_residual=use_residual,
+               threads=MATRIX_THREADS, trials=TRIALS, repeats=repeats)
+    if layout == 'auto':
+        # Reuse the same verified measurements for different weight lifetimes.
+        key.update(version=3, layout='auto')
+        names = LAYOUT_SAMPLES
+    else:
+        key.update(version=2, packed=packed)
+        names = set(ACTIVATION_PATHS)
+
+    return layout, key, names
+
+
+def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False, weight_uses=None,
+                     use_bias=True, use_residual=True, device=0, cache_dir=None,
+                     retune=False, repeats=64, compiler=ROOT/'cfabric', profile_out=None, profile_in=None):
+    """Tune activation fusion. Set weight_uses to compare layouts for that many calls."""
+    _profile_options(profile_in, profile_out, retune)
+    layout, key, names = _residual_spec(rows, cols, batch, weights, activation, use_bias,
+                                        use_residual, packed, weight_uses, repeats)
     gpu = Device(ordinal=device)
     if gpu.sm < 80:
         raise ValueError('CUDA Tensor Core projections require sm_80 or later')
@@ -797,36 +846,34 @@ def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=Fa
     for name, src, flags in fusion_sources(activation, weights, layout, use_bias, use_residual):
         option = '--gpu-cache=' + str(root/'ptx') if src.suffix == '.chpl' else '-I'+str(ROOT/'include')
         kernels[name] = subprocess.check_output([compiler, '--gpu=cuda', option, *flags, src], text=True)
-    key = dict(gpu=gpu.identity(), rows=rows, cols=cols, batch=batch, weights=weights,
-               activation=activation, use_bias=use_bias, use_residual=use_residual,
-               threads=MATRIX_THREADS, trials=TRIALS, repeats=repeats)
-    if layout == 'auto':
-        # Reuse the same verified measurements for different weight lifetimes.
-        key.update(version=3, layout='auto')
-        names = {f'{mode}-{s}' for mode in LAYOUTS for s in ACTIVATION_PATHS} | {'pack'}
-    else:
-        key.update(version=2, packed=packed)
-        names = set(ACTIVATION_PATHS)
+    key['gpu'] = gpu.identity()
 
     def measure():
         return measure_fusion(gpu, kernels, rows, cols, batch, weights, activation, repeats,
                               use_bias, use_residual)
 
-    medians, cached, path = _measurements(root/'fusion', key, kernels, names, measure, retune,
-                                         profile_out, profile_in)
+    profile, cached = _measurements(root/'fusion', key, kernels, names, measure, retune,
+                                    profile_out, profile_in)
+    return _residual_plan(gpu, profile, kernels, cached, root, weight_uses)
+
+
+def _residual_plan(gpu, profile, kernels, cached, root, weight_uses):
+    key, medians = profile.key, profile.medians
+    layout = 'packed' if key.get('packed') else 'row_major'
     prefix = ''
     comparison = None
-    if layout == 'auto':
-        layout, comparison = _choose_layout(medians, repeats, weight_uses)
+    if weight_uses is not None:
+        layout, comparison = _choose_layout(medians, key['repeats'], weight_uses)
         prefix = layout+'-'
         medians = {s: medians[prefix+s] for s in ACTIVATION_PATHS}
-    best, times = _winner(medians, repeats)
+    best, times = _winner(medians, key['repeats'])
     separate = best == 'separate'
-    return ResidualProjection(gpu, rows, cols, batch, weights, activation, use_bias, use_residual,
+    return ResidualProjection(gpu, key['rows'], key['cols'], key['batch'], key['weights'],
+                              key['activation'], key['use_bias'], key['use_residual'],
                               kernels[prefix+('projection' if separate else 'fused')],
                               kernels['apply'] if separate else None,
                               kernels['pack'] if layout == 'packed' else None,
-                              times, cached, path, comparison, root)
+                              times, cached, profile.path, comparison, root, profile)
 
 
 def _fusion_summary(plan, paths):
