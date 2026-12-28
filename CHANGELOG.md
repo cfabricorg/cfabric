@@ -22,6 +22,18 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **OpenQASM 2 frontend and quantum statevector runtime:**
+  `src/frontend/qasm/qasm.c` (`.qasm` / `--lang=qasm`) lowers circuits to the
+  `CF_RT_GROUP_Q` CORE capability in `src/runtime/q/q_core.c` (≤24 qubits,
+  sparse 2q/3q gate loops, single-pass `cfrt_q_u3`, `cfrt_q_re`/`cfrt_q_im`).
+  Supports `qreg`/`creg`, `measure`, `reset`, `barrier`, `if (creg == N)`,
+  user-defined `gate` definitions with parameter substitution, `sin`, `cos`,
+  `tan`, `exp`, `ln`, `sqrt` and `^` parameter expressions, `--qasm-shots=N`
+  histograms and `--qasm-seed=N`, and rejects aliased qubits. Examples in
+  `examples/qasm/`,
+  guide in `docs/qasm.md`; 10 statevectors verified against itsubaki/qasm in
+  `tests/frontends/qasm/oracle_golden.json`, with `make test-qasm` and
+  optional `make test-qasm-oracle QASM_ORACLE=...`.
 - **`cfpkg kernel` internal tools (no GNU awk/objcopy/`ld -r`/hostprogs):**
   `objcopy-strip` ELF rewriter (vdso64.so and inner vmlinux.bin strips),
   `ld-r` partial linker for composite objects, C reimplementations of

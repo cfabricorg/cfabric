@@ -300,6 +300,7 @@ typedef enum {
     CF_RT_CAP_Q_ALLOC,         /* statevector simulator: allocate n qubits */
     CF_RT_CAP_Q_FREE,          /* release a simulator handle */
     CF_RT_CAP_Q_GATE1,         /* single-qubit gate by code (+ angle) */
+    CF_RT_CAP_Q_U3,            /* arbitrary single-qubit U3(theta, phi, lambda) */
     CF_RT_CAP_Q_GATE2,         /* two-qubit gate by code (+ angle) */
     CF_RT_CAP_Q_GATE3,         /* three-qubit gate by code */
     CF_RT_CAP_Q_MEASURE,       /* sample one qubit, collapse and renormalize */

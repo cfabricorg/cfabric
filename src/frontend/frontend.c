@@ -105,6 +105,12 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
         return CF_FRONTEND_HANDLED;
     }
 #endif
+#if CF_FRONTEND_QASM
+    {
+        CfFrontendOption qopt = qasm_cli_option(argc, argv, index);
+        if (qopt != CF_FRONTEND_UNHANDLED) return qopt;
+    }
+#endif
 #if CF_FRONTEND_V
     if (!strncmp(argv[*index], "--v-cc=", 7)) {
         const char *driver = argv[*index] + 7;
@@ -153,6 +159,10 @@ void cf_frontend_help_topics(void) {
 #endif
 #if CF_FRONTEND_HOLYC
     fprintf(stderr, "  -std=holyc|holyc-lang  HolyC core or extended syntax (default: holyc-lang)\n");
+#endif
+#if CF_FRONTEND_QASM
+    fprintf(stderr, "  --qasm-shots=N         Run the OpenQASM circuit N times and print a histogram\n");
+    fprintf(stderr, "  --qasm-seed=N          Seed the OpenQASM measurement PRNG\n");
 #endif
 #if CF_FRONTEND_VALA
     vala_cli_help_topic();

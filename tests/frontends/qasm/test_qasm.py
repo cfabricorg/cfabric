@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""OpenQASM 2 subset frontend: examples, control flow, diagnostics, --exe."""
+"""OpenQASM 2 subset frontend: examples, gates, shots, diagnostics, --exe,
+and the checked-in statevectors generated from itsubaki/qasm (oracle_golden.json)."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -11,19 +13,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 CFABRIC = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "cfabric"
 EXAMPLES = ROOT / "examples" / "qasm"
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import oracle_itsubaki  # noqa: E402
 
 
-def run(path):
-    return subprocess.run([str(CFABRIC), str(path)], capture_output=True, text=True)
+def run(path, extra=()):
+    return subprocess.run([str(CFABRIC), *extra, str(path)], capture_output=True, text=True)
 
 
-def fails(tmp, name, src, needle):
-    path = Path(tmp) / name
-    path.write_text(src)
-    r = run(path)
-    assert r.returncode != 0, f"{name}: unexpectedly succeeded: {r.stdout}"
-    assert needle in r.stderr, f"{name}: stderr missing {needle!r}: {r.stderr}"
-    return r.stderr.splitlines()[0]
+def worst_error(ours, ref, size):
+    """Compare two amplitude dictionaries up to a global phase."""
+    pivot = next((k for k in range(size) if abs(ours.get(k, 0j)) > 0.1), None)
+    if pivot is None or abs(ref.get(pivot, 0j)) < 1e-9:
+        return None
+    ratio = ours[pivot] / ref[pivot]
+    return max(abs(ours.get(k, 0j) - ratio * ref.get(k, 0j)) for k in range(size))
 
 
 def main():
@@ -37,35 +42,39 @@ def main():
         total += 1
         try:
             how = fn()
-            print(f"PASS {name:<22} {how}")
+            print(f"PASS {name:<14} {how}")
         except AssertionError as e:
             failures += 1
             print(f"FAIL {name}: {e}")
 
-    def example(name, want):
-        path = EXAMPLES / name
-        assert path.exists(), f"missing {path}"
-        r = run(path)
-        assert r.returncode == 0, f"{name}: {r.stderr}"
-        assert r.stdout.strip() == want, f"{name}: got {r.stdout.strip()!r}, want {want!r}"
-        return want
-
     with tempfile.TemporaryDirectory() as tmp:
-        def case_examples():
-            example("bell.qasm", "c=11")
-            example("ghz.qasm", "c=111")
-            example("grover2.qasm", "c=11")
-            example("teleport.qasm", "c=01")
-            return "bell/ghz/grover2/teleport"
-        case("examples", case_examples)
+        tmp = Path(tmp)
 
-        def qasm_run(name, body, want):
-            src = "OPENQASM 2.0;\ninclude \"qelib1.inc\";\n" + body
-            path = Path(tmp) / name
-            path.write_text(src)
-            r = run(path)
+        def write(name, body):
+            path = tmp / name
+            path.write_text("OPENQASM 2.0;\n" + body)
+            return path
+
+        def qasm_run(name, body, want, extra=()):
+            path = write(name, body)
+            r = run(path, extra)
             assert r.returncode == 0, f"{name}: {r.stderr}"
             assert r.stdout.strip() == want, f"{name}: got {r.stdout.strip()!r}, want {want!r}"
+            return r
+
+        def case_examples():
+            want = {
+                "bell.qasm": "c=11",
+                "ghz.qasm": "c=111",
+                "grover2.qasm": "c=11",
+                "teleport.qasm": "c=01",
+            }
+            for name, out in want.items():
+                r = run(EXAMPLES / name)
+                assert r.returncode == 0, f"{name}: {r.stderr}"
+                assert r.stdout.strip() == out, f"{name}: got {r.stdout.strip()!r}"
+            return "bell/ghz/grover2/teleport"
+        case("examples", case_examples)
 
         def case_gates():
             qasm_run("hh.qasm", """
@@ -122,6 +131,84 @@ measure b[1] -> hi[1];
             return "gates + multiple registers"
         case("gates", case_gates)
 
+        def case_new_gates():
+            # control |1>, target |1>, CH -> |1>|->, H -> |1>|1>
+            qasm_run("ch.qasm", """
+qreg q[2]; creg c[2];
+x q[0]; x q[1];
+ch q[0], q[1];
+h q[1];
+measure q[1] -> c[1];
+""", "c=10")
+            # cu3(pi/2, 0, pi) == CH: H|0> then H -> |0>
+            qasm_run("cu3.qasm", """
+qreg q[2]; creg c[2];
+x q[0];
+cu3(pi/2, 0, pi) q[0], q[1];
+h q[1];
+measure q[1] -> c[1];
+""", "c=00")
+            # CCZ flips the phase of |111>: H .. CCZ .. H turns |1> into |0>? no:
+            # with both controls |1>, CCZ acts as Z on q[2]; H Z H = X.
+            qasm_run("ccz.qasm", """
+qreg q[3]; creg c[3];
+x q[0]; x q[1];
+h q[2];
+ccz q[0], q[1], q[2];
+h q[2];
+measure q[2] -> c[2];
+""", "c=100")
+            return "ch / cu3 / ccz"
+        case("new_gates", case_new_gates)
+
+        def case_gate_defs():
+            qasm_run("defs.qasm", """
+gate flip a { x a; }
+gate myh a { h a; }
+gate rot(theta) a { rz(theta) a; }
+gate bellish a, b { myh a; cx a, b; }
+qreg q[2]; creg c[2];
+bellish q[0], q[1];
+flip q[0];
+flip q[0];
+measure q[0] -> c[0];
+measure q[1] -> c[1];
+""", "c=11")
+            qasm_run("defparam.qasm", """
+gate rot(theta) a { rz(theta) a; }
+gate twice(t) a { rot(t) a; rot(t) a; }
+qreg q[1]; creg c[1];
+h q[0];
+twice(pi/2) q[0];
+h q[0];
+measure q[0] -> c[0];
+""", "c=1")
+            qasm_run("defU.qasm", """
+gate myx a { U(pi, 0, pi) a; }
+qreg q[1]; creg c[1];
+myx q[0];
+measure q[0] -> c[0];
+""", "c=1")
+            return "gate defs with params, nesting, U/CX primitives"
+        case("gate_defs", case_gate_defs)
+
+        def case_exprs():
+            qasm_run("exprs.qasm", """
+qreg q[2]; creg c[2];
+rx(sin(pi/2)*pi) q[0];
+ry(2^0*pi) q[1];
+measure q[0] -> c[0];
+measure q[1] -> c[1];
+""", "c=11")
+            qasm_run("exprs2.qasm", """
+qreg q[1]; creg c[1];
+rx(sqrt(4)*pi/2) q[0];
+h q[0]; h q[0];
+measure q[0] -> c[0];
+""", "c=1")
+            return "sin / sqrt / ^"
+        case("expressions", case_exprs)
+
         def case_teleport1():
             qasm_run("teleport1.qasm", """
 qreg q[3]; creg c[2];
@@ -139,24 +226,97 @@ measure q[2] -> c[1];
             return "|1> teleported and corrected"
         case("teleport_if", case_teleport1)
 
+        def case_shots():
+            bell = EXAMPLES / "bell.qasm"
+            r = run(bell, ["--qasm-shots=200", "--qasm-seed=7"])
+            assert r.returncode == 0, r.stderr
+            seen = {}
+            for line in r.stdout.splitlines():
+                parts = line.split()
+                assert len(parts) == 2 and parts[0].startswith("c="), line
+                bits, frac = parts[0][2:], parts[1]
+                count, shots = frac.split("/")
+                assert bits in ("00", "11"), bits
+                assert int(shots) == 200
+                seen[bits] = int(count)
+            assert sum(seen.values()) == 200 and len(seen) == 2, seen
+            r2 = run(bell, ["--qasm-shots=200", "--qasm-seed=7"])
+            assert r2.stdout == r.stdout, "same seed must reproduce the histogram"
+            r3 = run(bell, ["--qasm-shots=200", "--qasm-seed=8"])
+            assert r3.returncode == 0 and r3.stdout != r.stdout, "different seed gave same histogram"
+            # shots without a seed still run (deterministic default seed)
+            r4 = run(bell, ["--qasm-shots=50"])
+            assert r4.returncode == 0 and sum(int(x.split("/")[0]) for x in
+                                              (l.split()[1] for l in r4.stdout.splitlines())) == 50
+            return "histogram, --qasm-shots, --qasm-seed"
+        case("shots", case_shots)
+
+        def case_golden():
+            golden = json.loads((HERE / "oracle_golden.json").read_text())
+            assert golden, "oracle_golden.json is empty"
+            for name, (n, src) in oracle_itsubaki.CASES.items():
+                assert name in golden, f"{name} missing from golden"
+                path = tmp / f"oracle_{name}.qasm"
+                path.write_text(src)
+                env = dict(os.environ, CF_QASM_STATE="1")
+                r = subprocess.run([str(CFABRIC), str(path)], capture_output=True,
+                                   text=True, env=env)
+                assert r.returncode == 0, f"{name}: {r.stderr}"
+                ours = {}
+                for line in r.stdout.splitlines():
+                    if line.startswith("state "):
+                        _, i, re_, im_ = line.split()
+                        ours[int(i)] = complex(float(re_), float(im_))
+                ref = {k: complex(v[0], v[1]) for k, v in enumerate(golden[name]["amps"])}
+                err = worst_error(ours, ref, 1 << n)
+                assert err is not None and err <= 1.5e-3, f"{name}: max err {err}"
+            return f"{len(golden)} states match itsubaki/qasm"
+        case("oracle_golden", case_golden)
+
+        def fails(name, src, needle):
+            path = tmp / name
+            path.write_text(src)
+            r = run(path)
+            assert r.returncode != 0, f"{name}: unexpectedly succeeded: {r.stdout}"
+            assert needle in r.stderr, f"{name}: stderr missing {needle!r}: {r.stderr}"
+
         def case_diag():
-            fails(tmp, "big.qasm", "OPENQASM 2.0;\nqreg q[25];\n", "more than 24 qubits")
-            fails(tmp, "badgate.qasm", "OPENQASM 2.0;\nqreg q[1];\nfoo q[0];\n", "unknown gate")
-            fails(tmp, "gate.qasm", "OPENQASM 2.0;\nqreg q[1];\ngate g a { x a; }\n",
-                  "custom gate definitions")
-            fails(tmp, "range.qasm", "OPENQASM 2.0;\nqreg q[1];\nx q[3];\n", "out of range")
-            fails(tmp, "noreg.qasm", "OPENQASM 2.0;\nqreg q[1];\nx z[0];\n", "unknown register")
-            fails(tmp, "noq.qasm", "OPENQASM 2.0;\ncreg c[1];\n", "declares no qubits")
-            fails(tmp, "cond.qasm",
-                  "OPENQASM 2.0;\nqreg q[1]; creg c[1];\nif (c = 1) x q[0];\n",
+            fails("big.qasm", "OPENQASM 2.0;\nqreg q[25];\n", "more than 24 qubits")
+            fails("badgate.qasm", "OPENQASM 2.0;\nqreg q[1];\nfoo q[0];\n", "unknown gate")
+            fails("opaque.qasm", "OPENQASM 2.0;\nopaque g a;\n", "opaque")
+            fails("dup.qasm", "OPENQASM 2.0;\nqreg q[2];\ncx q[0], q[0];\n", "distinct qubits")
+            fails("dup3.qasm", "OPENQASM 2.0;\nqreg q[3];\nccx q[0], q[1], q[0];\n",
+                  "distinct qubits")
+            fails("dupdef.qasm", "OPENQASM 2.0;\nqreg q[2];\n"
+                  "gate g a, b { cx a, b; }\ng q[0], q[0];\n", "distinct qubits")
+            fails("range.qasm", "OPENQASM 2.0;\nqreg q[1];\nx q[3];\n", "out of range")
+            fails("noreg.qasm", "OPENQASM 2.0;\nqreg q[1];\nx z[0];\n", "unknown register")
+            fails("noq.qasm", "OPENQASM 2.0;\ncreg c[1];\n", "declares no qubits")
+            fails("cond.qasm", "OPENQASM 2.0;\nqreg q[1]; creg c[1];\nif (c = 1) x q[0];\n",
                   "expected '=='")
-            return "7 rejected"
+            fails("redef.qasm", "OPENQASM 2.0;\nqreg q[1];\n"
+                  "gate h a { x a; }\n", "redefine built-in")
+            fails("arity.qasm", "OPENQASM 2.0;\nqreg q[2];\n"
+                  "gate g a { x a; }\ng q[0], q[1];\n", "expects 1 qubit")
+            fails("recursive.qasm", "OPENQASM 2.0;\nqreg q[1];\n"
+                  "gate g a { g a; }\ng q[0];\n", "too deeply")
+            return "13 rejected"
         case("diagnostics", case_diag)
+
+        def case_bad_opts():
+            r = subprocess.run([str(CFABRIC), "--qasm-shots=0", str(EXAMPLES / "bell.qasm")],
+                               capture_output=True, text=True)
+            assert r.returncode != 0 and "--qasm-shots" in r.stderr, r.stderr
+            r = subprocess.run([str(CFABRIC), "--qasm-seed=xyz", str(EXAMPLES / "bell.qasm")],
+                               capture_output=True, text=True)
+            assert r.returncode != 0 and "--qasm-seed" in r.stderr, r.stderr
+            return "bad option values rejected"
+        case("bad_options", case_bad_opts)
 
         def case_exe():
             if not shutil.which("cc"):
                 return "skipped"
-            exe = Path(tmp) / "ghz_exe"
+            exe = tmp / "ghz_exe"
             r = subprocess.run([str(CFABRIC), "--exe", "-o", str(exe),
                                 str(EXAMPLES / "ghz.qasm")], capture_output=True, text=True)
             assert r.returncode == 0, f"--exe failed: {r.stderr}"

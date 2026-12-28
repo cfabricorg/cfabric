@@ -14,6 +14,7 @@ itsubaki displays qubit 0 as the leftmost character, cfabric's basis index has
 qubit 0 as the least significant bit, so the oracle's bitstring is reversed
 when mapped onto the basis index. Amplitudes are compared up to a global phase.
 """
+import json
 import os
 import re
 import subprocess
@@ -22,7 +23,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-CFABRIC = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "cfabric"
+CFABRIC = (Path(sys.argv[1]).resolve()
+           if len(sys.argv) > 1 and not sys.argv[1].startswith("--")
+           else ROOT / "cfabric")
 ORACLE = os.environ.get("QASM_ORACLE")
 TOL = 2e-3
 
@@ -104,6 +107,14 @@ h q[1];
 cx q[0], q[1];
 h q[0];
 """),
+    "ch": (2, """
+OPENQASM 2.0;
+qreg q[2];
+h q[0];
+ry(pi/3) q[1];
+ch q[0], q[1];
+crz(pi/2) q[1], q[0];
+"""),
     "entangled-rot": (4, """
 OPENQASM 2.0;
 qreg q[4];
@@ -165,29 +176,50 @@ def run_oracle(src, n, tmp, name):
     return amps
 
 
+def worst_error(ours, ref, size):
+    """Compare two amplitude dictionaries up to a global phase."""
+    pivot = next((k for k in range(size) if abs(ours.get(k, 0j)) > 0.1), None)
+    if pivot is None or abs(ref.get(pivot, 0j)) < 1e-9:
+        return None
+    ratio = ours[pivot] / ref[pivot]
+    return max(abs(ours.get(k, 0j) - ratio * ref.get(k, 0j)) for k in range(size))
+
+
+def write_golden(path, tmp):
+    """Store the oracle statevectors as JSON so the test suite checks them
+    against cfabric without needing Go or the itsubaki checkout."""
+    golden = {}
+    for name, (n, src) in CASES.items():
+        ref = run_oracle(src, n, tmp, name)
+        size = 1 << n
+        golden[name] = {
+            "n": n,
+            "amps": [[round(ref.get(k, 0j).real, 6), round(ref.get(k, 0j).imag, 6)]
+                     for k in range(size)],
+        }
+    Path(path).write_text(json.dumps(golden, indent=1) + "\n")
+    print(f"wrote {len(golden)} oracle states to {path}")
+
+
 def main():
+    args = sys.argv[2:] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else sys.argv[1:]
     if not ORACLE or not Path(ORACLE).exists():
         print("SKIP oracle check: set QASM_ORACLE to a built itsubaki/qasm binary")
         return 0
     failed = 0
     with tempfile.TemporaryDirectory() as tmp:
+        if len(args) == 2 and args[0] == "--write-golden":
+            write_golden(args[1], tmp)
+            return 0
         for name, (n, src) in CASES.items():
             ours = run_cfabric(src, tmp, name)
             ref = run_oracle(src, n, tmp, name)
             size = 1 << n
-            # Global phase: normalize against the first sizeable amplitude.
-            pivot = next((k for k in range(size) if abs(ours.get(k, 0)) > 0.1), None)
-            assert pivot is not None, f"{name}: cfabric produced no amplitude"
-            ratio = ours[pivot] / ref[pivot]
-            worst = 0.0
-            for k in range(size):
-                a = ours.get(k, 0j)
-                b = ratio * ref.get(k, 0j)
-                worst = max(worst, abs(a - b))
-            # also check normalization
+            err = worst_error(ours, ref, size)
             norm = sum(abs(v) ** 2 for v in ours.values())
-            ok = worst <= TOL and abs(norm - 1.0) < 1e-6
-            print(f"{'PASS' if ok else 'FAIL'} {name:<12} max|a - phase*ref| = {worst:.5f}")
+            ok = err is not None and err <= TOL and abs(norm - 1.0) < 1e-6
+            print(f"{'PASS' if ok else 'FAIL'} {name:<12} max|a - phase*ref| = "
+                  f"{(err if err is not None else float('nan')):.5f}")
             if not ok:
                 failed += 1
     if failed:

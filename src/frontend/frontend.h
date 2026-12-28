@@ -65,6 +65,7 @@ void cf_frontend_help_topics(void);
 void cf_frontend_compile(CfLanguage language, const char *source, const char *path);
 void ada_compile_pipeline(const char *source);
 void qasm_compile_pipeline(const char *source, const char *path);
+CfFrontendOption qasm_cli_option(int argc, char **argv, int *index);
 void ruby_compile_pipeline(const char *source, const char *path);
 void lua_compile_pipeline(const char *source, const char *path);
 void cf_assemble(const char *source, const char *path);

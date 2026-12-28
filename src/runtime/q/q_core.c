@@ -10,8 +10,10 @@
  *   6 Rx(theta)  7 Ry(theta)  8 Rz(theta)  9 P(theta)
  * Gate codes (cfrt_q_gate2, q0 = control where meaningful, q1 = target):
  *   0 CX   1 CZ   2 CY   3 SWAP   4 CRz(theta)   5 CP(theta)
+ *   6 CH   7 CRy(theta)   8 CRx(theta)
  * Gate codes (cfrt_q_gate3):
  *   0 CCX (Toffoli: q0,q1 control, q2 target)   1 CSWAP (q0 control)
+ * cfrt_q_u3 applies the full 2x2 U3(theta, phi, lambda) matrix in one pass.
  */
 
 #define CFQ_MAX_QUBITS 24
@@ -91,6 +93,17 @@ static void cfq_y_pair(double *v, long long i0, long long i1) {
     v[2 * i1 + 1] = xr;
 }
 
+static void cfq_apply_pair(double *v, long long i0, long long i1,
+                           double r00, double i00, double r01, double i01,
+                           double r10, double i10, double r11, double i11) {
+    double xr = v[2 * i0], xi = v[2 * i0 + 1];
+    double yr = v[2 * i1], yi = v[2 * i1 + 1];
+    v[2 * i0]     = (r00 * xr - i00 * xi) + (r01 * yr - i01 * yi);
+    v[2 * i0 + 1] = (r00 * xi + i00 * xr) + (r01 * yi + i01 * yr);
+    v[2 * i1]     = (r10 * xr - i10 * xi) + (r11 * yr - i11 * yi);
+    v[2 * i1 + 1] = (r10 * xi + i10 * xr) + (r11 * yi + i11 * yr);
+}
+
 /* Apply the 2x2 complex matrix [[r00+i*i00, r01+i*i01], [r10+i*i10, r11+i*i11]]
  * to the pair (|0>, |1>) of qubit q. */
 static void cfq_apply1(double *v, long long N, int q,
@@ -101,15 +114,29 @@ static void cfq_apply1(double *v, long long N, int q,
     for (base = 0; base < N; base += step << 1) {
         for (j = 0; j < step; j++) {
             long long i0 = base + j;
-            long long i1 = i0 + step;
-            double xr = v[2 * i0], xi = v[2 * i0 + 1];
-            double yr = v[2 * i1], yi = v[2 * i1 + 1];
-            v[2 * i0]     = (r00 * xr - i00 * xi) + (r01 * yr - i01 * yi);
-            v[2 * i0 + 1] = (r00 * xi + i00 * xr) + (r01 * yi + i01 * yr);
-            v[2 * i1]     = (r10 * xr - i10 * xi) + (r11 * yr - i11 * yi);
-            v[2 * i1 + 1] = (r10 * xi + i10 * xr) + (r11 * yi + i11 * yr);
+            cfq_apply_pair(v, i0, i0 + step,
+                           r00, i00, r01, i01, r10, i10, r11, i11);
         }
     }
+}
+
+/* Scatter the bits of j into the positions other than p<q (two qubits) or
+ * p<q<r (three qubits), leaving those positions zero. Lets 2q/3q gates visit
+ * only the 2^(n-2) / 2^(n-3) amplitudes they actually touch instead of scanning
+ * the whole statevector. */
+static long long cfq_deposit2(long long j, int p, int q) {
+    long long low  = j & ((1LL << p) - 1);
+    long long mid  = (j >> p) & ((1LL << (q - p - 1)) - 1);
+    long long high = j >> (q - 1);
+    return low | (mid << (p + 1)) | (high << (q + 1));
+}
+
+static long long cfq_deposit3(long long j, int p, int q, int r) {
+    long long low = j & ((1LL << p) - 1);
+    long long a = (j >> p) & ((1LL << (q - p - 1)) - 1);
+    long long b = (j >> (q - 1)) & ((1LL << (r - q - 1)) - 1);
+    long long c = j >> (r - 2);
+    return low | (a << (p + 1)) | (b << (q + 1)) | (c << (r + 1));
 }
 
 void cfrt_q_gate1(void *h, long long q, long long code, double theta) {
@@ -144,47 +171,97 @@ void cfrt_q_gate1(void *h, long long q, long long code, double theta) {
     }
 }
 
+void cfrt_q_u3(void *h, long long q, double theta, double phi, double lam) {
+    CfQState *s = (CfQState *)h;
+    double c, sn, cph, sph, cpl, spl;
+    if (!s || q < 0 || q >= s->n) return;
+    c = cos(theta * 0.5);
+    sn = sin(theta * 0.5);
+    cph = cos(phi);
+    sph = sin(phi);
+    cpl = cos(phi + lam);
+    spl = sin(phi + lam);
+    cfq_apply1(s->amp, 1LL << s->n, (int)q,
+               c, 0.0,
+               -sn * cos(lam), -sn * sin(lam),
+               sn * cph, sn * sph,
+               c * cpl, c * spl);
+}
+
 void cfrt_q_gate2(void *h, long long q0, long long q1, long long code, double theta) {
     CfQState *s = (CfQState *)h;
     double *v;
-    long long N, b0, b1, i;
+    long long N, b0, b1, j, count;
+    int p0, p1;
     if (!s || q0 < 0 || q0 >= s->n || q1 < 0 || q1 >= s->n || q0 == q1) return;
     v = s->amp;
     N = 1LL << s->n;
     b0 = 1LL << q0;
     b1 = 1LL << q1;
-    if (code == 0) {              /* CX: control q0, target q1 */
-        for (i = 0; i < N; i++)
-            if ((i & b0) && !(i & b1)) cfq_swap(v, i, i | b1);
-    } else if (code == 1) {       /* CZ */
-        for (i = 0; i < N; i++)
-            if ((i & b0) && (i & b1)) cfq_neg(v, i);
-    } else if (code == 2) {       /* CY: control q0, target q1 */
-        for (i = 0; i < N; i++)
-            if ((i & b0) && !(i & b1)) cfq_y_pair(v, i, i | b1);
-    } else if (code == 3) {       /* SWAP */
-        for (i = 0; i < N; i++)
-            if (!(i & b0) && (i & b1)) cfq_swap(v, i, i ^ b0 ^ b1);
-    } else if (code == 4) {       /* CRz(theta): control q0, target q1 */
+    p0 = q0 < q1 ? (int)q0 : (int)q1;
+    p1 = q0 < q1 ? (int)q1 : (int)q0;
+    count = N >> 2;
+    if (code == 4) {              /* CRz(theta): control q0, target q1 */
         double c = cos(theta * 0.5), sn = sin(theta * 0.5);
-        for (i = 0; i < N; i++) {
-            if ((i & b0) && !(i & b1)) {
-                long long j = i | b1;
-                cfq_mul(v + 2 * i, c, -sn);
-                cfq_mul(v + 2 * j, c, sn);
-            }
+        for (j = 0; j < count; j++) {
+            long long i00 = cfq_deposit2(j, p0, p1);
+            long long i10 = i00 | b0;   /* control on, target 0 */
+            long long i11 = i00 | b0 | b1;
+            cfq_mul(v + 2 * i10, c, -sn);
+            cfq_mul(v + 2 * i11, c, sn);
         }
-    } else if (code == 5) {       /* CP(theta): phase on |11> */
+        return;
+    }
+    if (code == 5) {              /* CP(theta): phase on |11> */
         double c = cos(theta), sn = sin(theta);
-        for (i = 0; i < N; i++)
-            if ((i & b0) && (i & b1)) cfq_mul(v + 2 * i, c, sn);
+        for (j = 0; j < count; j++) {
+            long long i11 = cfq_deposit2(j, p0, p1) | b0 | b1;
+            cfq_mul(v + 2 * i11, c, sn);
+        }
+        return;
+    }
+    if (code == 6) {              /* CH: control q0, target q1 */
+        double t = 0.70710678118654752440;
+        for (j = 0; j < count; j++) {
+            long long i00 = cfq_deposit2(j, p0, p1);
+            cfq_apply_pair(v, i00 | b0, i00 | b0 | b1, t, 0, t, 0, t, 0, -t, 0);
+        }
+        return;
+    }
+    if (code == 7 || code == 8) { /* CRy(theta) / CRx(theta) */
+        double c = cos(theta * 0.5), sn = sin(theta * 0.5);
+        for (j = 0; j < count; j++) {
+            long long i00 = cfq_deposit2(j, p0, p1);
+            long long i10 = i00 | b0;
+            long long i11 = i00 | b0 | b1;
+            if (code == 7)
+                cfq_apply_pair(v, i10, i11, c, 0, -sn, 0, sn, 0, c, 0);
+            else
+                cfq_apply_pair(v, i10, i11, c, 0, 0, -sn, 0, -sn, c, 0);
+        }
+        return;
+    }
+    for (j = 0; j < count; j++) {
+        long long i00 = cfq_deposit2(j, p0, p1);
+        long long i01 = i00 | b1;
+        long long i10 = i00 | b0;
+        long long i11 = i00 | b0 | b1;
+        if (code == 0)            /* CX: control q0, target q1 */
+            cfq_swap(v, i10, i11);
+        else if (code == 1)       /* CZ */
+            cfq_neg(v, i11);
+        else if (code == 2)       /* CY: control q0, target q1 */
+            cfq_y_pair(v, i10, i11);
+        else if (code == 3)       /* SWAP */
+            cfq_swap(v, i01, i10);
     }
 }
 
 void cfrt_q_gate3(void *h, long long q0, long long q1, long long q2, long long code) {
     CfQState *s = (CfQState *)h;
     double *v;
-    long long N, b0, b1, b2, i;
+    long long N, b0, b1, b2, j, count;
+    int p0, p1, p2, tmp;
     if (!s || q0 < 0 || q0 >= s->n || q1 < 0 || q1 >= s->n ||
         q2 < 0 || q2 >= s->n) return;
     if (q0 == q1 || q0 == q2 || q1 == q2) return;
@@ -193,12 +270,20 @@ void cfrt_q_gate3(void *h, long long q0, long long q1, long long q2, long long c
     b0 = 1LL << q0;
     b1 = 1LL << q1;
     b2 = 1LL << q2;
-    if (code == 0) {              /* CCX: controls q0, q1; target q2 */
-        for (i = 0; i < N; i++)
-            if ((i & b0) && (i & b1) && !(i & b2)) cfq_swap(v, i, i | b2);
-    } else if (code == 1) {       /* CSWAP: control q0, swap q1 and q2 */
-        for (i = 0; i < N; i++)
-            if ((i & b0) && !(i & b1) && (i & b2)) cfq_swap(v, i, i ^ b1 ^ b2);
+    p0 = (int)q0; p1 = (int)q1; p2 = (int)q2;
+    if (p0 > p1) { tmp = p0; p0 = p1; p1 = tmp; }
+    if (p1 > p2) { tmp = p1; p1 = p2; p2 = tmp; }
+    if (p0 > p1) { tmp = p0; p0 = p1; p1 = tmp; }
+    count = N >> 3;
+    for (j = 0; j < count; j++) {
+        long long i000 = cfq_deposit3(j, p0, p1, p2);
+        if (code == 0) {          /* CCX: controls q0, q1; target q2 */
+            long long a = i000 | b0 | b1;
+            cfq_swap(v, a, a | b2);
+        } else if (code == 1) {   /* CSWAP: control q0, swap q1 and q2 */
+            long long a = i000 | b0 | b2;
+            cfq_swap(v, a, a ^ b1 ^ b2);
+        }
     }
 }
 

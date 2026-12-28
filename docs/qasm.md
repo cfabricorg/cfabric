@@ -1,0 +1,102 @@
+# OpenQASM 2 in CFabric
+
+A quantum circuit frontend on a small statevector runtime. No external
+simulator: the compiler embeds `src/runtime/q/q_core.c` as the `CF_RT_GROUP_Q`
+CORE capability and translates the circuit into C that drives it, so JIT,
+`--exe`, `-e` and stdin all work.
+
+```sh
+make
+./cfabric examples/qasm/bell.qasm
+./cfabric --qasm-shots=200 --qasm-seed=7 examples/qasm/bell.qasm
+make test-qasm
+```
+
+The four examples are `bell.qasm`, `ghz.qasm`, `grover2.qasm` (2-qubit search
+for `|11>` in one iteration) and `teleport.qasm` (with `if (c == N)`
+feed-forward).
+
+## Shots and seeding
+
+- `--qasm-shots=N` (1..10,000,000, default 1) runs the circuit `N` times and
+  prints a histogram per classical register: `c=11 503/1000`, in first-seen
+  order.
+- `--qasm-seed=N` seeds the measurement PRNG once before the first shot. The
+  default (0) is the runtime's fixed default seed, so a run is reproducible.
+- With `--qasm-shots=1` the output is the bare register value, one line per
+  register: `c=11`.
+
+## Language subset
+
+- `OPENQASM 2.0;`, `include "...";` (ignored), `barrier`.
+- `qreg name[n];`, `creg name[n];` (multiple registers, up to 24 qubits and
+  64-bit classical registers).
+- `measure q[i] -> c[j];`, `reset q[i];`, `if (creg == N) <gate|measure|reset>;`.
+- Gates: `h x y z s sdg t tdg id rx ry rz p u1 u2 u3 cx cz cy swap crz cp cu1
+  ch cu3 ccz ccx cswap` plus the `U`/`CX` primitives and aliases `cnot`,
+  `toffoli`, `fredkin`, `cphase`, `cnot`.
+- User-defined gates: `gate name(params) a, b { ... }` are expanded by inlining
+  with parameter substitution; bodies may call built-ins or earlier user gates.
+  Recursion is rejected. `opaque` and custom definitions with the same name as
+  a built-in are rejected.
+- Parameter expressions: numbers, `pi`, `+ - * / ^`, parentheses, and
+  `sin cos tan exp ln sqrt`. They are emitted as C expressions (calling libm
+  when needed).
+- Gate/qubit aliasing is rejected (`cx q[0], q[0];` is a diagnostic, not a
+  no-op).
+
+## Bit ordering and output
+
+- Basis index is little-endian: qubit `q` is bit `q` of the amplitude index,
+  matching the OpenQASM specification.
+- A classical register is printed as `name=bits` with the highest classical
+  index on the left (`c[2]c[1]c[0]`), matching Qiskit. The `if (c == N)`
+  comparison uses the same integer value (`c[0]` is the least significant bit).
+- `CF_QASM_STATE=1` prints `state <index> <re> <im>` for every amplitude before
+  measurement; `CF_QASM_DUMP_C=1` prints the generated C program to stderr.
+
+## Runtime API (`cfrt_q_*`)
+
+| Function | Meaning |
+| :--- | :--- |
+| `void *cfrt_q_alloc(i64 n)` | statevector for `n` qubits (1..24), `NULL` otherwise |
+| `cfrt_q_free(h)` | release |
+| `cfrt_q_gate1(h, q, code, theta)` | 0 H, 1 X, 2 Y, 3 Z, 4 S, 5 T, 6 Rx, 7 Ry, 8 Rz, 9 P |
+| `cfrt_q_u3(h, q, theta, phi, lambda)` | arbitrary single-qubit U3 in one pass |
+| `cfrt_q_gate2(h, q0, q1, code, theta)` | 0 CX, 1 CZ, 2 CY, 3 SWAP, 4 CRz, 5 CP, 6 CH, 7 CRy, 8 CRx |
+| `cfrt_q_gate3(h, q0, q1, q2, code)` | 0 CCX, 1 CSWAP |
+| `cfrt_q_measure(h, q)` | sample, collapse, renormalize; returns 0 or 1 |
+| `cfrt_q_reset(h, q)` | measure and flip back to `|0>` |
+| `cfrt_q_prob(h, q)` | `P(qubit == 1)` without collapse |
+| `cfrt_q_re(h, i)`, `cfrt_q_im(h, i)` | amplitude at basis index `i` |
+| `cfrt_q_seed(u64)` | seed the measurement PRNG |
+
+2-qubit and 3-qubit gates iterate only the `2^(n-2)` / `2^(n-3)` amplitudes
+they touch. The catalog is available to any frontend that mentions the names;
+`--rt-list` lists them. It is a CORE capability: native link step only (JIT,
+`--exe`, `--link`), not `-c` or `--verilog`.
+
+## Oracle
+
+`tests/frontends/qasm/oracle_itsubaki.py` cross-checks amplitudes against
+[itsubaki/qasm](https://github.com/itsubaki/qasm) (Go, OpenQASM 3). Its bit
+display puts qubit 0 on the left, so the script reverses its bitstrings when
+mapping onto our little-endian index and compares up to a global phase. The
+same states are committed in `tests/frontends/qasm/oracle_golden.json`, so
+`make test-qasm` verifies against the oracle without Go; the live check is:
+
+```sh
+git clone --depth 1 https://github.com/itsubaki/qasm /tmp/qasm-src
+(cd /tmp/qasm-src && go build -o /tmp/qasm-go .)
+make test-qasm-oracle QASM_ORACLE=/tmp/qasm-go
+# regenerate the golden file:
+QASM_ORACLE=/tmp/qasm-go python3 tests/frontends/qasm/oracle_itsubaki.py --write-golden tests/frontends/qasm/oracle_golden.json
+```
+
+## Limits
+
+- 24 qubits (256 MB statevector), noiseless simulation, no density matrix.
+- Single-shot semantics for hybrid programs beyond `--qasm-shots`; for classical
+  loops around circuits call the `cfrt_q_*` functions directly from C.
+- OpenQASM 3 syntax (`qubit[n] q;`, `bit`, `ctrl @`, `def`, `for`) is not
+  accepted; use the QASM 2 subset above.

@@ -1492,9 +1492,9 @@ def case_list(tmp):
                  "cfrt_buf_push", "cfrt_buf_pop", "cfrt_buf_get",
                  "cfrt_buf_push_bytes"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
-    for name in ("cfrt_q_alloc", "cfrt_q_free", "cfrt_q_gate1", "cfrt_q_gate2",
-                 "cfrt_q_gate3", "cfrt_q_measure", "cfrt_q_reset",
-                 "cfrt_q_prob", "cfrt_q_seed"):
+    for name in ("cfrt_q_alloc", "cfrt_q_free", "cfrt_q_gate1", "cfrt_q_u3",
+                 "cfrt_q_gate2", "cfrt_q_gate3", "cfrt_q_measure", "cfrt_q_reset",
+                 "cfrt_q_prob", "cfrt_q_re", "cfrt_q_im", "cfrt_q_seed"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     assert re.search(r"^cf_map_insert\s+u64\(void \*, void \*, u64, void \*, void \*\)",
