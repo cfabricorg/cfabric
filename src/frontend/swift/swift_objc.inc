@@ -197,7 +197,16 @@ static uint16_t sw_property_dictionary(SwiftParser *p, SwVal value, int line) {
     return dict;
 }
 
-static SwVal sw_defaults_dictionary(SwiftParser *p, uint16_t defaults, int write, int line) {
+static SwVal sw_native_bytes_optional(SwiftParser *p, uint16_t obj, int text, int line);
+
+static uint16_t sw_nsdata_object(SwiftParser *p, SwVal data, int line) {
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSData");
+    uint16_t bytes[] = {sw_packed_bytes(p, data, 0, line), data.w[1]};
+    return sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, bytes, 2);
+}
+
+static SwVal sw_defaults_member(SwiftParser *p, uint16_t defaults, const char *field, int line) {
+    int write = !strcmp(field, "set"), remove = !strcmp(field, "removeObject");
     sw_expect_sym(p, "(");
     SwVal value = {0};
     if (write) {
@@ -208,22 +217,29 @@ static SwVal sw_defaults_dictionary(SwiftParser *p, uint16_t defaults, int write
     sw_expect_sym(p, ":");
     SwVal key = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
     sw_expect_sym(p, ")");
-    if (!write) {
-        sw_expect_word(p, "as");
-        sw_expect_sym(p, "?");
-        value.type = sw_parse_base_type(p);
+    int data = write ? value.type >= 0 && p->types[value.type].kind == SW_T_DATA : !strcmp(field, "data");
+    if (!data && !remove) {
+        if (!write) {
+            sw_expect_word(p, "as");
+            sw_expect_sym(p, "?");
+            value.type = sw_parse_base_type(p);
+        }
+        if (value.type < 0 || p->types[value.type].kind != SW_T_DICT || p->types[value.type].ref != SW_TYPE_STRING)
+            sw_die(line, "expected a String-keyed preferences dictionary");
+        int elem = p->types[value.type].inner;
+        if (elem != SW_TYPE_DOUBLE && elem != SW_TYPE_STRING && elem != SW_TYPE_INT && elem != SW_TYPE_BOOL)
+            sw_die(line, "unsupported preferences dictionary element");
     }
-    if (value.type < 0 || p->types[value.type].kind != SW_T_DICT || p->types[value.type].ref != SW_TYPE_STRING)
-        sw_die(line, "expected a String-keyed preferences dictionary");
-    int elem = p->types[value.type].inner;
-    if (elem != SW_TYPE_DOUBLE && elem != SW_TYPE_STRING && elem != SW_TYPE_INT && elem != SW_TYPE_BOOL)
-        sw_die(line, "unsupported preferences dictionary element");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t name = sw_nsstring_object(p, key, line);
     SwVal result = sw_void_value();
-    if (write) {
-        uint16_t args[] = {sw_property_dictionary(p, value, line), name};
+    if (remove) sw_objc_send(p, NULL, "removeObjectForKey:", defaults, &name, 1);
+    else if (write) {
+        uint16_t args[] = {data ? sw_nsdata_object(p, value, line) : sw_property_dictionary(p, value, line), name};
         sw_objc_send(p, NULL, "setObject:forKey:", defaults, args, 2);
+    } else if (data) {
+        uint16_t obj = sw_objc_send(p, NULL, "dataForKey:", defaults, &name, 1);
+        result = sw_native_bytes_optional(p, obj, 0, line);
     } else {
         uint16_t dict = sw_objc_send(p, NULL, "dictionaryForKey:", defaults, &name, 1);
         result = json_read_result(p, dict, value.type, line);
@@ -351,8 +367,9 @@ static SwVal sw_notification_add(SwiftParser *p, uint16_t center, int line) {
 }
 
 static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
-    if (p->types[v.type].kind == SW_T_USER_DEFAULTS && (!strcmp(field, "dictionary") || !strcmp(field, "set")))
-        return sw_defaults_dictionary(p, v.w[0], !strcmp(field, "set"), line);
+    if (p->types[v.type].kind == SW_T_USER_DEFAULTS && (!strcmp(field, "dictionary") ||
+        !strcmp(field, "set") || !strcmp(field, "data") || !strcmp(field, "removeObject")))
+        return sw_defaults_member(p, v.w[0], field, line);
     if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER && !strcmp(field, "add"))
         return sw_notification_add(p, v.w[0], line);
     if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER &&
@@ -2459,9 +2476,7 @@ void sw_request_set(SwiftParser *p, SwVal request, const char *field, int line) 
         SwVal data = sw_optional_payload(p, value, line);
         uint16_t raw;
         if (body) {
-            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSData");
-            uint16_t bytes[] = {sw_packed_bytes(p, data, 0, line), data.w[1]};
-            raw = sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, bytes, 2);
+            raw = sw_nsdata_object(p, data, line);
         } else raw = sw_nsstring_object(p, data, line);
         uint16_t arg = sw_node(OP_MUX, FLAG_PURE, 0, raw, sw_const(0), value.w[0], 0);
         sw_objc_send(p, NULL, body ? "setHTTPBody:" : "setHTTPMethod:", obj, &arg, 1);
