@@ -32,11 +32,12 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
     if (!first || p->lex.t.kind != SW_SYM) return -1;
     int array = !strcmp(p->lex.t.text, "[");
     int closure = !strcmp(p->lex.t.text, "{");
-    if (!closure && !array && strcmp(p->lex.t.text, ".")) return -1;
+    int path = !strcmp(p->lex.t.text, "\\");
+    if (!path && !closure && !array && strcmp(p->lex.t.text, ".")) return -1;
     SwLexer look = p->lex;
     sw_next(&look);
     if (array && strcmp(look.t.text, ".")) return -1;
-    if (!closure && !array && look.t.kind != SW_ID) return -1;
+    if (!path && !closure && !array && look.t.kind != SW_ID) return -1;
     int type = -1;
     for (int i = 0; i < count; i++) {
         SwFunc *m = &methods[i];
@@ -50,11 +51,15 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
             if (used++ != n) continue;
             int candidate = m->ptypes[j];
             if (sw_is_optional(p, candidate)) candidate = p->types[candidate].inner;
-            if (type >= 0 && candidate != type) return -1;
+            if (path) {
+                if (candidate < 0 || p->types[candidate].kind != SW_T_KEY_PATH) return -1;
+                if (type >= 0 && p->types[type].ref != p->types[candidate].ref) return -1;
+            } else if (type >= 0 && candidate != type) return -1;
             type = candidate;
             break;
         }
     }
+    if (path) return type;
     if (closure) return type >= 0 && p->types[type].kind == SW_T_CALLBACK ? type : -1;
     if (array) return type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY ? type : -1;
     if (sw_is_enum(p, type) || (type >= 0 && (p->types[type].kind == SW_T_FILE_MANAGER ||
@@ -1116,7 +1121,8 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
         nargs = sw_labeled_defaults(p, m, en->method_labels[m - en->methods], labels, args, nargs, line);
     } else if (!m->is_getter && !m->is_generic) {
         char labels[16][48];
-        sw_labeled_args(p, args, &nargs, line, labels);
+        sw_contextual_args(p, args, &nargs, line, labels, m, p->builtin_methods,
+                           p->builtin_method_labels, p->builtin_method_count, NULL, NULL);
         m = sw_select_method(p, p->builtin_methods, p->builtin_method_labels, p->builtin_method_count,
                              type_name, m, args, nargs, labels, line);
         char (*expected)[48] = p->builtin_method_labels[m - p->builtin_methods];
@@ -3961,8 +3967,11 @@ SwVal sw_primary(SwiftParser *p) {
     int line = tok.line;
     if (sw_accept_sym(p, "\\")) {
         SwStruct *sd = p->lex.t.kind == SW_ID ? sw_struct_find(p, p->lex.t.text) : NULL;
+        if (sd) sw_next(&p->lex);
+        else if (p->expression_type >= 0 && p->types[p->expression_type].kind == SW_T_KEY_PATH &&
+                 sw_is_struct(p, p->types[p->expression_type].ref) && !strcmp(p->lex.t.text, "."))
+            sd = &p->structs[p->types[p->types[p->expression_type].ref].ref];
         if (!sd) sw_die(line, "key path requires a concrete struct root");
-        sw_next(&p->lex);
         sw_expect_sym(p, ".");
         int fi = p->lex.t.kind == SW_ID ? sw_struct_field_index(sd, p->lex.t.text) : -1;
         if (fi < 0) sw_die(line, "expected a stored property in key path");
