@@ -150,6 +150,17 @@ The caller owns the buffers and synchronizes the stream before reading results o
 calling `cf_cuda_unload`. Keep the same context current. The
 [C driver test](../tests/backends/gpu/cuda_device_probe.c) exercises this lifecycle.
 
+For repeated sequences, [cf_cuda_graph.h](../include/cf_cuda_graph.h)
+works with either the native launcher or a standalone host. Pass a live
+CUDA driver handle to `cf_cuda_graph_init`. If optional symbols are missing,
+keep using direct submission. Call `cf_cuda_graph_capture` with an empty
+executable handle, a non-legacy stream and a callback that only enqueues
+work on that stream. Capture does not run the kernels. Submit the first
+and subsequent iterations with `api.launch(exec, stream)`. The graph fixes
+the argument buffer addresses and grid sizes. Update the contents in stream
+order or after completion. Synchronize before `api.release(exec)`, unloading
+the module, closing the driver or freeing referenced storage.
+
 The frontend accepts CFabric languages. CUDA C++ syntax, arbitrary vendor
 library calls, multidimensional launch geometry and persistent GPU workers
 are outside this interface. PTX uses native device functions for scalar calls,

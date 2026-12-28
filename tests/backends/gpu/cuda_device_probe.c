@@ -1,5 +1,6 @@
 /* Exercise CFabric's asynchronous driver API without CUDA build dependencies. */
 #include "cfabric.h"
+#include "cf_cuda_graph.h"
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,19 @@ static int load_kernel(CfCudaKernel *k, const char *path) {
     if (!cf_cuda_load(k, text)) return 0;
     fprintf(stderr, "%s\n", cf_last_error());
     return 1;
+}
+
+typedef struct {
+    const CfCudaKernel *kernel;
+    uint64_t args;
+    int fail;
+} ScalePair;
+
+static int record_pair(void *stream, void *data) {
+    ScalePair *pair = data;
+    if (cf_cuda_launch_device(pair->kernel, pair->args, 0, 4, 64, stream)) return -1;
+    if (pair->fail) return 17;
+    return cf_cuda_launch_device(pair->kernel, pair->args, 0, 4, 64, stream);
 }
 
 int main(int argc, char **argv) {
@@ -75,6 +89,34 @@ int main(int argc, char **argv) {
             fprintf(stderr, "scale mismatch at %u: %g\n", i, values[i]);
             return 1;
         }
+    CfCudaGraphApi graphs = {0};
+    if (!cf_cuda_graph_init(&graphs, driver)) {
+        ScalePair pair = {&k, device_args, 1};
+        void *exec = NULL;
+        if (cf_cuda_graph_capture(&graphs, &exec, stream, record_pair, &pair) != 17 || exec)
+            return 1;
+        pair.fail = 0;
+        CHECK(cf_cuda_graph_capture(&graphs, &exec, stream, record_pair, &pair));
+        if (!exec || !cf_cuda_graph_capture(&graphs, &exec, stream, record_pair, &pair))
+            return 1;
+        for (int pass = 0; pass < 2; pass++) {
+            /* Replay reads updated device slots. The captured launches
+             * and the discarded half-pair must not have run during capture. */
+            args[0] = pass ? w : x;
+            CHECK(upload(device_args, args, sizeof(args)));
+            CHECK(graphs.launch(exec, stream));
+            CHECK(stream_sync(stream));
+            CHECK(download(values, args[0], sizeof(values)));
+            for (unsigned i = 0; i < 256; i++) {
+                float v = ((float)i - 128) * weights[i] * weights[i];
+                v *= weights[i] * weights[i];
+                if (values[i] != (pass ? v * (v * weights[i]) : v)) return 1;
+            }
+        }
+        CHECK(graphs.release(exec));
+        CHECK(upload(w, weights, sizeof(weights)));
+        puts("CUDA capture, discard and replay passed");
+    }
     CHECK(cf_cuda_unload(&k));
     CHECK(load_kernel(&k, argv[4]));
     args[0] = w;
