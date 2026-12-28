@@ -2312,19 +2312,32 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
         if (cf_str_eq(mnemonic, CF_STR_LIT(".p2align")) || cf_str_eq(mnemonic, CF_STR_LIT(".align")) ||
             cf_str_eq(mnemonic, CF_STR_LIT(".balign"))) {
             int64_t av = 0;
+            int64_t fillv = -1, maxskip = -1;
+            unsigned char padb = (sec->flags & 4) ? 0x90 : 0;
             {
-                const char *comma = memchr(text.ptr, ',', text.len);
-                CfStr first = comma ? cf_str_between(text.ptr, comma)
-                                    : cf_str(text.ptr, text.len);
-                if (!asm_parse_cint(first, &av)) {
-                    AsmExprVal ev;
-                    if (!asm_eval_expr(first, sec, ctx->pass, &ev) || ev.kind != 0)
-                        cf_die(line, "unsupported '%.*s' argument", CF_STR_FMT(mnemonic));
-                    av = ev.num;
+                CfStr rest = text;
+                for (int part = 0; part < 3 && rest.len; part++) {
+                    const char *comma = memchr(rest.ptr, ',', rest.len);
+                    CfStr one = asm_trim(comma ? cf_str_between(rest.ptr, comma)
+                                               : cf_str(rest.ptr, rest.len));
+                    int64_t v = 0;
+                    if (one.len && !asm_parse_cint(one, &v)) {
+                        AsmExprVal ev;
+                        if (!asm_eval_expr(one, sec, ctx->pass, &ev) || ev.kind != 0)
+                            cf_die(line, "unsupported '%.*s' argument", CF_STR_FMT(mnemonic));
+                        v = ev.num;
+                    }
+                    if (part == 0) {
+                        av = v;
+                        if (av < 0 || av > 65536)
+                            cf_die(line, "unsupported '%.*s' argument", CF_STR_FMT(mnemonic));
+                    } else if (part == 1) fillv = v;
+                    else maxskip = v;
+                    if (!comma) break;
+                    rest = cf_str(comma + 1, rest.len - (size_t)(comma + 1 - rest.ptr));
                 }
-                if (av < 0 || av > 65536)
-                    cf_die(line, "unsupported '%.*s' argument", CF_STR_FMT(mnemonic));
             }
+            if (fillv >= 0) padb = (unsigned char)fillv;
             /* .p2align takes a power-of-two exponent; .align/.balign take
              * a byte boundary directly (x86 GAS semantics). */
             uint32_t boundary = cf_str_eq(mnemonic, CF_STR_LIT(".p2align"))
@@ -2332,8 +2345,8 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
             if (boundary == 0) boundary = 1;
             if (boundary > sec->maxalign) sec->maxalign = boundary;
             uint32_t pad = (boundary - ((uint32_t)sec->data.len & (boundary - 1))) & (boundary - 1);
+            if (maxskip >= 0 && (int64_t)pad > maxskip) pad = 0;
             if (ctx->pass == 2) {
-                unsigned char padb = (sec->flags & 4) ? 0x90 : 0;
                 for (uint32_t i = 0; i < pad; i++) asmbuf_byte(&sec->data, padb);
             } else sec->data.len += pad;
             return;
@@ -4159,11 +4172,12 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         else if (last == 'l') { size = 0; m.len--; had_suffix = true; }
         else if (last == 'q' && mode64) { size = 3; m.len--; had_suffix = true; }
     }
-    /* No suffix: GAS infers operand size from register operand widths. */
-    if (!had_suffix && size == 0 &&
-        ((a0 && a0->kind == X86A_REG && a0->size == 3) ||
-         (a1 && a1->kind == X86A_REG && a1->size == 3)))
-        size = 3;
+    /* No suffix: GAS infers operand size from register operand widths
+     * (byte/word regs select 8/16-bit forms, e.g. cmp %dil, %sil). */
+    if (!had_suffix && size == 0) {
+        if (a0 && a0->kind == X86A_REG && a0->size) size = a0->size;
+        else if (a1 && a1->kind == X86A_REG && a1->size) size = a1->size;
+    }
 
     /* --- No-operand instructions --- */
     if (x86_asm_is(m, "pusha") || x86_asm_is(m, "popa")) {
