@@ -3666,12 +3666,14 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
                 const char *suffix = p;
 #endif
                 uint16_t sfx = 0;
+                int lcount = 0;
                 if (hex || (st[0] == '0' && p - st > 1)) sfx |= 4; /* hex/octal/binary */
                 while (*p == 'u' || *p == 'U' || *p == 'l' || *p == 'L') {
                     if (*p == 'u' || *p == 'U') sfx |= 1;
-                    if (*p == 'l' || *p == 'L') sfx |= 2;
+                    if (*p == 'l' || *p == 'L') { lcount++; sfx |= 2; }
                     p++;
                 }
+                if (lcount >= 2) sfx |= 8;   /* long long (distinct from long on ILP32) */
 #if CF_FRONTEND_CHECKED_C
                 if (g_cf.cli_flags & CLI_CHECKED) check_integer_literal(st, suffix, p, uv, line);
 #endif

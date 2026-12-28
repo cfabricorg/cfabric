@@ -10,6 +10,7 @@
  *   - Tail-call optimization (OP_CORE_TAIL), libc FFI (OP_EXTERN_CALL),
  *     hardware math (sqrt/fabs/floor/abs) & bare-metal MMIO intrinsics
  * ============================================================================ */
+#include <stdarg.h>
 #include "policy.h"
 #include "c_synth_internal.h"
 #ifndef CF_EMBED
@@ -100,6 +101,11 @@ static bool         s_generated_source;
 uint32_t cf_token_pos;
 static int      s_cur_core_id;
 static IPCore  *s_cur_core;
+/* True while synthesizing a body that compact_object will discard (an
+ * unreferenced definition).  Inline asm that cannot be encoded in this
+ * target is tolerated there: GCC never emits such bodies, and headers carry
+ * generic helpers whose asm is specific to another bitness. */
+bool cf_synth_body_pruned;
 /* Stack-resident bindings do not consume Flip-Flop slots. Keep stable
  * addresses for the local table while nested initializer expressions parse. */
 /* Must cover MAX_LOCALS: push_local() admits up to MAX_LOCALS bindings in a
@@ -823,6 +829,7 @@ static int s_inline_depth;
  * recursion) can never terminate on its own, so it falls back to a call. */
 static uint16_t s_inline_chain[24];
 static uint32_t s_inline_end_lbl;
+static void prescan_asm_memory_operands(const FuncBodyInfo *body);
 static uint16_t s_inline_result_slot;
 static CType s_inline_ret_type;
 
@@ -1287,11 +1294,13 @@ typedef struct {
 static CType int_literal_type(const Token *t) {
     bool u = (t->len & 1) != 0;
     bool l = (t->len & 2) != 0;
+    bool ll = (t->len & 8) != 0;   /* long long suffix (64-bit on ILP32/ILP16) */
     if (cf_target_int16()) {
         /* 16-bit int, 32-bit long.  Hex/octal/binary literals may take the
          * unsigned type at each rank (C99 6.4.4.1). */
         bool nondec = (t->len & 4) != 0;
         uint64_t v = (uint64_t)t->val;
+        if (ll) return make_type(u ? TY_U64 : (v <= INT64_MAX ? TY_I64 : TY_U64));
         if (l) {
             if (u || nondec) return make_type(v <= UINT32_MAX ? (u || v > INT32_MAX ? TY_U32 : TY_I32)
                                                               : TY_U64);
@@ -1311,9 +1320,29 @@ static CType int_literal_type(const Token *t) {
     }
     bool nondec = (t->len & 4) != 0;
     uint64_t v = (uint64_t)t->val;
-    if (u && l) return make_type(TY_U64);
+    if (cf_target_ilp32()) {
+        /* ILP32: int and long are 32 bits, long long is 64 bits.  L/UL
+         * literals stay 32-bit unless the value needs long long; LL/ULL are
+         * always 64-bit. */
+        if (ll) return make_type(u ? TY_U64 : (v <= INT64_MAX ? TY_I64 : TY_U64));
+        if (u) return make_type(v <= UINT32_MAX ? TY_U32 : TY_U64);
+        if (l) {
+            if (v <= INT32_MAX) return make_type(TY_I32);
+            if (nondec && v <= UINT32_MAX) return make_type(TY_U32);
+            return make_type(v <= INT64_MAX ? TY_I64 : TY_U64);
+        }
+        if (!nondec) {
+            if (v <= INT32_MAX) return make_type(TY_I32);
+            return make_type(v <= INT64_MAX ? TY_I64 : TY_U64);
+        }
+        if (v <= INT32_MAX) return make_type(TY_I32);
+        if (v <= UINT32_MAX) return make_type(TY_U32);
+        if (v <= INT64_MAX) return make_type(TY_I64);
+        return make_type(TY_U64);
+    }
+    if (u && (l || ll)) return make_type(TY_U64);
     if (u) return make_type(v <= UINT32_MAX ? TY_U32 : TY_U64);
-    if (l) {
+    if (l || ll) {
         if (!nondec || v <= INT64_MAX) return make_type(TY_I64);
         return make_type(TY_U64);
     }
@@ -2252,8 +2281,78 @@ static bool parens_are_cast(uint32_t close) {
     return nest == 0;
 }
 
+/* Mark identifiers used inside inline-asm operands whose constraint contains
+ * 'm' as escaped, so they are allocated on the stack: a memory constraint
+ * needs the operand's address, not its value (GCC forces such operands to
+ * memory too). */
+static void prescan_asm_memory_operands(const FuncBodyInfo *body) {
+    uint32_t p = body->body_tok + 1;
+    uint32_t end = body->body_end;
+    while (p < end) {
+        const Token *t = &g_cf.tokens[p];
+        bool is_asm = tok_is_ident_eq(t, CF_STR_LIT("__asm__")) ||
+                       tok_is_ident_eq(t, CF_STR_LIT("__asm")) ||
+                       tok_is_ident_eq(t, CF_STR_LIT("asm"));
+        if (!is_asm) { p++; continue; }
+        uint32_t q = p + 1;
+        while (q < end) {
+            const Token *mt = &g_cf.tokens[q];
+            if (mt->kind == TOK_KW_VOLATILE || mt->kind == TOK_KW_GOTO ||
+                mt->kind == TOK_KW_INLINE ||
+                tok_is_ident_eq(mt, CF_STR_LIT("__volatile__")) ||
+                tok_is_ident_eq(mt, CF_STR_LIT("__volatile")) ||
+                tok_is_ident_eq(mt, CF_STR_LIT("inline")) ||
+                tok_is_ident_eq(mt, CF_STR_LIT("__inline__")) ||
+                tok_is_ident_eq(mt, CF_STR_LIT("__inline"))) q++;
+            else break;
+        }
+        if (q >= end || g_cf.tokens[q].kind != TOK_LPAREN) { p++; continue; }
+        q++;
+        while (q < end && g_cf.tokens[q].kind == TOK_STR) q++;
+        while (q < end && g_cf.tokens[q].kind == TOK_COLON) {
+            q++;
+            while (q < end && (g_cf.tokens[q].kind == TOK_STR ||
+                                g_cf.tokens[q].kind == TOK_LBRACK)) {
+                if (g_cf.tokens[q].kind == TOK_LBRACK) {
+                    while (q < end && g_cf.tokens[q].kind != TOK_RBRACK) q++;
+                    if (q < end) q++;
+                }
+                if (q >= end || g_cf.tokens[q].kind != TOK_STR) break;
+                CfStr cons = cf_c_metadata_text(&g_cf.tokens[q]);
+                q++;
+                if (q >= end || g_cf.tokens[q].kind != TOK_LPAREN) break;
+                bool has_m = false;
+                for (size_t k = 0; k < cons.len; k++) {
+                    char ch = cons.ptr[k];
+                    if (ch == 'm') has_m = true;
+                    else if (ch == 'r' || ch == 'q' || ch == 'g' || ch == 'l') { has_m = false; break; }
+                }
+                int depth = 0;
+                while (q < end) {
+                    uint16_t kk = g_cf.tokens[q].kind;
+                    if (kk == TOK_LPAREN) depth++;
+                    else if (kk == TOK_RPAREN) {
+                        depth--;
+                        if (depth == 0) { q++; break; }
+                    } else if (has_m && kk == TOK_IDENT) {
+                        record_escaped_name(tok_name(&g_cf.tokens[q]));
+                    }
+                    q++;
+                }
+                if (q < end && g_cf.tokens[q].kind == TOK_COMMA) { q++; continue; }
+                break;
+            }
+            if (q >= end || (g_cf.tokens[q].kind != TOK_COLON &&
+                              g_cf.tokens[q].kind != TOK_RPAREN))
+                break;
+        }
+        p = q > p ? q : p + 1;
+    }
+}
+
 static void prescan_escaped_locals(const FuncBodyInfo *body) {
     reset_escaped_names();
+    prescan_asm_memory_operands(body);
     for (uint32_t p = body->body_tok + 1; p < body->body_end; p++) {
         uint16_t k = g_cf.tokens[p].kind;
         if (tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("__builtin_alloca")) &&
@@ -3118,6 +3217,7 @@ static void fs_asm_emit_body(int core_id);   /* defined with the file-scope asm 
 static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, bool batch_object) {
     for (uint32_t f = first; f < end; f++) {
         FuncBodyInfo *fb = &s_func_bodies[f];
+        cf_synth_body_pruned = compact_object && !fb->reachable;
         uint32_t saved_consts = g_cf.const_count;
         uint32_t saved_labels = g_cf.label_count;
         uint32_t saved_strings = g_cf.str_used;

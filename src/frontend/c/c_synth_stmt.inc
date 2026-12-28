@@ -598,6 +598,10 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
     s_local_count = 0;
     sync_local_index(0);
 
+    /* The callee's inline asm may use "m" operands on its locals/params:
+     * mark them escaped in the caller's prescan table too. */
+    prescan_asm_memory_operands(fb);
+
     uint32_t exp_start = g_cf.node_count;
     uint32_t end_lbl = alloc_label();
     bool rfp = ty_is_float(cal->ret_type);
