@@ -107,7 +107,7 @@ static Expr *call(Parser *p, Symbol *s) {
         if (arg->pointer) {
             Lexeme t = identifier(p);
             Symbol *a = lookup(p, t);
-            if (!a->pointer || a->type != arg->type || (a->immutable && !arg->immutable))
+            if (a->view || !a->pointer || a->type != arg->type || (a->immutable && !arg->immutable))
                 ch_error(p, t, "incompatible C pointer argument");
             *tail = node(p, ARRAY_ARG, t, a->type, NULL, NULL);
             (*tail)->symbol = a;

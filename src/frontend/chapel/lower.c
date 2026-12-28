@@ -91,7 +91,7 @@ static bool contiguous_dot(Parser *p, Expr *sum, int id) {
         w->left->kind != VARIABLE || w->left->symbol == sum->symbol) return false;
 
     int a = x->symbol->id, b = w->symbol->id, iv = sum->symbol->id;
-    emit(p, ";\nif (count%d > 0 && stride%d_0 == 1 && stride%d_1 == 1) {\n", id, a, b);
+    emit(p, "if (count%d > 0 && stride%d_0 == 1 && stride%d_1 == 1) {\n", id, a, b);
     emit(p, "long long base%d = off%d + stride%d_0 * ", id, b, b);
     expr(p, w->left);
     emit(p, ";\nfor (long long v%d = 0; v%d < count%d; v%d++) {\n", iv, iv, id, iv);
@@ -112,19 +112,20 @@ static void reduction(Parser *p, Expr *e, int id, bool warp) {
         const char *index = ctype(p, I64);
         emit(p, "%s count%d = ", ctype(p, e->right->type), id);
         expr(p, e->right);
+        emit(p, ";\n");
         specialized = contiguous_dot(p, e, id);
         /* A final warp stride can cross INT64_MAX. Keep the counter
          * unsigned, but expose a signed Chapel index inside the body. */
         if (warp && e->right->type == I64 && (e->right->kind != LITERAL ||
             strtoll(e->right->token.text, NULL, 10) > INT64_MAX - 31))
-            emit(p, ";\nunsigned %s ch_limit%d = count%d > 0 ? count%d : 0;\n"
+            emit(p, "unsigned %s ch_limit%d = count%d > 0 ? count%d : 0;\n"
                     "%s v%d;\n"
                     "for (unsigned %s ch_i = ch_lane; ch_i < ch_limit%d; ch_i += ch_width) {\n"
                     "v%d = ch_i;\n", index, id, id, id, index, iv, index, id, iv);
         else if (warp)
-            emit(p, ";\nfor (%s v%d = ch_lane; v%d < count%d; v%d += ch_width) {\n",
+            emit(p, "for (%s v%d = ch_lane; v%d < count%d; v%d += ch_width) {\n",
                  index, iv, iv, id, iv);
-        else emit(p, ";\nfor (%s v%d = 0; v%d < count%d; v%d++) {\n", index, iv, iv, id, iv);
+        else emit(p, "for (%s v%d = 0; v%d < count%d; v%d++) {\n", index, iv, iv, id, iv);
     } else {
         emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
              id, id, e->symbol->domain->id, id);

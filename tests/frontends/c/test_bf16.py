@@ -1,5 +1,6 @@
 """The scalar conversion is a bit reinterpretation. Eight weights fit one SIMD load."""
 from pathlib import Path
+import platform
 import subprocess
 import tempfile
 
@@ -54,5 +55,37 @@ def test_bf16():
                 assert r.stderr.count("VBF16_F32") == count, r.stderr
                 assert r.stderr.count("VLOAD") == (3 if count else 0), r.stderr
 
+
+def test_fp16():
+    # Compare every half bit pattern to the system compiler, allowing NaN payload differences.
+    if platform.machine() not in ("arm64", "aarch64"):
+        return
+    with tempfile.TemporaryDirectory() as d:
+        obj = Path(d) / "half.o"
+        src = """
+            #if !__has_builtin(__builtin_cfabric_fp16)
+            #error missing fp16
+            #endif
+            float widen(unsigned short bits) { return __builtin_cfabric_fp16(bits); }
+        """
+        subprocess.run([CF, "-c", "-o", obj, "-e", src], check=True)
+        harness = obj.with_suffix(".c")
+        harness.write_text("""
+            extern float widen(unsigned short);
+            int main(void) {
+                for (int i=0; i<65536; i++) {
+                    union { unsigned short bits; _Float16 f; } h = {i};
+                    union { float f; unsigned bits; } got = {widen(i)}, ref = {(float)h.f};
+                    if (got.bits != ref.bits && !(got.f != got.f && ref.f != ref.f)) return 1;
+                }
+                return 0;
+            }
+        """)
+        exe = obj.with_suffix("")
+        subprocess.run(["cc", harness, obj, "-o", exe], check=True)
+        subprocess.run([exe], check=True)
+
+
 if __name__ == "__main__":
     test_bf16()
+    test_fp16()

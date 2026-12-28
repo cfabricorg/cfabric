@@ -1175,6 +1175,9 @@ static bool pp_has_attribute(CfStr name) {
 
 /* __has_builtin(x): 1 for builtins the expression synthesizer implements. */
 static bool pp_has_builtin(CfStr name) {
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cfabric_fp16")))
+        return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_METAL ||
+               g_cf.target_arch == ARCH_CUDA;
     if (name.len > 9 && !memcmp(name.ptr, "__atomic_", 9)) return true;
     if (name.len > 8 && !memcmp(name.ptr, "__sync_", 8)) return true;
     static const char *const known[] = {
@@ -1185,7 +1188,7 @@ static bool pp_has_builtin(CfStr name) {
         "__builtin_frob_return_addr", "__builtin_alloca",
         "__builtin_add_overflow", "__builtin_sub_overflow", "__builtin_mul_overflow",
         "__builtin_add_overflow_p", "__builtin_sub_overflow_p", "__builtin_mul_overflow_p",
-        "__builtin_cfabric_bf16", "__builtin_cfabric_fp16",
+        "__builtin_cfabric_bf16",
         "__builtin_bswap16", "__builtin_bswap32", "__builtin_bswap64",
         "__builtin_popcount", "__builtin_popcountl", "__builtin_popcountll",
         "__builtin_clz", "__builtin_clzl", "__builtin_clzll",
