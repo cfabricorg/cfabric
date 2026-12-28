@@ -2883,6 +2883,32 @@ SwVal sw_rebase_slice(SwiftParser *p, SwVal v, int line) {
 }
 
 SwVal sw_make_set(SwiftParser *p, int type, SwVal array, int line) {
+    if (sw_is_range(p, array.type) && p->types[array.type].ref == SW_TYPE_INT && !p->types[array.type].inner) {
+        /* A half-open range is already unique. Materialize each key once. */
+        if (type < 0) type = sw_set_type(p, SW_TYPE_INT, line);
+        if (p->types[type].inner != SW_TYPE_INT) sw_die(line, "Set element type mismatch");
+        uint16_t count = sw_node(OP_SUB, FLAG_PURE, 0, array.w[1], array.w[0], WIRE_NONE, 0);
+        uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, count,
+                                sw_const(SW_FIELD_ARENA_WORDS), WIRE_NONE, 0);
+        uint32_t valid = cf_new_label(line), loop = cf_new_label(line), done = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, valid);
+        sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, valid);
+        uint16_t words = sw_node(OP_MUX, FLAG_PURE, 0, count, sw_const(1), count, 0);
+        uint16_t base = sw_field_arena_alloc_words(p, words, line);
+        unsigned cursor = sw_new_slot(p->core);
+        sw_write_slot(cursor, sw_const(0));
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        uint16_t i = sw_read_slot(cursor);
+        uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, count, WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+        uint16_t key = sw_node(OP_ADD, FLAG_PURE, 0, array.w[0], i, WIRE_NONE, 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_array_elem_addr(p, base, i, line), WIRE_NONE, key, 0);
+        sw_write_slot(cursor, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        return (SwVal){.type = type, .n = 2, .w = {base, count}};
+    }
     return sw_extend_set(p, type, NULL, array, SW_UNION, line);
 }
 
