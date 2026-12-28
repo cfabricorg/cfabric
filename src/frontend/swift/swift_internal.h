@@ -715,7 +715,7 @@ typedef struct {
     struct { IPCore *core; SwCaptureUpdates updates; } directory_handlers[SW_MAX_FUNCS];
     unsigned directory_handler_count;
     int loop_depth;
-    int in_actor_method, in_isolated_function;
+    int in_actor_method, in_isolated_function, weak_actor_self;
     unsigned redirect_completion;
     int actor_self_id;
     uint64_t pending_shared_fields;
@@ -1282,6 +1282,7 @@ int sw_managed_type(SwiftParser *p, int type);
 void sw_owned_result(SwiftParser *p, SwVal value, int line);
 void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line);
 void sw_block(SwiftParser *p);
+int sw_block_contents(SwiftParser *p, int has_result, int line);
 int sw_function_block(SwiftParser *p, int has_result);
 void sw_unpack_bytes(SwiftParser *p, uint16_t dst, uint16_t buf, uint16_t len, int line);
 void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t count, int line);

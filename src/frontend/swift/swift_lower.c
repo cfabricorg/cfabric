@@ -1559,7 +1559,8 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     IPCore *core = p->core;
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
-    int saved_method = p->in_actor_method;
+    int saved_method = p->in_actor_method, weak = p->weak_actor_self;
+    p->weak_actor_self = 0;
     int outer = p->type_scope;
     p->type_scope = ac->type_id;
     unsigned *saved_ret_slots = p->actor_ret_slots;
@@ -1630,6 +1631,7 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
     p->in_actor_method = saved_method;
+    p->weak_actor_self = weak;
     p->in_isolated_function = saved_isolated;
     p->static_owner = saved_static;
     p->type_scope = outer;

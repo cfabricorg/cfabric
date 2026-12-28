@@ -5723,6 +5723,11 @@ SwVal sw_primary(SwiftParser *p) {
             sw_die(tok.line, "async let value '%s' must be awaited with 'await'",
                    plain->name);
         if (plain->is_pending > 0) return sw_actor_await_pending(p, plain, tok.line);
+        if (p->weak_actor_self && plain == &p->vars[0]) {
+            SwVal self = sw_read_var(p, plain);
+            int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, self.type);
+            return (SwVal){.type = optional, .n = 2, .w = {sw_const(1), self.w[0]}, .lv_var = plain};
+        }
         return sw_read_var(p, plain);
     }
     sw_die(tok.line, "expected an expression, found '%s'",

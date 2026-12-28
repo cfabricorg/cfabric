@@ -96,7 +96,31 @@ SwVal sw_make_task(SwiftParser *p, int line) {
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
         type = sw_async_handle_type(p, SW_T_TASK, line);
     sw_expect_sym(p, "{");
-    SwVal result = inline_result(p, 1, line);
+    SwVal result;
+    SwLexer look = p->lex;
+    if (!strcmp(look.t.text, "[")) sw_next(&look);
+    if (p->in_actor_method && !strcmp(p->lex.t.text, "[") && !strcmp(look.t.text, "weak")) {
+        /* The actor remains live for the entire eager operation. Keep
+         * optional self syntax and route early returns to the task exit. */
+        sw_expect_sym(p, "[");
+        expect(p, "weak");
+        expect(p, "self");
+        sw_expect_sym(p, "]");
+        expect(p, "in");
+        SwTransformScope *outer = p->transform;
+        SwTransformScope scope = {.core = p->core, .cleanup = p->cleanup, .first = p->var_count,
+                                  .type = SW_TYPE_VOID, .done = cf_new_label(line)};
+        int weak = p->weak_actor_self, floor = p->break_floor;
+        p->break_floor = p->break_depth;
+        p->weak_actor_self = 1;
+        p->transform = &scope;
+        sw_block_contents(p, 0, line);
+        p->transform = outer;
+        p->weak_actor_self = weak;
+        p->break_floor = floor;
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
+        result = (SwVal){.type = sw_type_intern(p, SW_T_UNIT, 0, 0), .n = 1, .w = {sw_const(0)}};
+    } else result = inline_result(p, 1, line);
     int throwing = p->types[result.type].kind == SW_T_EFFECT_RESULT;
     int inner = throwing ? p->types[result.type].inner : result.type;
     if (type < 0) type = sw_type_intern(p, SW_T_TASK, throwing, inner);

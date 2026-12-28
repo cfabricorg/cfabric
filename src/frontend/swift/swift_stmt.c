@@ -553,10 +553,14 @@ void sw_block(SwiftParser *p) {
 }
 
 int sw_function_block(SwiftParser *p, int has_result) {
-    int exits = 0;
     int line = p->lex.t.line;
-    sw_nest_enter(p, line);
     sw_expect_sym(p, "{");
+    return sw_block_contents(p, has_result, line);
+}
+
+int sw_block_contents(SwiftParser *p, int has_result, int line) {
+    int exits = 0;
+    sw_nest_enter(p, line);
     unsigned saved = p->var_count;
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
