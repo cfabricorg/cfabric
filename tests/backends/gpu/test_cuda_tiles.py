@@ -242,6 +242,38 @@ def routing(tmp, gpu):
     print('Warp routing, stable ties, mass thresholds and invalid scores passed')
 
 
+def candidate_projection(tmp, gpu):
+    pack = compile_ptx(tmp/'gather.ptx', ROOT/'examples/gpu/pack_mma.c', '-DPACK_CANDIDATES')
+    proj = compile_ptx(tmp/'draft.ptx', ROOT/'examples/chapel/project_batch.chpl',
+                       '--gpu-auto-loop', '--gpu-tensor-cores=packed')
+    if not gpu or gpu.sm < 80:
+        return
+    rows, k, source_rows = 19, 64, 144
+    ids = (C.c_uint*rows)(*((i*41+77) % source_rows for i in range(rows)))
+    ids[3], ids[4] = ids[7], source_rows
+    w = (C.c_uint16*(k*source_rows))()
+    for i in range(len(w)):
+        w[i] = struct.unpack('<I', struct.pack('<f', float((i*3 % 127)-63)))[0] >> 16
+    packed = (C.c_uint16*(32*k+1))()
+    C.memset(packed, 0xff, C.sizeof(packed))
+    gpu.run(pack, [w, packed, ids],
+            [(0, 0), (1, 0), rows, k, (2, 0), source_rows], 17, 128)
+    assert packed[-1] == 65535
+    for i in range(32*k):
+        r = (i//(k*16))*16+i//8 % 16
+        j = i//256 % (k//16)*16+i//128 % 2*8+i % 8
+        ref = w[ids[r]*k+j] if r < rows and ids[r] < source_rows else 0
+        assert packed[i] == ref, (r, j, packed[i], ref)
+    x = (C.c_float*(7*k))(*(i % 5-2 for i in range(7*k)))
+    y = (C.c_float*(7*rows))()
+    gpu.run(proj, [x, packed, y], [(0, 0), (1, 0), (2, 0), rows, k, 7], 1, 128)
+    for t in range(7):
+        for r, token in enumerate(ids):
+            ref = sum(x[t*k+j]*(((token*k+j)*3 % 127)-63) for j in range(k))
+            assert y[t*rows+r] == (ref if token < source_rows else 0)
+    print('Packed draft candidate gather and projected token ordering passed')
+
+
 def test_cuda_tiles():
     try:
         cu = C.CDLL('libcuda.so.1')
@@ -249,6 +281,7 @@ def test_cuda_tiles():
         cu = None
     gpu = Device(cu) if cu and cu.cuInit(0) == 0 else None
     with tempfile.TemporaryDirectory() as d:
+        candidate_projection(Path(d), gpu)
         routing(Path(d), gpu)
         blackwell(Path(d), gpu)
         nvfp4_matrix(Path(d), gpu)

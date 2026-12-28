@@ -176,6 +176,15 @@ a warp fetch each fragment in a contiguous 128-byte stripe. Padding is
 zeroed. The scalar fallback also expects the packed layout. Keep the
 original matrix if other kernels still read its row-major representation.
 
+For a fixed draft vocabulary, compile the packer with `-DPACK_CANDIDATES`.
+Append a device array of unsigned token IDs and the source row count to
+the argument list. Set `rows` to the number of candidates. Packing gathers
+only those source rows in ID list order and preserves duplicates. Supply
+valid IDs since out-of-range rows are zero-filled and a zero logit can win.
+Map the projected column back through the same list. Repack only when the
+list or weights change. A reduced draft vocabulary can change acceptance.
+Keep the full target head and verify proposed IDs against the original model.
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same
