@@ -406,6 +406,28 @@ def differential_cases():
            .replace("CALLS", " ".join(f"t{i}(s);" for i in range(len(lits))))
            .replace("MEMS", " ".join(f"m{n}(hi - {n}, other);" for n in range(1, 34))))
 
+    # Three times this runtime stride wraps to 2 in a 64-bit register.
+    # A one-iteration loop must never enter the four-way unrolled body.
+    out["wide_unroll_stride"] = r"""
+        #include <stdio.h>
+        static long visits(long n, long step) {
+            long count = 0;
+            for (long i = 0; i < n; i += step) count += 1;
+            return count;
+        }
+        static void fill(unsigned char *p, long n, long step) {
+            for (long i = 0; i < n; i += step) p[i] = 3;
+        }
+        int main(void) {
+            unsigned char buf[10] = {0};
+            long step = 6148914691236517206L;
+            fill(buf, 7, step);
+            printf("%ld %ld %ld %d %d\n", visits(0, step), visits(7, step),
+                   visits(19, 3), buf[0], buf[2]);
+            return 0;
+        }
+    """
+
     # Row offsets participate in both the overlap guard and the scalar tail.
     # A forward overlap at distance 1 must see the preceding iteration's store.
     out["indexed_axpy"] = r"""

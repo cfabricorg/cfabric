@@ -849,6 +849,20 @@ bool synth_const_wire_value(uint16_t w, int64_t *out, int depth) {
     }
 }
 
+/* Both four-way unrollers form 3*step and may advance by 4*step.
+ * A large positive stride can be valid for a single scalar iteration. */
+static void guard_unroll4_stride(const LocalVar *step, uint32_t remainder) {
+    uint16_t stride = read_flop(step->slot);
+    uint16_t ok = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT,
+                            stride, emit_const_int(0), WIRE_NONE, 0);
+    if (step->type.base == TY_I64 || step->type.base == TY_U64) {
+        uint16_t fits = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE,
+                                  stride, emit_const_int(INT64_MAX / 4), WIRE_NONE, 0);
+        ok = emit_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ok, fits, WIRE_NONE, 0);
+    }
+    emit_cond_branch(OP_BRZ, ok, remainder);
+}
+
 static void synth_stmt_value(ExprVal *value) {
     if (s_inline_depth == 0) {
         s_pure_stmt_seq++;
@@ -1735,11 +1749,7 @@ static void synth_stmt_value(ExprVal *value) {
                         uint32_t lbl_rem       = alloc_label();
                         uint32_t lbl_end       = alloc_label();
 
-                        uint16_t sw0 = read_flop(step_loc->slot);
-                        uint16_t z0  = emit_const_int(0);
-                        uint16_t pos_cmp = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, sw0, z0, WIRE_NONE, 0);
-                        flush_dirty_flops();
-                        emit_node(OP_BRZ, 0, 0, pos_cmp, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem_check);
+                        guard_unroll4_stride(step_loc, lbl_rem_check);
 
                         uint16_t sw1 = read_flop(step_loc->slot);
                         uint16_t s2w = emit_node(OP_ADD, FLAG_PURE, 0, sw1, sw1, WIRE_NONE, 0);
@@ -1977,11 +1987,7 @@ static void synth_stmt_value(ExprVal *value) {
                     uint16_t s3 = emit_const_int(3 * step_c);
                     lim4_w = chunk_bound_limit(bw0, s3, iv_loc, bound_loc);
                 } else {
-                    uint16_t sw0 = read_flop(step_loc->slot);
-                    uint16_t z0  = emit_const_int(0);
-                    uint16_t pos_cmp = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, sw0, z0, WIRE_NONE, 0);
-                    flush_dirty_flops();
-                    emit_node(OP_BRZ, 0, 0, pos_cmp, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem_check);
+                    guard_unroll4_stride(step_loc, lbl_rem_check);
                     uint16_t sw1 = read_flop(step_loc->slot);
                     uint16_t k3  = emit_const_int(3);
                     uint16_t s3  = emit_node(OP_MUL, FLAG_PURE, 0, sw1, k3, WIRE_NONE, 0);
