@@ -7627,7 +7627,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING &&
-            (!strcmp(field, "trimmingCharacters") || !strcmp(field, "range") || !strcmp(field, "isEmpty") ||
+            (!strcmp(field, "replacingOccurrences") || !strcmp(field, "trimmingCharacters") ||
+             !strcmp(field, "range") || !strcmp(field, "isEmpty") ||
              !strcmp(field, "count") || !strcmp(field, "utf8") || !strcmp(field, "uppercased") ||
              !strcmp(field, "lowercased") || !strcmp(field, "hasPrefix") || !strcmp(field, "hasSuffix") ||
              !strcmp(field, "first") || !strcmp(field, "last") || !strcmp(field, "index") ||
