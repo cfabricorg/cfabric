@@ -1490,22 +1490,57 @@ static SwVal sw_string_index_range(SwiftParser *p, uint16_t src, uint16_t match,
                    .w = {sw_read_slot(valid), sw_read_slot(bounds[0]), sw_read_slot(bounds[1])}};
 }
 
-static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
+static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int lines, int line) {
     sw_expect_sym(p, "(");
-    sw_foundation_label(p, "of");
-    SwVal needle = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
-    int flags = sw_compare_options(p, line);
+    SwVal needle = {0};
+    int flags = 0, bounded = lines;
+    if (!lines) {
+        sw_foundation_label(p, "of");
+        needle = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        if (sw_accept_sym(p, ",")) {
+            if (!strcmp(p->lex.t.text, "options")) {
+                flags = sw_read_compare_options(p, line);
+                bounded = sw_accept_sym(p, ",");
+            } else bounded = 1;
+        }
+    }
+    uint16_t bounds = WIRE_NONE;
+    if (bounded) {
+        sw_foundation_label(p, lines ? "for" : "range");
+        SwVal range = sw_expr(p, 1);
+        int index = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
+        if (range.type != sw_type_intern(p, SW_T_RANGE, index, 0)) sw_die(line, "expected Range<String.Index>");
+        uint16_t order = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, range.w[0], range.w[1], WIRE_NONE, 0);
+        uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, range.w[1], text.w[1], WIRE_NONE, 0);
+        uint32_t ok = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, sw_node(OP_AND, FLAG_PURE, 0, order, fits, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, ok);
+        sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+        SwVal prefix = text;
+        prefix.w[1] = range.w[0];
+        uint16_t lo = sw_nsstring_length(p, prefix, line).w[0];
+        prefix.w[1] = range.w[1];
+        uint16_t hi = sw_nsstring_length(p, prefix, line).w[0];
+        bounds = sw_stack_buffer(p, 16);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), bounds, WIRE_NONE, lo, 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), bounds, WIRE_NONE, sw_node(OP_SUB, FLAG_PURE, 0, hi, lo, WIRE_NONE, 0), 8);
+    }
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t src = sw_nsstring_object(p, text, line), query = sw_nsstring_object(p, needle, line);
+    uint16_t src = sw_nsstring_object(p, text, line), query = lines ? WIRE_NONE : sw_nsstring_object(p, needle, line);
     uint16_t match = sw_stack_buffer(p, 16), found;
-    if (flags & 1024) {
+    if (bounded || (flags & 1024)) {
         /* NSString handles ICU patterns. CFStringFindWithOptions has no regex flag. */
-        uint16_t call = sw_range_invocation(p, src, "rangeOfString:options:");
+        uint16_t call = sw_range_invocation(p, src, lines ? "lineRangeForRange:" :
+                                            bounded ? "rangeOfString:options:range:" : "rangeOfString:options:");
         uint16_t slot = sw_stack_buffer(p, 8);
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; !lines && i < 2; i++) {
             sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, i ? sw_const(flags) : query, 0);
             uint16_t arg[] = {slot, sw_const(2 + i)};
+            sw_objc_send(p, NULL, "setArgument:atIndex:", call, arg, 2);
+        }
+        if (bounded) {
+            uint16_t arg[] = {bounds, sw_const(lines ? 2 : 4)};
             sw_objc_send(p, NULL, "setArgument:atIndex:", call, arg, 2);
         }
         sw_objc_send(p, NULL, "invokeWithTarget:", call, &src, 1);
@@ -1519,10 +1554,10 @@ static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
         found = sw_actor_norm(sw_call_import(p, cf_objc_extern("CFStringFindWithOptions", 'B', "@@qqQ*"), args, 6), 1, true);
     }
     SwVal result = sw_string_index_range(p, src, match, found, line);
-    sw_objc_send(p, NULL, "release", query, NULL, 0);
+    if (!lines) sw_objc_send(p, NULL, "release", query, NULL, 0);
     sw_objc_send(p, NULL, "release", src, NULL, 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-    return result;
+    return lines ? sw_optional_payload(p, result, line) : result;
 }
 
 static SwVal sw_nsrange_argument(SwiftParser *p, int line) {

@@ -8438,8 +8438,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 v = (SwVal){.type = type, .n = 1, .w = {field[0] == 's' ? sw_const(0) : v.w[1]}};
                 continue;
             }
-            if (p->imports_foundation && !strcmp(field, "range")) {
-                v = sw_foundation_range(p, v, line);
+            if (p->imports_foundation && (!strcmp(field, "range") || !strcmp(field, "lineRange"))) {
+                v = sw_foundation_range(p, v, !strcmp(field, "lineRange"), line);
                 continue;
             }
             if (!strcmp(field, "distance")) {
