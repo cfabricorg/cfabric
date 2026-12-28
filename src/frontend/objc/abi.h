@@ -314,6 +314,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"stringByReplacingOccurrencesOfString:withString:", NULL, '@', "@@", false},
         {"capitalizedString", NULL, '@', "", false},
         {"localizedCaseInsensitiveContainsString:", NULL, 'B', "@", false},
+        {"stringByFoldingWithOptions:locale:", NULL, '@', "Q@", false},
         {"caseInsensitiveCompare:", NULL, 'q', "@", false},
         {"localizedCaseInsensitiveCompare:", NULL, 'q', "@", false},
         {"localizedStandardCompare:", NULL, 'q', "@", false},

@@ -1385,26 +1385,50 @@ static uint16_t sw_range_invocation(SwiftParser *p, uint16_t target, const char 
     return call;
 }
 
-static int sw_compare_options(SwiftParser *p, int line) {
-    int flags = 0; /* NSStringCompareOptions */
-    if (sw_accept_sym(p, ",")) {
-        sw_foundation_label(p, "options");
-        int list = sw_accept_sym(p, "[");
-        while (!list || strcmp(p->lex.t.text, "]")) {
-            sw_expect_sym(p, ".");
-            if (!strcmp(p->lex.t.text, "caseInsensitive")) flags |= 1;
-            else if (!strcmp(p->lex.t.text, "literal")) flags |= 2;
-            else if (!strcmp(p->lex.t.text, "diacriticInsensitive")) flags |= 128;
-            else if (!strcmp(p->lex.t.text, "backwards")) flags |= 4;
-            else if (!strcmp(p->lex.t.text, "anchored")) flags |= 8;
-            else if (!strcmp(p->lex.t.text, "regularExpression")) flags |= 1024;
-            else sw_die(line, "unsupported String search option");
-            sw_next(&p->lex);
-            if (!list || !sw_accept_sym(p, ",")) break;
-        }
-        if (list) sw_expect_sym(p, "]");
+static int sw_read_compare_options(SwiftParser *p, int line) {
+    int flags = 0;
+    sw_foundation_label(p, "options");
+    int list = sw_accept_sym(p, "[");
+    while (!list || strcmp(p->lex.t.text, "]")) {
+        sw_expect_sym(p, ".");
+        if (!strcmp(p->lex.t.text, "caseInsensitive")) flags |= 1;
+        else if (!strcmp(p->lex.t.text, "widthInsensitive")) flags |= 256;
+        else if (!strcmp(p->lex.t.text, "literal")) flags |= 2;
+        else if (!strcmp(p->lex.t.text, "diacriticInsensitive")) flags |= 128;
+        else if (!strcmp(p->lex.t.text, "backwards")) flags |= 4;
+        else if (!strcmp(p->lex.t.text, "anchored")) flags |= 8;
+        else if (!strcmp(p->lex.t.text, "regularExpression")) flags |= 1024;
+        else sw_die(line, "unsupported String search option");
+        sw_next(&p->lex);
+        if (!list || !sw_accept_sym(p, ",")) break;
     }
+    if (list) sw_expect_sym(p, "]");
     return flags;
+}
+
+static int sw_compare_options(SwiftParser *p, int line) {
+    return sw_accept_sym(p, ",") ? sw_read_compare_options(p, line) : 0;
+}
+
+static SwVal sw_foundation_fold(SwiftParser *p, SwVal text, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "String folding requires native macOS");
+    sw_expect_sym(p, "(");
+    int flags = sw_read_compare_options(p, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "locale");
+    SwVal locale = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (locale.type != SW_TYPE_NIL && (locale.type < 0 || p->types[locale.type].kind != SW_T_LOCALE))
+        sw_die(line, "expected Locale or nil");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t src = sw_nsstring_object(p, text, line);
+    uint16_t args[] = {sw_const(flags), locale.type == SW_TYPE_NIL ? sw_const(0) : locale.w[0]};
+    uint16_t obj = sw_objc_send(p, NULL, "stringByFoldingWithOptions:locale:", src, args, 2);
+    SwVal out = sw_nsstring_copy(p, obj, SW_TYPE_STRING, line);
+    sw_objc_reference(p, src, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return out;
 }
 
 static SwVal sw_foundation_replace(SwiftParser *p, SwVal text, int line) {

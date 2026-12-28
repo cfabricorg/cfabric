@@ -8173,6 +8173,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
              !strcmp(field, "startIndex") || !strcmp(field, "endIndex") || !strcmp(field, "distance") ||
              !strcmp(field, "dropFirst") || !strcmp(field, "dropLast"))) v.type = SW_TYPE_STRING;
         if (sw_is_string(p, v.type)) {
+            if (p->imports_foundation && !strcmp(field, "folding")) {
+                v = sw_foundation_fold(p, v, line);
+                continue;
+            }
             if (p->imports_foundation && !strcmp(field, "write")) {
                 v = sw_data_file(p, &v, 1, line);
                 continue;
