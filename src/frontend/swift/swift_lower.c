@@ -1556,6 +1556,8 @@ void sw_actor_dispatch_begin(SwiftParser *p) {
 
 static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
                               SwFunc *f, const uint16_t *direct, int line) {
+    if (getenv("CFABRIC_SWIFT_TRACE_PHASES"))
+        fprintf(stderr, "swift-actor: %s.%s (%u nodes)\n", ac->name, f ? f->name : "deinit", g_cf.node_count);
     IPCore *core = p->core;
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
@@ -1788,6 +1790,75 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     return sw_effect_result(p, result, mode, line);
 }
 
+/* Large native dispatchers exceed the 16-bit wire space. Only the
+ * dispatcher thread accesses this state. Slot snapshots in outlined
+ * handlers borrow the instance's ownership between load and publish. */
+static void sw_actor_state(SwActor *ac, SwActorInstance *inst, int store) {
+    uint16_t base = sw_glob_addr(inst->state_off);
+    int off = 0;
+    for (int i = 0; i < ac->nfields; i++) {
+        if (ac->nonisolated[i]) continue;
+        SwVar *v = &inst->state[i];
+        for (int j = 0; j < v->n; j++, off += 8) {
+            if (store)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, sw_read_slot(v->slots[j]), off);
+            else
+                sw_write_slot(v->slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, off));
+        }
+    }
+}
+
+static void sw_actor_handlers(SwiftParser *p) {
+    IPCore *saved = p->core;
+    for (int ai = 0; ai < p->actor_count; ai++) {
+        SwActor *ac = &p->actors[ai];
+        for (int k = 0; k < ac->ninstances; k++) {
+            SwActorInstance *inst = &ac->inst[k];
+            for (int mi = 0; mi < ac->nmethods; mi++) {
+                if (!inst->handler_core[mi]) continue;
+                SwFunc *m = &ac->methods[mi];
+                int line = m->body_line;
+                IPCore *core = &g_cf.cores[inst->handler_core[mi]];
+                cf_reset_core(core);
+                snprintf(core->name, sizeof(core->name), "__swift_actor_%d_%d_%d", ai, k, mi);
+                core->is_static = core->is_defined = true;
+                core->ret_type = (CType){.base = TY_I64};
+                core->num_params = 1;
+                core->param_offset = cf_reserve_param_types(1);
+                g_cf.param_types[core->param_offset] = (CType){.base = TY_I64};
+                (void)sw_new_slot(core);
+                core->start_node = g_cf.node_count;
+                p->core = core;
+                inst->handle_slot = sw_new_slot(core);
+                sw_write_slot(inst->handle_slot, sw_const(k));
+                for (int i = 0; i < ac->nfields; i++) {
+                    if (ac->nonisolated[i]) continue;
+                    SwVar *v = &inst->state[i];
+                    for (int j = 0; j < v->n; j++) v->slots[j] = sw_new_slot(core);
+                }
+                sw_actor_state(ac, inst, 0);
+                if (ac->template_id[mi]) {
+                    p->gen_active_generic = m->gen_index;
+                    memcpy(p->gen_active_types, ac->bindings[mi], sizeof(p->gen_active_types));
+                }
+                p->lex.pos = m->body_pos;
+                p->lex.line = line;
+                p->lex.t = m->body_tok;
+                SwVal result = sw_actor_body(p, ac, inst, m, NULL, line);
+                p->gen_active_generic = -1;
+                sw_actor_state(ac, inst, 1);
+                sw_actor_send_reply(p, sw_read_slot(0), result.w[0], line);
+                for (int i = 1; i < result.n; i++)
+                    sw_actor_send_int(p, sw_actor_reply_off(p), result.w[i], line);
+                sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+                core->end_node = g_cf.node_count;
+                sw_batch_boundary();
+            }
+        }
+    }
+    p->core = saved;
+}
+
 static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
                                int method_id, SwFunc *f, uint16_t token, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
@@ -1837,6 +1908,7 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
         int throwing = f && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT;
         sw_write_slot(inst->initialized_slot, throwing ? sw_effect_success(result.w[0]) : sw_const(1));
     }
+    if (!method_id && inst->state_off) sw_actor_state(ac, inst, 1);
     /* Init sends only its status. Pending async let requests stay scalar,
      * so only a blocking method can have words after its token and result. */
     sw_actor_send_reply(p, token, result.w[0], line);
@@ -1872,6 +1944,14 @@ void sw_actor_dispatch_generate(SwiftParser *p) {
             }
             sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                     (int32_t)p->actor_loop_label);
+            if (ac->nmethods > 12 && !(g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL))) {
+                char name[64];
+                snprintf(name, sizeof(name), "__swift_actor_state_%d_%d", ai, k);
+                unsigned words = 1;
+                for (int i = 0; i < ac->nfields; i++)
+                    if (!ac->nonisolated[i]) words += inst->state[i].n;
+                inst->state_off = sw_global_alloc(p, name, 8 * words, 8, (CType){.base = TY_I64});
+            }
             if (ac->has_init) {
                 SwFunc *init = &ac->init;
                 p->lex.pos = init->body_pos;
@@ -1884,6 +1964,14 @@ void sw_actor_dispatch_generate(SwiftParser *p) {
             for (int mi = 0; mi < ac->nmethods; mi++) {
                 SwFunc *m = &ac->methods[mi];
                 if (m->is_generic) continue;
+                if (inst->state_off) {
+                    if (g_cf.core_count == MAX_CORES) sw_die(m->body_line, "too many actor handlers");
+                    inst->handler_core[mi] = g_cf.core_count++;
+                    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, inst->method_labels[mi + 1]);
+                    sw_call_raw(p, inst->handler_core[mi], &token, 1, m->body_line);
+                    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p->actor_loop_label);
+                    continue;
+                }
                 if (ac->template_id[mi]) {
                     p->gen_active_generic = m->gen_index;
                     memcpy(p->gen_active_types, ac->bindings[mi], sizeof(p->gen_active_types));
@@ -1905,6 +1993,11 @@ void sw_actor_dispatch_end(SwiftParser *p) {
     IPCore *c = &g_cf.cores[p->actor_dispatch_core];
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_done_label);
+    for (int ai = 0; ai < p->actor_count; ai++) {
+        SwActor *ac = &p->actors[ai];
+        for (int k = 0; k < ac->ninstances; k++)
+            if (ac->inst[k].state_off) sw_actor_state(ac, &ac->inst[k], 0);
+    }
     /* Instances live until the dispatcher stops after all pending replies.
      * A skipped construction site or a failed initializer owns no cleanup. */
     for (int ai = 0; ai < p->actor_count; ai++) {
@@ -1939,6 +2032,7 @@ void sw_actor_dispatch_end(SwiftParser *p) {
     sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
     c->end_node = g_cf.node_count;
     sw_batch_boundary();
+    sw_actor_handlers(p);
 }
 
 
