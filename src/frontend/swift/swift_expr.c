@@ -5669,7 +5669,28 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
         sw_expect_word(p, "by");
         sw_expect_sym(p, ":");
     }
-    SwFunc *f = natural || sw_accept_sym(p, "{") ? NULL : sw_sort_comparator(p, elem, line);
+    SwFunc *f = NULL;
+    uint16_t callback = WIRE_NONE;
+    if (!natural && !sw_accept_sym(p, "{")) {
+        SwLexer look = p->lex;
+        SwVar *local = look.t.kind == SW_ID ? sw_find_var(p, look.t.text) : NULL;
+        sw_next(&look);
+        while (!strcmp(look.t.text, ".")) {
+            sw_next(&look);
+            sw_next(&look);
+        }
+        if (local || !strcmp(look.t.text, "(")) {
+            /* Evaluate a comparator factory once, even for an empty input. */
+            int args[] = {elem, elem};
+            int type = sw_type_intern(p, SW_T_CALLBACK, sw_callback_parameters(p, args, 2), SW_TYPE_BOOL);
+            SwVal fn = local && local->local_function.line && !strcmp(look.t.text, ")")
+                ? sw_local_callback(p, local, type, line, NULL)
+                : sw_convert(p, sw_typed_expr(p, type), type, line);
+            if (local && local->local_function.line && !strcmp(look.t.text, ")")) sw_next(&p->lex);
+            callback = fn.w[0];
+            sw_expect_sym(p, ")");
+        } else f = sw_sort_comparator(p, elem, line);
+    }
     uint16_t size = v.w[1];
     uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, size, sw_const(width + 1), WIRE_NONE, 0);
     uint16_t order = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), size, 0), line);
@@ -5699,7 +5720,7 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
             rhs.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), other, WIRE_NONE, WIRE_NONE, j*8);
         }
         before = sw_binary(p, lhs, "<", rhs, line).w[0];
-    } else if (!f) {
+    } else if (!f && callback == WIRE_NONE) {
         before = sw_sort_closure(p, elem, item, other, line);
         if (parens) sw_expect_sym(p, ")");
     } else {
@@ -5713,7 +5734,12 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
                 args[j+width] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), other, WIRE_NONE, WIRE_NONE, j*8);
             }
         }
-        before = sw_call_raw(p, f->core, args, argc, line);
+        if (f) before = sw_call_raw(p, f->core, args, argc, line);
+        else {
+            SwVal pair = {.n = argc};
+            memcpy(pair.w, args, argc * sizeof(*args));
+            before = sw_call_callback(p, callback, pair, SW_TYPE_BOOL, line, 1).w[0];
+        }
     }
     uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, mid, sw_const(1), WIRE_NONE, 0);
     sw_write_slot(low, sw_node(OP_MUX, FLAG_PURE, 0, lo, next, before, 0));
