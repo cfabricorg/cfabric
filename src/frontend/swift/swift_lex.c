@@ -304,6 +304,7 @@ void sw_conditions(SwLexer *l, SwSkip *skips, int capacity) {
     if (!strchr(l->src, '#')) return;
     struct { int parent, taken, seen_else, line; } stack[SW_MAX_NESTING];
     int depth = 0, active = 1, line = 1;
+    SwSkip *initial = skips;
     l->skips = skips;
     for (const char *s = l->src; *s; line++) {
         const char *end = s + strcspn(s, "\n");
@@ -329,7 +330,15 @@ void sw_conditions(SwLexer *l, SwSkip *skips, int capacity) {
         int finish = *hash == '#' && !strncmp(word, "endif", 5) && !sw_is_id(word[5]);
         if (start || elif || otherwise || finish) {
             if (active) {
-                if (l->nskips == capacity) sw_die(line, "too many conditional branches");
+                if (l->nskips == capacity) {
+                    if (!g_cf.allow_buffer_growth)
+                        sw_die(line, "too many conditional branches (use --grow-buffers)");
+                    size_t bytes = (size_t)capacity * sizeof(*skips);
+                    char *grown = cf_grow_source_buffer((char *)skips, (char *)initial, &bytes);
+                    if (!grown) sw_die(line, "cannot grow Swift conditional table");
+                    capacity = (int)(bytes / sizeof(*skips));
+                    l->skips = skips = (SwSkip *)grown;
+                }
                 skips[l->nskips++].start = (int)(hash - l->src);
             }
             if (start) {
@@ -481,9 +490,15 @@ void sw_next(SwLexer *l) {
             l->pos++;
         }
         if (l->src[l->pos] == '#') {
-            int i = 0;
-            while (i < l->nskips && l->skips[i].start != l->pos) i++;
-            if (i < l->nskips) {
+            /* Bodies are revisited out of order. Find the next directive
+             * without rescanning all earlier files for every '#'. */
+            int i = 0, end = l->nskips;
+            while (i < end) {
+                int mid = i + (end - i) / 2;
+                if (l->skips[mid].start < l->pos) i = mid + 1;
+                else end = mid;
+            }
+            if (i < l->nskips && l->skips[i].start == l->pos) {
                 l->pos = l->skips[i].end;
                 l->line = l->skips[i].next_line;
                 continue;

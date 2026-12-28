@@ -48,10 +48,10 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.lex.line = 1;
     p.path = path;
     cf_micro_diag_set_source("swift", path, source);
-    /* cap_cores is initialized to -1 below; cap_emitted starts zeroed. */
     SwSkip skips[256];
     sw_trace_phase("declarations");
-    sw_conditions(&p.lex, skips, 256);
+    sw_conditions(&p.lex, skips, sizeof(skips) / sizeof(*skips));
+    const SwSkip *conditions = p.lex.skips;
     p.lex.uses_uniqueness = &p.track_uniqueness;
     sw_next(&p.lex);
 
@@ -445,4 +445,5 @@ void swift_compile_pipeline(const char *source, const char *path) {
     sw_trace_phase("codegen");
     int64_t parsed = cf_now_ns();
     cf_native_batches_emit(start, parsed);
+    if (conditions != skips) free((void *)conditions);
 }
