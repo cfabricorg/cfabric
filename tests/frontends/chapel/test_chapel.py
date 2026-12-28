@@ -163,6 +163,16 @@ class Chapel(unittest.TestCase):
             if platform.machine() in ("aarch64", "arm64"):
                 self.assertIn("VLOAD", result.stdout + result.stderr)
 
+    def test_pointer_offset(self):
+        src = """use CTypes;
+            proc readAt(x: c_ptrConst(real(32))): real(32) { return x[0]; }
+            export proc getRow(x: c_ptrConst(real(32)), i: int): real(32) {
+                return readAt(x + i * 64);
+            }"""
+        self.reject(src.replace("i * 64", "0.5"), "narrowing")
+        result = run("--emit-only", "--lang=chapel", "-e", src)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_export(self):
         with tempfile.TemporaryDirectory() as directory:
             src = Path(directory) / "kernel.chpl"

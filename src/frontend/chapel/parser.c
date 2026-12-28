@@ -100,6 +100,11 @@ static Expr *call(Parser *p, Symbol *s) {
                 ch_error(p, t, "incompatible C pointer argument");
             *tail = node(p, ARRAY_ARG, t, a->type, NULL, NULL);
             (*tail)->symbol = a;
+            if (take(p, "+")) {
+                Expr *offset = expression(p, 1);
+                check_value(p, I64, offset);
+                (*tail)->left = offset;
+            }
         } else if (arg->domain) {
             Lexeme t = identifier(p);
             Symbol *a = lookup(p, t);

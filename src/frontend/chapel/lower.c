@@ -115,6 +115,11 @@ static void expr(Parser *p, Expr *e) {
     }
     case ARRAY_ARG:
         emit(p, "v%d", e->symbol->id);
+        if (e->left) {
+            emit(p, " + (");
+            expr(p, e->left);
+            emit(p, ")");
+        }
         break;
     case ARRAY_SIZE:
         emit(p, "size%d", e->symbol->domain->id);
