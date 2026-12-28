@@ -2424,6 +2424,12 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
     sw_cleanup_end(p, &scope, p->lex.t.line);
 }
 
+static int sw_return_terminator(const SwToken *next) {
+    return next->kind == SW_EOF ||
+           (next->kind == SW_SYM && (!strcmp(next->text, ";") || !strcmp(next->text, "}"))) ||
+           (next->kind == SW_ID && (!strcmp(next->text, "case") || !strcmp(next->text, "default")));
+}
+
 static int sw_return_context(SwiftParser *p) {
     int type = p->cur_ret_type;
     return type >= 0 && p->types[type].kind == SW_T_EFFECT_RESULT ? p->types[type].inner : type;
@@ -2591,8 +2597,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         if (transform && transform->core == p->core) {
             sw_next(&p->lex);
             int type = transform->type;
-            if ((p->in_locked_body == transform || type == SW_TYPE_VOID) && p->lex.t.kind == SW_SYM &&
-                (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) {
+            if ((p->in_locked_body == transform || type == SW_TYPE_VOID) && sw_return_terminator(&p->lex.t)) {
                 if (transform->returns && type != SW_TYPE_VOID)
                     sw_die(tok.line, "bare return in a value-producing withLock closure");
                 transform->type = SW_TYPE_VOID;
@@ -2613,9 +2618,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         }
         if (p->in_continuation) sw_die(tok.line, "return inside a continuation closure is unsupported");
         sw_next(&p->lex);
-        if (p->lex.t.kind == SW_EOF ||
-            (p->lex.t.kind == SW_SYM &&
-             (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}")))) {
+        if (sw_return_terminator(&p->lex.t)) {
             (void)sw_accept_sym(p, ";");
             if (p->initializing_value) sw_emit_return(p, 1, sw_initialized_self(p, tok.line), tok.line);
             else sw_emit_return(p, 0, (SwVal){0}, tok.line);
