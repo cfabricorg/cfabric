@@ -156,7 +156,7 @@ typedef struct {
     int ptypes[16];
     int ret_type;
     int flat_arity;
-    int is_mutating;
+    int is_mutating, is_consuming;
     int has_default, extension_only;
     /* S13b: generic protocol requirement/default without its own core until
      * instantiated, plus the generic default template index when present. */
@@ -731,7 +731,7 @@ typedef struct {
     uint64_t pending_shared_fields;
     unsigned class_init_mask_slot; /* zero outside a managed throwing initializer */
     int in_mutating_method;
-    int mut_self_n;
+    int mut_self_n; /* -1 for a mutable local consuming self without writeback */
     unsigned *actor_ret_slots;
     uint32_t actor_ret_label;
     unsigned actor_scratch_slot;

@@ -2263,6 +2263,12 @@ static void sw_declare_struct_getter(SwiftParser *p, SwStruct *sd, const char *f
 }
 
 static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
+    int consuming = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "consuming");
+    if (consuming) {
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
+            sw_die(p->lex.t.line, "expected func after consuming");
+    }
     int is_mutating = 0;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
         is_mutating = 1;
@@ -2284,6 +2290,7 @@ static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
         if (sd->nmethods == SW_MAX_STRUCT_METHODS)
             sw_die(mline, "too many methods in struct '%s'", sd->name);
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+            if (consuming) sw_die(mline, "generic consuming methods are unsupported");
             SwFunc *m = &sd->methods[sd->nmethods++];
             sw_declare_generic_method(p, m, mname, 1, (int)(sd - p->structs),
                                       sd->nmethods - 1, is_mutating, mline);
@@ -2293,6 +2300,7 @@ static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
         sd->method_signatures[sd->nmethods] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
         SwFunc *m = &sd->methods[sd->nmethods++];
         sw_store_callable(m, mname, g_cf.core_count++, NULL, NULL, 0, 0, 0);
+        m->is_consuming = consuming;
         m->is_mutating = is_mutating;
         sw_skip_parameters(p);
         while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
@@ -7139,8 +7147,11 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
         else sw_copy_value_param(p, v, ptypes[i], line);
     }
     p->in_value_method = 1;
-    p->in_mutating_method = f->is_mutating;
-    p->mut_self_n = f->is_mutating ? self_n : 0;
+    /* Copyable consuming receivers are private values. Only mutating
+     * methods publish an updated receiver in their result buffer. */
+    if (f->is_consuming) sw_copy_value_param(p, selfv, type_id, line);
+    p->in_mutating_method = f->is_mutating || f->is_consuming;
+    p->mut_self_n = f->is_consuming ? -1 : f->is_mutating ? self_n : 0;
     if (f->is_getter) {
         SwLexer look = p->lex;
         sw_next(&look);
@@ -7260,6 +7271,7 @@ void sw_struct_functions(SwiftParser *p) {
             (void)sw_accept_sym(p, ";");
             continue;
         }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "consuming")) sw_next(&p->lex);
         int is_mutating = 0;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
             is_mutating = 1;

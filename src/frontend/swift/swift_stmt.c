@@ -457,7 +457,7 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
         value = tagged;
         has_value = 1;
     }
-    if (p->in_mutating_method) {
+    if (p->in_mutating_method && p->mut_self_n >= 0) {
         int self_n = p->mut_self_n;
         int ret_n = sw_type_nvals(p, p->cur_ret_type);
         if (self_n + ret_n > SW_RETBUF_WORDS)
