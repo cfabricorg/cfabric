@@ -2699,8 +2699,10 @@ final class Pin: P {
 }
 struct Page { let pin: Pin }
 """
+    r = compiler("--lang=swift", "-e", source +
+                 'func read() { let dict = ["key": Page(pin: Pin())]; print(dict["key"]!.pin.f() + 41) }; read()')
+    assert r.returncode == 0 and r.stdout == "42\n1\n", (r.stdout, r.stderr)
     for statement in (
-        'let dict = ["key": Page(pin: Pin())]',
         "let p: Any = Pin()",
         "let p: P = Pin()",
     ):
@@ -5524,7 +5526,7 @@ print(await a.read(), await b.read())
         (source.replace("isolated Counter", "isolated Int"), "requires an actor"),
         (source.replace("_ n: Int, to", "_ n: isolated Counter, to"), "one isolated actor"),
         (source.replace("to counter: isolated Counter", "to counter: isolated Counter, other: Counter")
-               .replace("counter.read()", "other.read()"), "calling an actor method"),
+               .replace("counter.read()", "other.read()"), "cross-actor calls"),
     ]:
         r = compiler("--lang=swift", "-e", invalid)
         assert r.returncode != 0 and error in r.stderr, r.stderr
