@@ -10,8 +10,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/'tests/backends/gpu'))
-from test_cuda_tiles import Device, check, compile_ptx
+sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'tests/backends/gpu')]
+from cfabric_cuda import Device
+from test_cuda_tiles import compile_ptx
 
 SOURCE = ROOT/'examples/chapel/project.chpl'
 TRIALS = 7
@@ -71,9 +72,7 @@ def main():
     args = parser.parse_args()
     if not 0 < args.rows < 2**31 or any(c < 1 or c > 4096 for c in args.cols) or args.repeats < 1:
         parser.error('expected positive int32 rows, widths in 1..4096 and positive repeats')
-    cu = C.CDLL('libcuda.so.1')
-    check(cu.cuInit(0))
-    gpu = Device(cu)
+    gpu = Device()
     print('rows,cols,weights,kernel,threads,lanes_per_row,ptx_bytes,repeats,median_us,' +
           ','.join(f'us{i}' for i in range(TRIALS)))
     with tempfile.TemporaryDirectory() as d:

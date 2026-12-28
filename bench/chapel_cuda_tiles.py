@@ -10,8 +10,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/'tests/backends/gpu'))
-from test_cuda_tiles import Device, check, compile_ptx
+sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'tests/backends/gpu')]
+from cfabric_cuda import Device
+from test_cuda_tiles import compile_ptx
 
 K = 2048
 BATCH = 8
@@ -70,9 +71,7 @@ def main():
     args = parser.parse_args()
     if any(n <= 0 or n > 2**31//K-1 for n in args.rows):
         parser.error('rows must be positive and rows * 2048 must fit in int32')
-    cu = C.CDLL('libcuda.so.1')
-    check(cu.cuInit(0))
-    gpu = Device(cu)
+    gpu = Device()
     if gpu.sm < 80:
         parser.error('requires sm_80 or later')
     with tempfile.TemporaryDirectory() as d:

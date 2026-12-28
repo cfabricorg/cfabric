@@ -5,10 +5,13 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / 'cfabric'
+sys.path.insert(0, str(ROOT/'runtime/python'))
+from cfabric_cuda import Device, check
 
 
 def compile_ptx(path, source, *flags):
@@ -24,60 +27,6 @@ def compile_ptx(path, source, *flags):
             subprocess.run(['ptxas', '-arch='+arch, path, '-o', path.with_suffix('.cubin')],
                            check=True)
     return ptx
-
-
-def check(status):
-    if status:
-        raise RuntimeError(f'CUDA driver error {status}')
-
-
-class Device:
-    def __init__(self, driver):
-        self.cu = driver
-        self.ctx = C.c_void_p()
-        check(driver.cuDevicePrimaryCtxRetain(C.byref(self.ctx), 0))
-        check(driver.cuCtxSetCurrent(self.ctx))
-        major, minor, version = C.c_int(), C.c_int(), C.c_int()
-        check(driver.cuDeviceComputeCapability(C.byref(major), C.byref(minor), 0))
-        check(driver.cuDriverGetVersion(C.byref(version)))
-        self.sm = 10*major.value + minor.value
-        self.version = version.value
-
-    def run(self, ptx, buffers, slots, blocks, threads, repeat=None, readback=None):
-        """Pass packed array indices as tuples (buffer number, byte offset)."""
-        cu = self.cu
-        mod, fn = C.c_void_p(), C.c_void_p()
-        check(cu.cuModuleLoadData(C.byref(mod), ptx.encode()))
-        allocations = []
-        try:
-            check(cu.cuModuleGetFunction(C.byref(fn), mod, b'cf_k_0'))
-            args = (C.c_uint64 * 256)()
-            for buf in [*buffers, args]:
-                ptr = C.c_uint64()
-                check(cu.cuMemAlloc_v2(C.byref(ptr), C.c_size_t(C.sizeof(buf))))
-                allocations.append(ptr)
-                if buf is args:
-                    for i, v in enumerate(slots):
-                        args[i] = allocations[v[0]].value+v[1] if isinstance(v, tuple) else v
-                check(cu.cuMemcpyHtoD_v2(ptr, buf, C.c_size_t(C.sizeof(buf))))
-            zero = C.c_uint64()
-            params = (C.c_void_p * 2)(C.addressof(allocations[-1]), C.addressof(zero))
-
-            def launch(count):
-                for _ in range(count):
-                    check(cu.cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, None, params, None))
-                check(cu.cuCtxSynchronize())
-
-            launch(1)
-            if repeat:
-                repeat(launch)
-            for i in range(len(buffers)) if readback is None else readback:
-                buf = buffers[i]
-                check(cu.cuMemcpyDtoH_v2(buf, allocations[i], C.c_size_t(C.sizeof(buf))))
-        finally:
-            for ptr in allocations:
-                check(cu.cuMemFree_v2(ptr))
-            check(cu.cuModuleUnload(mod))
 
 
 def blackwell(tmp, gpu):
@@ -408,6 +357,10 @@ def test_cuda_tiles():
     except OSError:
         cu = None
     gpu = Device(cu) if cu and cu.cuInit(0) == 0 else None
+    before, after = C.c_void_p(), C.c_void_p()
+    if gpu:
+        check(cu.cuCtxGetCurrent(C.byref(before)))
+        assert len(gpu.identity()['uuid']) == 32
     with tempfile.TemporaryDirectory() as d:
         candidate_projection(Path(d), gpu)
         verification(Path(d), gpu)
@@ -417,7 +370,10 @@ def test_cuda_tiles():
         chapel_formats(Path(d), gpu)
         chapel_schedule(Path(d), gpu)
         chapel_matrix(Path(d), gpu)
-    if not gpu:
+    if gpu:
+        check(cu.cuCtxGetCurrent(C.byref(after)))
+        assert before.value == after.value
+    else:
         print('CUDA tile compilation passed, no CUDA device')
 
 
