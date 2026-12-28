@@ -1,9 +1,16 @@
 # CFabric bare-metal microkernel (test OS)
 
-A tiny freestanding microkernel used as an end-to-end compiler test: it is
-written in C99, compiled solely by `cfabric --bare-metal`, and booted under
-QEMU on four architectures. It reports a deterministic transcript over the
-UART and powers the machine off.
+A tiny freestanding microkernel used as an end-to-end compiler test **and as
+the reference example of compiling a multiplatform kernel with `cfpkg`**:
+one C99 translation unit is compiled by `cfabric --bare-metal` for four
+architectures (`rv64`, `rv32`, `arm32`, `x64`), booted under QEMU, checked
+against a deterministic transcript, and shut down cleanly.
+
+`cfpkg kernel microkernel` reads `microkernel.toml`, builds each architecture
+in parallel with a content-addressed cache, and boots every image in QEMU to
+validate the expected output. The kernel itself is only one source file plus
+one HAL header per architecture — everything else is handled by the
+compiler and `cfpkg`.
 
 ```
 examples/microkernel/
@@ -12,47 +19,71 @@ examples/microkernel/
   src/core/console.c        # portable formatting over hal_putc()
   src/core/ktest.c          # KTEST PASS/FAIL runner and summary
   src/core/sched.c          # traps, preemptive scheduler, context switch, IPC
-  src/core/m2_user.c        # rv64: Sv39 user tasks, ecall syscalls, faults
-  src/core/suite.c          # M0 pure-C checks + M1/M2 kernel tests
-  src/arch/<arch>/hal.h     # console, traps, timer, exit HAL per architecture
+  src/core/m2_user.c        # user mode/page tables (all arches), syscalls, heaps, faults
+  src/core/suite.c          # M0 pure-C checks + M1/M2/M3/M4/M5 kernel tests
+  src/arch/<arch>/hal.h     # console, traps, timer, MMU, exit HAL per architecture
 ```
 
 Targets: `rv64` and `rv32` (QEMU virt, M-mode, NS16550A UART), `arm32` (QEMU
 virt cortex-a15, PL011 UART, semihosting), `x64` (Multiboot1 long mode, COM1).
 Missing QEMU binaries are skipped.
 
-## Build and test
+## Build and test with cfpkg
 
-Driven by the `cfpkg kernel microkernel` target (see `docs/microkernel.md`):
+This is the intended way to use the example: let `cfpkg kernel microkernel`
+drive `cfabric`, QEMU, caching and pass/fail validation. See
+`docs/microkernel.md` for the full reference.
 
 ```sh
-./cfpkg kernel microkernel list
-./cfpkg kernel microkernel build -j4
-./cfpkg kernel microkernel test -j4
+./cfpkg kernel microkernel list                 # arches, QEMU availability, images
+./cfpkg kernel microkernel build -j4            # compile all arches in parallel
 ./cfpkg kernel microkernel build --arch=rv64 --dry-run
-./cfpkg kernel microkernel run rv64
+./cfpkg kernel microkernel build --release --all
+./cfpkg kernel microkernel test -j4             # build + boot + transcript check
+./cfpkg kernel microkernel test --arch=rv64 --arch=arm32 -j2
+./cfpkg kernel microkernel run rv64             # build one arch and attach QEMU
 ```
 
-or from the repository root: `make test-microkernel`.
+From the repository root, `make test-microkernel` runs the full matrix with
+`-j4`.
 
-Images and fingerprints land in `examples/microkernel/build/<profile>/<arch>/`
-(gitignored). The fingerprint hashes the manifest, all files under
-`include_dirs` plus each listed source, the cfabric version, and the arch
-flags — so unchanged arches are skipped, and a source edit rebuilds only the
-affected targets on the next build.
+A successful test run looks like:
+
+```
+cfpkg kernel microkernel: [build] rv64
+cfpkg kernel microkernel: [build] rv32
+cfpkg kernel microkernel: [build] arm32
+cfpkg kernel microkernel: [build] x64
+cfpkg kernel microkernel: [PASS] rv64: 42 checks
+cfpkg kernel microkernel: [PASS] rv32: 42 checks
+cfpkg kernel microkernel: [PASS] arm32: 42 checks
+cfpkg kernel microkernel: [PASS] x64: 42 checks
+cfpkg kernel microkernel: 4 passed, 0 failed, 0 skipped
+```
+
+Images and fingerprints land in `examples/microkernel/build/<dev|release>/<arch>/`
+(gitignored). The SHA-256 fingerprint covers the manifest, each listed source
+and every file under `include_dirs`, the `cfabric` version *and the compiler
+binary's own hash*, build flags and profile — so unchanged arches print
+`[up-to-date]`, editing a source rebuilds only affected targets, and
+rebuilding `cfabric` invalidates cached kernel images automatically.
 
 ## Manifest
 
 `microkernel.toml` is read by cfpkg:
 
-- `[build]`: `sources` (required), `include_dirs`, `flags`, `release_flags`,
-  `image` (default `microkernel.elf`).
+- `[build]`: `sources` (required; this example is a single translation unit
+  `src/kernel.c`), `include_dirs`, `flags`, `release_flags`, `image`
+  (default `microkernel.elf`).
 - `[archs.<name>]`: `cfabric_arch` (default: the table key), `define` (default
   `CF_MK_ARCH_<NAME>`), `qemu` (argv with `{image}` substituted), `timeout`
   (seconds, default 30), `expect` (transcript substrings required on success).
 
 To add a target, add an `[archs.<name>]` table and a matching HAL under
-`src/arch/<name>/hal.h` selected from `src/kernel.c`.
+`src/arch/<name>/hal.h` selected from `src/kernel.c`. `cfabric` needs a
+`--bare-metal --arch=<cfabric_arch>` backend, and the kernel only needs the
+HAL surface (console, trap/timer entry, MMU/paging hooks for user mode,
+`hal_exit`). No other project files need to change.
 
 ## Milestones
 
@@ -73,6 +104,9 @@ To add a target, add an `[archs.<name>]` table and a matching HAL under
 - **M4 (all four targets)**: per-task endpoint capability masks, cooperative
   `sys_yield()`, timer-driven `sys_sleep(ms)` with scheduler wakeups, and a
   monotonic tick clock (`sys_ticks()`).
+- **M5 (all four targets)**: multi-page per-task user heaps (`sys_heap()`,
+  `sys_heap_pages()`), mapped as user RW pages in each task's page table and
+  usable with the existing validated IPC copy-in/copy-out.
 
 ## Current checks
 
@@ -97,6 +131,10 @@ To add a target, add an `[archs.<name>]` table and a matching HAL under
   message from another task), `user_yield_ok` (`sys_yield()` returns cleanly),
   and `user_sleep_wake` (task sleeps 30 ms until timer ticks elapse and
   resumes in user mode).
+- **M5 (all targets, 3 checks)**: `user_heap_pages` (3-page zeroed heap is
+  writable/readable across pages), `user_heap_ipc` (IPC copy-out into a heap
+  page succeeds while a pointer one page past the heap is rejected),
+  `user_heap_isolation` (two tasks have distinct physical heap pages).
 - **M1 (all targets, 5 checks)**: `trap_recover` (illegal instruction caught,
   PC advanced, execution resumes), `timer_irq` (CLINT / PIT / generic-timer
   interrupts advance a tick counter), `preempt_tasks` (two CPU-bound tasks
@@ -117,7 +155,7 @@ Compiler-provided (no header needed, callable like the `mmio_*` intrinsics):
 | `karch_idt_load(desc)` | x86-64: `lidt` a 10-byte IDT descriptor |
 | `karch_syscall(nr, arg)` | rv32/rv64: `a3=nr, a0=arg; ecall`; arm32: `r3=nr, r0=arg; svc #0`; x64: `rax=nr, rdx=arg; int 0x80`; returns in `a0`/`r0`/`rax` |
 | `karch_enter_user(entry, sp)` | rv32/rv64: clear MPP, set MPIE (+UXL on rv64), enable PMP, `mret`; arm32: System-mode SP/LR setup, `SPSR=USR`, exception return; x64: `iretq` to ring 3 (SS 0x1B, CS 0x23) |
-| `karch_syscall(nr, arg)` syscalls | `1` = `sys_write(byte)` (returns 0), `2` = `sys_exit(code)`, `3` = `sys_ipc_send(msg*)` (`{ep, val}` copied in, capability-checked, returns 0 or -1), `4` = `sys_ipc_recv(msg*)` (`{ep}` in, `val` copied out, capability-checked, returns 0 or -1), `5` = `sys_yield()`, `6` = `sys_sleep(ms)`, `7` = `sys_ticks()` (100 Hz tick counter) |
+| `karch_syscall(nr, arg)` syscalls | `1` = `sys_write(byte)` (returns 0), `2` = `sys_exit(code)`, `3` = `sys_ipc_send(msg*)` (`{ep, val}` copied in, capability-checked, returns 0 or -1), `4` = `sys_ipc_recv(msg*)` (`{ep}` in, `val` copied out, capability-checked, returns 0 or -1), `5` = `sys_yield()`, `6` = `sys_sleep(ms)`, `7` = `sys_ticks()` (100 Hz tick counter), `8` = `sys_heap()` (base of task heap), `9` = `sys_heap_pages()` |
 | `karch_lgdt(desc)` / `karch_ltr(sel)` / `karch_set_cr3(root)` | x86-64 GDT load, task register load (TSS selector 0x28), CR3 switch |
 | `karch_irq_enable()` / `karch_irq_disable()` | enable/disable maskable interrupts on every target |
 | `karch_ctx_switch(&old_sp, new_sp)` | save callee-saved context, switch stacks, resume the new context at its own post-switch point |

@@ -30,6 +30,8 @@ typedef struct mk_task {
     void (*entry)(void);
     uintptr_t ipc_msg;
     uintptr_t satp;
+    uintptr_t heap_base;
+    uint32_t heap_pages;
     uint32_t wake_tick;
     uint32_t cap_mask;
 } mk_task;
@@ -51,6 +53,8 @@ static volatile uint32_t g_preempt_count;
 #ifdef CF_MK_HAS_USER
 static volatile uint32_t g_user_faults;
 static uintptr_t g_next_satp;
+static uintptr_t g_next_heap;
+static uint32_t g_next_heap_pages;
 static uint32_t g_next_cap_mask = 0xFu;
 #endif
 #if defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64))
@@ -68,6 +72,8 @@ static void sched_init(void) {
         g_tasks[i].entry = 0;
         g_tasks[i].ipc_msg = 0;
         g_tasks[i].satp = 0;
+        g_tasks[i].heap_base = 0;
+        g_tasks[i].heap_pages = 0;
         g_tasks[i].wake_tick = 0;
         g_tasks[i].cap_mask = 0;
     }
@@ -78,6 +84,8 @@ static void sched_init(void) {
     g_quantum = 0;
 #ifdef CF_MK_HAS_USER
     g_next_cap_mask = 0xFu;
+    g_next_heap = 0;
+    g_next_heap_pages = 0;
 #endif
 }
 
@@ -93,10 +101,16 @@ static int sched_spawn(void (*entry)(void)) {
 #ifdef CF_MK_HAS_USER
     t->satp = g_next_satp;
     g_next_satp = 0;
+    t->heap_base = g_next_heap;
+    t->heap_pages = g_next_heap_pages;
+    g_next_heap = 0;
+    g_next_heap_pages = 0;
     t->cap_mask = g_next_cap_mask;
     g_next_cap_mask = 0xFu;
 #else
     t->satp = 0;
+    t->heap_base = 0;
+    t->heap_pages = 0;
     t->cap_mask = 0xFu;
 #endif
     t->wake_tick = 0;
@@ -166,6 +180,10 @@ static void mk_task_trampoline(void) {
 #ifdef CF_MK_HAS_USER
 static void sched_prepare_satp(uintptr_t satp) { g_next_satp = satp; }
 static void sched_prepare_caps(uint32_t mask) { g_next_cap_mask = mask; }
+static void sched_prepare_heap(uintptr_t base, uint32_t pages) {
+    g_next_heap = base;
+    g_next_heap_pages = pages;
+}
 
 /* Called from a user trap whose task must not resume (syscall exit / fault).
  * Never returns: switches to the next ready context on the abandoned stack. */

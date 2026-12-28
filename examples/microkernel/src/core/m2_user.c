@@ -9,11 +9,11 @@
 #include <stdint.h>
 
 #if defined(CF_MK_ARCH_ARM32)
-#define M2_POOL_SIZE 98304u
+#define M2_POOL_SIZE 196608u
 #elif defined(CF_MK_ARCH_X64)
-#define M2_POOL_SIZE 65536u
+#define M2_POOL_SIZE 131072u
 #else
-#define M2_POOL_SIZE 49152u
+#define M2_POOL_SIZE 98304u
 #endif
 
 static uint8_t g_m2_pool[M2_POOL_SIZE];
@@ -33,6 +33,13 @@ static uintptr_t g_m2_sp_caprecv;
 static uintptr_t g_m2_sp_capsend;
 static uintptr_t g_m2_sp_yielder;
 static uintptr_t g_m2_sp_sleeper;
+static uintptr_t g_m2_sp_heaprw;
+static uintptr_t g_m2_sp_heaprecv;
+static uintptr_t g_m2_sp_heapsend;
+static uintptr_t g_m2_sp_heapa;
+static uintptr_t g_m2_sp_heapb;
+static uint32_t g_m2_want_heap;
+static uintptr_t g_m2_last_heap;
 static mk_endpoint g_m2_eps[4];
 
 typedef struct {
@@ -53,6 +60,8 @@ static void m2_pool_reset(void) {
 #endif
     g_m2_pool_end = raw + M2_POOL_SIZE;
     g_m2_alloc = g_m2_pool_base;
+    g_m2_want_heap = 0;
+    g_m2_last_heap = 0;
     m2_zero(&g_m2_pool[0], M2_POOL_SIZE);
 }
 
@@ -84,14 +93,23 @@ static void m2_map(uintptr_t root, uintptr_t va, uintptr_t pa, uint64_t flags) {
     }
 }
 static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
+    uint32_t heap_pages = g_m2_want_heap;
+    g_m2_want_heap = 0;
     uintptr_t root = m2_alloc_page();
     uintptr_t stack = m2_alloc_page();
+    uintptr_t heap = 0;
+    if (heap_pages) heap = m2_alloc_aligned(4096u, 4096u * heap_pages);
     uintptr_t code = fn & ~(uintptr_t)4095u;
     const uint64_t ucode = 1ULL | 2ULL | 8ULL | 16ULL | 64ULL | 128ULL;  /* V R X U A D */
     const uint64_t udata = 1ULL | 2ULL | 4ULL | 16ULL | 64ULL | 128ULL;  /* V R W U A D */
     m2_map(root, code, code, ucode);
     m2_map(root, code + 4096u, code + 4096u, ucode);
     m2_map(root, stack, stack, udata);
+    for (uint32_t i = 0; i < heap_pages; i++) {
+        uintptr_t p = heap + (uintptr_t)i * 4096u;
+        m2_map(root, p, p, udata);
+    }
+    g_m2_last_heap = heap;
     *out_sp = stack + 4096u;
     return root;
 }
@@ -142,14 +160,23 @@ static void m2_map(uintptr_t root, uintptr_t va, uintptr_t pa, uint32_t flags) {
     l0[vpn0] = ((((uint32_t)pa >> 12) & 0xFFFFFu) << 10) | flags | 1u;
 }
 static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
+    uint32_t heap_pages = g_m2_want_heap;
+    g_m2_want_heap = 0;
     uintptr_t root = m2_alloc_page();
     uintptr_t stack = m2_alloc_page();
+    uintptr_t heap = 0;
+    if (heap_pages) heap = m2_alloc_aligned(4096u, 4096u * heap_pages);
     uintptr_t code = fn & ~(uintptr_t)4095u;
     const uint32_t ucode = 1u | 2u | 8u | 16u | 64u | 128u;  /* V R X U A D */
     const uint32_t udata = 1u | 2u | 4u | 16u | 64u | 128u;  /* V R W U A D */
     m2_map(root, code, code, ucode);
     m2_map(root, code + 4096u, code + 4096u, ucode);
     m2_map(root, stack, stack, udata);
+    for (uint32_t i = 0; i < heap_pages; i++) {
+        uintptr_t p = heap + (uintptr_t)i * 4096u;
+        m2_map(root, p, p, udata);
+    }
+    g_m2_last_heap = heap;
     *out_sp = stack + 4096u;
     return root;
 }
@@ -186,7 +213,8 @@ static uint8_t g_m2_ktable[28672];
 
 static void m2_x64_fill(uint64_t *pml4, uint64_t *pdpt, uint64_t *pd,
                         uint64_t *pt0, uint64_t *pt2,
-                        uintptr_t fn, uintptr_t usp) {
+                        uintptr_t fn, uintptr_t usp,
+                        uintptr_t heap, uint32_t heap_pages) {
     m2_zero((uint8_t *)pml4, 4096u);
     m2_zero((uint8_t *)pdpt, 4096u);
     m2_zero((uint8_t *)pd, 4096u);
@@ -212,18 +240,30 @@ static void m2_x64_fill(uint64_t *pml4, uint64_t *pdpt, uint64_t *pd,
         uint32_t si = (uint32_t)((spage - 0x400000u) >> 12);
         pt2[si] = ((uint64_t)spage & ~0xFFFULL) | 0x7ULL; /* user RW */
     }
+    for (uint32_t i = 0; i < heap_pages; i++) {
+        uintptr_t hp = heap + (uintptr_t)i * 4096u;
+        if (hp < 0x200000u)
+            pt0[hp >> 12] = ((uint64_t)hp & ~0xFFFULL) | 0x7ULL;
+        else if (hp >= 0x400000u && hp < 0x600000u)
+            pt2[(hp - 0x400000u) >> 12] = ((uint64_t)hp & ~0xFFFULL) | 0x7ULL;
+    }
 }
 
 static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
+    uint32_t heap_pages = g_m2_want_heap;
+    g_m2_want_heap = 0;
     uintptr_t pml4 = m2_alloc_aligned(4096u, 4096u);
     uintptr_t pdpt = m2_alloc_aligned(4096u, 4096u);
     uintptr_t pd   = m2_alloc_aligned(4096u, 4096u);
     uintptr_t pt0  = m2_alloc_aligned(4096u, 4096u);
     uintptr_t pt2  = m2_alloc_aligned(4096u, 4096u);
     uintptr_t stack = m2_alloc_aligned(4096u, 4096u);
+    uintptr_t heap = 0;
+    if (heap_pages) heap = m2_alloc_aligned(4096u, 4096u * heap_pages);
+    g_m2_last_heap = heap;
     *out_sp = stack + 4096u;
     m2_x64_fill((uint64_t *)pml4, (uint64_t *)pdpt, (uint64_t *)pd, (uint64_t *)pt0,
-                (uint64_t *)pt2, fn, stack + 4096u);
+                (uint64_t *)pt2, fn, stack + 4096u, heap, heap_pages);
     return pml4;
 }
 static uintptr_t m2_satp(uintptr_t root) { return root; } /* CR3 */
@@ -236,7 +276,7 @@ static void m2_mmu_init(void) {
     uintptr_t pt0  = pml4 + 12288u;
     uintptr_t pt2  = pml4 + 16384u;
     m2_x64_fill((uint64_t *)pml4, (uint64_t *)pdpt, (uint64_t *)pd, (uint64_t *)pt0,
-                (uint64_t *)pt2, 0, 0);
+                (uint64_t *)pt2, 0, 0, 0, 0);
     g_kernel_ttbr = pml4;
     hal_mmu_init(pml4);
 }
@@ -278,7 +318,8 @@ static int m2_user_ok(uintptr_t addr, uint32_t len, int write) {
 uintptr_t g_kernel_ttbr;
 static uint8_t g_m2_ktable[34816];
 
-static void m2_arm32_fill(uint32_t *l1, uint32_t *l2, uintptr_t fn, uintptr_t usp) {
+static void m2_arm32_fill(uint32_t *l1, uint32_t *l2, uintptr_t fn, uintptr_t usp,
+                          uintptr_t heap, uint32_t heap_pages) {
     m2_zero((uint8_t *)l1, 16384u);
     m2_zero((uint8_t *)l2, 1024u);
     l1[0x400] = ((uint32_t)(uintptr_t)l2 & 0xFFFFFC00u) | 1u; /* coarse table */
@@ -300,14 +341,24 @@ static void m2_arm32_fill(uint32_t *l1, uint32_t *l2, uintptr_t fn, uintptr_t us
         uint32_t si = (uint32_t)((spage - 0x40000000u) >> 12);
         l2[si] = ((uint32_t)spage & 0xFFFFF000u) | 0x3Fu; /* user RW, XN */
     }
+    for (uint32_t i = 0; i < heap_pages; i++) {
+        uintptr_t hp = heap + (uintptr_t)i * 4096u;
+        uint32_t hi = (uint32_t)((hp - 0x40000000u) >> 12);
+        l2[hi] = ((uint32_t)hp & 0xFFFFF000u) | 0x3Fu; /* user RW, XN */
+    }
 }
 
 static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
+    uint32_t heap_pages = g_m2_want_heap;
+    g_m2_want_heap = 0;
     uintptr_t root = m2_alloc_aligned(16384u, 16384u);
     uint32_t *l2 = (uint32_t *)m2_alloc_aligned(1024u, 1024u);
     uintptr_t stack = m2_alloc_aligned(4096u, 4096u);
+    uintptr_t heap = 0;
+    if (heap_pages) heap = m2_alloc_aligned(4096u, 4096u * heap_pages);
+    g_m2_last_heap = heap;
     *out_sp = stack + 4096u;
-    m2_arm32_fill((uint32_t *)root, l2, fn, stack + 4096u);
+    m2_arm32_fill((uint32_t *)root, l2, fn, stack + 4096u, heap, heap_pages);
     return root;
 }
 static uintptr_t m2_satp(uintptr_t root) { return root; } /* TTBR0 */
@@ -316,7 +367,7 @@ static void m2_mmu_init(void) {
     uintptr_t raw = (uintptr_t)&g_m2_ktable[0];
     uintptr_t root = (raw + 16383u) & ~(uintptr_t)16383u;
     uint32_t *l2 = (uint32_t *)(root + 16384u);
-    m2_arm32_fill((uint32_t *)root, l2, 0, 0);
+    m2_arm32_fill((uint32_t *)root, l2, 0, 0, 0, 0);
     g_kernel_ttbr = root;
     hal_mmu_init(root);
 }
@@ -494,6 +545,83 @@ static void m2_enter_sleeper(void) {
     karch_enter_user((uintptr_t)&m2_user_sleeper, g_m2_sp_sleeper);
 }
 
+/* ---- M5 user tasks: multi-page heaps ---- */
+
+static void __attribute__((noinline)) m2_user_heaprw(void) {
+    uintptr_t base = karch_syscall(8, 0);
+    uintptr_t pages = karch_syscall(9, 0);
+    if (base != 0 && pages >= 3u) {
+        volatile uintptr_t *h0 = (volatile uintptr_t *)base;
+        volatile uintptr_t *h1 = (volatile uintptr_t *)(base + 4096u);
+        volatile uintptr_t *h2 = (volatile uintptr_t *)(base + 8192u);
+        if (h0[0] == 0 && h1[0] == 0 && h2[0] == 0) {
+            h0[0] = (uintptr_t)0x1111u;
+            h1[0] = (uintptr_t)0x2222u;
+            h2[0] = (uintptr_t)0x3333u;
+            if (h0[0] == (uintptr_t)0x1111u && h1[0] == (uintptr_t)0x2222u &&
+                h2[0] == (uintptr_t)0x3333u)
+                karch_syscall(1, (uintptr_t)'P');
+        }
+    }
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void __attribute__((noinline)) m2_user_heaprecv(void) {
+    uintptr_t base = karch_syscall(8, 0);
+    if (base != 0) {
+        m2_ipc_msg *msg = (m2_ipc_msg *)(base + 4096u);
+        msg->ep = 0;
+        msg->val = 0;
+        uintptr_t bad = karch_syscall(4, base + 3u * 4096u); /* past heap */
+        msg->ep = 1;
+        uintptr_t r = karch_syscall(4, (uintptr_t)msg);
+        if (bad == (uintptr_t)-1 && r == 0 && msg->val == 99u)
+            karch_syscall(1, (uintptr_t)'H');
+    }
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void __attribute__((noinline)) m2_user_heapsend(void) {
+    m2_ipc_msg msg;
+    msg.ep = 1;
+    msg.val = 99;
+    karch_syscall(3, (uintptr_t)&msg);
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void __attribute__((noinline)) m2_user_heapa(void) {
+    uintptr_t base = karch_syscall(8, 0);
+    if (base != 0) ((volatile uintptr_t *)base)[0] = (uintptr_t)0x1234u;
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void __attribute__((noinline)) m2_user_heapb(void) {
+    uintptr_t base = karch_syscall(8, 0);
+    if (base != 0) ((volatile uintptr_t *)base)[0] = (uintptr_t)0x5678u;
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void m2_enter_heaprw(void) {
+    karch_enter_user((uintptr_t)&m2_user_heaprw, g_m2_sp_heaprw);
+}
+static void m2_enter_heaprecv(void) {
+    karch_enter_user((uintptr_t)&m2_user_heaprecv, g_m2_sp_heaprecv);
+}
+static void m2_enter_heapsend(void) {
+    karch_enter_user((uintptr_t)&m2_user_heapsend, g_m2_sp_heapsend);
+}
+static void m2_enter_heapa(void) {
+    karch_enter_user((uintptr_t)&m2_user_heapa, g_m2_sp_heapa);
+}
+static void m2_enter_heapb(void) {
+    karch_enter_user((uintptr_t)&m2_user_heapb, g_m2_sp_heapb);
+}
+
 /* syscall handler called from the arch trap dispatcher. */
 void mk_syscall_dispatch(cf_trap_frame *tf) {
 #if defined(CF_MK_ARCH_ARM32)
@@ -563,6 +691,12 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
     }
     if (nr == 7u) { /* sys_ticks() */
         M2_SYSCALL_RETURN(g_tick_count);
+    }
+    if (nr == 8u) { /* sys_heap() */
+        M2_SYSCALL_RETURN(g_current->heap_base);
+    }
+    if (nr == 9u) { /* sys_heap_pages() */
+        M2_SYSCALL_RETURN(g_current->heap_pages);
     }
     M2_SYSCALL_RETURN(-1);
 #undef M2_SYSCALL_RETURN
@@ -691,6 +825,72 @@ static void m2_user_tests(void) {
     ktest_u64("user_sleep_wake",
               (uint64_t)((g_m2_chars & 0xFFu) == 'S' && g_m2_exits == 1u &&
                          elapsed >= 3u ? 1u : 0u), 1ULL);
+
+    /* M5: multi-page user heap readable/writable and zero-initialized. */
+    g_m2_writes = g_m2_chars = g_m2_exits = 0;
+    m2_pool_reset();
+    g_m2_want_heap = 3u;
+    root = m2_build_user_table((uintptr_t)&m2_user_heaprw, &sp);
+    uintptr_t heap_rw = g_m2_last_heap;
+    g_m2_sp_heaprw = sp;
+    sched_init();
+    sched_prepare_satp(m2_satp(root));
+    sched_prepare_heap(heap_rw, 3u);
+    id = sched_spawn(m2_enter_heaprw);
+    while (!sched_task_done(id)) sched_yield();
+    uint32_t heap_ok = heap_rw != 0 && g_m2_exits == 1u &&
+                       (g_m2_chars & 0xFFu) == 'P' &&
+                       ((volatile uintptr_t *)heap_rw)[0] == (uintptr_t)0x1111u &&
+                       ((volatile uintptr_t *)(heap_rw + 4096u))[0] == (uintptr_t)0x2222u &&
+                       ((volatile uintptr_t *)(heap_rw + 8192u))[0] == (uintptr_t)0x3333u;
+    ktest_u64("user_heap_pages", (uint64_t)(heap_ok ? 1u : 0u), 1ULL);
+
+    /* M5: heap pointer accepted by IPC copy-out; one past heap rejected. */
+    for (uint32_t i = 0; i < 4u; i++) ep_init(&g_m2_eps[i]);
+    g_m2_writes = g_m2_chars = g_m2_exits = 0;
+    m2_pool_reset();
+    g_m2_want_heap = 3u;
+    uintptr_t sp_hr = 0, sp_hs = 0;
+    uintptr_t root_hr = m2_build_user_table((uintptr_t)&m2_user_heaprecv, &sp_hr);
+    uintptr_t heap_hr = g_m2_last_heap;
+    g_m2_sp_heaprecv = sp_hr;
+    uintptr_t root_hs = m2_build_user_table((uintptr_t)&m2_user_heapsend, &sp_hs);
+    g_m2_sp_heapsend = sp_hs;
+    sched_init();
+    sched_prepare_satp(m2_satp(root_hr));
+    sched_prepare_heap(heap_hr, 3u);
+    int id_hr = sched_spawn(m2_enter_heaprecv);
+    sched_prepare_satp(m2_satp(root_hs));
+    int id_hs = sched_spawn(m2_enter_heapsend);
+    while (!sched_task_done(id_hr) || !sched_task_done(id_hs)) sched_yield();
+    ktest_u64("user_heap_ipc",
+              (uint64_t)((g_m2_chars & 0xFFu) == 'H' && g_m2_exits == 2u ? 1u : 0u), 1ULL);
+
+    /* M5: two tasks' heaps are distinct physical pages. */
+    g_m2_writes = g_m2_chars = g_m2_exits = 0;
+    m2_pool_reset();
+    g_m2_want_heap = 3u;
+    uintptr_t sp_a = 0, sp_b = 0;
+    uintptr_t root_a = m2_build_user_table((uintptr_t)&m2_user_heapa, &sp_a);
+    uintptr_t heap_a = g_m2_last_heap;
+    g_m2_sp_heapa = sp_a;
+    g_m2_want_heap = 3u;
+    uintptr_t root_b = m2_build_user_table((uintptr_t)&m2_user_heapb, &sp_b);
+    uintptr_t heap_b = g_m2_last_heap;
+    g_m2_sp_heapb = sp_b;
+    sched_init();
+    sched_prepare_satp(m2_satp(root_a));
+    sched_prepare_heap(heap_a, 3u);
+    int id_a = sched_spawn(m2_enter_heapa);
+    sched_prepare_satp(m2_satp(root_b));
+    sched_prepare_heap(heap_b, 3u);
+    int id_b = sched_spawn(m2_enter_heapb);
+    while (!sched_task_done(id_a) || !sched_task_done(id_b)) sched_yield();
+    uint32_t iso_ok = heap_a != 0 && heap_b != 0 && heap_a != heap_b &&
+                      ((volatile uintptr_t *)heap_a)[0] == (uintptr_t)0x1234u &&
+                      ((volatile uintptr_t *)heap_b)[0] == (uintptr_t)0x5678u &&
+                      g_m2_exits == 2u;
+    ktest_u64("user_heap_isolation", (uint64_t)(iso_ok ? 1u : 0u), 1ULL);
 }
 
 #endif /* CF_MK_HAS_USER */

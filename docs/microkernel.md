@@ -3,8 +3,21 @@
 `examples/microkernel/` is a small bare-metal microkernel written in C99 and
 compiled only through `cfabric --bare-metal`. It boots under QEMU, runs a
 deterministic in-kernel compiler test suite, prints a transcript over the UART
-and shuts the machine down. It is both a test of the compiler backends and a
-step toward an OS kernel testbed.
+and shuts the machine down. It is both a test of the compiler backends and
+**the reference example of compiling a multiplatform bare-metal kernel with
+`cfpkg kernel microkernel`**.
+
+The example is deliberately structured so a port is just data:
+- one C translation unit (`src/kernel.c`) includes the portable core
+  (`console`, `ktest`, `sched`, `m2_user`, `suite`) and selects an arch HAL by
+  the manifest's `-D` define;
+- each `src/arch/<name>/hal.h` provides console output, trap/timer setup,
+  exception/trap frames, MMU/paging hooks for user mode and `hal_exit`;
+- `microkernel.toml` tells `cfpkg` which `cfabric --bare-metal --arch=...`
+  backend to call, which define to pass, how to launch QEMU, the timeout and
+  the expected transcript lines;
+- `cfpkg` handles parallel compilation, content-addressed caching, QEMU
+  invocation and pass/fail validation for every architecture.
 
 ## Orchestration: `cfpkg kernel microkernel`
 
@@ -24,9 +37,10 @@ cfpkg kernel microkernel run   <arch> [--release] [--cfabric PATH] [srcdir]
   `-D` define), in parallel up to `-jN`, into
   `<srcdir>/build/<dev|release>/<arch>/microkernel.elf`. A SHA-256
   fingerprint over the manifest, sources, headers under `include_dirs`,
-  cfabric `--version`, flags and profile decides freshness; unchanged arches
-  print `[up-to-date]`. `--release` selects `build/release/` and adds
-  `[build].release_flags`.
+  cfabric `--version` plus the compiler binary's own hash, flags and profile
+  decides freshness; unchanged arches print `[up-to-date]`, and rebuilding
+  cfabric invalidates cached images automatically. `--release` selects
+  `build/release/` and adds `[build].release_flags`.
 - **test** builds stale arches, boots each image with its manifest QEMU
   command (`{image}` replaced by the ELF path), captures the serial
   transcript with a per-arch timeout, and requires every `expect` string,
@@ -36,6 +50,42 @@ cfpkg kernel microkernel run   <arch> [--release] [--cfabric PATH] [srcdir]
 - **list** prints each arch, QEMU availability and image presence.
 
 `make test-microkernel` wraps `cfpkg kernel microkernel test -j4`.
+
+### Using the example as a cfpkg multiplatform workflow
+
+```sh
+# Discover targets and QEMU availability
+./cfpkg kernel microkernel list
+
+# Compile all four architectures in parallel (dev profile)
+./cfpkg kernel microkernel build -j4
+
+# Build a subset or inspect the exact cfabric command without running it
+./cfpkg kernel microkernel test --arch=rv64 --arch=arm32 -j2
+./cfpkg kernel microkernel build --arch=x64 --dry-run
+
+# Release profile and a single interactive boot
+./cfpkg kernel microkernel build --release --all
+./cfpkg kernel microkernel run rv64
+```
+
+Expected `test` output:
+
+```
+cfpkg kernel microkernel: [build] rv64
+cfpkg kernel microkernel: [build] rv32
+cfpkg kernel microkernel: [build] arm32
+cfpkg kernel microkernel: [build] x64
+cfpkg kernel microkernel: [PASS] rv64: 42 checks
+cfpkg kernel microkernel: [PASS] rv32: 42 checks
+cfpkg kernel microkernel: [PASS] arm32: 42 checks
+cfpkg kernel microkernel: [PASS] x64: 42 checks
+cfpkg kernel microkernel: 4 passed, 0 failed, 0 skipped
+```
+
+Porting to another architecture = add an `[archs.<name>]` entry (backend,
+define, QEMU argv, timeout, expect) and a `src/arch/<name>/hal.h`; the core,
+tests and cfpkg pipeline stay unchanged.
 
 ## Manifest (`examples/microkernel/microkernel.toml`)
 
@@ -53,7 +103,7 @@ define = "CF_MK_ARCH_RV64"         # optional; defaults to CF_MK_ARCH_<NAME>
 qemu = ["qemu-system-riscv64", "-M", "virt", "-bios", "none", "-m", "128M",
         "-nographic", "-kernel", "{image}"]
 timeout = 30                       # optional, seconds
-expect = ["MICROKERNEL BOOT rv64", "MICROKERNEL PASS 25/25"]
+expect = ["MICROKERNEL BOOT rv64", "MICROKERNEL PASS 42/42"]
 ```
 
 Unknown keys are rejected. A new architecture needs an `[archs.<name>]`
@@ -74,9 +124,10 @@ per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
 
 ## Milestone status
 
-All four targets run 39 checks (`MICROKERNEL PASS 39/39`): the 25 M0 compiler
+All four targets run 42 checks (`MICROKERNEL PASS 42/42`): the 25 M0 compiler
 checks, the 5 M1 kernel checks, 3 M2 user-mode/isolation checks, 3 M3
-user-IPC/pointer-validation checks and 3 M4 capability/yield/sleep checks.
+user-IPC/pointer-validation checks, 3 M4 capability/yield/sleep checks and 3
+M5 user-heap checks.
 
 | Arch | Timer / IRQ source | Trap entry / return |
 | :--- | :--- | :--- |
@@ -197,6 +248,24 @@ resumes in user mode). The load cache in the IR optimizer now treats
 `OP_SYSCALL` as a memory clobber so values copied out to a user buffer are
 reloaded after the syscall.
 
+## M5 (all four targets): multi-page user heaps
+
+Each user task can be given a heap of contiguous 4 KiB pages when its page
+table is built (`sched_prepare_heap(base, pages)` plus the builder's
+`g_m2_want_heap`). The pages are mapped user-accessible RW on rv64 (Sv39),
+rv32 (Sv32), arm32 (short-descriptor L2 AP=11) and x64 (4-level PTE U=1), and
+allocated from the same per-test aligned page pool as task stacks. Syscalls
+`8` = `sys_heap()` and `9` = `sys_heap_pages()` expose the heap base and page
+count to user mode. Because heap pages are ordinary validated user mappings,
+the existing IPC pointer walker accepts message buffers inside the heap and
+rejects pointers outside it.
+
+Checks (on all targets): `user_heap_pages` (a 3-page zeroed heap is written
+and read back on all three pages), `user_heap_ipc` (IPC copy-out lands in a
+heap page while a pointer one page past the heap returns `-1`),
+`user_heap_isolation` (two tasks receive distinct physical heap pages; the
+kernel observes both values intact).
+
 ## Compiler-checks in the M0 suite
 
 25 checks: 32-bit add/sub, unsigned and signed div/mod, shifts, bit ops,
@@ -219,5 +288,7 @@ the tests away; every target is little-endian.
   user-pointer validation.
 - **M4 (done, all targets)** — per-task endpoint capabilities, cooperative
   yield, timer sleep and tick clock.
-- **M5 (ideas)** — multi-page user heaps, endpoint creation/transfer between
-  tasks, timer timeouts on IPC, and a small in-kernel shell or test launcher.
+- **M5 (done, all targets)** — multi-page per-task user heaps with
+  `sys_heap()` / `sys_heap_pages()` and heap-based IPC validation.
+- **M6 (ideas)** — endpoint creation/transfer between tasks, timer timeouts on
+  IPC, heap growth (`sys_brk`), and a small in-kernel shell or test launcher.

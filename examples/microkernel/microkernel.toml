@@ -17,25 +17,25 @@ cfabric_arch = "rv64"
 define = "CF_MK_ARCH_RV64"
 qemu = ["qemu-system-riscv64", "-M", "virt", "-bios", "none", "-m", "128M", "-nographic", "-kernel", "{image}"]
 timeout = 30
-expect = ["MICROKERNEL BOOT rv64", "MICROKERNEL PASS 39/39"]
+expect = ["MICROKERNEL BOOT rv64", "MICROKERNEL PASS 42/42"]
 
 [archs.rv32]
 cfabric_arch = "rv32"
 define = "CF_MK_ARCH_RV32"
 qemu = ["qemu-system-riscv32", "-M", "virt", "-bios", "none", "-m", "128M", "-nographic", "-kernel", "{image}"]
 timeout = 30
-expect = ["MICROKERNEL BOOT rv32", "MICROKERNEL PASS 39/39"]
+expect = ["MICROKERNEL BOOT rv32", "MICROKERNEL PASS 42/42"]
 
 [archs.arm32]
 cfabric_arch = "arm32"
 define = "CF_MK_ARCH_ARM32"
 qemu = ["qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-m", "128M", "-nographic", "-semihosting", "-kernel", "{image}"]
 timeout = 30
-expect = ["MICROKERNEL BOOT arm32", "MICROKERNEL PASS 39/39"]
+expect = ["MICROKERNEL BOOT arm32", "MICROKERNEL PASS 42/42"]
 
 [archs.x64]
 cfabric_arch = "x64"
 define = "CF_MK_ARCH_X64"
 qemu = ["qemu-system-x86_64", "-nographic", "-no-reboot", "-kernel", "{image}"]
 timeout = 30
-expect = ["MICROKERNEL BOOT x64", "MICROKERNEL PASS 39/39"]
+expect = ["MICROKERNEL BOOT x64", "MICROKERNEL PASS 42/42"]
