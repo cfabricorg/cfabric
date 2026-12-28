@@ -127,6 +127,15 @@ static bool emit_ptx_minmax(uint32_t idx, const Node *n) {
     const Node *bound = &g_cf.nodes[n->in0 == x ? n->in1 : n->in0];
     if (bound->op != OP_CONST || g_cf.consts[bound->imm] != n->imm) return false;
     const Node *v = &g_cf.nodes[x];
+    /* Inlined helpers can leave a local write/read pair. Take only the
+     * width proof from an immediately preceding write. Keep the actual
+     * read as the operand, and never search across a branch or label. */
+    if (v->op == OP_FFLOP_RD && x > g_cf.cores[s_cur_core].start_node) {
+        const Node *wr = &g_cf.nodes[x - 1];
+        if (wr->op == OP_FFLOP_WR && !(wr->flags & FLAG_DEAD) &&
+            wr->imm == v->imm && wr->in0 != WIRE_NONE)
+            v = &g_cf.nodes[wr->in0];
+    }
     if (v->op == OP_MEM_LD) {
         unsigned kind = MEM_AUX_KIND(v->aux);
         if (kind != MEM_U8 && kind != MEM_U16 && kind != MEM_U32) return false;

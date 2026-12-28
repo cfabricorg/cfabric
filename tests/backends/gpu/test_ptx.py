@@ -161,8 +161,32 @@ programs = {
 }
 
 
+def check_local_clamp(path):
+    # Large kernels can retain the write/read of an inlined argument.
+    # Only the first clamp is narrow. A join or a new assignment can
+    # supply a full-width value even if the slot once held a byte.
+    source = """#include "cf_cuda.h"
+        static inline unsigned limit(unsigned v) { return v<127 ? v : 127; }
+        void f(const unsigned char *p, const unsigned long long *q, unsigned long long *out) {
+            unsigned i=__cf_tid();
+    """ + "i+=p[i&255];\n" * 1024 + """
+            out[0]=limit(p[i&255]);
+            unsigned long long x=p[i&255];
+            if (i&1) x=q[0];
+            out[1]=x<127 ? x : 127;
+            x=p[i&255];
+            x=q[1];
+            out[2]=x<127 ? x : 127;
+        }"""
+    subprocess.run([CF, "--gpu=cuda", "--gpu-kernel=f", "-I" + str(CF.parent / "include"),
+                    "-e", source, "-o", path], check=True)
+    code = path.read_text()
+    assert code.count("min.u32") == 1 and code.count("setp.lo.u64") == 2
+
+
 def test_ptx():
     with tempfile.TemporaryDirectory() as temp:
+        check_local_clamp(Path(temp) / "local_clamp.ptx")
         for name, (source, expected) in cases.items():
             path = Path(temp) / (name + ".ptx")
             subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"), "-e", source, "-o", path], check=True)
