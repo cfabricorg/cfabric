@@ -3310,6 +3310,8 @@ static SwVal sw_float_constant(SwiftParser *p, int type, int line) {
 }
 
 SwVal sw_typed_expr(SwiftParser *p, int type) {
+    if (type >= 0 && p->types[type].kind == SW_T_DATE && p->lex.t.kind == SW_SYM &&
+        !strcmp(p->lex.t.text, ".")) return sw_date_init(p, p->lex.t.line);
     if (type >= 0 && p->types[type].kind == SW_T_COCOA_CODE && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_cocoa_error_code(p, p->lex.t.line);
     if (type >= 0 && p->types[type].kind == SW_T_URL_ERROR_CODE && p->lex.t.kind == SW_SYM &&
@@ -9183,7 +9185,10 @@ static SwVal sw_expr_tail(SwiftParser *p, SwVal left, int minprec, int expected,
             sw_expect_sym(p, ")");
         } else if (concat && !strcmp(p->lex.t.text, "[") && !sw_transformed_literal(p->lex))
             right = sw_array_literal(p, left.type);
-        else if (enum_case || error_code) right = sw_typed_expr(p, comparison_type);
+        else if (enum_case || error_code ||
+                 (comparison_type >= 0 && p->types[comparison_type].kind == SW_T_DATE &&
+                  (prec == 3 || prec == 4) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")))
+            right = sw_typed_expr(p, comparison_type);
         else if (duration) right = sw_duration(p, op.line);
         else right = sw_expr(p, prec + 1);
         left = sw_binary(p, left, op.text, right, op.line);
