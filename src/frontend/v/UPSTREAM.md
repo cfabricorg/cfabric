@@ -197,6 +197,35 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,556 of 2,598 executed files (98.38%)** on macOS ARM64.
+There were 42 failures, no timeouts and 114 unchanged skips. Including
+skips, 2,556 of 2,712 discovered files passed (94.25%).
+
+The full run on V `2893a7cc8c` used eight workers and a 180-second
+timeout. It found two regressions in generic pointer forwarding and
+optional pointer narrowing. After correcting both, we reran 1,839 files,
+including all changed outcomes, the generics and options directories,
+and files containing `mut` or `nil`. The combined report
+`build/v-repair15-complete.jsonl` overlays `build/v-repair15b.jsonl` on
+`build/v-repair15.jsonl`. A path comparison with `build/v-repair14.jsonl`
+confirmed all 2,551 previous passes. The local V suite and SQLite bound
+value checks passed on the corrected build.
+
+Five more files pass.
+
+- `inferred_anonymous_array_storage_test.v` reads contiguous fixed matrix
+  rows through an element pointer.
+- `concurrency/discarded_spawn_result_drop_test.v` drops temporary worker
+  results in comparisons and conditional expressions.
+- `pointers/translated_fixed_array_first_element_test.c.v` uses compatible
+  C string and byte pointer declarations for `strlen`.
+- `serialisation/json_serialisation_test.v` decodes pointer fields through
+  mutable generic parameters and checks optional pointers against `nil`.
+- `unions/union_implementing_interface_test.v` formats active interface
+  members and handles unknown tags in inactive members.
+
+#### Earlier run after symbolic enum fixes
+
 CFabric passed **2,551 of 2,598 executed files (98.19%)** on macOS ARM64.
 The full run used eight workers and a 180-second timeout. There were
 47 failures, no timeouts and 114 unchanged skips. Including skips,
