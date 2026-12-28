@@ -514,6 +514,7 @@ typedef struct {
     int ninstances;
     int next_construct;
     int scalar_storage;
+    bool active_method[SW_MAX_ACTOR_METHODS];
     unsigned scalar_core[SW_MAX_ACTOR_METHODS];
     SwActorInstance inst[SW_MAX_ACTOR_INSTANCES];
     int naliases;

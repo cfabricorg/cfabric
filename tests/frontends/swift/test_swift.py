@@ -12689,9 +12689,9 @@ def run_fast_tier(s2_cases):
          "let c1 = C(); let c2 = C(); let c3 = C(); print(1)",
          "at most 8 actor instances are supported"),
         ("actor A { var x: Int; init() { self.x = 0 }; "
-         "func f() -> Int { return self.g() }; func g() -> Int { return 1 } }; "
+         "func f() -> Int { return self.g() }; func g() -> Int { return f() } }; "
          "let a = A(); print(a.f())",
-         "calling an actor method on self is not in the S5b subset"),
+         "recursive isolated method call"),
         ("actor A { init() {} }; let a = A(); print(a)",
          "print of an actor is not in the S5b subset"),
         ("actor A { init() {} }; let a = A(); async let r = 1; print(await r)",

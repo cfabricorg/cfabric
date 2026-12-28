@@ -5482,6 +5482,11 @@ SwVal sw_primary(SwiftParser *p) {
                     return sw_value_call_method(p, owner, sd->name, &sd->methods[mi], sw_initialized_self(p, line), line);
             }
             SwVar *self = sw_find_var(p, "self");
+            if (!local && p->in_actor_method && self == &p->vars[0] && sw_is_actor(p, self->type)) {
+                SwActor *ac = &p->actors[p->types[self->type].ref];
+                int mi = sw_actor_method_index(ac, tok.text);
+                if (mi >= 0) return sw_isolated_method(p, ac, mi, line);
+            }
             SwTransform op;
             if (!local && self && self->type >= 0 && p->types[self->type].kind == SW_T_VALUE_ARRAY &&
                 sw_array_operation(tok.text, &op))
@@ -5646,6 +5651,9 @@ SwVal sw_primary(SwiftParser *p) {
                         return sw_actor_shared_value(p, ac, fi, sw_const(p->actor_self_id), line);
                     return sw_actor_isolated_field(p, self, fi, line);
                 }
+                int mi = sw_actor_method_index(ac, tok.text);
+                if (mi >= 0 && ac->methods[mi].is_getter)
+                    return sw_isolated_method(p, ac, mi, line);
             }
             if (self && sw_is_enum(p, self->type)) {
                 SwEnum *en = &p->enums[p->types[self->type].ref];
@@ -8678,12 +8686,12 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             int mi = sw_actor_method_index(ac, field);
             if (mi >= 0 && (ac->methods[mi].is_getter ||
                             (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))) {
-                if (p->in_isolated_function && v.lv_var == &p->vars[0]) {
+                if (p->in_actor_method && v.lv_var == &p->vars[0]) {
                     v = sw_isolated_method(p, ac, mi, line);
                     continue;
                 }
                 if (p->in_actor_method)
-                    sw_die(line, "calling an actor method on self is not in the S5b subset");
+                    sw_die(line, "cross-actor calls from actor methods are unsupported");
                 v = sw_actor_call_method(p, ac, mi, v, line);
                 continue;
             }
