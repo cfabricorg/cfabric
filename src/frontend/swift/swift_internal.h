@@ -263,7 +263,7 @@ typedef struct SwInitializer {
     SwSave signature, body;
     int nparams, flat;
     uint64_t indirect;
-    int throwing, failable;
+    int throwing, failable, error_type;
     char labels[SW_MAX_STRUCT_FIELDS][48];
     char names[SW_MAX_STRUCT_FIELDS][48];
     int types[SW_MAX_STRUCT_FIELDS];
@@ -465,6 +465,7 @@ typedef struct {
     SwFunc methods[SW_MAX_PROTO_METHODS];
     int signature_end[SW_MAX_PROTO_METHODS];
     int main_actor, class_only;
+    SwInitializer *init_requirements;
     int nstatic_requirements;
     SwSave static_requirements[SW_MAX_PROTO_METHODS];
     int static_end[SW_MAX_PROTO_METHODS], static_generic[SW_MAX_PROTO_METHODS];

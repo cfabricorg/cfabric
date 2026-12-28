@@ -1069,13 +1069,18 @@ ordinary:
     return 0;
 }
 
-static void sw_declare_initializer(SwiftParser *p, SwInitializer **tail, int line) {
+static SwInitializer *sw_append_initializer(SwiftParser *p, SwInitializer **tail) {
     if (p->initializer_count == SW_MAX_STRUCTS)
         sw_die(p->lex.t.line, "too many initializers");
     while (*tail) tail = &(*tail)->next;
     SwInitializer *init = &p->initializers[p->initializer_count++];
     memset(init, 0, sizeof(*init));
     *tail = init;
+    return init;
+}
+
+static void sw_declare_initializer(SwiftParser *p, SwInitializer **tail, int line) {
+    SwInitializer *init = sw_append_initializer(p, tail);
     if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many initializers");
     init->core = g_cf.core_count++;
     sw_next(&p->lex);
@@ -1845,10 +1850,21 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
 
 /* Resolve initializer signatures once field layouts and static constants
  * are known. A parameter need not share a name or type with a stored field. */
+static int sw_thrown_type(SwiftParser *p, int line) {
+    if (!sw_accept_sym(p, "(")) return 0;
+    int error = sw_parse_type(p);
+    sw_expect_sym(p, ")");
+    SwProtocol *base = sw_protocol_requirement(p, "Error", line);
+    if (error != base->type_id && !sw_type_conforms(p, error, (int)(base - p->protocols)))
+        sw_die(line, "thrown type must conform to Error");
+    return error + 1;
+}
+
 static void sw_resolve_initializer(SwiftParser *p, int owner, SwInitializer *init) {
     int ref = p->types[owner].ref;
     SwStruct *sd = sw_is_struct(p, owner) ? &p->structs[ref] : NULL;
-    SwInitializer *list = sd ? sd->initializers : p->enums[ref].initializers;
+    SwInitializer *list = sd ? sd->initializers :
+        sw_is_protocol(p, owner) ? p->protocols[ref].init_requirements : p->enums[ref].initializers;
     SwLexer saved = p->lex;
     int outer = p->type_scope;
     p->type_scope = owner;
@@ -1889,6 +1905,7 @@ static void sw_resolve_initializer(SwiftParser *p, int owner, SwInitializer *ini
         if (init->failable) sw_die(sig.line, "throwing failable initializers are unsupported");
         init->throwing = 1;
         sw_next(&p->lex);
+        init->error_type = sw_thrown_type(p, sig.line);
     }
     /* Keep scalar parameters in registers. Spill the widest remaining
      * operand until the complete initializer fits the call ABI. */
@@ -3198,14 +3215,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     if (allow_effects && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
         effects |= SW_THROWS;
         sw_next(&p->lex);
-        if (generic && sw_accept_sym(p, "(")) {
-            int error = sw_parse_type(p);
-            sw_expect_sym(p, ")");
-            SwProtocol *base = sw_protocol_requirement(p, "Error", line);
-            if (error != base->type_id && !sw_type_conforms(p, error, (int)(base - p->protocols)))
-                sw_die(line, "thrown type must conform to Error");
-            generic->error_type = error + 1;
-        }
+        if (generic) generic->error_type = sw_thrown_type(p, line);
     }
     if (!effects && allow_effects && p->generic_decl >= 0 && p->lex.t.kind == SW_ID &&
         !strcmp(p->lex.t.text, "rethrows")) {
@@ -4447,6 +4457,18 @@ void sw_protocol_def(SwiftParser *p) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             int iline = p->lex.t.line;
             sw_next(&p->lex);
+            if (p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "?"))) {
+                SwInitializer *req = sw_append_initializer(p, &pr->init_requirements);
+                req->signature = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+                (void)sw_accept_sym(p, "?");
+                sw_skip_parameters(p);
+                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
+                    sw_next(&p->lex);
+                    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) sw_skip_parameters(p);
+                }
+                (void)sw_accept_sym(p, ";");
+                continue;
+            }
             if (pr->generic_init || p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "<"))
                 sw_die(iline, "expected one generic initializer requirement");
             SwFunc requirement;
@@ -5021,6 +5043,8 @@ void sw_collect_extensions(SwiftParser *p) {
     for (int i = 0; i < p->protocol_count; i++) {
         SwProtocol *pr = &p->protocols[i];
         p->protocol_decl = i;
+        for (SwInitializer *req = pr->init_requirements; req; req = req->next)
+            sw_resolve_initializer(p, pr->type_id, req);
         for (int j = 0; j < pr->nstatic_requirements; j++) {
             SwSave site = pr->static_requirements[j];
             p->lex.pos = site.pos;

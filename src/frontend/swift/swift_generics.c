@@ -1898,6 +1898,23 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
                        kind, name, pr->assoc_names[ai],
                        p->protocols[pr->assoc_proto[ai]].name);
         }
+        for (SwInitializer *req = pr->init_requirements; req; req = req->next) {
+            SwStruct *sd = sw_struct_find(p, name);
+            SwEnum *en = sw_enum_find(p, name);
+            SwInitializer *impl = sd ? sd->initializers : en ? en->initializers : NULL;
+            for (; impl; impl = impl->next) {
+                if (req->nparams != impl->nparams || (impl->failable && !req->failable) ||
+                    (impl->throwing && (!req->throwing || (req->error_type && req->error_type != impl->error_type))))
+                    continue;
+                int j = 0;
+                for (; j < req->nparams; j++) {
+                    int type = sw_subst_protocol_type(p, req->types[j], naliases, alias_names, alias_types, line);
+                    if (type != impl->types[j] || strcmp(req->labels[j], impl->labels[j])) break;
+                }
+                if (j == req->nparams) break;
+            }
+            if (!impl) sw_die(line, "%s '%s' lacks matching initializer for '%s'", kind, name, pr->name);
+        }
         for (int ri = 0; ri < pr->nstatic_requirements; ri++) {
             SwGeneric *req = &p->generics[pr->static_generic[ri]];
             char qualified[SW_FUNCTION_NAME_SIZE];
