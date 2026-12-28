@@ -1381,7 +1381,6 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
     }
     uint32_t end = cf_new_label(line);
     int pr_idx = (int)(pr - p->protocols);
-    int found = 0;
     SwFunc *def_impl = NULL;
     for (int ci = 0; ci < p->class_count; ci++) {
         SwClass *c = &p->classes[ci];
@@ -1399,7 +1398,6 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
             sw_proto_case_default(p, receiver.w[0], SW_TAG_CLASS_BASE + ci,
                                   def_impl, receiver.w[1], argflat, narg,
                                   result_slots, nret, end, line);
-            found++;
             continue;
         }
         SwFunc *impl = &c->methods[mi];
@@ -1409,7 +1407,6 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         sw_proto_case(p, receiver.w[0], SW_TAG_CLASS_BASE + ci,
                       impl, req->ret_type, receiver.w[1], -1,
                       argflat, narg, result_slots, nret, end, line);
-        found++;
     }
     for (int si = 0; si < p->struct_count; si++) {
         SwStruct *sd = &p->structs[si];
@@ -1428,7 +1425,6 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
             sw_proto_case_default(p, receiver.w[0], SW_TAG_STRUCT_BASE + si,
                                   def_impl, receiver.w[1], argflat, narg,
                                   result_slots, nret, end, line);
-            found++;
             continue;
         }
         SwFunc *impl = &sd->methods[mi];
@@ -1449,7 +1445,6 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
                           impl, req->ret_type, receiver.w[1], self_n,
                           argflat, narg, result_slots, nret, end, line);
         }
-        found++;
     }
     for (int ei = 0; ei < p->enum_count; ei++) {
         SwEnum *en = &p->enums[ei];
@@ -1467,7 +1462,6 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
             sw_proto_case_default(p, receiver.w[0], SW_TAG_ENUM_BASE + ei,
                                   def_impl, receiver.w[1], argflat, narg,
                                   result_slots, nret, end, line);
-            found++;
             continue;
         }
         SwFunc *impl = &en->methods[mi];
@@ -1488,10 +1482,10 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
                           impl, req->ret_type, receiver.w[1], self_n,
                           argflat, narg, result_slots, nret, end, line);
         }
-        found++;
     }
-    if (!found)
-        sw_die(line, "protocol '%s' has no conforming type", pr->name);
+    /* Closed-world dispatch can have zero witnesses in a module that
+     * only declares the protocol. No valid receiver can fall through. */
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
     if (req->is_mutating) {
         uint16_t new_ptr = sw_read_slot(updated_ptr_slot);
@@ -1588,7 +1582,6 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
     int pr_idx = (int)(pr - p->protocols);
     uint16_t tag_wire = receiver.w[0];
     uint16_t ptr = receiver.w[1];
-    int found = 0;
     for (int ci = 0; ci < p->class_count; ci++) {
         SwClass *c = &p->classes[ci];
         bool conforms = false;
@@ -1601,7 +1594,6 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
             sw_check_class_isolation(p, c, line);
             sw_proto_case(p, tag_wire, SW_TAG_CLASS_BASE + ci, getter, prop->type,
                           ptr, -1, NULL, 0, result_slots, n, end, line);
-            found++;
             continue;
         }
         if (fi < 0 && (prop->default_nil || prop->default_core)) continue;
@@ -1618,7 +1610,6 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
         for (int j = 0; j < n; j++) sw_write_slot(result_slots[j], fv.w[j]);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
-        found++;
     }
     for (int si = 0; si < p->struct_count; si++) {
         SwStruct *sd = &p->structs[si];
@@ -1634,7 +1625,6 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
         if (getter) {
             sw_proto_case(p, tag_wire, SW_TAG_STRUCT_BASE + si, getter, prop->type,
                           ptr, sd->total_nvals, NULL, 0, result_slots, n, end, line);
-            found++;
             continue;
         }
         if (fi < 0 && (prop->default_nil || prop->default_core)) continue;
@@ -1655,7 +1645,6 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
         }
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
-        found++;
     }
     for (int ei = 0; ei < p->enum_count; ei++) {
         SwEnum *en = &p->enums[ei];
@@ -1664,15 +1653,13 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
         if (!getter) continue;
         sw_proto_case(p, tag_wire, SW_TAG_ENUM_BASE + ei, getter, prop->type, ptr,
                       sw_type_nvals(p, en->type_id), NULL, 0, result_slots, n, end, line);
-        found++;
     }
     /* Witnesses jump to end. Only a missing witness evaluates the default. */
     if (prop->default_core) {
         SwVal value = sw_call_flat(p, prop->default_core, receiver.w, 2, prop->type, NULL, 0, line);
         for (int j = 0; j < n; j++) sw_write_slot(result_slots[j], value.w[j]);
-    } else if (!found && !prop->default_nil)
-        sw_die(line, "protocol '%s' property '%s' has no conforming type",
-               pr->name, prop->name);
+    } else if (!prop->default_nil)
+        sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
     SwVal out;
     memset(&out, 0, sizeof(out));
@@ -1700,7 +1687,6 @@ uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop
     uint16_t tag_wire = receiver.w[0];
     uint16_t ptr = receiver.w[1];
     uint8_t aux = sw_mem_aux_i64();
-    int found = 0;
     for (int ci = 0; ci < p->class_count; ci++) {
         SwClass *c = &p->classes[ci];
         bool conforms = false;
@@ -1722,7 +1708,6 @@ uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop
                     (c->field_off[fi] + j) * 8);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
-        found++;
     }
     for (int si = 0; si < p->struct_count; si++) {
         SwStruct *sd = &p->structs[si];
@@ -1756,11 +1741,8 @@ uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop
         sw_write_slot(ptr_slot, box);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
-        found++;
     }
-    if (!found)
-        sw_die(line, "protocol '%s' property '%s' has no conforming type",
-               pr->name, prop->name);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
     return sw_read_slot(ptr_slot);
 }
