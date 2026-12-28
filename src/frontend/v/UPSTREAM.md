@@ -176,6 +176,22 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,537 of 2,598 executed files (97.65%)** on macOS ARM64.
+All 2,532 earlier passes held. Both reflection tests now pass, along with
+the backtrace, floating-point alias method and scoped defer tests. There
+were 61 failures, no timeouts and 114 unchanged skips. Including skips,
+2,537 of 2,712 discovered files passed (93.55%).
+
+The eight-worker full run with a 180-second timeout recorded 2,536 passes.
+Selecting the Clang conditional exposed a regression in the reported size
+of empty structs. After fixing it, we repeated 352 files including every
+changed outcome, the structs directory and files mentioning `sizeof`,
+`clang` or `gcc`. The combined report `build/v-repair11-complete.jsonl`
+uses the latest result per path from `build/v-repair11.jsonl` and
+`build/v-repair11b.jsonl`.
+
+#### Earlier run after source location and closure fixes
+
 CFabric passed **2,532 of 2,598 executed files (97.46%)** on macOS ARM64.
 All 2,526 previous passes held. There were 66 failures, no timeouts and
 114 unchanged skips. Including skips, 2,532 of 2,712 files passed (93.36%).
