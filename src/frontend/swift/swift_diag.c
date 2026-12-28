@@ -7,19 +7,22 @@
 #include <stdarg.h>
 
 /* CLI-only source map. Offsets stay valid when the parser revisits a body. */
-static struct {
+typedef struct {
     const char *path;
     size_t offset;
     int first;
-} *files;
+} SwFile;
+static SwFile *files;
 static char *source;
+static char initial[4 * SRC_BUF_INITIAL_SIZE];
 static int file_count;
 
 /* Source modules use the SwiftPM Sources/<module>/ layout. Keep a single
  * work list for transitive imports and a stable order within each module. */
 typedef struct {
     char name[96];
-    int loaded;
+    int loaded, first, end, visited;
+    int *deps, ndeps;
 } SwModule;
 
 static SwModule *modules;
@@ -96,7 +99,8 @@ static void sw_resolve_module(SwInputs *inputs, const char *name) {
     modules = grown;
     SwModule *module = &modules[module_count++];
     cf_str_copy(module->name, sizeof(module->name), name);
-    module->loaded = 0;
+    module->loaded = module->visited = module->ndeps = 0;
+    module->deps = NULL;
     for (unsigned i = 0; i < g_cf.inc_dir_count; i++) {
         char dir[4096];
         if (snprintf(dir, sizeof(dir), "%s/%s", g_cf.inc_dirs[i], name) >= (int)sizeof(dir)) continue;
@@ -115,11 +119,13 @@ static void sw_resolve_module(SwInputs *inputs, const char *name) {
             if (j == first) inputs->paths[inputs->count++] = path;
             else free((void *)path);
         }
+        module->first = first;
+        module->end = inputs->count;
         break;
     }
 }
 
-static void sw_find_imports(SwInputs *inputs, const char *part, const char *path) {
+static void sw_find_imports(SwInputs *inputs, int owner, const char *part, const char *path) {
     if (!g_cf.inc_dir_count || !strstr(part, "import")) return;
     cf_micro_diag_set_source("swift", path, part);
     SwLexer lex = {.src = part, .line = 1};
@@ -129,15 +135,63 @@ static void sw_find_imports(SwInputs *inputs, const char *part, const char *path
     while (lex.t.kind != SW_EOF) {
         if (lex.t.kind == SW_ID && !strcmp(lex.t.text, "import")) {
             sw_next(&lex);
-            if (lex.t.kind == SW_ID) sw_resolve_module(inputs, lex.t.text);
+            if (lex.t.kind != SW_ID) continue;
+            sw_resolve_module(inputs, lex.t.text);
+            if (owner < 0) continue;
+            SwModule *m = &modules[owner];
+            for (int j = 0; j < module_count; j++) {
+                if (!modules[j].loaded || strcmp(modules[j].name, lex.t.text)) continue;
+                int k = 0;
+                while (k < m->ndeps && m->deps[k] != j) k++;
+                if (k == m->ndeps) {
+                    m->deps = realloc(m->deps, (k + 1) * sizeof(int));
+                    if (!m->deps) cf_die(0, "cannot allocate Swift module dependencies");
+                    m->deps[m->ndeps++] = j;
+                }
+                break;
+            }
         } else sw_next(&lex);
     }
     if (lex.skips && lex.skips != skips) free((void *)lex.skips);
     cf_micro_diag_clear_source();
 }
 
+/* Actor fields and inheritance can need imported types during declaration. */
+static void sw_order_module(SwModule *m, int *order, int *n) {
+    if (m->visited || !m->loaded) return;
+    m->visited = 1;
+    for (int j = 0; j < m->ndeps; j++) sw_order_module(&modules[m->deps[j]], order, n);
+    for (int i = m->first; i < m->end; i++) order[(*n)++] = i;
+}
+
+static void sw_order_sources(int explicit_count, size_t used, int line) {
+    int *order = malloc(file_count * sizeof(int));
+    SwFile *sorted = malloc(file_count * sizeof(SwFile));
+    char *buf = malloc(used + 1);
+    if (!order || !sorted || !buf) cf_die(0, "cannot reorder Swift sources");
+    int n = 0;
+    for (int j = 0; j < module_count; j++) sw_order_module(&modules[j], order, &n);
+    for (int i = 0; i < explicit_count; i++) order[n++] = i;
+    size_t off = 0;
+    int first = 1;
+    for (int i = 0; i < n; i++) {
+        int k = order[i];
+        size_t len = (k + 1 < n ? files[k+1].offset : used) - files[k].offset;
+        sorted[i] = (SwFile){files[k].path, off, first};
+        memcpy(buf + off, source + files[k].offset, len);
+        off += len;
+        first += (k + 1 < n ? files[k+1].first : line) - files[k].first;
+    }
+    buf[used] = 0;
+    free(order);
+    free(files);
+    files = sorted;
+    if (source != initial) free(source);
+    source = buf;
+}
+
 static void sw_compile_inputs(const char *const *paths, int count, const char *single) {
-    static char initial[4 * SRC_BUF_INITIAL_SIZE];
+
     size_t capacity = sizeof(initial);
     source = initial;
     size_t used = 0;
@@ -169,7 +223,11 @@ static void sw_compile_inputs(const char *const *paths, int count, const char *s
             source = grown;
         }
         files[i].path = inputs.paths[i];
-        sw_find_imports(&inputs, part, files[i].path);
+        int owner = -1;
+        if (i >= count)
+            for (int j = 0; j < module_count; j++)
+                if (modules[j].loaded && i >= modules[j].first && i < modules[j].end) { owner = j; break; }
+        sw_find_imports(&inputs, owner, part, files[i].path);
         files[i].offset = used;
         files[i].first = line;
         memcpy(source + used, part, length);
@@ -180,11 +238,13 @@ static void sw_compile_inputs(const char *const *paths, int count, const char *s
     }
     source[used] = 0;
     file_count = inputs.count;
+    if (file_count > count) sw_order_sources(count, used, line);
     sw_compile_unit(source, paths[0]);
     cf_micro_diag_clear_source();
     file_count = 0;
     for (int i = count; i < inputs.count; i++) free((void *)inputs.paths[i]);
     free(inputs.paths);
+    for (int i = 0; i < module_count; i++) free(modules[i].deps);
     free(modules);
     modules = NULL;
     module_count = 0;
