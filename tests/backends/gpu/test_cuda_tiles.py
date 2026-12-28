@@ -857,9 +857,33 @@ def chapel_native_reader(tmp):
     print('Native Chapel package validation, schedule ties and packing threshold passed')
 
 
+def chapel_vector_cli(tmp):
+    cmd = [sys.executable, ROOT/'bench/chapel_cuda_specialization.py', '--compare-policies',
+           '--rows', '131', '--cols', '16', '17', '--weights', 'FP32', '--repeats', '2',
+           '--runs', '2', '--cache-dir', tmp/'policies']
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    assert not result.returncode, result.stderr[-500:]
+    rows = list(csv.DictReader(result.stdout.splitlines()))
+    assert [(r['run'], r['cols']) for r in rows] == [('1', '16'), ('1', '17'), ('2', '16'), ('2', '17')]
+    for row in rows:
+        plan = compile_projection(131, int(row['cols']), repeats=2, cache_dir=tmp/'policies')
+        assert plan.cached and row['paired'] == f'{plan.schedule}-{plan.threads}'
+        samples = json.loads(plan.profile_path.read_bytes())['samples_ns']
+        assert row['median'] == min(samples, key=lambda k: (sorted(samples[k])[3], k))
+        assert row['auto_schedule'] == plan.comparison.auto_schedule
+        for name, times in samples.items():
+            assert times == [int(row[f'{name.replace("-", "_")}_ns{i}']) for i in range(7)]
+        for i in range(7):
+            for policy in ('auto', 'median', 'paired'):
+                assert int(row[f'fresh_{policy}_ns{i}']) > 0
+            if row['median'] == row['paired']:
+                assert row[f'fresh_median_ns{i}'] == row[f'fresh_paired_ns{i}']
+
+
 def chapel_tuning(tmp, gpu):
     if not gpu:
         return
+    chapel_vector_cli(tmp)
     for cols, features, weights in [(7, 'FP32', 'BF16'), (37, 'FP16', 'FP32'), (65, 'BF16', 'FP16')]:
         rows = 131
         args = dict(rows=rows, cols=cols, features=features, weights=weights,
