@@ -167,6 +167,16 @@ All lanes must participate in `cf_cuda_ballot(predicate)` (bit i for lane i),
 The router combines these operations without scratch storage or a host
 round trip. Pass its device buffers directly to a consuming kernel.
 
+[verify_width.c](../examples/gpu/verify_width.c) schedules one to eight
+target tokens from seven sets of sixteen corrected draft scores. Give
+each request a distinct slot and a full warp. Scores and proposed IDs
+follow request order. Cached candidate IDs, temperatures and output widths
+follow slot order. Set `cached=0` to omit both ID arrays and use the peak
+probability. A positive `cost` gives the marginal cost per additional token
+as a percentage of the first token. The kernel maximizes expected accepted
+tokens per unit cost. At zero cost, it applies the greedy or sampled
+survival threshold. The target still verifies each proposed token.
+
 ### Embedding
 
 `cf_compile_ptx(source, include_dir)` and `cf_compile_fab_ptx(source, include_dir)`

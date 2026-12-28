@@ -274,6 +274,50 @@ def candidate_projection(tmp, gpu):
     print('Packed draft candidate gather and projected token ordering passed')
 
 
+def verification(tmp, gpu):
+    ptx = compile_ptx(tmp/'width.ptx', ROOT/'examples/gpu/verify_width.c')
+    assert 'shfl.sync.idx' in ptx and '.local' not in ptx
+    if not gpu or gpu.sm < 70:
+        return
+    rows = 12
+    slots = (C.c_int*rows)(*((5*i+2) % rows for i in range(rows)))
+    temps = (C.c_float*rows)(*(0. if i % 2 else .75 for i in range(rows)))
+    scores = (C.c_float*(rows*112))()
+    tokens = (C.c_int*(rows*7))()
+    ids = (C.c_int*(rows*112))()
+    widths = (C.c_int*(rows+1))()
+    for r, slot in enumerate(slots):
+        for step in range(7):
+            high = (step+r) % 16
+            tokens[7*r+step] = 100*slot+high if r < 8 else 100*slot+r-8
+            for j in range(16):
+                scores[r*112+step*16+j] = 0 if j == high else (-20 if step < r else 0)
+                ids[slot*112+step*16+j] = 100*slot + (j if r != 11 else 7)
+    for cached in (0, 1):
+        for cost in (0., 4., 25.):
+            C.memset(widths, 0xff, C.sizeof(widths))
+            args = [(0, 0), (1, 0) if cached else 0, (2, 0) if cached else 0,
+                    (3, 0), (4, 0), (5, 0), rows, cached]
+            args += [struct.unpack('<I', struct.pack('<f', v))[0] for v in (.6, .35, cost)]
+            gpu.run(ptx, [scores, ids, tokens, slots, temps, widths], args, 4, 128)
+            assert widths[rows] == -1
+            for r, slot in enumerate(slots):
+                width, survival, expected, best = 1, 1., 1., .01
+                for step in range(7):
+                    off = step*16
+                    logits = scores[r*112+off:r*112+off+16]
+                    mass = [math.exp((s-max(logits))/(temps[slot] or 1.)) for s in logits]
+                    match = [v for j, v in enumerate(mass)
+                             if cached and ids[slot*112+off+j] == tokens[7*r+step]]
+                    survival *= (sum(match) if match else 1.) / sum(mass)
+                    expected += survival
+                    rate = expected/(100+cost*(step+1))
+                    if (rate > best if cost else survival >= (.35 if temps[slot] else .6)):
+                        width, best = step+2, rate
+                assert widths[slot] == width, (cached, cost, r, widths[slot], width)
+    print('Cost and survival-based verification, cached IDs and slot remapping passed')
+
+
 def test_cuda_tiles():
     try:
         cu = C.CDLL('libcuda.so.1')
@@ -282,6 +326,7 @@ def test_cuda_tiles():
     gpu = Device(cu) if cu and cu.cuInit(0) == 0 else None
     with tempfile.TemporaryDirectory() as d:
         candidate_projection(Path(d), gpu)
+        verification(Path(d), gpu)
         routing(Path(d), gpu)
         blackwell(Path(d), gpu)
         nvfp4_matrix(Path(d), gpu)
