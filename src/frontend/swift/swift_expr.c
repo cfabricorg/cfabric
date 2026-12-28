@@ -7270,7 +7270,9 @@ SwVal sw_postfix(SwiftParser *p) {
                         .w = {sw_scalar_code(p, v, line)}};
             continue;
         }
-        if (sw_is_string(p, v.type) && !strcmp(field, "filter")) {
+        if (v.type >= 0 && (sw_is_string(p, v.type) || p->types[v.type].kind == SW_T_SUBSTRING) &&
+            !strcmp(field, "filter")) {
+            v.type = SW_TYPE_STRING;
             v = sw_scalar_member(p, v, field, line);
             continue;
         }
