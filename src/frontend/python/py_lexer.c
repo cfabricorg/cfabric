@@ -55,11 +55,17 @@ static PyTokKind lookup_kw(const char *s, size_t n) {
         { CF_STR_INIT("nonlocal"), PY_TOK_KW_NONLOCAL },
     };
     if (n < 2 || n > 8) return PY_TOK_IDENT;
-    CfStr tok = cf_str(s, n);
-    for (size_t i = 0; i < sizeof(k_keywords) / sizeof(k_keywords[0]); i++) {
-        if (cf_str_eq(tok, k_keywords[i].kw)) return k_keywords[i].kind;
+    static uint8_t s_slots[64];
+    static bool s_ready = false;
+    if (!s_ready) {
+        cf_str_index_build(s_slots, sizeof(s_slots) - 1, k_keywords,
+                           sizeof(k_keywords[0]),
+                           sizeof(k_keywords) / sizeof(k_keywords[0]));
+        s_ready = true;
     }
-    return PY_TOK_IDENT;
+    int idx = cf_str_index_find(s_slots, sizeof(s_slots) - 1, k_keywords,
+                                sizeof(k_keywords[0]), cf_str(s, n));
+    return idx >= 0 ? k_keywords[idx].kind : PY_TOK_IDENT;
 }
 
 static char *decode_string(const char *p, size_t len, size_t *out_len, int line, int col) {

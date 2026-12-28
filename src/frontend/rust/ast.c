@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "cf_str.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -524,12 +525,11 @@ int rs_find_struct(const RsModule *mod, const char *name, size_t len) {
 }
 
 typedef struct {
-    const char *name;
-    size_t len;
+    CfStr name;
     RsTypeKind kind;
 } RsTypeNameEntry;
 
-#define RS_TY_ENTRY(lit, kind) { "" lit, sizeof("" lit) - 1, (kind) }
+#define RS_TY_ENTRY(lit, kind) { CF_STR_INIT(lit), (kind) }
 
 static const RsTypeNameEntry k_prim_type_names[] = {
     RS_TY_ENTRY("()",    RS_TY_VOID),
@@ -584,26 +584,38 @@ static const RsTypeNameEntry k_c_abi_type_names[] = {
     RS_TY_ENTRY("uint64_t",    RS_TY_U64),
 };
 
-static RsTypeKind rs_lookup_type_table(const RsTypeNameEntry *tab, size_t n,
-                                       const char *s, size_t len) {
-    for (size_t i = 0; i < n; i++) {
-        if (rs_slice_eq(s, tab[i].len, tab[i].name, len))
-            return tab[i].kind;
-    }
-    return RS_TY_INFER;
-}
-
 RsTypeKind rs_parse_c_abi_type_name(const char *s, size_t len) {
-    return rs_lookup_type_table(
-        k_c_abi_type_names,
-        sizeof(k_c_abi_type_names) / sizeof(k_c_abi_type_names[0]), s, len);
+    if (len < 5 || len > 11) return RS_TY_INFER;
+    static uint8_t s_slots[64];
+    static bool s_ready = false;
+    if (!s_ready) {
+        cf_str_index_build(s_slots, sizeof(s_slots) - 1, k_c_abi_type_names,
+                           sizeof(k_c_abi_type_names[0]),
+                           sizeof(k_c_abi_type_names) / sizeof(k_c_abi_type_names[0]));
+        s_ready = true;
+    }
+    int idx = cf_str_index_find(s_slots, sizeof(s_slots) - 1, k_c_abi_type_names,
+                                sizeof(k_c_abi_type_names[0]), cf_str(s, len));
+    return idx >= 0 ? k_c_abi_type_names[idx].kind : RS_TY_INFER;
 }
 
 RsTypeKind rs_parse_type_name(const char *s, size_t len) {
-    RsTypeKind prim = rs_lookup_type_table(
-        k_prim_type_names,
-        sizeof(k_prim_type_names) / sizeof(k_prim_type_names[0]), s, len);
-    return prim != RS_TY_INFER ? prim : rs_parse_c_abi_type_name(s, len);
+    if (len < 2 || len > 11) return RS_TY_INFER;
+    if (len <= 5) {
+        static uint8_t s_prim_slots[64];
+        static bool s_prim_ready = false;
+        if (!s_prim_ready) {
+            cf_str_index_build(s_prim_slots, sizeof(s_prim_slots) - 1,
+                               k_prim_type_names, sizeof(k_prim_type_names[0]),
+                               sizeof(k_prim_type_names) / sizeof(k_prim_type_names[0]));
+            s_prim_ready = true;
+        }
+        int idx = cf_str_index_find(s_prim_slots, sizeof(s_prim_slots) - 1,
+                                    k_prim_type_names, sizeof(k_prim_type_names[0]),
+                                    cf_str(s, len));
+        if (idx >= 0) return k_prim_type_names[idx].kind;
+    }
+    return rs_parse_c_abi_type_name(s, len);
 }
 
 bool rs_type_is_unresolved(RsTypeKind kind) {

@@ -2672,12 +2672,18 @@ static uint16_t lookup_keyword(const char *s, size_t len) {
         { CF_STR_INIT("__restrict__"), TOK_KW_RESTRICT, false },
     };
     if (len < 2 || len > 12) return TOK_IDENT;
-    CfStr tok = cf_str(s, len);
-    for (size_t i = 0; i < sizeof(k_keywords) / sizeof(k_keywords[0]); i++) {
-        if ((!k_keywords[i].c23_only || g_cf.c_std == 23) &&
-            cf_str_eq(tok, k_keywords[i].kw))
-            return k_keywords[i].kind;
+    static uint8_t s_slots[128];
+    static bool s_ready = false;
+    if (!s_ready) {
+        cf_str_index_build(s_slots, sizeof(s_slots) - 1, k_keywords,
+                           sizeof(k_keywords[0]),
+                           sizeof(k_keywords) / sizeof(k_keywords[0]));
+        s_ready = true;
     }
+    int idx = cf_str_index_find(s_slots, sizeof(s_slots) - 1, k_keywords,
+                                sizeof(k_keywords[0]), cf_str(s, len));
+    if (idx >= 0 && (!k_keywords[idx].c23_only || g_cf.c_std == 23))
+        return k_keywords[idx].kind;
     return TOK_IDENT;
 }
 

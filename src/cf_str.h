@@ -129,4 +129,34 @@ static inline void cf_str_concat(char *dst, size_t cap, const char *a, const cha
     cf_str_copy(dst + n, cap - n, b);
 }
 
+/* O(1) open-addressed index over a static table whose first field is CfStr.
+ * slots[] must have power-of-2 length >= 2 * count (0 = empty, idx + 1 = entry). */
+static inline void cf_str_index_build(uint8_t *slots, size_t slot_mask,
+                                      const void *entries, size_t stride,
+                                      size_t count) {
+    const unsigned char *base = (const unsigned char *)entries;
+    for (size_t i = 0; i < count; i++) {
+        CfStr key;
+        memcpy(&key, base + i * stride, sizeof(key));
+        size_t pos = cf_str_hash(key) & slot_mask;
+        while (slots[pos]) pos = (pos + 1) & slot_mask;
+        slots[pos] = (uint8_t)(i + 1);
+    }
+}
+
+static inline int cf_str_index_find(const uint8_t *slots, size_t slot_mask,
+                                    const void *entries, size_t stride,
+                                    CfStr needle) {
+    const unsigned char *base = (const unsigned char *)entries;
+    size_t pos = cf_str_hash(needle) & slot_mask;
+    while (slots[pos]) {
+        size_t idx = (size_t)slots[pos] - 1;
+        CfStr key;
+        memcpy(&key, base + idx * stride, sizeof(key));
+        if (cf_str_eq(needle, key)) return (int)idx;
+        pos = (pos + 1) & slot_mask;
+    }
+    return -1;
+}
+
 #endif

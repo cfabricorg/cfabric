@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "cf_str.h"
 #include "diag.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -96,43 +97,46 @@ static void lex_skip_ws_and_comments(RsLexer *lex) {
 
 static RsTokKind lex_keyword(const char *s, size_t len) {
     static const struct {
-        const char *kw;
-        size_t len;
+        CfStr kw;
         RsTokKind kind;
     } k_keywords[] = {
-#define KW(lit, kind) { "" lit, sizeof("" lit) - 1, (kind) }
-        KW("fn",       RS_TOK_FN),
-        KW("if",       RS_TOK_IF),
-        KW("in",       RS_TOK_IN),
-        KW("as",       RS_TOK_AS),
-        KW("let",      RS_TOK_LET),
-        KW("mut",      RS_TOK_MUT),
-        KW("for",      RS_TOK_FOR),
-        KW("pub",      RS_TOK_PUB),
-        KW("mod",      RS_TOK_MOD),
-        KW("use",      RS_TOK_USE),
-        KW("else",     RS_TOK_ELSE),
-        KW("loop",     RS_TOK_LOOP),
-        KW("true",     RS_TOK_TRUE),
-        KW("enum",     RS_TOK_ENUM),
-        KW("impl",     RS_TOK_IMPL),
-        KW("while",    RS_TOK_WHILE),
-        KW("break",    RS_TOK_BREAK),
-        KW("false",    RS_TOK_FALSE),
-        KW("match",    RS_TOK_MATCH),
-        KW("const",    RS_TOK_CONST),
-        KW("trait",    RS_TOK_TRAIT),
-        KW("return",   RS_TOK_RETURN),
-        KW("struct",   RS_TOK_STRUCT),
-        KW("continue", RS_TOK_CONTINUE),
-#undef KW
+        { CF_STR_INIT("fn"),       RS_TOK_FN },
+        { CF_STR_INIT("if"),       RS_TOK_IF },
+        { CF_STR_INIT("in"),       RS_TOK_IN },
+        { CF_STR_INIT("as"),       RS_TOK_AS },
+        { CF_STR_INIT("let"),      RS_TOK_LET },
+        { CF_STR_INIT("mut"),      RS_TOK_MUT },
+        { CF_STR_INIT("for"),      RS_TOK_FOR },
+        { CF_STR_INIT("pub"),      RS_TOK_PUB },
+        { CF_STR_INIT("mod"),      RS_TOK_MOD },
+        { CF_STR_INIT("use"),      RS_TOK_USE },
+        { CF_STR_INIT("else"),     RS_TOK_ELSE },
+        { CF_STR_INIT("loop"),     RS_TOK_LOOP },
+        { CF_STR_INIT("true"),     RS_TOK_TRUE },
+        { CF_STR_INIT("enum"),     RS_TOK_ENUM },
+        { CF_STR_INIT("impl"),     RS_TOK_IMPL },
+        { CF_STR_INIT("while"),    RS_TOK_WHILE },
+        { CF_STR_INIT("break"),    RS_TOK_BREAK },
+        { CF_STR_INIT("false"),    RS_TOK_FALSE },
+        { CF_STR_INIT("match"),    RS_TOK_MATCH },
+        { CF_STR_INIT("const"),    RS_TOK_CONST },
+        { CF_STR_INIT("trait"),    RS_TOK_TRAIT },
+        { CF_STR_INIT("return"),   RS_TOK_RETURN },
+        { CF_STR_INIT("struct"),   RS_TOK_STRUCT },
+        { CF_STR_INIT("continue"), RS_TOK_CONTINUE },
     };
     if (len < 2 || len > 8) return RS_TOK_ID;
-    for (size_t i = 0; i < sizeof(k_keywords) / sizeof(k_keywords[0]); i++) {
-        if (rs_slice_eq(s, k_keywords[i].len, k_keywords[i].kw, len))
-            return k_keywords[i].kind;
+    static uint8_t s_slots[64];
+    static bool s_ready = false;
+    if (!s_ready) {
+        cf_str_index_build(s_slots, sizeof(s_slots) - 1, k_keywords,
+                           sizeof(k_keywords[0]),
+                           sizeof(k_keywords) / sizeof(k_keywords[0]));
+        s_ready = true;
     }
-    return RS_TOK_ID;
+    int idx = cf_str_index_find(s_slots, sizeof(s_slots) - 1, k_keywords,
+                                sizeof(k_keywords[0]), cf_str(s, len));
+    return idx >= 0 ? k_keywords[idx].kind : RS_TOK_ID;
 }
 
 static int digit_val(char c) {
