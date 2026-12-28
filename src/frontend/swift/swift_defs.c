@@ -30,6 +30,12 @@ const char *sw_delegate_protocol(const char *name) {
 
 SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) {
     SwProtocol *pr = sw_protocol_find(p, name);
+    if (!pr && (!strcmp(name, "Sequence") || !strcmp(name, "Collection") ||
+                (p->imports_foundation && (!strcmp(name, "DataProtocol") || !strcmp(name, "ContiguousBytes"))))) {
+        pr = sw_new_protocol(p, name, line);
+        if (strcmp(name, "ContiguousBytes")) strcpy(pr->assoc_names[pr->nassocs++], "Element");
+        return pr;
+    }
     if (!pr && p->imports_foundation && cf_target_darwin() && sw_delegate_protocol(name)) {
         pr = sw_new_protocol(p, name, line);
         pr->decl_line = line;
@@ -4418,7 +4424,7 @@ void sw_protocol_def(SwiftParser *p) {
                 int pline = p->lex.t.line;
                 snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
                 sw_next(&p->lex);
-                SwProtocol *apr = sw_protocol_find(p, pn);
+                SwProtocol *apr = sw_protocol_requirement(p, pn, pline);
                 if (!apr)
                     sw_die(pline, "unknown protocol '%s' in associatedtype constraint", pn);
                 pr->assoc_proto[ai] = (int)(apr - p->protocols);

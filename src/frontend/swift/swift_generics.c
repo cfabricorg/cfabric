@@ -136,7 +136,7 @@ int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
         if (data.kind == SW_T_DATA || (data.kind == SW_T_VALUE_ARRAY && p->types[data.inner].kind == SW_T_UINT8))
             return 1;
     }
-    if (!strcmp(p->protocols[proto_idx].name, "Collection") &&
+    if ((!strcmp(name, "Sequence") || !strcmp(name, "Collection")) &&
         sw_collection_element(p, type_id) >= 0) return 1;
     if (!strcmp(p->protocols[proto_idx].name, "CodingKey") && sw_is_enum(p, type_id) &&
         p->enums[p->types[type_id].ref].coding_key) return 1;
@@ -1100,13 +1100,10 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         cf_str_copy(pn, sizeof(pn), p->lex.t.text);
         sw_next(&p->lex);
         SwProtocol *pr = sw_protocol_requirement(p, pn, pline);
-        int bytes = p->imports_foundation && (!strcmp(pn, "DataProtocol") || !strcmp(pn, "ContiguousBytes"));
-        if (!pr && (bytes || !strcmp(pn, "CodingKey") || !strcmp(pn, "Decodable") || !strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error") ||
+        if (!pr && (!strcmp(pn, "CodingKey") || !strcmp(pn, "Decodable") || !strcmp(pn, "Encodable") || !strcmp(pn, "Error") ||
                     !strcmp(pn, "StringProtocol") || !strcmp(pn, "FixedWidthInteger") || !strcmp(pn, "Sendable") || !strcmp(pn, "Hashable"))) {
             /* The first use may be a constraint before any conformances. */
             pr = sw_new_protocol(p, pn, pline);
-            if (!strcmp(pn, "Collection") || !strcmp(pn, "DataProtocol"))
-                strcpy(pr->assoc_names[pr->nassocs++], "Element");
         }
         if (!pr)
             sw_die(pline, "unknown protocol '%s' in generic constraint", pn);
