@@ -28,16 +28,38 @@ Version 1.17.13 also ran interactively. The linker warned about duplicate
 
 ## CFabric-only status
 
-CFabric cannot yet compile all REPL sources. Apple Swift 6.4.2 previously
-compiled all 147 MaiCore sources into a library object. The CFabric source
-probe below used the local pmai checkout at `489c7da9`.
+CFabric compiled all 147 MaiCore Swift files together on Apple Silicon
+with pmai at `f9f5bfcb`. Run the following from the CFabric checkout.
+
+```sh
+make maicore
+```
+
+This produces `build/MaiCore.o` and `build/mai_winhttp.o` without SwiftPM,
+Apple Swift or prebuilt pmai objects. Set `PMAI_DIR` to use a checkout
+outside `../pmai`. The Swift object exports only `_main`. MaiCLI still
+needs an importable MaiCore module.
+
+To run a Swift caller today, compile it in the same unit. Omit
+`import MaiCore` in the caller. The system linker links the two CFabric
+objects with the macOS frameworks. This example printed `MaiCore`.
+
+```sh
+mkdir -p build
+cat > build/main.swift <<'EOF'
+let headers = ProviderHeaders.parse(lines: ["# ignored", "X-Test: first", "X-Test: MaiCore"])
+print(headers["X-Test"] ?? "failed")
+EOF
+make maicore MAICORE_MAIN=build/main.swift
+./build/maicore-main
+```
 
 ## Reproduce the build probes
 
 ```sh
 make cfabric
 python3 tests/frontends/swift/check_maicore.py ../pmai --repl --scan
-./cfabric -I ../pmai/MaiCore/Sources -c -o build/MaiCore.o ../pmai/MaiCore/Sources/MaiCore/*.swift
+./cfabric --grow-buffers -I ../pmai/MaiCore/Sources -c -o build/MaiCore.o ../pmai/MaiCore/Sources/MaiCore/*.swift
 ```
 
 The [probe](../tests/frontends/swift/check_maicore.py) feeds each target's
@@ -46,17 +68,17 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 `MaiCLI.run()` in `Startup/CLIStartup.swift` and `runREPL` in
 `REPL/REPLLoop.swift`.
 
-| Target | Swift files | First failure |
+| Target | Swift files | Result |
 | --- | ---: | --- |
-| MaiCore | 147 | `Reminders.swift:151` fails to resolve `change` in `try await change { value in … }`. |
+| MaiCore | 147 | Compiled to a 13 MB arm64 Mach-O object. |
 | MaiCLI | 120 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
-Of 15 local Swift targets, only MaiPluginSDK emitted an object. Eleven stopped
+Of 15 local Swift targets, MaiCore and MaiPluginSDK emitted objects. Eleven stopped
 at an unsupported module import. MaiDocuments and MaiMarkdown stopped at
 `DOCXImporter.swift:207` and `MarkdownInline.swift:118`, respectively.
 The count excludes the C targets and external packages. With `--grow-buffers`
-the driver accepts all 396 Swift files (4,928,295 bytes) together in probe
+the driver accepts all 396 Swift files (4,929,000 bytes) together in probe
 order. This combined build reaches `import MaiCore` in `CLIOptions.swift:2`.
 Combining source files does not resolve module boundaries.
 
@@ -79,7 +101,7 @@ EOF
 build/sdk-probe/run
 ```
 
-In isolation, 20 of 147 MaiCore files compiled. This probe omits declarations
+In isolation, 24 of 147 MaiCore files compiled. This probe omits declarations
 from sibling files, so missing types such as `AgentMessage` and `JSONValue`
 also count as failures. The comparison suite runs
 `MessagePinning.swift` unchanged with two conforming structs. It checks
@@ -104,13 +126,13 @@ getters even when the extension precedes the actor. Compiling just
 `AgentDiagnosticHistory.swift` with `AgentRuntime.swift` still needs the
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
-With `CFABRIC_SWIFT_TRACE_PHASES=1`, the 147-file build passes signature
-resolution, conformance checks and actor lowering. The body pass now
-handles the grouping in `ModelUsage.providerTotals` and reaches
-`ReminderStore.add`. Its call to `change<Result>` takes a throwing
-closure with an `inout Snapshot` parameter. CFabric reports an unknown
-variable at the method name. Later bodies and deferred closures remain
-unchecked. No MaiCore object is produced.
+With `CFABRIC_SWIFT_TRACE_PHASES=1`, the 147-file build reaches
+`swift-phase: codegen` after the actor handlers, deferred closures and
+generic specializations. Large native actors use separate method handlers
+to stay within the 16-bit wire limit. This build checks the combined
+sources. It does not instantiate every generic or exercise every runtime
+path. Tasks including `Task.detached` use eager execution, and concurrent
+scheduling and priority handling remain incomplete.
 
 Local native probes ran the redirect policy with synthetic responses.
 A 303 changed POST to GET and cleared the body. A 307 preserved POST and
@@ -342,8 +364,7 @@ union of current, renamed and legacy tool names against Apple Swift.
    original `encode(to:)` method and checks the resulting JSON for all seven
    cases. The declaration pass records both enum initializers and accepts
    the `Any` return type of `jsonObject`. Initializer signatures and bodies
-   are checked later. End-to-end round trips through the full module
-   still require a successful build.
+   are checked later. End-to-end JSON round trips through the full module remain unverified.
    Delayed enum payload layout lets `ContentPart.toolResult` refer to
    `ToolResult` before `ToolResultImportance` is declared in `Tooling.swift`.
    The array of `ContentPart` inside `ToolResult` has a fixed two-word
@@ -386,7 +407,7 @@ union of current, renamed and legacy tool names against Apple Swift.
    compares three complete JSON records with Apple Swift after parsing them to ignore key order.
    CFabric can open an existing log, seek to the end and write encoded
    bytes with a stored default `JSONEncoder`. The logger also configures
-   date encoding and key ordering, which still need support. The package imports C modules including
+   date encoding and key ordering. The package imports C modules including
    `CMaiTerminal` and `CMaiWinHTTP`, and Swift dependencies including
    Crypto, NIO, QRCodeGenerator and Forwiroh.
 5. **Execute concurrent work.** Inline `await` can run the entry wrapper.

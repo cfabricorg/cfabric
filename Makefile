@@ -1033,6 +1033,21 @@ test-ada: $(TARGET)
 # Swift source through the compiler: direct IR lowering, native checksums.
 # Verilator and Yosys run in separate tiers (parallel/content-addressed cache).
 SWIFT_TEST_JOBS ?= 4
+# CFabric compiles the Swift sources and the C bridge. The system linker
+# is needed only for a caller, which shares the Swift compilation unit.
+PMAI_DIR ?= ../pmai
+MAICORE_SOURCES = $(PMAI_DIR)/MaiCore/Sources
+.PHONY: maicore
+maicore: $(TARGET)
+	@mkdir -p build
+	./$(TARGET) -I "$(MAICORE_SOURCES)/CMaiWinHTTP/include" -c -o build/mai_winhttp.o "$(MAICORE_SOURCES)/CMaiWinHTTP/mai_winhttp.c"
+ifeq ($(strip $(MAICORE_MAIN)),)
+	./$(TARGET) --grow-buffers -I "$(MAICORE_SOURCES)" -c -o build/MaiCore.o "$(MAICORE_SOURCES)"/MaiCore/*.swift
+else
+	./$(TARGET) --grow-buffers -I "$(MAICORE_SOURCES)" -c -o build/MaiCore-main.o "$(MAICORE_SOURCES)"/MaiCore/*.swift "$(MAICORE_MAIN)"
+	$(CC) build/MaiCore-main.o build/mai_winhttp.o -framework Foundation -framework CoreFoundation -lobjc -o build/maicore-main
+endif
+
 test-swift: all
 	python3 tests/frontends/swift/test_swift.py --tier fast
 test-swift-rtl: all
