@@ -3310,6 +3310,11 @@ fn main() {
 
 def test_global_array_addresses():
     run(CFABRIC, "--lang=v", "-e", """
+fn twice(x int) int { return 2 * x }
+__global inner = &(unsafe {
+    start := twice(3)
+    [2]int{init: start + index}
+})
 __global values = &[1, 2]!
 __global filled = &[2]int{init: index + 3}
 __global choice = 1
@@ -3321,6 +3326,99 @@ fn main() {
     assert values[1] == 2
     assert filled[1] == 4
     assert selected[1] == 5
+    assert inner[1] == 7
+}
+""")
+
+
+def test_symbolic_enum_imports():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        helper = root / "helper"
+        helper.mkdir()
+        (root / "values.h").write_text("enum { CF_LOW = 3, CF_HIGH = 8 };\n")
+        (helper / "helper.v").write_text("""
+module helper
+const bias = 2
+pub enum Bound {
+    low = C.CF_LOW
+    high = C.CF_HIGH
+}
+pub comptime fn total(n int) int {
+    mut sum := bias
+    for i in 1 .. n + 1 { sum += i }
+    return sum
+}
+""")
+        source = root / "values_test.c.v"
+        source.write_text("""
+import helper { total }
+#include "@DIR/values.h"
+const bias = 99
+enum Marker as u8 {
+    small = C.CF_LOW + 254
+    folded = if C.CF_HIGH > 0 { helper.total(3) } else { 0 }
+    shifted = i8(-1) >>> int(C.CF_HIGH)
+    selected = total(2)
+}
+fn test_values() {
+    assert helper.bias == 2
+    assert int(helper.Bound.high) == 8
+    assert int(Marker.small) == 1
+    assert int(Marker.folded) == 8
+    assert int(Marker.shifted) == 0
+    assert int(Marker.selected) == 5
+}
+""")
+        run(CFABRIC, source)
+        main = root / "main.v"
+        main.write_text('import helper\n#include "@DIR/values.h"\nfn main() { println(helper.bias) }\n')
+        failed = run(CFABRIC, main, check=False)
+        assert failed.returncode and "constant 'bias' is private" in failed.stderr, failed
+
+
+def test_translated_array_initializers():
+    run(CFABRIC, "--lang=v", "-e", r"""
+@[translated]
+module main
+type Label = [4]i8
+struct Header {
+    label Label
+    bytes &[2]u8
+}
+fn main() {
+    h := Header{c'a\0b', c'é'}
+    assert h.label[0] == 97
+    assert h.label[1] == 0 && h.label[2] == 98 && h.label[3] == 0
+    assert h.bytes[0] == 195 && h.bytes[1] == 169
+}
+""")
+
+
+def test_interface_map_and_generic_result():
+    run(CFABRIC, "--lang=v", "-e", """
+interface Named { name() string }
+interface Tagged {
+    Named
+    tag() int
+}
+struct Entry { text string }
+fn (e Entry) name() string { return e.text }
+fn (e Entry) tag() int { return 7 }
+fn make() (int, map[string]Tagged) {
+    return 7, {'key': Tagged(Entry{'value'})}
+}
+fn forward() (int, map[string]Named) { return make() }
+fn apply[T](produce fn () T, consume fn (T) int) int {
+    v := produce()
+    return consume(v)
+}
+fn main() {
+    n, m := forward()
+    assert n == 7
+    assert m['key'].name() == 'value'
+    assert apply(fn () !int { return 42 }, fn (v !int) int { return v or { 0 } }) == 42
+    assert apply(fn () !int { return error('failed') }, fn (v !int) int { return v or { 3 } }) == 3
 }
 """)
 
@@ -8433,6 +8531,9 @@ def main():
     test_recursive_generics_and_prototypes()
     test_shared_map_select_condition()
     test_global_array_addresses()
+    test_symbolic_enum_imports()
+    test_translated_array_initializers()
+    test_interface_map_and_generic_result()
     test_named_sum_variants()
     test_sum_types()
     test_interpolation()
