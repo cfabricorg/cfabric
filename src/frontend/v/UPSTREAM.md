@@ -131,6 +131,27 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,526 of 2,598 executed files (97.23%)** on macOS ARM64.
+The full run used eight workers and a 180-second timeout. It recorded
+72 failures, no timeouts and 114 unchanged skips. Including skips,
+2,526 of 2,712 discovered files passed (93.14%).
+
+Comparing `build/v-repair9.jsonl` with `build/v-repair8-complete.jsonl`
+by path confirmed all 2,515 previous passes. Nine more SQLite ORM files
+passed, bringing the top-level `orm_*` group to 23 of 23. The two other
+new passes cover composed template paths and compile-time conditionals.
+The largest remaining groups are `comptime/` (8), `concurrency/` (5)
+and `interfaces/` (4).
+
+The separate `test_v.py --vroot` list names 246 fixtures, of which 34
+are absent from this checkout. Running the 212 available fixtures
+individually gave 209 exact stdout matches. The three remaining files
+(`casts/cast_to_array_test.v`, `enums/enum_bitfield_64bit_test.v` and
+`enums/enum_bitfield_test.v`) contain additional `println` calls on this
+revision. All three passed their own assertions in the full run.
+
+#### Earlier run after schema and array fixes
+
 CFabric passed **2,515 of 2,598 executed files (96.81%)** on macOS ARM64.
 All 2,504 previous passes held. Eleven additional files passed, covering
 attribute schemas, generic defaults and reflection, result references,
