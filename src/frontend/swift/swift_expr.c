@@ -2663,6 +2663,43 @@ static SwVal sw_fp_result(SwiftParser *p, int type, uint16_t fp) {
     return (SwVal){.type = type, .n = 1, .w = {sw_double_bits(p, fp, 0)}};
 }
 
+/* Float values are exactly widened during transport. Rounding them to an
+ * integral value in double precision preserves their representability. */
+static SwVal sw_round_fp(SwiftParser *p, SwVal value, const char *function, int away, int line) {
+    uint16_t bits = value.w[0];
+    if (away) bits = sw_node(OP_AND, FLAG_PURE, 0, bits, sw_const(INT64_MAX), WIRE_NONE, 0);
+    uint16_t x = sw_double_bits(p, bits, 1);
+    CType fp = {.base = TY_F64};
+    uint16_t y = sw_extern_call(p, function, fp, &x, 1, &fp, line);
+    uint16_t result = sw_double_bits(p, y, 0);
+    if (away) {
+        uint16_t sign = sw_node(OP_AND, FLAG_PURE, 0, value.w[0], sw_const(INT64_MIN), WIRE_NONE, 0);
+        result = sw_node(OP_OR, FLAG_PURE, 0, sign, result, WIRE_NONE, 0);
+    }
+    return (SwVal){.type = value.type, .n = 1, .w = {result}};
+}
+
+static SwVal sw_rounded(SwiftParser *p, SwVal value, int line) {
+    sw_expect_sym(p, "(");
+    const char *function = "round";
+    int away = 0;
+    if (!sw_accept_sym(p, ")")) {
+        sw_expect_sym(p, ".");
+        const char *rule = p->lex.t.text;
+        if (!strcmp(rule, "up")) function = "ceil";
+        else if (!strcmp(rule, "down")) function = "floor";
+        else if (!strcmp(rule, "towardZero")) function = "trunc";
+        else if (!strcmp(rule, "toNearestOrEven")) function = "nearbyint";
+        else if (!strcmp(rule, "awayFromZero")) {
+            away = 1;
+            function = "ceil";
+        } else if (strcmp(rule, "toNearestOrAwayFromZero")) sw_die(line, "unknown floating-point rounding rule");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ")");
+    }
+    return sw_round_fp(p, value, function, away, line);
+}
+
 SwVal sw_float_convert(SwiftParser *p, SwVal value, int type, int line) {
     if (value.type == SW_TYPE_FLOAT || value.type == SW_TYPE_DOUBLE) {
         if (type == SW_TYPE_DOUBLE || value.type == SW_TYPE_FLOAT)
@@ -4391,9 +4428,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ")");
             int type = arg.type == SW_TYPE_FLOAT ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE;
             arg = sw_convert(p, arg, type, line);
-            uint16_t x = sw_double_bits(p, arg.w[0], 1);
-            uint16_t y = sw_call_import(p, cf_objc_extern(tok.text, 'd', "d"), &x, 1);
-            return (SwVal){.type = type, .n = 1, .w = {sw_double_bits(p, y, 0)}};
+            return sw_round_fp(p, arg, tok.text, 0, line);
         }
         if (p->imports_notifications && !strcmp(tok.text, "UNMutableNotificationContent") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_NOTIFICATION_CONTENT, line);
@@ -7023,6 +7058,11 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_PROCESS) {
             v = sw_process_member(p, v, field, line);
+            continue;
+        }
+        if ((v.type == SW_TYPE_DOUBLE || v.type == SW_TYPE_FLOAT) && !strcmp(field, "rounded") &&
+            !(g_cf.cli_flags & CLI_VERILOG)) {
+            v = sw_rounded(p, v, line);
             continue;
         }
         if ((v.type == SW_TYPE_DOUBLE || v.type == SW_TYPE_FLOAT) &&
