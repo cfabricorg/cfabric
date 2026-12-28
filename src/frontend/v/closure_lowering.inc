@@ -48,7 +48,10 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alig
     }
     if (!take(p, '[')) return size;
     while (!take(p, ']')) {
-        bool mutable = take(p, V_MUT);
+        bool shared = kind(p) == V_NAME && peek(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("shared"));
+        bool atomic_cell = kind(p) == V_NAME && peek(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("atomic"));
+        if (shared || atomic_cell) v_advance(&p->lex);
+        bool mutable = shared || atomic_cell || take(p, V_MUT);
         VToken name = expect(p, V_NAME, "a captured variable name");
         int local = find_local(p, name.text);
         if (local < 0 && capture_comptime_binding(p, name, mutable, bindings)) {
@@ -56,6 +59,8 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alig
             continue;
         }
         if (local < 0) cf_die(name.line, "V: unknown capture '%.*s'", CF_STR_FMT(name.text));
+        if ((shared && !p->locals[local].shared) || (atomic_cell && !p->locals[local].atomic_cell))
+            cf_die(name.line, "V: capture modifier does not match '%.*s'", CF_STR_FMT(name.text));
         if (mutable && !p->locals[local].mutable)
             cf_die(name.line, "V: cannot capture immutable '%.*s' as mutable", CF_STR_FMT(name.text));
         for (size_t i = start; i < closure_captures.count; i++)
@@ -66,7 +71,7 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alig
             narrowed_option(p, local_value(p, local)))
             type = record_of(type)->fields[0].type;
         bool binding = mutable && array_type(type) && !array_of(type).length;
-        bool cell = mutable && p->locals[local].mutable_parameter && (binding || pointer_type(type));
+        bool cell = shared || (mutable && p->locals[local].mutable_parameter && (binding || pointer_type(type)));
         bool borrowed_record = mutable && p->locals[local].borrowed_record;
         uint32_t align = record_type(type) && !borrowed_record ? storage_alignment(type) : 8;
         if (align < 8) align = 8;
@@ -78,7 +83,7 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alig
         if (closure_captures.count == UINT32_MAX) cf_die(name.line, "V: too many closure captures");
         VField *data = V_RESERVE(closure_captures, closure_captures.count + 1, name.line, "V: cannot allocate closure captures");
         data[closure_captures.count++] = (VField){.name = name.text, .type = type, .offset = size,
-            .mutable = mutable, .array_binding = binding, .captured_cell = cell, .borrowed_record = borrowed_record,
+            .mutable = mutable, .shared = shared, .atomic_cell = atomic_cell, .array_binding = binding, .captured_cell = cell, .borrowed_record = borrowed_record,
             .reference_parameter = p->locals[local].reference_parameter};
         size += bytes;
         if (!take(p, ',') && kind(p) != ']') cf_die(line(p), "V: expected ',' or ']' after closure capture");
@@ -95,7 +100,7 @@ static VValue capture_closure(VParser *p, const VFunction *function, VValue code
         const VField *capture = &closure_captures.data[function->capture_start + i];
         int local = find_local(p, capture->name);
         if (capture->captured_cell) {
-            /* A mutable parameter already denotes the caller's slot. */
+            /* Shared payloads retain their lock. Mutable parameters retain the caller's slot. */
             VValue address = read_slot(p, VT_POINTER, local);
             store_field(p, context, &(VField){.type = VT_POINTER, .offset = capture->offset}, address);
             continue;
@@ -146,7 +151,9 @@ static void bind_closure_captures(VParser *p, const VFunction *function) {
         binding->borrowed_record = capture->borrowed_record && !heap_reference;
         binding->reference_parameter = capture->reference_parameter;
         binding->stable_record = binding->addressable_record;
-        binding->mutable_parameter = capture->captured_cell;
+        binding->shared = capture->shared;
+        binding->atomic_cell = capture->atomic_cell;
+        binding->mutable_parameter = capture->captured_cell && !capture->shared;
         binding->borrowed_array = capture->array_binding;
         binding->array_binding = capture->array_binding;
         binding->element_ref = !binding->addressable_record && !binding->array_binding;
