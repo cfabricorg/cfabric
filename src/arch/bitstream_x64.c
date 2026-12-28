@@ -4063,18 +4063,22 @@ static void emit_one_core_x64(IPCore *core) {
         }
         case OP_SYSCALL: {
             int nr = load_xint(n->in0, X_RAX);
-            x_mov_rr(X_RAX, nr);
+            x64_push_reg(nr); /* preserve nr across arg load */
             int arg = load_xint(n->in1, X_RDX);
             x_mov_rr(X_RDX, arg);
+            x64_pop_reg(X_RAX);
             eb(0xCD); eb(0x80); /* int 0x80 */
-            store_xint(n, X_RAX);
+            int rd = dst_xint(n, X_RAX);
+            if (rd != X_RAX) x_mov_rr(rd, X_RAX);
+            store_xint(n, rd);
             break;
         }
         case OP_ENTER_USER: {
             int entry = load_xint(n->in0, X_RAX);
-            x_mov_rr(X_RDX, entry);
+            x64_push_reg(entry); /* preserve entry across sp load */
             int usp = load_xint(n->in1, X_RCX);
             x_mov_rr(X_RCX, usp);
+            x64_pop_reg(X_RDX);
             x_mov_ri64(X_RAX, 0x1BULL); x64_push_reg(X_RAX); /* SS */
             x64_push_reg(X_RCX);                              /* RSP */
             x_mov_ri64(X_RAX, 0x202ULL); x64_push_reg(X_RAX); /* RFLAGS (IF=1) */

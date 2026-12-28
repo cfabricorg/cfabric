@@ -74,8 +74,9 @@ per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
 
 ## Milestone status
 
-All four targets run 33 checks (`MICROKERNEL PASS 33/33`): the 25 M0 compiler
-checks, the 5 M1 kernel checks and 3 M2 user-mode/isolation checks.
+All four targets run 36 checks (`MICROKERNEL PASS 36/36`): the 25 M0 compiler
+checks, the 5 M1 kernel checks, 3 M2 user-mode/isolation checks and 3 M3
+user-IPC/pointer-validation checks.
 
 | Arch | Timer / IRQ source | Trap entry / return |
 | :--- | :--- | :--- |
@@ -156,6 +157,23 @@ trap-frame variant), which the fault gate classifies by CS.RPL and kills.
 Checks (on all targets): `user_syscall`, `user_fault_killed`,
 `user_after_fault`.
 
+## M3 (all four targets): user IPC and pointer validation
+
+`m2_user.c` also provides syscalls `3` (`sys_ipc_send(msg*)`) and `4`
+(`sys_ipc_recv(msg*)`) over the kernel endpoints from M1. A message is a pair
+of machine words (`{endpoint, value}`), copied in from user memory on send and
+copied out on receive. Before touching user memory, the syscall handler walks
+the current task's page tables (`m2_user_ok`) and verifies that every page in
+the range is present, user-accessible, readable for send, and writable for
+receive; invalid or supervisor-only pointers return `-1` without faulting the
+kernel. Receive blocks the calling task until another task sends, exercising
+the scheduler with two concurrent user address spaces.
+
+Checks (on all targets): `user_ipc_sum` (sender and receiver tasks exchange
+1..20, receiver sends the sum 210 back), `user_ipc_exits` (both user tasks
+exit cleanly), `user_badptr_rejected` (send/recv with a supervisor address
+returns `-1` and the task reports success).
+
 ## Compiler-checks in the M0 suite
 
 25 checks: 32-bit add/sub, unsigned and signed div/mod, shifts, bit ops,
@@ -169,12 +187,13 @@ the tests away; every target is little-endian.
 
 ## Next milestones
 
-- **M1** — traps/exceptions, timer interrupts, preemptive round-robin
-  scheduling, context switching, synchronous IPC. Compiler additions:
-  `cfabric/kernel.h` intrinsics (RISC-V CSR access, ARM32 CP15/CPSR ops,
-  `karch_ctx_switch`, `karch_exit(status)`), `__attribute__((interrupt))`
-  across rv32/rv64/arm32/x64, and bare-metal alignment support in the image
-  writers.
-- **M2** — user-mode tasks, per-task page tables (Sv39, ARM32 short
-  descriptors, x86-64 4-level), syscall entry, capability-based IPC and
-  fault isolation.
+- **M1 (done, all targets)** — traps/exceptions, timer interrupts, preemptive
+  round-robin scheduling, context switching, synchronous IPC.
+- **M2 (done, all targets)** — user-mode tasks, per-task page tables (Sv39,
+  Sv32, ARM32 short descriptors, x86-64 4-level), syscall entry and fault
+  isolation.
+- **M3 (done, all targets)** — user IPC syscalls with copy-in/copy-out and
+  user-pointer validation.
+- **M4 (ideas)** — multi-page user heaps, per-task endpoint capabilities,
+  timer-driven user sleep/timeouts, and a small in-kernel shell or test
+  launcher.

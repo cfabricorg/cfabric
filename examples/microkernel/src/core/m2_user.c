@@ -9,11 +9,11 @@
 #include <stdint.h>
 
 #if defined(CF_MK_ARCH_ARM32)
-#define M2_POOL_SIZE 40960u
+#define M2_POOL_SIZE 98304u
 #elif defined(CF_MK_ARCH_X64)
-#define M2_POOL_SIZE 28672u
+#define M2_POOL_SIZE 65536u
 #else
-#define M2_POOL_SIZE 24576u
+#define M2_POOL_SIZE 49152u
 #endif
 
 static uint8_t g_m2_pool[M2_POOL_SIZE];
@@ -26,6 +26,15 @@ static uint32_t g_m2_exits;
 static uintptr_t g_m2_sp_hello;
 static uintptr_t g_m2_sp_fault;
 static uintptr_t g_m2_sp_after;
+static uintptr_t g_m2_sp_sender;
+static uintptr_t g_m2_sp_receiver;
+static uintptr_t g_m2_sp_badptr;
+static mk_endpoint g_m2_eps[4];
+
+typedef struct {
+    uintptr_t ep;
+    uintptr_t val;
+} m2_ipc_msg;
 
 static void m2_zero(uint8_t *p, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) p[i] = 0;
@@ -71,7 +80,6 @@ static void m2_map(uintptr_t root, uintptr_t va, uintptr_t pa, uint64_t flags) {
     }
 }
 static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
-    m2_pool_reset();
     uintptr_t root = m2_alloc_page();
     uintptr_t stack = m2_alloc_page();
     uintptr_t code = fn & ~(uintptr_t)4095u;
@@ -87,6 +95,30 @@ static uintptr_t m2_satp(uintptr_t root) {
     return (8ULL << 60) | (root >> 12); /* Sv39, ASID 0 */
 }
 static void m2_mmu_init(void) { }
+
+static int m2_user_ok(uintptr_t addr, uint32_t len, int write) {
+    if (len == 0) return 1;
+    if (addr + len < addr) return 0;
+    uintptr_t root = (uintptr_t)((g_current->satp & ((1ULL << 44) - 1ULL)) << 12);
+    uintptr_t end = addr + len;
+    while (addr < end) {
+        uint64_t *t = (uint64_t *)root;
+        for (int level = 2; level >= 0; level--) {
+            uint32_t idx = (uint32_t)((addr >> (uint32_t)(12 + level * 9)) & 0x1FFu);
+            uint64_t e = t[idx];
+            if (!(e & 1ULL)) return 0;
+            if (level == 0) {
+                if (!(e & 16ULL)) return 0;   /* U */
+                if (!(e & 2ULL)) return 0;    /* R */
+                if (write && !(e & 4ULL)) return 0; /* W */
+            } else {
+                t = (uint64_t *)(((e >> 10) & 0xFFFFFFFFFFULL) << 12);
+            }
+        }
+        addr = (addr & ~(uintptr_t)4095u) + 4096u;
+    }
+    return 1;
+}
 
 #elif defined(CF_MK_ARCH_RV32)
 /* Sv32: 2-level, 4 KiB pages. */
@@ -106,7 +138,6 @@ static void m2_map(uintptr_t root, uintptr_t va, uintptr_t pa, uint32_t flags) {
     l0[vpn0] = ((((uint32_t)pa >> 12) & 0xFFFFFu) << 10) | flags | 1u;
 }
 static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
-    m2_pool_reset();
     uintptr_t root = m2_alloc_page();
     uintptr_t stack = m2_alloc_page();
     uintptr_t code = fn & ~(uintptr_t)4095u;
@@ -122,6 +153,25 @@ static uintptr_t m2_satp(uintptr_t root) {
     return 0x80000000u | (root >> 12); /* Sv32, ASID 0 */
 }
 static void m2_mmu_init(void) { }
+
+static int m2_user_ok(uintptr_t addr, uint32_t len, int write) {
+    if (len == 0) return 1;
+    if (addr + len < addr) return 0;
+    uintptr_t root = (uintptr_t)((g_current->satp & 0x3FFFFFu) << 12);
+    uintptr_t end = addr + len;
+    while (addr < end) {
+        uint32_t *l1 = (uint32_t *)root;
+        uint32_t e1 = l1[(addr >> 22) & 0x3FFu];
+        if (!(e1 & 1u)) return 0;
+        uint32_t *l0 = (uint32_t *)((e1 >> 10) << 12);
+        uint32_t e0 = l0[(addr >> 12) & 0x3FFu];
+        if (!(e0 & 1u) || !(e0 & 16u)) return 0; /* V, U */
+        if (!(e0 & 2u)) return 0;                /* R */
+        if (write && !(e0 & 4u)) return 0;       /* W */
+        addr = (addr & ~(uintptr_t)4095u) + 4096u;
+    }
+    return 1;
+}
 
 #elif defined(CF_MK_ARCH_X64)
 /* x86-64 4-level page tables: identity map 0..8 MiB with 4 KiB pages in
@@ -161,7 +211,6 @@ static void m2_x64_fill(uint64_t *pml4, uint64_t *pdpt, uint64_t *pd,
 }
 
 static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
-    m2_pool_reset();
     uintptr_t pml4 = m2_alloc_aligned(4096u, 4096u);
     uintptr_t pdpt = m2_alloc_aligned(4096u, 4096u);
     uintptr_t pd   = m2_alloc_aligned(4096u, 4096u);
@@ -186,6 +235,37 @@ static void m2_mmu_init(void) {
                 (uint64_t *)pt2, 0, 0);
     g_kernel_ttbr = pml4;
     hal_mmu_init(pml4);
+}
+
+static int m2_user_ok(uintptr_t addr, uint32_t len, int write) {
+    if (len == 0) return 1;
+    if (addr + len < addr) return 0;
+    uint64_t *pml4 = (uint64_t *)g_current->satp;
+    uintptr_t end = addr + len;
+    const uint64_t mask = 0x000FFFFFFFFFF000ULL;
+    while (addr < end) {
+        uint64_t e = pml4[(addr >> 39) & 511u];
+        if (!(e & 1ULL) || !(e & 4ULL)) return 0;
+        if (write && !(e & 2ULL)) return 0;
+        uint64_t *pdpt = (uint64_t *)(e & mask);
+        e = pdpt[(addr >> 30) & 511u];
+        if (!(e & 1ULL) || !(e & 4ULL)) return 0;
+        if (write && !(e & 2ULL)) return 0;
+        if (!(e & 0x80ULL)) { /* not a 1 GiB page */
+            uint64_t *pd = (uint64_t *)(e & mask);
+            e = pd[(addr >> 21) & 511u];
+            if (!(e & 1ULL) || !(e & 4ULL)) return 0;
+            if (write && !(e & 2ULL)) return 0;
+            if (!(e & 0x80ULL)) { /* not a 2 MiB page */
+                uint64_t *pt = (uint64_t *)(e & mask);
+                e = pt[(addr >> 12) & 511u];
+                if (!(e & 1ULL) || !(e & 4ULL)) return 0;
+                if (write && !(e & 2ULL)) return 0;
+            }
+        }
+        addr = (addr & ~(uintptr_t)4095u) + 4096u;
+    }
+    return 1;
 }
 #else
 /* ARM32 short-descriptor tables: 16 KiB L1, 1 KiB L2, 4 KiB pages.
@@ -219,7 +299,6 @@ static void m2_arm32_fill(uint32_t *l1, uint32_t *l2, uintptr_t fn, uintptr_t us
 }
 
 static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
-    m2_pool_reset();
     uintptr_t root = m2_alloc_aligned(16384u, 16384u);
     uint32_t *l2 = (uint32_t *)m2_alloc_aligned(1024u, 1024u);
     uintptr_t stack = m2_alloc_aligned(4096u, 4096u);
@@ -236,6 +315,33 @@ static void m2_mmu_init(void) {
     m2_arm32_fill((uint32_t *)root, l2, 0, 0);
     g_kernel_ttbr = root;
     hal_mmu_init(root);
+}
+
+static int m2_user_ok(uintptr_t addr, uint32_t len, int write) {
+    if (len == 0) return 1;
+    if (addr + len < addr) return 0;
+    uint32_t *l1 = (uint32_t *)g_current->satp;
+    uintptr_t end = addr + len;
+    while (addr < end) {
+        uint32_t e1 = l1[(addr >> 20) & 0xFFFu];
+        uint32_t type = e1 & 3u;
+        if (type == 1u) {
+            uint32_t *l2 = (uint32_t *)(e1 & 0xFFFFFC00u);
+            uint32_t d = l2[(addr >> 12) & 0xFFu];
+            if (!(d & 2u)) return 0;              /* small page */
+            uint32_t ap = (d >> 4) & 3u;
+            if (ap != 3u) return 0;               /* user RW only */
+            if (write && !(ap & 1u)) return 0;
+        } else if (type == 2u) {
+            uint32_t ap = (e1 >> 10) & 3u;
+            if (ap != 3u) return 0;
+            if (write && !(ap & 1u)) return 0;
+        } else {
+            return 0;
+        }
+        addr = (addr & ~(uintptr_t)4095u) + 4096u;
+    }
+    return 1;
 }
 #endif
 
@@ -279,6 +385,51 @@ static void m2_enter_after(void) {
     karch_enter_user((uintptr_t)&m2_user_after, g_m2_sp_after);
 }
 
+static void __attribute__((noinline)) m2_user_sender(void) {
+    m2_ipc_msg msg;
+    for (uintptr_t i = 1; i <= 20u; i++) {
+        msg.ep = 0;
+        msg.val = i;
+        karch_syscall(3, (uintptr_t)&msg);
+    }
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void __attribute__((noinline)) m2_user_receiver(void) {
+    m2_ipc_msg msg;
+    uintptr_t sum = 0;
+    for (uintptr_t i = 0; i < 20u; i++) {
+        msg.ep = 0;
+        karch_syscall(4, (uintptr_t)&msg);
+        sum += msg.val;
+    }
+    msg.ep = 1;
+    msg.val = sum;
+    karch_syscall(3, (uintptr_t)&msg);
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void __attribute__((noinline)) m2_user_badptr(void) {
+    uintptr_t r1 = karch_syscall(3, (uintptr_t)0x40000000u);
+    uintptr_t r2 = karch_syscall(4, (uintptr_t)0x40000000u);
+    if (r1 == (uintptr_t)-1 && r2 == (uintptr_t)-1)
+        karch_syscall(1, (uintptr_t)'B');
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void m2_enter_sender(void) {
+    karch_enter_user((uintptr_t)&m2_user_sender, g_m2_sp_sender);
+}
+static void m2_enter_receiver(void) {
+    karch_enter_user((uintptr_t)&m2_user_receiver, g_m2_sp_receiver);
+}
+static void m2_enter_badptr(void) {
+    karch_enter_user((uintptr_t)&m2_user_badptr, g_m2_sp_badptr);
+}
+
 /* syscall handler called from the arch trap dispatcher. */
 void mk_syscall_dispatch(cf_trap_frame *tf) {
 #if defined(CF_MK_ARCH_ARM32)
@@ -308,11 +459,30 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
         return;
     }
 #if defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64)
-    tf->r[0] = (uintptr_t)-1;
+#define M2_SYSCALL_RETURN(v) do { tf->r[0] = (uintptr_t)(v); return; } while (0)
 #else
-    tf->x[10] = (uintptr_t)-1;
-    tf->mepc += 4u;
+#define M2_SYSCALL_RETURN(v) do { tf->x[10] = (uintptr_t)(v); tf->mepc += 4u; return; } while (0)
 #endif
+    if (nr == 3u) { /* sys_ipc_send(msg*) */
+        const uint32_t mlen = (uint32_t)(2u * sizeof(uintptr_t));
+        if (!m2_user_ok(arg, mlen, 0)) M2_SYSCALL_RETURN(-1);
+        uintptr_t ep = ((volatile uintptr_t *)arg)[0];
+        uintptr_t val = ((volatile uintptr_t *)arg)[1];
+        if (ep >= 4u) M2_SYSCALL_RETURN(-1);
+        ep_send(&g_m2_eps[ep], val);
+        M2_SYSCALL_RETURN(0);
+    }
+    if (nr == 4u) { /* sys_ipc_recv(msg*) */
+        const uint32_t mlen = (uint32_t)(2u * sizeof(uintptr_t));
+        if (!m2_user_ok(arg, mlen, 1)) M2_SYSCALL_RETURN(-1);
+        uintptr_t ep = ((volatile uintptr_t *)arg)[0];
+        if (ep >= 4u) M2_SYSCALL_RETURN(-1);
+        uintptr_t val = ep_recv(&g_m2_eps[ep]);
+        ((volatile uintptr_t *)arg)[1] = val;
+        M2_SYSCALL_RETURN(0);
+    }
+    M2_SYSCALL_RETURN(-1);
+#undef M2_SYSCALL_RETURN
 }
 
 static void m2_user_tests(void) {
@@ -323,6 +493,7 @@ static void m2_user_tests(void) {
     m2_mmu_init();
 
     /* 1. user task enters U-mode, makes syscalls and exits cleanly */
+    m2_pool_reset();
     root = m2_build_user_table((uintptr_t)&m2_user_hello, &sp);
     g_m2_sp_hello = sp;
     g_m2_writes = g_m2_chars = g_m2_exits = 0;
@@ -334,6 +505,7 @@ static void m2_user_tests(void) {
     ktest_u64("user_syscall", (uint64_t)ok, 1ULL);
 
     /* 2. user task touches a denied page: killed, kernel survives */
+    m2_pool_reset();
     root = m2_build_user_table((uintptr_t)&m2_user_fault, &sp);
     g_m2_sp_fault = sp;
     g_m2_writes = g_m2_chars = g_m2_exits = 0;
@@ -347,6 +519,7 @@ static void m2_user_tests(void) {
     ktest_u64("user_fault_killed", (uint64_t)fk, 1ULL);
 
     /* 3. a fresh user task with its own address space runs after the fault */
+    m2_pool_reset();
     root = m2_build_user_table((uintptr_t)&m2_user_after, &sp);
     g_m2_sp_after = sp;
     g_m2_writes = g_m2_chars = g_m2_exits = 0;
@@ -356,6 +529,38 @@ static void m2_user_tests(void) {
     while (!sched_task_done(id)) sched_yield();
     uint32_t ak = (g_m2_writes == 1u && (g_m2_chars & 0xFFu) == 'V' && g_m2_exits == 1u) ? 1u : 0u;
     ktest_u64("user_after_fault", (uint64_t)ak, 1ULL);
+
+    /* M3: two concurrent user tasks communicate through kernel endpoints,
+     * with user pointers validated copy-in/copy-out. */
+    for (uint32_t i = 0; i < 4u; i++) ep_init(&g_m2_eps[i]);
+    g_m2_writes = g_m2_chars = g_m2_exits = 0;
+    m2_pool_reset();
+    uintptr_t sp_s = 0, sp_r = 0;
+    uintptr_t root_s = m2_build_user_table((uintptr_t)&m2_user_sender, &sp_s);
+    g_m2_sp_sender = sp_s;
+    uintptr_t root_r = m2_build_user_table((uintptr_t)&m2_user_receiver, &sp_r);
+    g_m2_sp_receiver = sp_r;
+    sched_init();
+    sched_prepare_satp(m2_satp(root_s));
+    int id_s = sched_spawn(m2_enter_sender);
+    sched_prepare_satp(m2_satp(root_r));
+    int id_r = sched_spawn(m2_enter_receiver);
+    uintptr_t sum = ep_recv(&g_m2_eps[1]);
+    while (!sched_task_done(id_s) || !sched_task_done(id_r)) sched_yield();
+    ktest_u64("user_ipc_sum", (uint64_t)sum, 210ULL);
+    ktest_u64("user_ipc_exits", (uint64_t)(g_m2_exits == 2u ? 1u : 0u), 1ULL);
+
+    /* M3: invalid user pointers are rejected by syscall validation */
+    g_m2_writes = g_m2_chars = g_m2_exits = 0;
+    m2_pool_reset();
+    root = m2_build_user_table((uintptr_t)&m2_user_badptr, &sp);
+    g_m2_sp_badptr = sp;
+    sched_init();
+    sched_prepare_satp(m2_satp(root));
+    id = sched_spawn(m2_enter_badptr);
+    while (!sched_task_done(id)) sched_yield();
+    ktest_u64("user_badptr_rejected",
+              (uint64_t)((g_m2_chars & 0xFFu) == 'B' && g_m2_exits == 1u ? 1u : 0u), 1ULL);
 }
 
 #endif /* CF_MK_HAS_USER */

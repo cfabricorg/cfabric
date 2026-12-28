@@ -848,7 +848,34 @@ static int mk_cfabric_version(const char *cfabric_path, char **out,
         free(trimmed);
         return -1;
     }
-    *out = trimmed;
+    /* Include the compiler binary's own hash so a rebuilt cfabric invalidates
+     * cached kernel images even when --version text is unchanged. */
+    char *bin = NULL;
+    size_t bin_len = 0;
+    if (cfpkg_read_file(cfabric_path, &bin, &bin_len, err, errsz) != 0) {
+        free(trimmed);
+        return -1;
+    }
+    CfPkgSha256 sha;
+    cfpkg_sha256_init(&sha);
+    cfpkg_sha256_update(&sha, bin, bin_len);
+    free(bin);
+    unsigned char digest[32];
+    char hex[65];
+    cfpkg_sha256_final(&sha, digest);
+    cfpkg_sha256_hex(digest, hex);
+    char *combined = (char *)malloc(n + 1u + 64u + 1u);
+    if (!combined) {
+        free(trimmed);
+        mk_err(err, errsz, "out of memory");
+        return -1;
+    }
+    memcpy(combined, trimmed, n);
+    combined[n] = ':';
+    memcpy(combined + n + 1u, hex, 64u);
+    combined[n + 65u] = '\0';
+    free(trimmed);
+    *out = combined;
     return 0;
 }
 
