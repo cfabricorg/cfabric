@@ -436,7 +436,7 @@ static uint16_t x87_node(uint8_t sub, uint8_t flags, uint16_t in0, uint16_t in1,
     return emit_node(OP_X87, flags, sub, in0, in1, in2, 0);
 }
 
-static uint16_t quad_libcall(const char *symbol, CType result, const ExprVal *args, uint8_t count) {
+static uint16_t typed_libcall(const char *symbol, CType result, const ExprVal *args, uint8_t count) {
     CfStr name = cf_str_cstr(symbol);
     int id = cf_synth_find_symbol(SYM_EXTERN, name);
     if (id < 0) {
@@ -532,7 +532,7 @@ static uint16_t convert_quad(uint16_t wire, CType from, CType to) {
         symbol = ty_is_unsigned(to) ? "__fixunstfdi" : "__fixtfdi";
     }
     ExprVal arg = {wire, from};
-    wire = quad_libcall(symbol, result, &arg, 1);
+    wire = typed_libcall(symbol, result, &arg, 1);
     return result.base == to.base ? wire : coerce_wire(wire, result, to);
 }
 
@@ -1203,7 +1203,7 @@ static ExprVal int128_binary(uint16_t op, ExprVal lhs, ExprVal rhs) {
                               : (op == TOK_SLASH ? "__divti3" : "__modti3");
         ExprVal args[] = {{coerce_wire(lhs.wire, lhs.type, wt), wt},
                           {coerce_wire(rhs.wire, rhs.type, wt), wt}};
-        return (ExprVal){quad_libcall(sym, wt, args, 2), wt};
+        return (ExprVal){typed_libcall(sym, wt, args, 2), wt};
     }
     if (op == TOK_LSHIFT || op == TOK_RSHIFT) {
         CType lt = make_type(ty_is_unsigned(lhs.type) ? TY_U128 : TY_I128);
@@ -1365,10 +1365,10 @@ static ExprVal quad_binary(uint16_t op, ExprVal lhs, ExprVal rhs) {
     ExprVal args[] = {{coerce_wire(lhs.wire, lhs.type, type), type},
                       {coerce_wire(rhs.wire, rhs.type, type), type}};
     if (op >= TOK_PLUS && op <= TOK_SLASH) {
-        return (ExprVal){quad_libcall(symbol, type, args, 2), type};
+        return (ExprVal){typed_libcall(symbol, type, args, 2), type};
     }
     CType integer = make_type(TY_I32);
-    uint16_t difference = quad_libcall(symbol, integer, args, 2);
+    uint16_t difference = typed_libcall(symbol, integer, args, 2);
     return (ExprVal){emit_node(OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, comparison,
                                difference, WIRE_NONE, WIRE_NONE, 0), integer};
 }
@@ -3672,6 +3672,12 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         expect_tok(TOK_RPAREN, "')'");
         if (a.type.base != TY_U16 || a.type.ptr_depth || a.type.is_array)
             cf_die((int)line, "__builtin_cfabric_bf16 requires an unsigned short");
+        /* PTX wires already hold raw IEEE bits. Keep the conversion in
+         * registers so the kernel needs no per-thread stack slot. */
+        if (g_cf.target_arch == ARCH_CUDA) {
+            CType fp = make_type(TY_F32);
+            return (ExprVal){typed_libcall("cf_cuda_from_bf16", fp, &a, 1), fp};
+        }
         /* Scalar remainder or non-SIMD target. Preserve all exponent and
          * payload bits by reinterpreting the shifted word as FP32. */
         uint16_t bits = emit_node(OP_SHL_IMM, FLAG_PURE, 16, a.wire, WIRE_NONE, WIRE_NONE, 0);
@@ -4644,7 +4650,7 @@ static ExprVal synth_unary(LVal *assignment) {
                 uint16_t slot = quad_result_slot(v.type);
                 v.wire = x87_node(X87_NEG, 0, v.wire, WIRE_NONE, slot);
             } else {
-                v.wire = quad_libcall("__negtf2", v.type, &v, 1);
+                v.wire = typed_libcall("__negtf2", v.type, &v, 1);
             }
             return v;
         }

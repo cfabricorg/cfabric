@@ -43,6 +43,11 @@ cases = {
             cf_cuda_barrier();
             if (i == 0) x[cf_cuda_block()] = s[0];
         }""", ["cvta.shared.u64", "bar.sync 0", "shfl.sync.bfly", "st.u32", "ld.u32"]),
+    "bf16_dot": ("""void f(const unsigned short *w, const float *x, float *y, int n) {
+            float sum = 0;
+            for (int i = 0; i < n; ++i) sum += x[i] * __builtin_cfabric_bf16(w[i]);
+            y[0] = sum;
+        }""", ["ld.global.u16", "shl.b32", "fma.rn.f32", "st.global.u32"]),
     "float_pair": ("""#include "cf_cuda.h"
         void f(float *x, float *out) {
             unsigned long long pair = cf_cuda_load_f32x2(x + 2 * __cf_tid());
@@ -105,6 +110,8 @@ def test_ptx():
             path = Path(temp) / (name + ".ptx")
             subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"), "-e", source, "-o", path], check=True)
             code = path.read_text()
+            if name == "bf16_dot":
+                assert ".local" not in code, code
             for instruction in expected:
                 assert instruction in code, (name, instruction, code)
         for filename, kernels in programs.items():
