@@ -23018,22 +23018,6 @@ static void lower_function(CppFunction *fn) {
      * residual trigger remains, so restrict such cores to local
      * rewrites until the optimizer bug is fixed at its root. */
     if (cur_core_uses_vector) c->label_addresses = true;
-    /* SROA miscompiles loop-carried slots in cores that call extern
-     * functions while indexing globals (the glob_addr wire's live range
-     * crosses the call; correct with CF_SKIP_PASS=sroa or CF_NO_OPT=1,
-     * e.g. a ray trace_hit loop over a global sphere array calling
-     * sqrt). Restrict such cores to local rewrites, same as the vector
-     * marking above, until the SROA root cause is fixed. */
-    {
-        bool has_extern = false, has_glob = false;
-        for (uint32_t ni = c->start_node; ni < c->end_node; ni++) {
-            uint8_t nop = g_cf.nodes[ni].op;
-            if (nop == OP_EXTERN_CALL) has_extern = true;
-            else if (nop == OP_GLOB_ADDR) has_glob = true;
-            if (has_extern && has_glob) break;
-        }
-        if (has_extern && has_glob) c->label_addresses = true;
-    }
     scope_pop();
 }
 

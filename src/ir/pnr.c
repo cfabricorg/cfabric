@@ -1574,7 +1574,13 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         if ((n->flags & FLAG_DEAD) || !op_produces_value(n->op)) continue;
 
         uint32_t end_use = s_last_use[i];
-        bool is_fp = (n->flags & FLAG_FLOAT) != 0;
+        /* OP_FCMP/OP_FTOI/OP_FTOU carry FLAG_FLOAT for their FP operands
+         * but produce integer results; allocating them FP registers makes
+         * the x64 emitter's dst_xint alias the FP-encoded register number
+         * onto a GPR (xmm13 -> r13) that PnR believes is free, clobbering
+         * pinned flop homes. Allocate them from the integer pool. */
+        bool is_fp = (n->flags & FLAG_FLOAT) != 0 &&
+                     n->op != OP_FCMP && n->op != OP_FTOI && n->op != OP_FTOU;
 
         /* Keep the call for its effects. Both emitters can leave an unused
          * integer result (including a void call) in the ABI return register. */
