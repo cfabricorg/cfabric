@@ -6291,7 +6291,8 @@ static int sw_declaration_metadata(SwiftParser *p) {
     sw_next(&look);
     /* The combined unit has no separate serialized inline bodies. */
     if (look.t.kind == SW_ID && (!strcmp(look.t.text, "usableFromInline") ||
-        !strcmp(look.t.text, "inlinable") || !strcmp(look.t.text, "frozen"))) {
+        !strcmp(look.t.text, "inlinable") || !strcmp(look.t.text, "preconcurrency") ||
+        !strcmp(look.t.text, "frozen"))) {
         sw_next(&look);
         p->lex = look;
         return 1;
