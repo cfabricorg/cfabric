@@ -1327,7 +1327,7 @@ int sw_parse_base_type(SwiftParser *p) {
         char labels[SW_MAX_FIELDS][48];
         int byref = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "inout");
         if (byref) sw_next(&p->lex);
-        int named_parameter = 0;
+        int requires_function = 0;
         int n = 0;
         if (!sw_accept_sym(p, ")")) {
             do {
@@ -1340,9 +1340,17 @@ int sw_parse_base_type(SwiftParser *p) {
                     sw_next(&p->lex);
                     sw_expect_sym(p, ":");
                     snprintf(labels[n], 48, "%d", n);
-                    named_parameter = 1;
+                    requires_function = 1;
                 } else sw_tuple_label(p, labels, n);
-                parts[n++] = sw_parse_type(p);
+                int escaping = sw_escaping_attribute(p);
+                parts[n] = sw_parse_type(p);
+                if (escaping) {
+                    SwTKind kind = p->types[parts[n]].kind;
+                    if (kind != SW_T_CALLBACK && kind != SW_T_MAIN_CALLBACK && kind != SW_T_INOUT_CALLBACK)
+                        sw_die(line, "@escaping requires a function type");
+                    requires_function = 1;
+                }
+                n++;
             } while (sw_accept_sym(p, ","));
             sw_expect_sym(p, ")");
         }
@@ -1372,7 +1380,7 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, byref ? SW_T_INOUT_CALLBACK : isolated ? SW_T_MAIN_CALLBACK : SW_T_CALLBACK,
                                sw_callback_parameters(p, parts, n), result);
         } else {
-            if (named_parameter) sw_die(line, "local parameter names require a function type");
+            if (requires_function) sw_die(line, "parameter attributes and local names require a function type");
             if (p->generic_decl >= 0 || p->generic_type_decl >= 0) {
                 for (int i = 0; i < n; i++)
                     if (sw_is_param(p, parts[i]))

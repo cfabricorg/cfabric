@@ -1514,7 +1514,7 @@ static SwStaticLet *sw_qualified_default(SwiftParser *p, SwStruct *sd) {
     return sw_static_let(p, owner, look.t.text);
 }
 
-static int sw_escaping_attribute(SwiftParser *p) {
+int sw_escaping_attribute(SwiftParser *p) {
     if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "@")) return 0;
     SwLexer look = p->lex;
     sw_next(&look);
