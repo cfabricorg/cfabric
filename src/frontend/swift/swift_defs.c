@@ -3450,6 +3450,7 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
                     sw_die(pr->decl_line, "conflicting associated type projections for '%s'", name);
                 pr->projections[slot] = base->projections[a];
             }
+            mapped[a] = sw_type_intern(p, SW_T_ASSOC, (int)(pr - p->protocols), slot);
         }
         for (int j = 0; j < base->nself_projections; j++) {
             int k = 0;
