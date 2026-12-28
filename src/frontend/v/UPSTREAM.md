@@ -110,6 +110,27 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,504 of 2,598 executed files (96.38%)** on macOS ARM64.
+All 2,485 previous passes held. Nineteen more files passed, including
+cases for escaping array elements, generic specialization, error handling
+and interface dispatch. There were 94 failures, no timeouts and 114
+unchanged skips. Including skips, 2,504 of 2,712 files passed (92.33%).
+
+The full run used eight workers and a 120-second timeout. It recorded
+2,503 passes in `build/v-repair7.jsonl`. After correcting ownership of
+interface wrappers over pointers, we repeated 483 files with unchanged
+statuses. After fixing dispatch to embedded callbacks, we expanded that
+selection to 577 files covering interfaces, pointer casts, spawn and
+`C.free`. Only `structs/struct_embed_fn_type_test.v` changed status.
+It now passes instead of exiting with SIGBUS. The combined report
+`build/v-repair7-complete.jsonl` uses the latest result for each path.
+
+The remaining failures include 12 files in `comptime/`, nine top-level
+`orm_*` files, five in `concurrency/` and five in `sumtypes/`. All four
+tests linked in the reference checks above remain in the failure count.
+
+#### Earlier run after array and pointer fixes
+
 CFabric passed **2,485 of 2,598 executed files (95.65%)** on macOS ARM64.
 All 2,474 previous passes held. Eleven more files passed, including both
 cases that previously exited with status 139. There were 113 failures,
@@ -124,8 +145,6 @@ separate executable with the full string descriptor fix to run the last
 
 The largest remaining groups include 14 files in `comptime/`, nine
 top-level `orm_*` files, eight in `interfaces/` and seven in `generics/`.
-The three tests linked in the reference checks above remain in the
-failure count.
 
 #### Earlier run after indexing the C bridge
 
