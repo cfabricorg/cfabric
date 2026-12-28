@@ -5928,6 +5928,10 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
                 }
                 return sw_int_initializer(p, item, exact, 10, line);
             }
+            if (type == SW_TYPE_DOUBLE && (sw_is_string(p, item.type) || p->types[item.type].kind == SW_T_SUBSTRING))
+                return sw_parse_double(p, item, line);
+            if (type == SW_TYPE_DOUBLE || type == SW_TYPE_FLOAT)
+                return sw_float_convert(p, item, type, line);
             if (type == SW_TYPE_STRING && (item.type == SW_TYPE_STRING || item.type == SW_TYPE_INT || sw_fixed_integer(p, item.type) ||
                 p->types[item.type].kind == SW_T_SUBSTRING || p->types[item.type].kind == SW_T_CHARACTER))
                 return sw_stringify(p, item, line);
