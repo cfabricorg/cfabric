@@ -6247,6 +6247,8 @@ int sw_native_decl(SwiftParser *p, int declare) {
         const char *module = p->lex.t.text;
         if (cf_target_darwin() && !strcmp(module, "Foundation"))
             p->imports_foundation = 1;
+        else if (cf_target_darwin() && !strcmp(module, "Darwin"))
+            p->imports_darwin = 1;
         else if (cf_target_darwin() && !strcmp(module, "Dispatch"))
             p->imports_dispatch = 1;
         else if (cf_target_darwin() && !strcmp(module, "Observation")) {

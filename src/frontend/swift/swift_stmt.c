@@ -2515,7 +2515,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
     }
     if (p->in_defer && tok.kind == SW_ID && (!strcmp(tok.text, "return") || !strcmp(tok.text, "throw")))
         sw_die(tok.line, "cannot transfer control out of a defer block");
-    if (tok.kind == SW_ID && !strcmp(tok.text, "errno") && p->imports_foundation &&
+    if (tok.kind == SW_ID && !strcmp(tok.text, "errno") && (p->imports_foundation || p->imports_darwin) &&
         cf_target_darwin() && !sw_find_var(p, tok.text)) {
         SwLexer look = p->lex;
         sw_next(&look);

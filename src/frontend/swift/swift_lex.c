@@ -284,7 +284,7 @@ static int sw_condition(SwLexer *l, int depth, int precedence) {
                 value = 0; /* No simulator or Mac Catalyst targets. */
             else
                 value = !strcmp(name, "Swift") || (cf_target_darwin() &&
-                        (!strcmp(name, "Foundation") || !strcmp(name, "Dispatch") || !strcmp(name, "Security") ||
+                        (!strcmp(name, "Foundation") || !strcmp(name, "Darwin") || !strcmp(name, "Dispatch") || !strcmp(name, "Security") ||
                          !strcmp(name, "UserNotifications")));
             sw_next(l);
             if (!sw_cond_accept(l, ")")) sw_die(l->line, "expected ')' after name");

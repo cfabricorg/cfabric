@@ -168,7 +168,7 @@ int sw_posix_primary(SwiftParser *p, const char *name, SwVal *out, int line) {
         {"EINVAL", EINVAL}, {"ELOOP", ELOOP}, {"EINTR", EINTR}, {"EAGAIN", EAGAIN},
         {"EWOULDBLOCK", EWOULDBLOCK}, {"IFF_UP", IFF_UP}, {"IFF_LOOPBACK", IFF_LOOPBACK}, {"AF_INET", AF_INET}
     };
-    if (!p->imports_foundation || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG)) return 0;
+    if (!(p->imports_foundation || p->imports_darwin) || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG)) return 0;
     int create = !strcmp(name, "open"), close_fd = !strcmp(name, "close"), lock = !strcmp(name, "flock");
     int error = !strcmp(name, "errno");
     if (p->ifaddrs_type && (!strcmp(name, "getifaddrs") || !strcmp(name, "freeifaddrs"))) {

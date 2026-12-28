@@ -707,7 +707,7 @@ typedef struct {
     char c_handles[32][64];
     struct { char name[64]; int value; } c_constants[SW_MAX_C_CONSTANTS];
     char c_modules[SW_MAX_C_MODULES][64];
-    int imports_dispatch, imports_foundation;
+    int imports_dispatch, imports_foundation, imports_darwin;
     int dynamic_lookup;
     int main_actor_class, main_actor_protocol, in_main_actor, observable_class;
     int imports_security;

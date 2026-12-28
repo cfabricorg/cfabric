@@ -155,7 +155,7 @@ void sw_compile_unit(const char *source, const char *path) {
     }
 
 #if defined(__APPLE__)
-    if (p.imports_foundation && cf_target_darwin() && (strstr(source, "ifaddrs") || strstr(source, "sockaddr")) &&
+    if ((p.imports_foundation || p.imports_darwin) && cf_target_darwin() && (strstr(source, "ifaddrs") || strstr(source, "sockaddr")) &&
         !sw_struct_find(&p, "ifaddrs") && !sw_struct_find(&p, "sockaddr") &&
         !sw_struct_find(&p, "sockaddr_in") && !sw_struct_find(&p, "in_addr")) {
         SwLexer saved = p.lex;
@@ -175,7 +175,7 @@ void sw_compile_unit(const char *source, const char *path) {
         p.lex = saved;
     }
 #endif
-    if (p.imports_foundation && strstr(source, "lstat") && !sw_struct_find(&p, "stat")) {
+    if ((p.imports_foundation || p.imports_darwin) && strstr(source, "lstat") && !sw_struct_find(&p, "stat")) {
         SwLexer saved = p.lex;
         p.lex = (SwLexer){.line = 1, .src =
             "struct stat { var st_dev: Int32; var st_ino: UInt64; var st_nlink: Int; "
