@@ -2422,14 +2422,24 @@ static SwVal sw_components_init(SwiftParser *p, int line) {
     if (sw_accept_sym(p, ")")) {
         value = (SwVal){.type = type, .n = 1, .w = {sw_objc_new(p, "NSURLComponents")}};
     } else {
-        sw_foundation_label(p, "string");
-        SwVal text = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        int url = !strcmp(p->lex.t.text, "url");
+        sw_foundation_label(p, url ? "url" : "string");
+        SwVal input = sw_convert(p, sw_expr(p, 1), url ? sw_type_intern(p, SW_T_URL, 0, 0) : SW_TYPE_STRING, line);
+        uint16_t args[2];
+        if (url) {
+            sw_expect_sym(p, ",");
+            sw_foundation_label(p, "resolvingAgainstBaseURL");
+            args[1] = sw_bool_wire(p, sw_expr(p, 1), "resolvingAgainstBaseURL", line);
+        }
         sw_expect_sym(p, ")");
-        uint16_t str = sw_nsstring_object(p, text, line);
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        args[0] = url ? sw_foundation_url(p, input, line) : sw_nsstring_object(p, input, line);
         uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURLComponents");
         uint16_t obj = sw_objc_send(p, "NSURLComponents", "alloc", cls, NULL, 0);
-        obj = sw_objc_send(p, NULL, "initWithString:", obj, &str, 1);
-        sw_objc_reference(p, str, 0);
+        obj = sw_objc_send(p, NULL, url ? "initWithURL:resolvingAgainstBaseURL:" : "initWithString:",
+                           obj, args, url ? 2 : 1);
+        if (!url) sw_objc_reference(p, args[0], 0);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
         uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
         value = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {ok, obj}};
     }
@@ -2476,7 +2486,9 @@ SwVal sw_components_set(SwiftParser *p, SwVal receiver, const char *name, SwVal 
 
 static SwVal sw_components_get(SwiftParser *p, SwVal receiver, const char *name, int line) {
     int url = !strcmp(name, "url");
-    if (!url && strcmp(name, "string")) (void)sw_components_setter(name, line);
+    int encoded_path = !strcmp(name, "percentEncodedPath");
+    if (!url && !encoded_path && strcmp(name, "percentEncodedQuery") && strcmp(name, "string"))
+        (void)sw_components_setter(name, line);
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t obj = sw_objc_send(p, NULL, url ? "URL" : name, receiver.w[0], NULL, 0);
     SwVal value;
@@ -2484,7 +2496,7 @@ static SwVal sw_components_get(SwiftParser *p, SwVal receiver, const char *name,
     else if (!strcmp(name, "port"))
         value = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_objc_send(p, NULL, "longValue", obj, NULL, 0)}};
     else value = sw_foundation_text(p, obj, line);
-    if (strcmp(name, "path")) {
+    if (!encoded_path && strcmp(name, "path")) {
         memmove(value.w + 1, value.w, value.n * sizeof(value.w[0]));
         value.n++;
         value.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
