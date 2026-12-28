@@ -7286,6 +7286,11 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                         .n = 2, .w = {v.w[0], v.w[1]}};
             continue;
         }
+        if (!strcmp(field, "reduce") && v.type >= 0 &&
+            (sw_is_string(p, v.type) || p->types[v.type].kind == SW_T_SUBSTRING)) {
+            v = sw_array_transform(p, v, SW_REDUCE, line);
+            continue;
+        }
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_ENUMERATED ||

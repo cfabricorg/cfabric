@@ -1897,6 +1897,14 @@ SwVal sw_transform_statements(SwiftParser *p, int declared, int elem, int compac
         if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated transform");
         sw_stmt(p);
     }
+    if (declared == SW_TYPE_VOID) {
+        sw_release_locals(p, scope.first, line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
+        p->break_floor = floor;
+        p->transform = outer;
+        p->var_count = scope.first;
+        return sw_void_value();
+    }
     if (!scope.returns) sw_die(line, "expected return in transform closure");
     /* Falling through a value-producing closure cannot produce a value. */
     sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
@@ -2053,6 +2061,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int map_values = op == SW_MAP_VALUES;
     if (map_values) op = SW_MAP;
     int reverse = op == SW_LAST_INDEX || backwards;
+    int into = 0;
     int counting = op == SW_COUNT_WHERE;
     int all = op == SW_ALL_SATISFY;
     int search = op == SW_LAST_INDEX || op == SW_FIRST_INDEX || all;
@@ -2063,6 +2072,12 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_write_slot(result, sw_const(0));
     } else if (op == SW_REDUCE) {
         sw_expect_sym(p, "(");
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "into")) {
+            SwLexer saved = p->lex;
+            sw_next(&p->lex);
+            into = sw_accept_sym(p, ":");
+            if (!into) p->lex = saved;
+        }
         SwVal initial = sw_expr(p, 1);
         sw_expect_sym(p, ")");
         if (initial.integer_literal && p->expression_type == SW_TYPE_DOUBLE)
@@ -2205,6 +2220,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         if (op == SW_REDUCE) {
             SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
             sw_add_local(p, name, accumulator, acc, line);
+            if (into) p->vars[p->var_count - 1].is_var = 1;
             sw_transform_binding(p, second[0] ? second : "$1", item, line);
         } else if (second[0] && source.kind != SW_T_ENUMERATED) {
             if (!sw_is_struct(p, elem) || !p->structs[p->types[elem].ref].is_tuple ||
@@ -2230,7 +2246,11 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
             sw_expect_word(p, all ? "false" : "nil");
             sw_expect_sym(p, "}");
         }
-        value = sw_transform_body(p, declared, elem, op == SW_COMPACT_MAP, line);
+        if (into) {
+            /* Bare returns end this iteration and preserve all mutations. */
+            sw_transform_statements(p, SW_TYPE_VOID, elem, 0, line);
+            value = sw_read_var(p, &p->vars[saved]);
+        } else value = sw_transform_body(p, declared, elem, op == SW_COMPACT_MAP, line);
         if (declared >= 0) value = sw_convert(p, value, declared, line);
         sw_expect_sym(p, "}");
     }
