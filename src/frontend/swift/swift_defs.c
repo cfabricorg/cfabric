@@ -3445,6 +3445,15 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
             }
             mapped[a] = sw_type_intern(p, SW_T_ASSOC, (int)(pr - p->protocols), slot);
         }
+        for (int j = 0; j < base->nself_projections; j++) {
+            int k = 0;
+            while (k < pr->nself_projections &&
+                   (strcmp(pr->self_projections[k].base, base->self_projections[j].base) ||
+                    strcmp(pr->self_projections[k].member, base->self_projections[j].member))) k++;
+            if (k < pr->nself_projections) continue;
+            if (k == SW_MAX_ASSOCS) sw_die(pr->decl_line, "too many inherited Self constraints");
+            pr->self_projections[pr->nself_projections++] = base->self_projections[j];
+        }
         for (int j = 0; j < base->nprops; j++) {
             SwProtoProp inherited = base->props[j];
             if (base->nassocs)
@@ -4486,6 +4495,22 @@ void sw_protocol_def(SwiftParser *p) {
         do {
             if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= 48)
                 sw_die(line, "expected inherited associated type after where");
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                if (pr->nself_projections == SW_MAX_ASSOCS) sw_die(line, "too many Self constraints");
+                int slot = pr->nself_projections++;
+                strcpy(pr->self_projections[slot].base, p->lex.t.text);
+                p->lex = look;
+                sw_next(&p->lex);
+                if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= 48)
+                    sw_die(line, "expected projected associated type");
+                strcpy(pr->self_projections[slot].member, p->lex.t.text);
+                sw_next(&p->lex);
+                sw_expect_sym(p, "==");
+                sw_expect_word(p, "Self");
+                continue;
+            }
             if (pr->nbindings == SW_MAX_TYPEALIASES) sw_die(line, "too many protocol constraints");
             for (int j = 0; j < pr->nbindings; j++)
                 if (!strcmp(pr->binding_names[j], p->lex.t.text))
@@ -4556,8 +4581,10 @@ void sw_protocol_def(SwiftParser *p) {
                 snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
                 sw_next(&p->lex);
                 SwProtocol *apr = sw_protocol_requirement(p, pn, pline);
-                if (!apr)
-                    sw_die(pline, "unknown protocol '%s' in associatedtype constraint", pn);
+                if (!apr) {
+                    apr = sw_new_protocol(p, pn, pline);
+                    apr->unresolved_line = pline;
+                }
                 pr->assoc_proto[ai] = (int)(apr - p->protocols);
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "&"))
                     sw_die(p->lex.t.line,

@@ -1996,6 +1996,14 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
                        kind, name, pr->assoc_names[ai],
                        p->protocols[pr->assoc_proto[ai]].name);
         }
+        for (int ri = 0; ri < pr->nself_projections; ri++) {
+            const char *base = pr->self_projections[ri].base, *member = pr->self_projections[ri].member;
+            int j = 0;
+            while (j < naliases && strcmp(alias_names[j], base)) j++;
+            int projected = j == naliases ? -1 : sw_find_alias_type(p, alias_types[j], member);
+            if (projected < 0 || projected != sw_named_type(p, name))
+                sw_die(line, "'%s' requires %s.%s == Self", pr->name, base, member);
+        }
         for (SwInitializer *req = pr->init_requirements; req; req = req->next) {
             SwStruct *sd = sw_struct_find(p, name);
             SwEnum *en = sw_enum_find(p, name);
