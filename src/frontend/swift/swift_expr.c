@@ -3964,6 +3964,22 @@ SwVal sw_primary(SwiftParser *p) {
                            .n = 2, .w = {sw_const(0), sw_const(0)}};
             return sw_convert(p, empty, type, line);
         }
+        /* A trailing coercion supplies element types before the first
+         * heterogeneous entry fixes the literal's storage layout. */
+        SwLexer after = sw_after_delimiters(p->lex, "[", "]");
+        if (after.t.kind == SW_ID && !strcmp(after.t.text, "as")) {
+            sw_next(&after);
+            if (after.t.kind == SW_SYM && !strcmp(after.t.text, "[")) {
+                SwLexer start = p->lex;
+                p->lex = after;
+                int type = sw_parse_base_type(p);
+                after = p->lex;
+                p->lex = start;
+                SwVal value = sw_convert(p, sw_array_literal(p, type), type, line);
+                p->lex = after;
+                return value;
+            }
+        }
         return sw_array_literal(p, sw_membership_context(p));
     }
     if (tok.kind == SW_SYM && strcmp(tok.text, "(") == 0) {
