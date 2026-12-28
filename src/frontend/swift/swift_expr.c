@@ -3579,10 +3579,10 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[") && sw_transformed_literal(p->lex))
         return sw_expr_expected(p, 1, type);
-    if (type >= 0 && (p->types[type].kind == SW_T_DICT || p->types[type].kind == SW_T_VALUE_ARRAY) &&
-        (sw_is_enum(p, p->types[type].inner) || sw_is_protocol(p, p->types[type].inner)) &&
+    if (target >= 0 && (p->types[target].kind == SW_T_DICT || p->types[target].kind == SW_T_VALUE_ARRAY) &&
+        (sw_is_enum(p, p->types[target].inner) || sw_is_protocol(p, p->types[target].inner)) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
-        return sw_contextual_literal(p, type);
+        return sw_contextual_literal(p, target);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
         (p->types[type].inner == SW_TYPE_FLOAT || sw_is_struct(p, p->types[type].inner) ||
          p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY) &&
@@ -9272,10 +9272,11 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
                              sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), match, 0)}};
     }
     int type = sw_parse_base_type(p);
+    int sendable = sw_is_protocol(p, source) && !strcmp(p->protocols[p->types[source].ref].name, "Sendable");
     if ((test || conditional || forced) && value.type >= 0 &&
-        (sw_is_error(p, value.type) || p->types[value.type].kind == SW_T_CAUGHT_ERROR)) {
-        if (!test && sw_managed_type(p, type)) sw_die(line, "managed error bindings are unsupported");
-        uint16_t status = sw_error_status(p, value, line);
+        (sendable || sw_is_error(p, value.type) || p->types[value.type].kind == SW_T_CAUGHT_ERROR)) {
+        if (!test && sw_managed_type(p, type)) sw_die(line, sendable ? "managed Sendable bindings are unsupported" : "managed error bindings are unsupported");
+        uint16_t status = sendable ? value.w[value.n-1] : sw_error_status(p, value, line);
         uint32_t done = cf_new_label(line);
         int width = test ? 0 : sw_type_nvals(p, type);
         if (width >= SW_MAX_WIRES) sw_die(line, "error payload exceeds wire limit");
@@ -9284,10 +9285,20 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
             slots[j] = sw_new_slot(p->core);
             sw_write_slot(slots[j], sw_const(0));
         }
-        sw_error_match(p, status, type, done);
+        if (sendable) {
+            if (sw_is_optional(p, value.type))
+                sw_node(OP_BRZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, done);
+            uint16_t match = sw_compare(CC_EQ, value.w[value.n-2], sw_const(sw_type_tag(p, type)));
+            sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, done);
+        } else sw_error_match(p, status, type, done);
         sw_write_slot(slots[0], sw_const(1));
-        for (int j = 0; j < width; j++)
-            sw_write_slot(slots[j+1], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, 24 + j*8));
+        /* Class boxes carry the instance pointer directly. Value boxes and
+         * error records store the payload at different byte offsets. */
+        for (int j = 0; j < width; j++) {
+            uint16_t word = sendable && sw_is_class(p, type) ? status :
+                sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, (sendable ? 0 : 24) + j*8);
+            sw_write_slot(slots[j+1], word);
+        }
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         if (forced) sw_index_check(sw_read_slot(slots[0]), line);
         int target = test ? SW_TYPE_BOOL : forced ? type : sw_type_intern(p, SW_T_OPTIONAL, 0, type);

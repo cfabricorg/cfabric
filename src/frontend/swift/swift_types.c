@@ -287,6 +287,10 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && (!strcmp(name, "LocalizedError") ||
         (cf_target_darwin() && sw_delegate_protocol(name))))
         return sw_protocol_requirement(p, name, p->lex.line)->type_id;
+    if (!strcmp(name, "Sendable")) {
+        SwProtocol *pr = sw_protocol_find(p, name);
+        return (pr ? pr : sw_new_protocol(p, name, p->lex.line))->type_id;
+    }
     if (!strcmp(name, "Error")) return sw_protocol_requirement(p, name, p->lex.line)->type_id;
     for (int i = 0; i < p->actor_count; i++)
         if (!strcmp(p->actors[i].name, name)) return p->actors[i].type_id;
@@ -978,6 +982,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
             snprintf(tname, sizeof(tname), "%s", en->name);
             protos = en->protos;
             nproto = en->nproto;
+        } else if (!strcmp(pp->protocols[proto_ref].name, "Sendable") && sw_type_conforms(p, v.type, proto_ref)) {
+            ok = true;
+            sw_type_display(p, v.type, tname, sizeof(tname));
+            v = sw_copy_aggregate_field(p, v, v.type, line);
         } else {
             sw_die(line, "protocol '%s' requires a conforming class, struct or enum value",
                    pp->protocols[proto_ref].name);
@@ -2101,6 +2109,7 @@ int sw_type_tag(SwiftParser *p, int type) {
     if (t->kind == SW_T_CLASS) return SW_TAG_CLASS_BASE + t->ref;
     if (t->kind == SW_T_STRUCT) return SW_TAG_STRUCT_BASE + t->ref;
     if (t->kind == SW_T_ENUM) return SW_TAG_ENUM_BASE + t->ref;
-    return 0;
+    /* Builtins inhabit a separate tag range from nominal witnesses and nil. */
+    return SW_TAG_ENUM_BASE + SW_MAX_ENUMS + type;
 }
 
