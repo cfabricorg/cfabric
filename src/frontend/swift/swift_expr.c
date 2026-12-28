@@ -7022,6 +7022,14 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY &&
+            (!strcmp(field, "min") || !strcmp(field, "max"))) {
+            int elem = p->types[v.type].inner;
+            if (elem == SW_TYPE_DOUBLE || elem == SW_TYPE_FLOAT || p->types[elem].kind == SW_T_DATE) {
+                v = sw_array_method_call(p, v, field, line);
+                continue;
+            }
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_UTF8) {
             if (!strcmp(field, "prefix") || !strcmp(field, "suffix")) {
                 int suffix = !strcmp(field, "suffix");
