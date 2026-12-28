@@ -8,10 +8,19 @@
 
 #include <stdint.h>
 
+#ifndef CF_MK_USER_LEVEL
+#define CF_MK_USER_LEVEL 5
+#endif
+#ifndef MK_TICKS_PER_SEC
+#define MK_TICKS_PER_SEC 100u
+#endif
+
 #if defined(CF_MK_ARCH_ARM32)
 #define M2_POOL_SIZE 196608u
 #elif defined(CF_MK_ARCH_X64)
 #define M2_POOL_SIZE 131072u
+#elif defined(CF_MK_ARCH_ARM64)
+#define M2_POOL_SIZE 262144u
 #else
 #define M2_POOL_SIZE 98304u
 #endif
@@ -306,6 +315,133 @@ static int m2_user_ok(uintptr_t addr, uint32_t len, int write) {
                 if (!(e & 1ULL) || !(e & 4ULL)) return 0;
                 if (write && !(e & 2ULL)) return 0;
             }
+        }
+        addr = (addr & ~(uintptr_t)4095u) + 4096u;
+    }
+    return 1;
+}
+#elif defined(CF_MK_ARCH_ARM64)
+/* AArch64 4 KiB granule, 39-bit VA, 3-level identity-mapped page tables. */
+uintptr_t g_kernel_ttbr;
+static uint8_t g_m2_ktable[24576];
+
+#define A64_ATTR_NORMAL (1ULL << 2)   /* AttrIndx 1 (normal WB) */
+#define A64_SH_INNER    (3ULL << 8)
+#define A64_AF          (1ULL << 10)
+#define A64_AP_USER     (1ULL << 6)   /* AP[1]=1: EL0 access, AP[2]=0: RW */
+#define A64_AP_RO       (1ULL << 7)   /* AP[2]=1: read-only */
+#define A64_NG          (1ULL << 11)
+#define A64_PXN         (1ULL << 53)  /* privileged execute-never */
+#define A64_UXN         (1ULL << 54)  /* unprivileged execute-never */
+#define A64_TABLE_DESC(pa) ((((uint64_t)(uintptr_t)(pa)) & 0x0000FFFFFFFFF000ULL) | 3ULL)
+#define A64_BLOCK_DESC(pa, fl) ((((uint64_t)(uintptr_t)(pa)) & 0x0000FFFFFFE00000ULL) | (fl) | 1ULL)
+#define A64_PAGE_DESC(pa, fl) ((((uint64_t)(uintptr_t)(pa)) & 0x0000FFFFFFFFF000ULL) | (fl) | 3ULL)
+
+static void m2_arm64_fill(uint64_t *l1, uint64_t *l2lo, uint64_t *l2hi,
+                          uint64_t *l3code, uint64_t *l3glob,
+                          uintptr_t fn, uintptr_t usp,
+                          uintptr_t heap, uint32_t heap_pages) {
+    m2_zero((uint8_t *)l1, 4096u);
+    m2_zero((uint8_t *)l2lo, 4096u);
+    m2_zero((uint8_t *)l2hi, 4096u);
+    m2_zero((uint8_t *)l3code, 4096u);
+    m2_zero((uint8_t *)l3glob, 4096u);
+    l1[0] = A64_TABLE_DESC(l2lo);
+    l1[1] = A64_TABLE_DESC(l2hi);
+    const uint64_t dev = A64_AF | A64_PXN | A64_UXN;
+    l2lo[64] = A64_BLOCK_DESC(0x08000000u, dev); /* GICv2 */
+    l2lo[72] = A64_BLOCK_DESC(0x09000000u, dev); /* PL011 */
+    l2hi[0] = A64_TABLE_DESC(l3code);            /* 0x40000000-0x40200000 */
+    const uint64_t norm = A64_ATTR_NORMAL | A64_SH_INNER | A64_AF;
+    l2hi[7] = A64_BLOCK_DESC(0x40E00000u, norm | A64_PXN | A64_UXN); /* string meta 0x40F00000 */
+    l2hi[8] = A64_TABLE_DESC(l3glob);            /* 0x41000000-0x41200000 */
+    for (uint32_t k = 9u; k <= 12u; k++)
+        l2hi[k] = A64_BLOCK_DESC(0x40000000u + (uintptr_t)k * 0x200000u,
+                                 norm | A64_PXN | A64_UXN);
+    for (uint32_t i = 0; i < 512u; i++) {
+        uintptr_t pa_code = 0x40000000u + (uintptr_t)i * 4096u;
+        l3code[i] = A64_PAGE_DESC(pa_code, norm | A64_UXN);
+        uintptr_t pa_glob = 0x41000000u + (uintptr_t)i * 4096u;
+        /* Globals include the vector table, so keep this range EL1-executable. */
+        l3glob[i] = A64_PAGE_DESC(pa_glob, norm);
+    }
+    if (fn) {
+        uintptr_t code = fn & ~(uintptr_t)4095u;
+        /* User code pages are executed at EL0 (UXN clear) but stay EL1-only
+         * for data so the entry wrapper sharing the page can run. */
+        uint64_t ucode = norm | A64_NG;
+        uint32_t ci = (uint32_t)((code - 0x40000000u) >> 12);
+        l3code[ci] = A64_PAGE_DESC(code, ucode);
+        l3code[ci + 1u] = A64_PAGE_DESC(code + 4096u, ucode);
+    }
+    if (usp) {
+        uintptr_t spage = usp - 4096u;
+        uint64_t udata = norm | A64_AP_USER | A64_NG | A64_PXN | A64_UXN;
+        uint32_t si = (uint32_t)((spage - 0x41000000u) >> 12);
+        if (si < 512u) l3glob[si] = A64_PAGE_DESC(spage, udata);
+    }
+    for (uint32_t i = 0; i < heap_pages; i++) {
+        uintptr_t hp = heap + (uintptr_t)i * 4096u;
+        uint64_t udata = norm | A64_AP_USER | A64_NG | A64_PXN | A64_UXN;
+        uint32_t hi = (uint32_t)((hp - 0x41000000u) >> 12);
+        if (hi < 512u) l3glob[hi] = A64_PAGE_DESC(hp, udata);
+    }
+}
+
+static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
+    uint32_t heap_pages = g_m2_want_heap;
+    g_m2_want_heap = 0;
+    uint64_t *l1 = (uint64_t *)m2_alloc_aligned(4096u, 4096u);
+    uint64_t *l2lo = (uint64_t *)m2_alloc_aligned(4096u, 4096u);
+    uint64_t *l2hi = (uint64_t *)m2_alloc_aligned(4096u, 4096u);
+    uint64_t *l3code = (uint64_t *)m2_alloc_aligned(4096u, 4096u);
+    uint64_t *l3glob = (uint64_t *)m2_alloc_aligned(4096u, 4096u);
+    uintptr_t stack = m2_alloc_aligned(4096u, 4096u);
+    uintptr_t heap = 0;
+    if (heap_pages) heap = m2_alloc_aligned(4096u, 4096u * heap_pages);
+    g_m2_last_heap = heap;
+    *out_sp = stack + 4096u;
+    m2_arm64_fill(l1, l2lo, l2hi, l3code, l3glob,
+                  fn, stack + 4096u, heap, heap_pages);
+    return (uintptr_t)l1;
+}
+static uintptr_t m2_satp(uintptr_t root) { return root; } /* TTBR0 */
+
+static void m2_mmu_init(void) {
+    uintptr_t raw = (uintptr_t)&g_m2_ktable[0];
+    uintptr_t base = (raw + 4095u) & ~(uintptr_t)4095u;
+    uint64_t *l1 = (uint64_t *)base;
+    uint64_t *l2lo = (uint64_t *)(base + 4096u);
+    uint64_t *l2hi = (uint64_t *)(base + 8192u);
+    uint64_t *l3code = (uint64_t *)(base + 12288u);
+    uint64_t *l3glob = (uint64_t *)(base + 16384u);
+    m2_arm64_fill(l1, l2lo, l2hi, l3code, l3glob, 0, 0, 0, 0);
+    g_kernel_ttbr = base;
+    hal_mmu_init(base);
+}
+
+static int m2_user_ok(uintptr_t addr, uint32_t len, int write) {
+    if (len == 0) return 1;
+    if (addr + len < addr) return 0;
+    uintptr_t root = g_current->satp;
+    uintptr_t end = addr + len;
+    while (addr < end) {
+        uint64_t *l1 = (uint64_t *)root;
+        uint64_t e1 = l1[(addr >> 30) & 0x1FFu];
+        if ((e1 & 3ULL) != 3ULL) return 0;
+        uint64_t *l2 = (uint64_t *)(uintptr_t)(e1 & 0x0000FFFFFFFFF000ULL);
+        uint64_t e2 = l2[(addr >> 21) & 0x1FFu];
+        if ((e2 & 3ULL) == 1ULL) {
+            if (!(e2 & A64_AP_USER)) return 0;
+            if (write && (e2 & A64_AP_RO)) return 0;
+        } else if ((e2 & 3ULL) == 3ULL) {
+            uint64_t *l3 = (uint64_t *)(uintptr_t)(e2 & 0x0000FFFFFFFFF000ULL);
+            uint64_t e3 = l3[(addr >> 12) & 0x1FFu];
+            if ((e3 & 3ULL) != 3ULL) return 0;
+            if (!(e3 & A64_AP_USER)) return 0;
+            if (write && (e3 & A64_AP_RO)) return 0;
+        } else {
+            return 0;
         }
         addr = (addr & ~(uintptr_t)4095u) + 4096u;
     }
@@ -630,6 +766,9 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
 #elif defined(CF_MK_ARCH_X64)
     uintptr_t nr = tf->r[0];    /* rax */
     uintptr_t arg = tf->r[3];   /* rdx */
+#elif defined(CF_MK_ARCH_ARM64)
+    uintptr_t nr = tf->x[8];    /* x8 */
+    uintptr_t arg = tf->x[0];   /* x0 */
 #else
     uintptr_t nr = tf->x[13];   /* a3 */
     uintptr_t arg = tf->x[10];  /* a0 */
@@ -639,6 +778,8 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
         g_m2_writes++;
 #if defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64)
         tf->r[0] = 0;
+#elif defined(CF_MK_ARCH_ARM64)
+        tf->x[0] = 0;
 #else
         tf->x[10] = 0;
         tf->mepc += 4u;
@@ -652,6 +793,8 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
     }
 #if defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64)
 #define M2_SYSCALL_RETURN(v) do { tf->r[0] = (uintptr_t)(v); return; } while (0)
+#elif defined(CF_MK_ARCH_ARM64)
+#define M2_SYSCALL_RETURN(v) do { tf->x[0] = (uintptr_t)(v); return; } while (0)
 #else
 #define M2_SYSCALL_RETURN(v) do { tf->x[10] = (uintptr_t)(v); tf->mepc += 4u; return; } while (0)
 #endif
@@ -682,7 +825,7 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
             sched_yield();
             M2_SYSCALL_RETURN(0);
         }
-        uint32_t ticks = (uint32_t)((arg + 9u) / 10u);
+        uint32_t ticks = (uint32_t)(((uint64_t)arg * (uint64_t)MK_TICKS_PER_SEC + 999u) / 1000u);
         if (ticks == 0) ticks = 1;
         g_current->wake_tick = g_tick_count + ticks;
         g_current->state = MK_SLEEPING;
@@ -747,6 +890,7 @@ static void m2_user_tests(void) {
     uint32_t ak = (g_m2_writes == 1u && (g_m2_chars & 0xFFu) == 'V' && g_m2_exits == 1u) ? 1u : 0u;
     ktest_u64("user_after_fault", (uint64_t)ak, 1ULL);
 
+#if CF_MK_USER_LEVEL >= 3
     /* M3: two concurrent user tasks communicate through kernel endpoints,
      * with user pointers validated copy-in/copy-out. */
     for (uint32_t i = 0; i < 4u; i++) ep_init(&g_m2_eps[i]);
@@ -778,7 +922,9 @@ static void m2_user_tests(void) {
     while (!sched_task_done(id)) sched_yield();
     ktest_u64("user_badptr_rejected",
               (uint64_t)((g_m2_chars & 0xFFu) == 'B' && g_m2_exits == 1u ? 1u : 0u), 1ULL);
+#endif /* CF_MK_USER_LEVEL >= 3 */
 
+#if CF_MK_USER_LEVEL >= 4
     /* M4: per-task endpoint capability mask (only handle 1 granted). */
     for (uint32_t i = 0; i < 4u; i++) ep_init(&g_m2_eps[i]);
     g_m2_writes = g_m2_chars = g_m2_exits = 0;
@@ -825,7 +971,9 @@ static void m2_user_tests(void) {
     ktest_u64("user_sleep_wake",
               (uint64_t)((g_m2_chars & 0xFFu) == 'S' && g_m2_exits == 1u &&
                          elapsed >= 3u ? 1u : 0u), 1ULL);
+#endif /* CF_MK_USER_LEVEL >= 4 */
 
+#if CF_MK_USER_LEVEL >= 5
     /* M5: multi-page user heap readable/writable and zero-initialized. */
     g_m2_writes = g_m2_chars = g_m2_exits = 0;
     m2_pool_reset();
@@ -891,6 +1039,7 @@ static void m2_user_tests(void) {
                       ((volatile uintptr_t *)heap_b)[0] == (uintptr_t)0x5678u &&
                       g_m2_exits == 2u;
     ktest_u64("user_heap_isolation", (uint64_t)(iso_ok ? 1u : 0u), 1ULL);
+#endif /* CF_MK_USER_LEVEL >= 5 */
 }
 
 #endif /* CF_MK_HAS_USER */

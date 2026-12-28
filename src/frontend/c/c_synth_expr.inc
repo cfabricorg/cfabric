@@ -3961,6 +3961,13 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         emit_node(OP_A64_ISB, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
         return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
     }
+    if (cf_str_eq(name, CF_STR_LIT("karch_a64_tlbi_vmalle1"))) {
+        if (g_cf.target_arch != ARCH_ARM64)
+            cf_die((int)cur_line(), "karch_a64_tlbi_vmalle1 is ARM64 only");
+        expect_tok(TOK_RPAREN, "')'");
+        emit_node(OP_A64_TLBI_VMALLE1, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
+    }
     if (cf_str_eq(name, CF_STR_LIT("karch_cp15_read"))) {
         if (g_cf.target_arch != ARCH_ARM32)
             cf_die((int)cur_line(), "karch_cp15_read is ARM32 only");
@@ -3994,8 +4001,9 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
     }
     if (cf_str_eq(name, CF_STR_LIT("karch_syscall"))) {
         if (g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_RV32 &&
-            g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_X64)
-            cf_die((int)cur_line(), "karch_syscall is currently rv32/rv64/arm32/x64 only");
+            g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_X64 &&
+            g_cf.target_arch != ARCH_ARM64)
+            cf_die((int)cur_line(), "karch_syscall is currently rv32/rv64/arm32/x64/arm64 only");
         ExprVal nr = synth_assign();
         expect_tok(TOK_COMMA, "','");
         ExprVal arg = synth_assign();
@@ -4005,8 +4013,9 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
     }
     if (cf_str_eq(name, CF_STR_LIT("karch_enter_user"))) {
         if (g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_RV32 &&
-            g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_X64)
-            cf_die((int)cur_line(), "karch_enter_user is currently rv32/rv64/arm32/x64 only");
+            g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_X64 &&
+            g_cf.target_arch != ARCH_ARM64)
+            cf_die((int)cur_line(), "karch_enter_user is currently rv32/rv64/arm32/x64/arm64 only");
         ExprVal entry = synth_assign();
         expect_tok(TOK_COMMA, "','");
         ExprVal usp = synth_assign();

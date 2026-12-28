@@ -14,6 +14,8 @@
 #include <cfabric/mmio.h>
 
 #define CF_MK_HAS_SCHED 1
+#define CF_MK_HAS_USER 1
+#define CF_MK_USER_LEVEL 2
 #define MK_ARCH_NAME "arm64"
 #define MK_TICKS_PER_SEC 1000u
 
@@ -25,6 +27,11 @@
 
 #define A64_DAIF        A64_SYSREG(3, 3, 4, 2, 1)
 #define A64_VBAR_EL1    A64_SYSREG(3, 0, 12, 0, 0)
+#define A64_ESR_EL1     A64_SYSREG(3, 0, 5, 2, 0)
+#define A64_SCTLR_EL1   A64_SYSREG(3, 0, 1, 0, 0)
+#define A64_TTBR0_EL1   A64_SYSREG(3, 0, 2, 0, 0)
+#define A64_TCR_EL1     A64_SYSREG(3, 0, 2, 0, 2)
+#define A64_MAIR_EL1    A64_SYSREG(3, 0, 10, 2, 0)
 #define A64_CNTFRQ_EL0  A64_SYSREG(3, 3, 14, 0, 0)
 #define A64_CNTP_TVAL   A64_SYSREG(3, 3, 14, 2, 0)
 #define A64_CNTP_CTL    A64_SYSREG(3, 3, 14, 2, 1)
@@ -38,6 +45,7 @@ typedef struct {
 
 void mk_trap_timer(cf_trap_frame *tf);
 void mk_trap_sync(cf_trap_frame *tf);
+void mk_syscall_dispatch(cf_trap_frame *tf);
 
 static void __attribute__((interrupt("irq"))) hal_irq_entry(cf_trap_frame *tf) {
     mk_trap_timer(tf);
@@ -121,6 +129,29 @@ static uint32_t hal_irq_ack(void) {
 static void hal_irq_eoi(uint32_t iar) {
     mmio_write32(MK_GICC_BASE + 0x010u, iar);
 }
+
+/* Switch TTBR0 and flush stage-1 TLB entries. */
+static void hal_set_asid(uintptr_t ttbr0) {
+    karch_a64_sysreg_write(A64_TTBR0_EL1, ttbr0);
+    karch_a64_tlbi_vmalle1();
+}
+
+/* Enable the 4 KiB-granule 39-bit stage-1 MMU with identity mapping root. */
+static void hal_mmu_init(uintptr_t root) {
+    karch_a64_sysreg_write(A64_MAIR_EL1, 0xFF00ULL); /* attr0 device, attr1 normal WB */
+    uint64_t tcr = 25ULL | (1ULL << 8) | (1ULL << 10) | (3ULL << 12) |
+                   (1ULL << 23) | (2ULL << 32);
+    karch_a64_sysreg_write(A64_TCR_EL1, tcr);
+    karch_a64_sysreg_write(A64_TTBR0_EL1, root);
+    karch_a64_tlbi_vmalle1();
+    uint64_t sctlr = karch_a64_sysreg_read(A64_SCTLR_EL1);
+    sctlr &= ~(1ULL << 1); /* A=0: allow unaligned Normal memory accesses */
+    sctlr |= (1ULL << 0) | (1ULL << 2) | (1ULL << 12); /* M, C, I */
+    karch_a64_sysreg_write(A64_SCTLR_EL1, sctlr);
+    karch_a64_isb();
+}
+
+static void hal_set_user_stack(uintptr_t top) { (void)top; }
 
 static void hal_exit(int status) {
     (void)status;

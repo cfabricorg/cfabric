@@ -57,7 +57,7 @@ static uintptr_t g_next_heap;
 static uint32_t g_next_heap_pages;
 static uint32_t g_next_cap_mask = 0xFu;
 #endif
-#if defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64))
+#if defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64) || defined(CF_MK_ARCH_ARM64))
 extern uintptr_t g_kernel_ttbr;
 #endif
 
@@ -155,7 +155,7 @@ static void sched_switch_locked(void) {
     g_current = next;
 #if defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_RV64) || defined(CF_MK_ARCH_RV32))
     karch_csr_write(0x180u, next->satp); /* satp; M-mode itself is untranslated */
-#elif defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64))
+#elif defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64) || defined(CF_MK_ARCH_ARM64))
     hal_set_asid(next->satp ? next->satp : g_kernel_ttbr);
 #endif
 #if defined(CF_MK_HAS_USER) && defined(CF_MK_ARCH_X64)
@@ -344,6 +344,17 @@ void mk_trap_timer(cf_trap_frame *tf) {
 }
 
 void mk_trap_sync(cf_trap_frame *tf) {
+    uint64_t esr = karch_a64_sysreg_read(A64_ESR_EL1);
+    uint64_t ec = (esr >> 26) & 0x3Fu;
+    if ((tf->spsr & 0xFu) == 0u) { /* exception taken from EL0 */
+        if (ec == 0x15u) { /* SVC from AArch64 */
+            mk_syscall_dispatch(tf);
+            return;
+        }
+        g_user_faults++;
+        sched_exit_current_from_trap();
+        return;
+    }
     g_fault_count++;
     tf->elr += 4u; /* undefined/BRK from EL1: skip the faulting instruction */
 }

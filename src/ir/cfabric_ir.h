@@ -707,6 +707,7 @@ enum NetOp {
     OP_A64_SYSREG_READ,  /* ARM64: imm = packed sysreg encoding, result = MRS value */
     OP_A64_SYSREG_WRITE, /* ARM64: imm = packed sysreg encoding, in0 = MSR value */
     OP_A64_ISB,          /* ARM64: instruction synchronization barrier */
+    OP_A64_TLBI_VMALLE1, /* ARM64: dsb ish; tlbi vmalle1; dsb ish; isb */
     OP_SYSCALL,       /* in0=nr, in1=arg; result = syscall return value */
     OP_ENTER_USER,    /* in0=entry, in1=user sp; drop to user mode (no return) */
 

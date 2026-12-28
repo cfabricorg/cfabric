@@ -4692,6 +4692,40 @@ static void emit_one_core_arm64(IPCore *core) {
         case OP_A64_ISB:
             emit32(0xD5033FDFu); /* isb */
             break;
+        case OP_A64_TLBI_VMALLE1:
+            emit32(0xD5033B9Fu); /* dsb ish */
+            emit32(0xD508871Fu); /* tlbi vmalle1 */
+            emit32(0xD5033B9Fu); /* dsb ish */
+            emit32(0xD5033FDFu); /* isb */
+            break;
+        case OP_SYSCALL: {
+            /* AArch64 syscall ABI: x8 = number, x0 = arg, result x0. */
+            uint32_t nr = load_int_op(n->in0, 8);
+            a_sub_imm(31, 31, 16);
+            a_stack_mem(A_STR_X, nr, 31, 0);
+            uint32_t arg = load_int_op(n->in1, 16);
+            if (arg != 0) a_mov_reg(0, arg);
+            a_stack_mem(A_LDR_X, 8, 31, 0);
+            a_add_imm(31, 31, 16);
+            emit32(0xD4000001u); /* svc #0 */
+            uint32_t rd = dst_int_reg(n, 8);
+            if (rd != 0) a_mov_reg(rd, 0);
+            store_int_dst(n, rd);
+            break;
+        }
+        case OP_ENTER_USER: {
+            /* SP_EL0 = usp, SPSR_EL1 = EL0t (DAIF unmasked), ELR = entry, eret. */
+            uint32_t usp = load_int_op(n->in1, 17);
+            uint32_t entry = load_int_op(n->in0, 16);
+            if (usp != 17) a_mov_reg(17, usp);
+            if (entry != 16) a_mov_reg(16, entry);
+            emit32(a64_msr_word(A64_ENC_SP_EL0, 17));
+            a_mov_imm64(8, 0);
+            emit32(a64_msr_word(A64_ENC_SPSR_EL1, 8));
+            emit32(a64_msr_word(A64_ENC_ELR_EL1, 16));
+            emit32(0xD69F03E0u); /* eret */
+            break;
+        }
         case OP_CTX_SWITCH:
             arm64_emit_ctx_switch(n);
             break;
