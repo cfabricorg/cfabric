@@ -3366,10 +3366,11 @@ static SwVal sw_float_constant(SwiftParser *p, int type, int line) {
 SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (type >= 0 && p->types[type].kind == SW_T_DATE && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_date_init(p, p->lex.t.line);
-    if (type >= 0 && p->types[type].kind == SW_T_COCOA_CODE && p->lex.t.kind == SW_SYM &&
-        !strcmp(p->lex.t.text, ".")) return sw_cocoa_error_code(p, p->lex.t.line);
-    if (type >= 0 && p->types[type].kind == SW_T_URL_ERROR_CODE && p->lex.t.kind == SW_SYM &&
-        !strcmp(p->lex.t.text, ".")) return sw_url_error_code(p, p->lex.t.line);
+    if (type >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        int base = sw_is_optional(p, type) ? p->types[type].inner : type;
+        if (p->types[base].kind == SW_T_COCOA_CODE) return sw_cocoa_error_code(p, p->lex.t.line);
+        if (p->types[base].kind == SW_T_URL_ERROR_CODE) return sw_url_error_code(p, p->lex.t.line);
+    }
     if (type >= 0 && p->types[type].kind == SW_T_DURATION && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_duration(p, p->lex.t.line);
     if ((type == SW_TYPE_DOUBLE || type == SW_TYPE_FLOAT) &&
