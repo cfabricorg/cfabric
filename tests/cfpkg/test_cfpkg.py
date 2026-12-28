@@ -857,6 +857,133 @@ def test_internal_ld():
         assert secs32[".rodata"] == _s.pack("<I", 7)
 
 
+def test_code16gcc_c():
+    """-m16 (code16gcc) C codegen on IA-32: 16-bit real-mode encodings with
+    32-bit operand/address defaults (0x66/0x67 prefixes), memory operands,
+    named asm operands, matching constraints and numeric labels."""
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "c16.c"
+        src.write_text(
+            "static unsigned short gsw, gcw;\n"
+            "int f(int x, unsigned int n)\n"
+            "{\n"
+            "    unsigned short fsw = 0, fcw = 0;\n"
+            "    int y;\n"
+            "    unsigned short seg = 0;\n"
+            "    asm volatile(\"fninit ; fnstsw %0 ; fnstcw %1\"\n"
+            "                 : \"+m\"(fsw), \"+m\"(fcw));\n"
+            "    asm volatile(\"btl %2,%1\\n\\tsetc %[_cc_c]\"\n"
+            "                 : [_cc_c] \"=qm\"(y) : \"m\"(x), \"Ir\"(3));\n"
+            "    asm volatile(\"pushw %%es ; movw %2,%%es ; shrw %%cx ; jnc 1f ; \"\n"
+            "                 \"stosw \\n\\t1: rep;stosl ; popw %%es\"\n"
+            "                 : \"+D\"(x), \"+c\"(n) : \"bdS\"(seg), \"a\"(0x07200720));\n"
+            "    gsw = fsw; gcw = fcw;\n"
+            "    return x + y + n;\n"
+            "}\n")
+        obj = td / "c16.o"
+        res = subprocess.run([str(CFABRIC), "--arch=i386", "--grow-buffers", "-m16",
+                              "-c", str(src), "-o", str(obj)],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        data = obj.read_bytes()
+        assert data[:4] == b"\x7fELF" and data[4] == 1 and data[18:20] == b"\x03\x00"
+        secs, relocs = _elf32_sections(obj)
+        text = b"".join(v for k, v in secs.items() if k.startswith(".text"))
+        assert b"\x66\x55\x66\x89\xe5" in text          # pushl %ebp; movl %esp,%ebp
+        assert b"\x67\xdd" in text                      # fnstsw (addr32, x87 DD /7)
+        assert b"\x67\xd9" in text                      # fnstcw (addr32, x87 D9 /7)
+        assert b"\x66\xc3" in text                      # retl in 16-bit mode
+        assert b"\x66\x0f\xa3" in text                  # btl (32-bit operand)
+        assert b"\x67\x66\x89" in text                  # 32-bit store through 32-bit address
+        assert secs.get(".rodata") is not None
+
+        # ILP32 literal types (run under gcc -m32 when available): L/UL are
+        # 32-bit, LL/ULL are 64-bit.
+        gcc = shutil.which("gcc")
+        if gcc:
+            lit = td / "lit.c"
+            lit.write_text(
+                "int test(void) {\n"
+                "    if (sizeof(1UL) != 4) return 1;\n"
+                "    if (sizeof(1L) != 4) return 2;\n"
+                "    if (sizeof(1ULL) != 8) return 3;\n"
+                "    if (sizeof(1LL) != 8) return 4;\n"
+                "    if (sizeof(0x80000000L) != 4) return 5;\n"
+                "    if (sizeof(0x100000000L) != 8) return 6;\n"
+                "    if ((0xffffffffUL >> 1) != 0x7fffffffUL) return 7;\n"
+                "    if ((0xffffffffffffffffULL >> 32) != 0xffffffffULL) return 8;\n"
+                "    if (sizeof(unsigned long) != 4) return 9;\n"
+                "    return 0;\n"
+                "}\n"
+                "int main(void) { return test(); }\n")
+            lit_o = td / "lit.o"
+            res = subprocess.run([str(CFABRIC), "--arch=i386", "-c", str(lit),
+                                  "-o", str(lit_o)], capture_output=True, text=True)
+            assert res.returncode == 0, res.stderr
+            start = td / "start32.S"
+            start.write_text(".globl _start\n_start:\n call main\n"
+                              " mov %eax,%ebx\n mov $1,%eax\n int $0x80\n")
+            start_o = td / "start32.o"
+            r = subprocess.run([gcc, "-m32", "-nostdlib", "-c", str(start),
+                                 "-o", str(start_o)], capture_output=True, text=True)
+            if r.returncode == 0:
+                exe = td / "lit32"
+                r = subprocess.run([gcc, "-m32", "-nostdlib", str(start_o), str(lit_o),
+                                     "-o", str(exe)], capture_output=True, text=True)
+                if r.returncode == 0:
+                    out = subprocess.run([str(exe)])
+                    assert out.returncode == 0, out.returncode
+
+
+def test_elf32_named_sections():
+    """__attribute__((section(...))) on IA-32 ELF objects: functions land in
+    the named code section, variables in the named data section with their
+    relocations in a matching .rel section."""
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "named.c"
+        src.write_text(
+            "struct card { const char *name; int (*init)(void); };\n"
+            "static int vga_init(void) { return 7; }\n"
+            "static struct card video_vga __attribute__((section(\".videocards\"))) =\n"
+            "    { \"vga\", vga_init };\n"
+            "__attribute__((section(\".inittext\"))) static __attribute__((noinline))\n"
+            "int early_putchar(int c) { return c + 1; }\n"
+            "int entry(void) { return video_vga.init() + early_putchar(1); }\n")
+        obj = td / "named.o"
+        res = subprocess.run([str(CFABRIC), "--arch=i386", "--grow-buffers", "-m16",
+                              "-c", str(src), "-o", str(obj)],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        secs, relocs = _elf32_sections(obj)
+        assert ".inittext" in secs and ".videocards" in secs, sorted(secs)
+        assert len(secs[".videocards"]) == 8
+        vc_rels = [r for r in relocs if r[0] == ".videocards"]
+        assert len(vc_rels) == 2 and all(r[2] == 1 for r in vc_rels), vc_rels
+        syms = {}
+        data = obj.read_bytes()
+        # parse ELF32 symtab to check exported functions and custom section syms
+        import struct as _s
+        e_shoff, = _s.unpack_from("<I", data, 0x20)
+        e_shentsize, e_shnum, e_shstrndx = _s.unpack_from("<HHH", data, 0x2E)
+        shs = [_s.unpack_from("<IIIIIIIIII", data, e_shoff + i * e_shentsize)
+               for i in range(e_shnum)]
+        shstr = data[shs[e_shstrndx][4]:shs[e_shstrndx][4] + shs[e_shstrndx][5]]
+        by_name = {shstr[h[0]:shstr.index(b"\0", h[0])].decode(): h for h in shs}
+        symtab = by_name[".symtab"]
+        strtab = by_name[".strtab"]
+        st = data[strtab[4]:strtab[4] + strtab[5]]
+        for i in range(symtab[5] // 16):
+            ent = data[symtab[4] + i * 16: symtab[4] + (i + 1) * 16]
+            nm, val, sz, info, other, ndx = _s.unpack("<IIIBBH", ent)
+            name = st[nm:st.index(b"\0", nm)].decode() if nm else ""
+            if name:
+                syms[name] = (ndx, val)
+        assert "entry" in syms
+        assert ("vga_init" in syms) or any("cf.static.fn" in k for k in syms)
+
+
 def test_pie_absolute_fold_and_regparm():
     # `&sym +/- const` folds to an absolute materialization (movabs +
     # R_X86_64_64) for absolute-linked early-boot code, but must stay
@@ -905,13 +1032,15 @@ def test_pie_absolute_fold_and_regparm():
                              capture_output=True, text=True)
         assert res.returncode == 0, res.stderr
 
-        # -m16 is accepted as a flag but the i386 backend must refuse it
-        # loudly until code16gcc emission exists (no silent bad objects).
+        # -m16 (code16gcc) on i386: code is emitted for 16-bit mode with
+        # 0x66 operand-size prefixes for the backend's 32-bit register model.
         res = subprocess.run([str(CFABRIC), "--arch=i386", "-m16", "-c", str(src),
                               "-o", str(td / "x16.o")],
                              capture_output=True, text=True)
-        assert res.returncode != 0
-        assert "not implemented" in res.stderr
+        assert res.returncode == 0, res.stderr
+        x16 = (td / "x16.o").read_bytes()
+        assert x16[:4] == b"\x7fELF" and x16[4] == 1 and x16[18:20] == b"\x03\x00"
+        assert b"\x66\x55\x66\x89\xe5" in x16   # pushl %ebp; movl %esp,%ebp
 
         # -mregparm=3 on i386: first integer arguments travel in
         # eax/edx/ecx on both sides of the call (functional check via a
@@ -1058,6 +1187,33 @@ def test_code16_assembler():
         ro = secs[".rodata"]
         assert ro[0] == 1 and ro[1:16] == b"\0" * 15 and ro[16] == 2
         assert ro[17] == 3 and ro[18] == 0xBB and ro[19] == 0xAA
+
+        # system / x87 instructions used by the setup C inline asm
+        src_sys = td / "rm16sys.s"
+        src_sys.write_text(
+            "\t.code16\n"
+            "\t.text\n"
+            "\t.globl sys_insns\n"
+            "sys_insns:\n"
+            "\tmov %cr0, %eax\n"
+            "\tmov %eax, %cr0\n"
+            "\tfninit ; fnstsw (%ebp) ; fnstcw (%ebp)\n"
+            "\tlgdtl (%ebp)\n"
+            "\tlidtl (%ebp)\n"
+            "\tlcallw *(%ebp)\n"
+            "\tpushw %es\n"
+            "\tpopw %es\n")
+        objs = td / "rm16sys.o"
+        res = subprocess.run([str(CFABRIC), "--arch=i386", "-c", str(src_sys),
+                              "-o", str(objs)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        _secs_sys, _ = _elf32_sections(objs)
+        tsys = _secs_sys[".text"]
+        # GAS encodings (see the assembler audit); fninit is db e3, then
+        # fnstsw/fnstcw memory forms are DD /7 and D9 /7 with 67 66 prefixes.
+        assert tsys.startswith(bytes.fromhex("0f20c0 0f22c0 dbe3 67dd7d00 67d97d00"
+                                              " 67660f015500 67660f015d00 67ff5d00 06 07")), \
+            tsys.hex(" ")
 
         # cross-section numeric label: ljmpw in .text32 -> `1:` in .text
         src2 = td / "xsec.s"
@@ -6073,6 +6229,8 @@ def main():
         test_asm_altinstr_and_encodings,
         test_repro_date_macros,
         test_struct_return_by_value,
+        test_code16gcc_c,
+        test_elf32_named_sections,
         test_internal_ld,
         test_asm_suffix_prefix_audit,
         test_watch_providers,

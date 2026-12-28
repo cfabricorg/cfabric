@@ -12614,6 +12614,11 @@ static int kernel_gen_images(const char *srcdir) {
                 remove(tmps);
                 continue;
             }
+            /* Setup C objects are 16-bit code16gcc code.  cfabric's IA-32
+             * backend can emit them (-m16: see docs/linux-kernel-boot.md),
+             * but CF's code is much larger than gcc's and a full setup image
+             * exceeds the 32 KiB real-mode limit asserted by setup.ld, so
+             * gcc remains the compiler for these objects. */
             argv[argc++] = "gcc";
             for (size_t i = 0; i < sizeof(setup_cflags) / sizeof(setup_cflags[0]); i++)
                 argv[argc++] = (char *)setup_cflags[i];

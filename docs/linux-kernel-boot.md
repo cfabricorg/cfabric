@@ -235,6 +235,53 @@ Bugs fixed on the way from a working exec to a printing `/init`:
   Regression coverage: `test_struct_return_by_value` in
   `tests/cfpkg/test_cfpkg.py`.
 
+* **ILP32 integer literal types** (found while bringing up `-m16` setup
+  C): `int_literal_type()` only had special cases for 16-bit targets, so
+  on ILP32 (i386, arm32, rv32, ppc32, mips32, or1k, sh2, xtensa, m68k)
+  `1UL`/`1L` were typed `unsigned long long`/`long long` (64-bit),
+  generating 64-bit arithmetic for 32-bit constants. The lexer also
+  collapsed `L` and `LL` into one token bit, so `0x0000f0ffULL` was
+  indistinguishable from `UL`. Result: huge code and truncated 64-bit
+  static initializers (the setup GDT entries lost their upper dwords, so
+  the `ljmpl $__BOOT_CS` in `protected_mode_jump` triple-faulted).
+  The lexer now records a long-long bit (`sfx & 8`) and
+  `int_literal_type()` models ILP32 (`int`/`long` 32-bit, `long long`
+  64-bit) and ILP16 correctly.
+* **IA-32 inline assembly gaps** (also for `-m16` setup C):
+  `synth_x86_asm()` now supports named operands (`[name]`), memory
+  constraints (`"m"`/`"+m"`/`"rm"`, staging the operand address in a
+  register), matching constraints (`"0"`, `"1"`, …), combined
+  constraints (`"=qm"`, `"Ir"`, `"bdS"`, …), flag outputs
+  (`"=@ccc"`), numeric local labels (`1:`/`1f`/`1b`), and code16gcc
+  encoding. Scalars passed to `"m"` operands are marked stack-resident
+  by a prescan (both in the function body and, for synth-inlined
+  callees, their bodies) instead of being treated as register values.
+  Inline assembly inside bodies that compact-object mode discards
+  (unreferenced `static inline` definitions with x86-64-only
+  constructs) is tolerated rather than aborting the TU. The standalone
+  assembler was also fixed for system/x87 instructions used by setup C:
+  `mov %cr0,%eax` (`0F 20/22` without `0x66`), `fnstsw`/`fstsw`
+  memory form (`DD /7`, not `DF /7`), `lgdtl`/`lidtl` prefixes and
+  memory operands, `lcall` through memory, and `[ebp]`-style base
+  displacements.
+* **IA-32 `-m16` (code16gcc) code generation**: the IA-32 backend now
+  emits the 16-bit real-mode encodings with 32-bit operand/address
+  defaults (`0x66` for 32-bit operands, `0x67` for 32-bit addressing,
+  `66 E8`/`66 C3` call/ret, `66 E9`/`66 0F 8x` near branches, used
+  callee-saved save/restore), plus `OP_REG_READ`/`OP_REG_WRITE` for
+  register-`asm()` variables. `synth_x86_asm` uses `.code16` encoding
+  under `-m16`. All 21 setup C files compile with `cfabric --arch=i386
+  -m16`; mixed builds replacing 8 setup C files (including `pm`,
+  `cpuflags`, `memory`, `tty`, `video`, `video-vga`, `video-vesa`)
+  with CF-compiled objects boot to `/init` (6/6). **Remaining blocker**:
+  CF's i386 code is ~6× gcc's (`setup.elf` `_end` 0x17720 = 96 KB vs
+  the 32 KiB `setup.ld` ASSERT, ~72 KB of code), because the IA-32
+  backend allocates only the three callee-saved registers to values
+  (eax/ecx/edx are emitter scratch) and emits no peephole/RMW forms.
+  `tools/cfpkg/kernel.c` therefore still compiles the setup C objects
+  with `gcc -m16`; finishing this needs substantial i386 code-density
+  work (register allocation over eax/ecx/edx plus peepholes).
+
 Regression coverage lives in `tests/core/test_correctness_fixes.py`
 (257 checks), including object-level checks for the `%c[func]` direct
 call, symbolic `"m"` RIP-relative encoding, `_Generic` after a branch,
@@ -710,8 +757,10 @@ for `record_param_consts` and the empty-body func-body lookup
   is skipped, kallsyms uses identity tokens instead of compressed
   tokens (larger image, same semantics; deferred -- the
   kallsyms-passes phase is 0.4 s), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), only the gcc invocation for the
-  16-bit setup C objects (`-m16`, code16gcc) remains external, only
-  x86_64 configs are supported, and a
+  16-bit setup C objects (`-m16`, code16gcc) remains external -- cfabric
+  can emit them (`-m16` works and mixed builds boot) but the resulting
+  setup image is ~96 KB, over the 32 KiB real-mode limit asserted by
+  `setup.ld` -- only x86_64 configs are supported, and a
   non-empty `CONFIG_INITRAMFS_SOURCE` is rejected. See "Building
   without Kbuild" above.
 
