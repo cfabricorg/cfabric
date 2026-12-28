@@ -1115,66 +1115,37 @@ SwVal sw_string_compare(SwiftParser *p, SwVal a, SwVal b,
 
 
 
-/* S11a: element-wise equality for optional [Int] comparisons. */
-/* Fuse the zip and predicate loops. The shorter collection limits the
- * iteration, and a false predicate stops both consumers immediately. */
+static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int line,
+                               SwLexer *first, int backwards, unsigned visible, const SwVal *zip);
+
+/* Zip consumes only the shortest input and never allocates a pair array. */
 SwVal sw_zip_predicate(SwiftParser *p, int line) {
     SwVal input[2];
-    int elem[2];
     sw_expect_sym(p, "(");
     for (int j = 0; j < 2; j++) {
         if (j) sw_expect_sym(p, ",");
         input[j] = sw_expr(p, 1);
         int type = input[j].type;
-        if (sw_is_array(p, type)) elem[j] = SW_TYPE_INT;
-        else if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY)
-            elem[j] = p->types[type].inner;
-        else sw_die(line, "zip requires two arrays");
+        if (!sw_is_array(p, type) && (type < 0 || p->types[type].kind != SW_T_VALUE_ARRAY))
+            sw_die(line, "zip requires two arrays");
     }
     sw_expect_sym(p, ")");
     sw_expect_sym(p, ".");
-    int prefix = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "prefix");
-    if (!prefix && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "allSatisfy")))
-        sw_die(line, "expected prefix or allSatisfy after zip");
+    SwTransform op;
+    if (!strcmp(p->lex.t.text, "reduce")) op = SW_REDUCE;
+    else if (!strcmp(p->lex.t.text, "prefix")) op = SW_PREFIX_COUNT;
+    else if (!strcmp(p->lex.t.text, "allSatisfy")) op = SW_ALL_SATISFY;
+    else sw_die(line, "expected prefix, reduce or allSatisfy after zip");
     sw_next(&p->lex);
-    sw_expect_sym(p, "{");
     uint16_t a = input[0].w[1], b = input[1].w[1];
     uint16_t shorter = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, a, b, WIRE_NONE, 0);
-    uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, a, b, shorter, 0);
-    unsigned index = sw_new_slot(p->core);
-    sw_write_slot(index, sw_const(0));
-    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
-    uint16_t i = sw_read_slot(index);
-    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, count, WIRE_NONE, 0);
-    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-    unsigned saved = p->var_count;
-    for (int j = 0; j < 2; j++) {
-        SwVal value = {.type = elem[j], .n = sw_type_nvals(p, elem[j])};
-        uint16_t pos = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(value.n), WIRE_NONE, 0);
-        uint16_t addr = sw_array_elem_addr(p, input[j].w[0], pos, line);
-        for (int k = 0; k < value.n; k++)
-            value.w[k] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*k);
-        sw_add_local(p, j ? "$1" : "$0", elem[j], value, line);
-    }
-    SwVal test = sw_expr(p, 1);
-    uint16_t keep = sw_bool_wire(p, test, "zip predicate", line);
-    p->var_count = saved;
-    sw_expect_sym(p, "}");
-    sw_node(OP_BRZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, done);
-    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-    uint16_t matched = sw_read_slot(index);
-    if (prefix) {
+    input[0].w[1] = sw_node(OP_MUX, FLAG_PURE, 0, a, b, shorter, 0);
+    SwVal value = sw_transform_loop(p, input[0], op, line, NULL, 0, p->var_count, &input[1]);
+    if (op == SW_PREFIX_COUNT) {
         sw_expect_sym(p, ".");
-        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "count"))
-            sw_die(line, "zip prefix requires .count");
-        sw_next(&p->lex);
-        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {matched}};
+        sw_expect_word(p, "count");
     }
-    uint16_t all = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, matched, count, WIRE_NONE, 0);
-    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {all}};
+    return value;
 }
 
 uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line) {
@@ -2043,7 +2014,7 @@ static SwVal sw_project_member(SwiftParser *p, SwVal item, int line) {
 }
 
 static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int line,
-                               SwLexer *first, int backwards, unsigned visible) {
+                               SwLexer *first, int backwards, unsigned visible, const SwVal *zip) {
     int lazy_filter = op == SW_LAZY_FILTER;
     uint16_t limit = WIRE_NONE;
     SwLexer consumer = {0};
@@ -2085,7 +2056,9 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         SwVal initial = sw_expr(p, 1);
         inline_closure = sw_accept_sym(p, ",");
         if (!inline_closure) sw_expect_sym(p, ")");
-        if (initial.integer_literal && p->expression_type == SW_TYPE_DOUBLE)
+        if (initial.integer_literal && (p->expression_type == SW_TYPE_DOUBLE ||
+            (zip && p->expression_type < 0 && sw_collection_element(p, input.type) == SW_TYPE_DOUBLE &&
+             sw_collection_element(p, zip->type) == SW_TYPE_DOUBLE)))
             initial = sw_convert(p, initial, SW_TYPE_DOUBLE, line);
         if (into && initial.type == SW_TYPE_EMPTY_DICT) {
             int target = p->expression_type;
@@ -2208,6 +2181,17 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         item = sw_struct_field(p, item, 1);
         elem = item.type;
         dict = 0;
+    }
+    if (zip) {
+        int types[] = {elem, sw_collection_element(p, zip->type)};
+        char labels[][48] = {"0", "1"};
+        elem = sw_tuple_type(p, types, labels, 2, line);
+        int width = sw_type_nvals(p, types[1]);
+        uint16_t addr = sw_sequence_address(p, *zip, i, width, line);
+        for (int j = 0; j < width; j++)
+            item.w[item.n++] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, j*8);
+        item.type = elem;
+        if (op != SW_REDUCE && !second[0] && !strcmp(name, "$0")) strcpy(second, "$1");
     }
     if (source.kind == SW_T_ENUMERATED && (!second[0] || op == SW_REDUCE)) {
         if (item.n >= SW_MAX_WIRES) sw_die(line, "enumerated tuple exceeds wire limit");
@@ -2442,7 +2426,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
 
 
 SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) {
-    return sw_transform_loop(p, input, op, line, NULL, 0, p->var_count);
+    return sw_transform_loop(p, input, op, line, NULL, 0, p->var_count, NULL);
 }
 
 /* Delay lowering until a consumer supplies traversal order and a stopping
@@ -2458,7 +2442,7 @@ SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line) {
                 if (p->types[input.type].kind == SW_T_ENUMERATED)
                     sw_die(line, "lazy filtering reversed enumerated pairs is unsupported");
             }
-            return sw_transform_loop(p, input, SW_LAZY_FILTER, line, NULL, reverse, p->var_count);
+            return sw_transform_loop(p, input, SW_LAZY_FILTER, line, NULL, reverse, p->var_count, NULL);
         }
         if (p->types[input.type].kind == SW_T_REVERSED_ARRAY) sw_die(line, "expected filter after reversed().lazy");
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "flatMap")) {
@@ -2491,7 +2475,7 @@ SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line) {
     p->lex.t = body.t;
     p->lex.line = body.line;
     input.type = view.ref;
-    SwVal items = sw_transform_loop(p, input, SW_COMPACT_MAP, line, reverse ? NULL : &consumer, reverse, outer);
+    SwVal items = sw_transform_loop(p, input, SW_COMPACT_MAP, line, reverse ? NULL : &consumer, reverse, outer, NULL);
     p->lex = consumer;
     return reverse ? items : sw_array_first_last(p, items, 0, 0, line);
 }
