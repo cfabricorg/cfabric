@@ -6420,6 +6420,15 @@ static int sw_declaration_metadata(SwiftParser *p) {
     if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "@")) return 0;
     SwLexer look = p->lex;
     sw_next(&look);
+    if (look.t.kind == SW_ID && !strcmp(look.t.text, "_spi")) {
+        p->lex = look;
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected SPI group name");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ")");
+        return 1;
+    }
     /* The combined unit has no separate serialized inline bodies. */
     if (look.t.kind == SW_ID && (!strcmp(look.t.text, "usableFromInline") ||
         !strcmp(look.t.text, "inlinable") || !strcmp(look.t.text, "preconcurrency") ||
