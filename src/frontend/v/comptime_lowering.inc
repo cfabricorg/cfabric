@@ -688,6 +688,10 @@ static bool fold_string_chain(VParser *p, VStaticValue *value) {
         } else if (trim) {
             if (has_arg == !!(trim & V_TRIM_SPACE)) return false;
             const char *set = has_arg ? arg : " \t\n\v\f\r";
+            /* Multibyte cutsets require the runtime's rune decoding,
+             * including its handling of malformed UTF-8 in the input. */
+            for (const unsigned char *c = (const unsigned char *)set; *c; c++)
+                if (*c >= 0x80) return false;
             if (trim & V_TRIM_LEFT) while (begin < end && strchr(set, s[begin])) begin++;
             if (trim & V_TRIM_RIGHT) while (end > begin && strchr(set, s[end - 1])) end--;
         } else if (!has_arg) return false;
