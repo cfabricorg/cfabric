@@ -444,6 +444,33 @@ static SwVal sw_owned_calendar_object(SwiftParser *p, int kind, uint16_t obj, in
     return value;
 }
 
+static SwVal sw_date_components(SwiftParser *p, int line) {
+    static const char *names[] = {"year", "month", "day", "hour", "minute", "second"};
+    static const char *setters[] = {"setYear:", "setMonth:", "setDay:", "setHour:", "setMinute:", "setSecond:"};
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "DateComponents requires native macOS");
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSDateComponents");
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    obj = sw_objc_send(p, NULL, "init", obj, NULL, 0);
+    unsigned i = 0;
+    sw_expect_sym(p, "(");
+    while (!sw_accept_sym(p, ")")) {
+        unsigned n = sizeof(names) / sizeof(*names);
+        while (i < n && strcmp(names[i], p->lex.t.text)) i++;
+        if (i == n) sw_die(line, "unsupported or out-of-order DateComponents argument '%s'", p->lex.t.text);
+        sw_foundation_label(p, names[i]);
+        int type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT);
+        SwVal value = sw_convert(p, sw_expr(p, 1), type, line);
+        uint16_t arg = sw_node(OP_MUX, FLAG_PURE, 0, value.w[1], sw_const(INT64_MAX), value.w[0], 0);
+        sw_objc_send(p, NULL, setters[i++], obj, &arg, 1);
+        if (!sw_accept_sym(p, ",")) {
+            sw_expect_sym(p, ")");
+            break;
+        }
+    }
+    return sw_owned_calendar_object(p, SW_T_DATE_COMPONENTS, obj, line);
+}
+
 static SwVal sw_gregorian_calendar(SwiftParser *p, int line) {
     sw_foundation_label(p, "identifier");
     sw_expect_sym(p, ".");

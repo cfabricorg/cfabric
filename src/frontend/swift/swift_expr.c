@@ -4734,6 +4734,8 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_calendar_trigger(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "TimeZone") && !sw_find_var(p, tok.text))
             return sw_fixed_zone(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "DateComponents") && !sw_find_var(p, tok.text))
+            return sw_date_components(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Calendar") && !sw_find_var(p, tok.text)) {
             if (sw_accept_sym(p, "(")) return sw_gregorian_calendar(p, line);
             sw_expect_sym(p, ".");
@@ -7587,6 +7589,15 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE_FORMATTER) {
             v = sw_format_date(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE_COMPONENTS && !strcmp(field, "isValidDate")) {
+            sw_expect_sym(p, "(");
+            sw_foundation_label(p, "in");
+            SwVal cal = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_CALENDAR, 0, 0), line);
+            sw_expect_sym(p, ")");
+            uint16_t valid = sw_objc_send(p, NULL, "isValidDateInCalendar:", v.w[0], cal.w, 1);
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {valid}};
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CALENDAR) {
