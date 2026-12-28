@@ -1002,13 +1002,14 @@ static int sw_nested_class(SwiftParser *p, int declare) {
 
 static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension);
 
-void sw_enum_def(SwiftParser *p) {
+static void sw_parse_enum_def(SwiftParser *p, int local) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* enum */
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
     char ename[48];
-    const char *owner = sw_scope_name(p);
-    if (owner) sw_static_name(ename, sizeof(ename), owner, &p->lex.t);
+    const char *owner = local ? NULL : sw_scope_name(p);
+    if (local) snprintf(ename, sizeof(ename), "#enum%d", p->enum_count);
+    else if (owner) sw_static_name(ename, sizeof(ename), owner, &p->lex.t);
     else cf_str_copy(ename, sizeof(ename), p->lex.t.text);
     if (sw_enum_find(p, ename) || sw_struct_find(p, ename) ||
         sw_class_find(p, ename) || sw_protocol_find(p, ename) ||
@@ -1016,7 +1017,7 @@ void sw_enum_def(SwiftParser *p) {
         sw_die(line, "duplicate type '%s'", ename);
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-        if (owner) sw_die(line, "nested generic enums are unsupported");
+        if (owner || local) sw_die(line, "nested generic enums are unsupported");
         sw_declare_generic_type(p, 2, ename, line);
         return;
     }
@@ -1040,6 +1041,10 @@ void sw_enum_def(SwiftParser *p) {
         !strcmp(strrchr(ename, '.') + 1, "CodingKeys"))
         p->structs[p->types[p->type_scope].ref].coding_keys = en->type_id;
     sw_enum_members(p, en, line, 0);
+}
+
+void sw_enum_def(SwiftParser *p) {
+    sw_parse_enum_def(p, 0);
 }
 
 static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension) {
@@ -2357,27 +2362,38 @@ void sw_struct_def(SwiftParser *p) {
 
 /* Retain a unique layout for generated coding helpers. Only the binding
  * of its source name disappears when the enclosing block exits. */
-void sw_local_struct(SwiftParser *p) {
+void sw_local_type(SwiftParser *p) {
     SwLexer look = p->lex;
     sw_next(&look);
-    int index = p->struct_count;
-    sw_parse_struct_def(p, 1);
-    SwStruct *sd = &p->structs[index];
-    if (sd->nmethods || sd->initializers || sd->encoder_body.line)
-        sw_die(sd->decl_line, "local structs require stored fields only");
-    sw_layout_struct(p, sd);
-    for (int i = 0; i < sd->nproto; i++) {
-        const char *name = p->protocols[sd->protos[i]].name;
-        if (sw_encoding_protocol(name)) sd->codable = 1;
-        if (!strcmp(name, "Decodable") || !strcmp(name, "Codable")) sd->decodable = 1;
-        if (!strcmp(name, "Equatable") || sd->hashable) sd->equatable = 1;
+    int type;
+    if (!strcmp(p->lex.t.text, "enum")) {
+        int index = p->enum_count;
+        sw_parse_enum_def(p, 1);
+        SwEnum *en = &p->enums[index];
+        if (en->nmethods || en->initializers) sw_die(en->decl_line, "local enums require cases only");
+        sw_layout_enum(p, en);
+        type = en->type_id;
+    } else {
+        int index = p->struct_count;
+        sw_parse_struct_def(p, 1);
+        SwStruct *sd = &p->structs[index];
+        if (sd->nmethods || sd->initializers || sd->encoder_body.line)
+            sw_die(sd->decl_line, "local structs require stored fields only");
+        sw_layout_struct(p, sd);
+        for (int i = 0; i < sd->nproto; i++) {
+            const char *name = p->protocols[sd->protos[i]].name;
+            if (sw_encoding_protocol(name)) sd->codable = 1;
+            if (!strcmp(name, "Decodable") || !strcmp(name, "Codable")) sd->decodable = 1;
+            if (!strcmp(name, "Equatable") || sd->hashable) sd->equatable = 1;
+        }
+        sw_derive_struct(p, sd);
+        type = sd->type_id;
     }
-    sw_derive_struct(p, sd);
-    if (p->var_count >= SW_MAX_VARS) sw_die(sd->decl_line, "too many local bindings");
+    if (p->var_count >= SW_MAX_VARS) sw_die(look.t.line, "too many local bindings");
     SwVar *binding = &p->vars[p->var_count++];
     memset(binding, 0, sizeof(*binding));
     binding->type = SW_TYPE_VOID;
-    binding->local_type = sd->type_id;
+    binding->local_type = type;
     cf_str_copy(binding->name, sizeof(binding->name), look.t.text);
 }
 

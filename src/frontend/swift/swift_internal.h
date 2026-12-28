@@ -1314,7 +1314,7 @@ void sw_validate_conformance(SwiftParser *p, const char *kind, const char *name,
 void sw_validate_all_conformers(SwiftParser *p);
 void sw_enum_def(SwiftParser *p);
 void sw_struct_def(SwiftParser *p);
-void sw_local_struct(SwiftParser *p);
+void sw_local_type(SwiftParser *p);
 void sw_skip_block(SwiftParser *p);
 void sw_skip_definition(SwiftParser *p);
 int sw_current_def_is_generic_type(SwiftParser *p);

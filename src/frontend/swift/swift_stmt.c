@@ -2721,8 +2721,8 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         sw_lazy_local(p, tok.line);
         return;
     }
-    if (tok.kind == SW_ID && !strcmp(tok.text, "struct")) {
-        sw_local_struct(p);
+    if (tok.kind == SW_ID && (!strcmp(tok.text, "struct") || !strcmp(tok.text, "enum"))) {
+        sw_local_type(p);
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "func")) {
