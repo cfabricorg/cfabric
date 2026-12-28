@@ -201,6 +201,7 @@ bool cf_elf32_x86_write(FILE *out) {
         int64_t addend = 0;
         switch (kind) {
         case CF_X86_FIX_LBL_REL32:
+        case CF_X86_FIX_LBL_REL16:
             continue; /* resolved inside the backend */
         case CF_X86_FIX_CORE_REL32:
             sym = core_symbol(target); type = R_386_PC32_; addend = -4;
@@ -235,6 +236,7 @@ bool cf_elf32_x86_write(FILE *out) {
         default:
             cf_die(0, "ELF32 object: unknown IA-32 fixup %u", kind);
         }
+        addend += cf_x86_fixup_addend(f);
         if (off + 4u > g_cf.jit_len) cf_die(0, "ELF32 object: fixup at %u outside text (%u)", off, g_cf.jit_len);
         put_addend(text + off, addend);
         /* Find the section that owns this instruction. */

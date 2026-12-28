@@ -335,7 +335,7 @@ enum CfTargetOs {
 #define CLI_DEBUG         (1u << 31) /* native DWARF line tables */
 #define CF_X64_FIX_MACHO_TLS 15u     /* x86-64 Mach-O TLV descriptor displacement */
 #define CF_X64_FIX_TLS_INDEX 16u     /* x86-64 PE TLS module-index displacement */
-#define CF_X86_FIX_TLS_INDEX 9u      /* IA-32 PE TLS module-index absolute */
+#define CF_X86_FIX_TLS_INDEX 10u     /* IA-32 PE TLS module-index absolute */
 #define CF_TFORTH_RESULT_LENGTH "__tf_result_len" /* first parameter of a private owned result */
 
 /* ============================================================================
@@ -2186,6 +2186,7 @@ uint32_t cf_timing_core_crit(const IPCore *core, double *out_fmax_mhz, uint32_t 
 void     cf_pnr_allocate(int target_arch);
 bool     cf_pnr_is_loop_header(uint32_t label, uint32_t position);
 bool     cf_pnr_arm_int_store_only(uint32_t wire);
+uint32_t cf_pnr_last_use(uint32_t node);
 
 /* Order in which a core is emitted. A block that starts at a FLAG_COLD label
  * and is entered only by branches goes after the rest of the code, ending in a
@@ -2271,10 +2272,12 @@ enum CfX86FixKind {
     CF_X86_FIX_ABS_CORE,
     CF_X86_FIX_ABS_EXTERN,
     CF_X86_FIX_LBL_ABS32,
-    CF_X86_FIX_ABS_TLS
+    CF_X86_FIX_ABS_TLS,
+    CF_X86_FIX_LBL_REL16
 };
 uint32_t cf_x86_fixup_count(void);
 void     cf_x86_fixup_get(uint32_t index, uint32_t *patch_off, uint32_t *kind, uint32_t *target);
+int32_t  cf_x86_fixup_addend(uint32_t index);
 uint32_t cf_x86_label_offset(uint32_t id);
 bool     cf_elf32_x86_write(FILE *out);
 

@@ -2065,6 +2065,312 @@ static bool is_side_effect_root(uint8_t op) {
     }
 }
 
+
+/* Late IA-32 branch canonicalization: after the main optimizer has exposed
+ * conditions through FFLOP reads/extensions, fold single-use predicate chains
+ * `BRZ/BRNZ(LNOT/COPY/SXTW/UXTW(CMP/CMP_IMM))` directly into BR_CMP /
+ * BR_CMP_IMM and drop the dead predicate nodes.  This removes the setcc+
+ * movzx+test sequence that would otherwise materialize every C comparison. */
+static void x86_kill_node(uint32_t i) {
+    Node *n = &g_cf.nodes[i];
+    n->op = OP_NOP;
+    n->flags = (uint8_t)(n->flags | FLAG_DEAD);
+    n->in0 = n->in1 = n->in2 = WIRE_NONE;
+}
+
+static bool pass_fuse_branches_x86(IPCore *core) {
+    uint32_t start = core->start_node, end = core->end_node;
+    if (end <= start) return false;
+    uint32_t *uses = calloc(end ? end : 1, sizeof(*uses));
+    uint32_t *first_user = calloc(end ? end : 1, sizeof(*first_user));
+    if (!uses || !first_user) {
+        free(uses); free(first_user);
+        return false;
+    }
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        uint16_t ws[3] = { n->in0, n->in1, n->in2 };
+        for (int k = 0; k < 3; k++) {
+            uint16_t w = ws[k];
+            if (w == WIRE_NONE || w >= end) continue;
+            if (uses[w]++ == 0) first_user[w] = i;
+        }
+    }
+    bool changed = false;
+    for (uint32_t j = start; j < end; j++) {
+        Node *br = &g_cf.nodes[j];
+        if (br->flags & FLAG_DEAD) continue;
+        if (br->op != OP_BRZ && br->op != OP_BRNZ) continue;
+        uint16_t w = br->in0;
+        if (w == WIRE_NONE) continue;
+        bool invert = (br->op == OP_BRZ);
+        uint32_t chain[16];
+        int nchain = 0;
+        uint32_t expected = j;
+        bool have_cmp = false;
+        uint32_t cmp_idx = 0;
+        while (w >= start && w < end && uses[w] == 1 && first_user[w] == expected) {
+            Node *m = &g_cf.nodes[w];
+            if (m->flags & FLAG_DEAD) break;
+            if (m->op == OP_LNOT && !(m->flags & FLAG_FLOAT)) {
+                if (nchain >= 16 || m->in0 == WIRE_NONE) break;
+                chain[nchain++] = w;
+                expected = w;
+                w = m->in0;
+                invert = !invert;
+                continue;
+            }
+            if ((m->op == OP_COPY || m->op == OP_SXTW || m->op == OP_UXTW) &&
+                m->in0 != WIRE_NONE) {
+                if (nchain >= 16) break;
+                chain[nchain++] = w;
+                expected = w;
+                w = m->in0;
+                continue;
+            }
+            if ((m->op == OP_CMP || m->op == OP_CMP_IMM) &&
+                !(m->flags & FLAG_FLOAT) && m->in0 != WIRE_NONE) {
+                if (m->op == OP_CMP && m->in1 == WIRE_NONE) break;
+                if (m->op == OP_CMP_IMM && (m->imm < 0 || m->imm > 65535)) break;
+                have_cmp = true;
+                cmp_idx = w;
+            }
+            break;
+        }
+        if (!have_cmp && nchain == 0) continue;
+        if (nchain > 0 || have_cmp) {
+            if (have_cmp) {
+                Node *cn = &g_cf.nodes[cmp_idx];
+                uint8_t cc = invert ? invert_cc(cn->aux) : cn->aux;
+                if (cn->op == OP_CMP) {
+                    br->op = OP_BR_CMP;
+                    br->in0 = cn->in0;
+                    br->in1 = cn->in1;
+                    br->in2 = WIRE_NONE;
+                    br->aux = cc;
+                } else {
+                    br->op = OP_BR_CMP_IMM;
+                    br->in0 = cn->in0;
+                    br->in1 = WIRE_NONE;
+                    br->in2 = WIRE_NONE;
+                    br->aux = cc;
+                    br->next = (uint16_t)cn->imm;
+                }
+                x86_kill_node(cmp_idx);
+                changed = true;
+            } else if (w != WIRE_NONE) {
+                br->op = invert ? OP_BRZ : OP_BRNZ;
+                br->in0 = w;
+                changed = true;
+            } else {
+                continue;
+            }
+            for (int k = 0; k < nchain; k++) x86_kill_node(chain[k]);
+        }
+    }
+    free(uses); free(first_user);
+    return changed;
+}
+
+
+/* Single-write flop-slot forwarding: if an integer local slot is written
+ * exactly once, its write block dominates every read block, and reads are
+ * ordered after the write, replace reads with the written value wire and
+ * delete the store/loads. */
+static bool pass_forward_single_write_flops_x86(IPCore *core) {
+    uint32_t start = core->start_node, end = core->end_node;
+    if (end <= start) return false;
+    bool has_asm = false;
+    uint32_t write_count[MAX_LOCALS];
+    uint32_t write_node[MAX_LOCALS];
+    memset(write_count, 0, sizeof(write_count));
+    memset(write_node, 0, sizeof(write_node));
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if (cf_op_is_inline_asm(n->op) || n->op == OP_ASM_SECTION_DATA) { has_asm = true; break; }
+        if (n->op == OP_FFLOP_WR && n->imm >= 0 && n->imm < MAX_LOCALS &&
+            !(n->flags & FLAG_FLOAT)) { write_count[n->imm]++; write_node[n->imm] = i; }
+    }
+    if (has_asm) return false;
+    uint32_t nnodes = end - start;
+    uint32_t *leaders = malloc((nnodes + 1) * sizeof(*leaders));
+    uint32_t *node_bb = malloc(nnodes * sizeof(*node_bb));
+    uint32_t *lbl_pos = malloc(MAX_LABELS * sizeof(*lbl_pos));
+    if (!leaders || !node_bb || !lbl_pos) { free(leaders); free(node_bb); free(lbl_pos); return false; }
+    uint32_t nb = 0;
+    for (uint32_t i = 0; i < MAX_LABELS; i++) lbl_pos[i] = UINT32_MAX;
+    bool cfg_bad = false, is_leader = true;
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) { node_bb[i - start] = nb ? nb - 1 : 0; continue; }
+        if (n->op == OP_LABEL) {
+            if ((uint32_t)n->imm < MAX_LABELS) lbl_pos[n->imm] = nb;
+            is_leader = true;
+        }
+        if (is_leader) {
+            if (nb >= 2048) { cfg_bad = true; break; }
+            leaders[nb++] = i; is_leader = false;
+        }
+        node_bb[i - start] = nb - 1;
+        if (n->op == OP_LABEL || n->op == OP_JMP || n->op == OP_JMP_IND ||
+            n->op == OP_SWITCH_TBL || n->op == OP_RET || n->op == OP_CORE_TAIL ||
+            n->op == OP_BRZ || n->op == OP_BRNZ || n->op == OP_BR_CMP ||
+            n->op == OP_BR_CMP_IMM || n->op == OP_BR_FCMP) is_leader = true;
+    }
+    if (cfg_bad || nb == 0) { free(leaders); free(node_bb); free(lbl_pos); return false; }
+    uint32_t *succ = malloc((nb * 2u + 4u) * sizeof(*succ));
+    uint32_t *nsucc = calloc(nb, sizeof(*nsucc));
+    uint32_t *npred = calloc(nb, sizeof(*npred));
+    uint32_t *pred_off = calloc(nb + 1u, sizeof(*pred_off));
+    uint32_t *pred = malloc((nb * 2u + 4u) * sizeof(*pred));
+    if (!succ || !nsucc || !npred || !pred_off || !pred) {
+        free(leaders); free(node_bb); free(lbl_pos); free(succ); free(nsucc);
+        free(npred); free(pred_off); free(pred); return false;
+    }
+    for (uint32_t b = 0; b < nb && !cfg_bad; b++) {
+        uint32_t be = (b + 1 < nb) ? leaders[b + 1] : end;
+        uint32_t last = be;
+        while (last > leaders[b]) { last--; if (!(g_cf.nodes[last].flags & FLAG_DEAD)) break; }
+        if (last < leaders[b]) { if (b + 1 < nb) succ[b*2u + nsucc[b]++] = b + 1; continue; }
+        const Node *ln = &g_cf.nodes[last];
+        uint8_t op = ln->op;
+        if (op == OP_RET || op == OP_CORE_TAIL) {
+        } else if (op == OP_JMP) {
+            if ((uint32_t)ln->imm >= MAX_LABELS || lbl_pos[ln->imm] == UINT32_MAX) cfg_bad = true;
+            else succ[b*2u + nsucc[b]++] = lbl_pos[ln->imm];
+        } else if (op == OP_BRZ || op == OP_BRNZ || op == OP_BR_CMP ||
+                   op == OP_BR_CMP_IMM || op == OP_BR_FCMP) {
+            if ((uint32_t)ln->imm >= MAX_LABELS || lbl_pos[ln->imm] == UINT32_MAX) cfg_bad = true;
+            else succ[b*2u + nsucc[b]++] = lbl_pos[ln->imm];
+            if (b + 1 < nb) succ[b*2u + nsucc[b]++] = b + 1; else cfg_bad = true;
+        } else if (op == OP_JMP_IND || op == OP_SWITCH_TBL) cfg_bad = true;
+        else if (b + 1 < nb) succ[b*2u + nsucc[b]++] = b + 1;
+        if (nsucc[b] > 2) cfg_bad = true;
+    }
+    if (!cfg_bad) {
+        for (uint32_t b = 0; b < nb; b++)
+            for (uint32_t k = 0; k < nsucc[b]; k++)
+                npred[succ[b*2u + k]]++;
+        for (uint32_t b = 0; b < nb; b++) pred_off[b + 1] = pred_off[b] + npred[b];
+        for (uint32_t b = 0; b < nb; b++) npred[b] = pred_off[b];
+        for (uint32_t b = 0; b < nb; b++)
+            for (uint32_t k = 0; k < nsucc[b]; k++) {
+                uint32_t t = succ[b*2u + k];
+                pred[npred[t]++] = b;
+            }
+        for (uint32_t b = 0; b < nb; b++) npred[b] = pred_off[b + 1] - pred_off[b];
+    }
+    uint32_t words = (nb + 63u) / 64u;
+    uint64_t *dom = NULL, *tmp = NULL;
+    uint16_t *map = NULL;
+    if (!cfg_bad) {
+        dom = malloc((size_t)nb * words * sizeof(*dom));
+        tmp = malloc((size_t)words * sizeof(*tmp));
+        map = malloc((nnodes ? nnodes : 1) * sizeof(*map));
+        if (!dom || !tmp || !map) cfg_bad = true;
+    }
+    if (cfg_bad) {
+        free(leaders); free(node_bb); free(lbl_pos); free(succ); free(nsucc); free(pred); free(npred); free(pred_off);
+        free(dom); free(tmp); free(map); return false;
+    }
+    for (uint32_t b = 0; b < nb; b++)
+        for (uint32_t w = 0; w < words; w++)
+            dom[(size_t)b * words + w] = (b == 0) ? ((w == 0) ? 1u : 0u) : ~0ULL;
+    bool changed = true;
+    int iter = 0;
+    while (changed && iter++ < 256) {
+        changed = false;
+        for (uint32_t b = 1; b < nb; b++) {
+            for (uint32_t w = 0; w < words; w++) tmp[w] = ~0ULL;
+            if (npred[b] == 0) for (uint32_t w = 0; w < words; w++) tmp[w] = 0;
+            for (uint32_t p = pred_off[b]; p < pred_off[b + 1]; p++) {
+                uint32_t pb = pred[p];
+                for (uint32_t w = 0; w < words; w++) tmp[w] &= dom[(size_t)pb * words + w];
+            }
+            tmp[b >> 6] |= 1ULL << (b & 63);
+            for (uint32_t w = 0; w < words; w++) {
+                uint64_t old = dom[(size_t)b * words + w];
+                if (old != tmp[w]) { dom[(size_t)b * words + w] = tmp[w]; changed = true; }
+            }
+        }
+    }
+    for (uint32_t i = 0; i < nnodes; i++) map[i] = WIRE_NONE;
+    bool any = false;
+    for (int slot = 0; slot < MAX_LOCALS; slot++) {
+        if (write_count[slot] != 1 || (uint32_t)slot >= core->num_locals) continue;
+        if (core->slots[slot].is_fp || core->slots[slot].is_vec) continue;
+        uint32_t wn = write_node[slot];
+        const Node *wr = &g_cf.nodes[wn];
+        if (wr->in0 == WIRE_NONE || wr->in0 >= wn) continue;
+        uint32_t wb = node_bb[wn - start];
+        bool ok = true;
+        for (uint32_t i = start; i < end && ok; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if ((n->flags & FLAG_DEAD) || n->op != OP_FFLOP_RD || n->imm != slot) continue;
+            uint32_t rb = node_bb[i - start];
+            if (rb == wb) { if (i < wn) ok = false; }
+            else if (!(dom[(size_t)rb * words + (wb >> 6)] & (1ULL << (wb & 63)))) ok = false;
+        }
+        if (!ok) continue;
+        for (uint32_t i = start; i < end; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if ((n->flags & FLAG_DEAD) || n->op != OP_FFLOP_RD || n->imm != slot) continue;
+            map[i - start] = wr->in0; any = true;
+        }
+        x86_kill_node(wn);
+    }
+    if (any) {
+        for (uint32_t i = 0; i < nnodes; i++) {
+            uint16_t v = map[i];
+            if (v == WIRE_NONE) continue;
+            for (int d = 0; d < 32 && v >= start && v < end && map[v - start] != WIRE_NONE; d++) {
+                uint16_t nv = map[v - start]; if (nv == v) break; v = nv;
+            }
+            map[i] = v;
+        }
+        for (uint32_t i = start; i < end; i++) {
+            Node *n = &g_cf.nodes[i];
+            if (n->flags & FLAG_DEAD) continue;
+            uint16_t *ws[3] = { &n->in0, &n->in1, &n->in2 };
+            for (int k = 0; k < 3; k++) {
+                uint16_t w = *ws[k];
+                if (w >= start && w < end && map[w - start] != WIRE_NONE) *ws[k] = map[w - start];
+            }
+        }
+        for (uint32_t i = 0; i < nnodes; i++)
+            if (map[i] != WIRE_NONE) x86_kill_node(start + i);
+    }
+    free(map); free(leaders); free(node_bb); free(lbl_pos);
+    free(succ); free(nsucc); free(pred); free(npred); free(pred_off); free(dom); free(tmp);
+    return any;
+}
+
+
+/* On IA-32, SXTW/UXTW are identity on the 32-bit IR value (the emitter only
+ * copies them).  Remove them by forwarding their input to all consumers. */
+static bool pass_forward_passthrough_x86(IPCore *core) {
+    uint32_t start = core->start_node, end = core->end_node;
+    bool any = false;
+    for (uint32_t i = start; i < end; i++) {
+        Node *n = &g_cf.nodes[i];
+        if ((n->flags & FLAG_DEAD) || (n->op != OP_SXTW && n->op != OP_UXTW)) continue;
+        uint16_t src = n->in0;
+        if (src == WIRE_NONE || src == i) continue;
+        for (uint32_t k = start; k < end; k++) {
+            Node *m = &g_cf.nodes[k];
+            if (m->flags & FLAG_DEAD) continue;
+            if (m->in0 == i) m->in0 = src;
+            if (m->in1 == i) m->in1 = src;
+            if (m->in2 == i) m->in2 = src;
+        }
+        x86_kill_node(i);
+        any = true;
+    }
+    return any;
+}
+
 /* Worklist state for pass_dce().  The old implementation recomputed the whole
  * core (two full scans) once per fixed-point round: a loop back-edge can carry
  * a value from a later node to an earlier one, so a single backward sweep is
@@ -3599,7 +3905,13 @@ static void pass_sibling_tail_calls(IPCore *core, uint32_t cid) {
 }
 
 static bool cf_opt_skip_pass(const char *list, const char *name) {
-    if (!list || !*list || !name) return false;
+    /* -Os keeps code size small: skip transforms that trade code size for
+     * speed and are not needed for semantics. */
+    if (g_cf.opt_size && name &&
+        (!strcmp(name, "inline") || !strcmp(name, "if_convert") ||
+         !strcmp(name, "loop_peel") || !strcmp(name, "loop_unroll")))
+        return true;
+    if (!list || !*list || !name || !*list) return false;
     size_t nl = strlen(name);
     for (const char *p = list; *p; ) {
         const char *q = strchr(p, ',');
@@ -4094,6 +4406,16 @@ void cf_opt_netlist(void) {
             if (g_cf.target_arch == ARCH_ARM64 && !core->label_addresses &&
                 !core->has_checked_memory && !core->has_volatile_memory)
                 OPT_PASS(P_PAIR, pass_pair_const_stores(core));
+            if (g_cf.target_arch == ARCH_X86 && !core->label_addresses &&
+                !core->has_checked_memory && pass_fuse_branches_x86(core))
+                g_cf.stat_const_fold++;
+            if (g_cf.target_arch == ARCH_X86 && !core->label_addresses &&
+                !core->has_checked_memory && pass_forward_passthrough_x86(core))
+                g_cf.stat_const_fold++;
+            if (g_cf.target_arch == ARCH_X86 && !core->label_addresses &&
+                !core->has_checked_memory && !core->has_volatile_memory &&
+                pass_forward_single_write_flops_x86(core))
+                g_cf.stat_const_fold++;
             core->state = CF_CORE_OPTIMIZED;
             /* DCE can run repeatedly and inlining can replace whole ranges.
              * Count each surviving node once in the final netlist. */

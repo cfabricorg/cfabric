@@ -974,6 +974,59 @@ def test_code16gcc_c():
                     assert out.returncode == 0, out.returncode
 
 
+def test_code16_branch_relax_and_indirect_call_prefix():
+    """-m16 forward branches relax to rel8 (including shared epilogues), and
+    an indirect call through an absolute memory operand keeps the 32-bit
+    operand-size prefix: 67 66 FF 15 disp32."""
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "br16.c"
+        src.write_text(
+            "int choose(int x) { if (x > 3) return x + 10; return x - 5; }\n"
+            "int (*hook)(int);\n"
+            "int call_hook(int x) { return hook(x); }\n")
+        obj = td / "br16.o"
+        res = subprocess.run([str(CFABRIC), "--arch=i386", "--grow-buffers",
+                              "-m16", "-Os", "-c", str(src), "-o", str(obj)],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        secs, _ = _elf32_sections(obj)
+        choose = secs.get(".text.choose", b"")
+        hook = secs.get(".text.call_hook", b"")
+        assert choose.startswith(b"\x66\x55\x66\x89\xe5")
+        assert b"\x0f\x8e" not in choose and b"\x0f\x8f" not in choose
+        assert b"\x7e" in choose or b"\x7f" in choose  # short jcc, no rel16
+        assert b"\xeb" in choose                      # short jmp (shared epilogue)
+        assert b"\x67\x66\xff\x15" in hook           # call dword ptr ds:[abs32]
+
+
+def test_elf32_local_only_symtab_sh_info():
+    """ELF32 symtab sh_info is the index of the first non-local symbol; when
+    every symbol is local it must be the symbol count, never 0."""
+    import struct
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "local.c"
+        src.write_text("static int helper(int x) { return x + 1; }\n")
+        obj = td / "local.o"
+        res = subprocess.run([str(CFABRIC), "--arch=i386", "-c", str(src),
+                              "-o", str(obj)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        data = obj.read_bytes()
+        shoff, = struct.unpack_from("<I", data, 0x20)
+        shentsize, shnum = struct.unpack_from("<HH", data, 0x2e)
+        sym_info = None
+        sym_count = None
+        for i in range(shnum):
+            sh = struct.unpack_from("<IIIIIIIIII", data, shoff + i * shentsize)
+            if sh[1] == 2:  # SHT_SYMTAB
+                sym_info = sh[7]
+                sym_count = sh[5] // 16
+                break
+        assert sym_info is not None and sym_count is not None
+        assert sym_info == sym_count > 0
+
+
 def test_elf32_named_sections():
     """__attribute__((section(...))) on IA-32 ELF objects: functions land in
     the named code section, variables in the named data section with their
@@ -6268,6 +6321,8 @@ def main():
         test_repro_date_macros,
         test_struct_return_by_value,
         test_code16gcc_c,
+        test_code16_branch_relax_and_indirect_call_prefix,
+        test_elf32_local_only_symtab_sh_info,
         test_elf32_named_sections,
         test_asm_metadata_not_in_rodata,
         test_internal_ld,

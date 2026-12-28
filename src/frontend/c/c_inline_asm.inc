@@ -1088,6 +1088,7 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
     memset(ops, 0, sizeof(ops));
     unsigned count = 0;
     bool memory_clobber = false;
+    uint32_t clobber_mask = 0;
 
     /* Parse outputs then inputs (`: outputs : inputs : clobbers`). */
     for (unsigned group = 0; group < 2; group++) {
@@ -1230,6 +1231,18 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
             for (;;) {
                 CfStr clobber = asm_string();
                 if (cf_str_eq(clobber, CF_STR_LIT("memory"))) memory_clobber = true;
+                else if (cf_str_eq(clobber, CF_STR_LIT("eax")) || cf_str_eq(clobber, CF_STR_LIT("ax")) ||
+                         cf_str_eq(clobber, CF_STR_LIT("al")) || cf_str_eq(clobber, CF_STR_LIT("ah"))) clobber_mask |= 1u << 0;
+                else if (cf_str_eq(clobber, CF_STR_LIT("ecx")) || cf_str_eq(clobber, CF_STR_LIT("cx")) ||
+                         cf_str_eq(clobber, CF_STR_LIT("cl")) || cf_str_eq(clobber, CF_STR_LIT("ch"))) clobber_mask |= 1u << 1;
+                else if (cf_str_eq(clobber, CF_STR_LIT("edx")) || cf_str_eq(clobber, CF_STR_LIT("dx")) ||
+                         cf_str_eq(clobber, CF_STR_LIT("dl")) || cf_str_eq(clobber, CF_STR_LIT("dh"))) clobber_mask |= 1u << 2;
+                else if (cf_str_eq(clobber, CF_STR_LIT("ebx")) || cf_str_eq(clobber, CF_STR_LIT("bx")) ||
+                         cf_str_eq(clobber, CF_STR_LIT("bl")) || cf_str_eq(clobber, CF_STR_LIT("bh"))) clobber_mask |= 1u << 3;
+                else if (cf_str_eq(clobber, CF_STR_LIT("esp")) || cf_str_eq(clobber, CF_STR_LIT("sp"))) clobber_mask |= 1u << 4;
+                else if (cf_str_eq(clobber, CF_STR_LIT("ebp")) || cf_str_eq(clobber, CF_STR_LIT("bp"))) clobber_mask |= 1u << 5;
+                else if (cf_str_eq(clobber, CF_STR_LIT("esi")) || cf_str_eq(clobber, CF_STR_LIT("si"))) clobber_mask |= 1u << 6;
+                else if (cf_str_eq(clobber, CF_STR_LIT("edi")) || cf_str_eq(clobber, CF_STR_LIT("di"))) clobber_mask |= 1u << 7;
                 if (peek_kind() != TOK_COMMA) break;
                 cf_token_pos++;
                 if (peek_kind() != TOK_STR && peek_kind() != TOK_META_STR) break;
@@ -1316,8 +1329,10 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
 
     flush_and_invalidate_flops();
 
-    /* Park every needed value (or memory operand address) in its own frame
-     * temp before any physical register is overwritten. */
+    /* Collect the source value (or address) for each operand.  PnR spills
+     * every wire crossing the staging sequence, so the physical-register
+     * loads can read them directly without first copying through frame
+     * temporaries. */
     uint16_t staged[X86_ASM_MAX_OPERANDS];
     for (unsigned i = 0; i < count; i++) staged[i] = WIRE_NONE;
     for (unsigned i = 0; i < count; i++) {
@@ -1326,7 +1341,8 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
         if (op->is_mem) {
             if (op->output) {
                 if (op->target.kind != LV_MEM)
-                    x86_asm_fail("memory assembly constraint '%.*s' on a register local in '%s'", CF_STR_FMT(op->constraint), s_cur_core ? s_cur_core->name : "?");
+                    x86_asm_fail("memory assembly constraint '%.*s' on a register local in '%s'",
+                                 CF_STR_FMT(op->constraint), s_cur_core ? s_cur_core->name : "?");
                 val = synth_lvalue_address(op->target);
             } else {
                 val = op->addr_wire;
@@ -1340,11 +1356,7 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
         if (val == WIRE_NONE)
             x86_asm_fail("missing value for inline assembly operand %u (constraint '%.*s')",
                           i, CF_STR_FMT(op->constraint));
-        int32_t off = (int32_t)reserve_local_storage(make_type(TY_U32), 0);
-        uint16_t addr = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
-        LVal tmp = { LV_MEM, 0, addr, WIRE_NONE, 0, 0, make_type(TY_U32) };
-        emit_mem_store(tmp, val);
-        staged[i] = emit_mem_load(tmp);
+        staged[i] = val;
     }
     /* Last operand first for read-modify-write outputs so a stage into a
      * fixed register cannot clobber a value another operand still needs. */
@@ -1563,7 +1575,8 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
     }
     if (code.len) {
         uint32_t off = cf_store_literal(code.data, code.len);
-        emit_node(OP_ASM_BYTES, 0, code.len, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+        uint16_t ab = emit_node(OP_ASM_BYTES, 0, code.len, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+        g_cf.nodes[ab].next = (uint16_t)clobber_mask;
     }
     free(code.data);
     #undef X86B_PUT
@@ -1572,14 +1585,22 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
      * already in place. */
     for (unsigned i = 0; i < count; i++) {
         if (!ops[i].output || ops[i].is_mem) continue;
+        if (ops[i].target.kind == LV_FLOP) {
+            /* Direct register-to-flop-home store; PnR keeps asm output
+             * slots spilled so this cannot clobber another asm register. */
+            uint16_t st = emit_node(OP_X86_ASM_STORE, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                    (int32_t)ops[i].target.slot);
+            g_cf.nodes[st].aux = ops[i].reg;
+            g_cf.nodes[st].next = 0xFFFFu;
+            continue;
+        }
         int32_t off = (int32_t)reserve_local_storage(make_type(TY_U32), 0);
         emit_node(OP_X86_ASM_STORE, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
         g_cf.nodes[g_cf.node_count - 1].aux = ops[i].reg;
         uint16_t addr = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
         LVal tmp = { LV_MEM, 0, addr, WIRE_NONE, 0, 0, ops[i].type };
         uint16_t value = emit_mem_load(tmp);
-        if (ops[i].target.kind == LV_FLOP) write_flop((uint16_t)ops[i].target.slot, value);
-        else emit_mem_store(ops[i].target, value);
+        emit_mem_store(ops[i].target, value);
     }
     if (is_volatile || memory_clobber) asm_emit_barrier(WIRE_NONE);
     flush_and_invalidate_flops();

@@ -163,8 +163,7 @@ static uint32_t elf32_emit_symbols(const FSec *fsec, uint32_t nfunc, uint16_t se
                                STT_OBJECT, (uint8_t)var->visibility);
         }
     }
-    uint32_t first_global = 0;
     for (uint32_t i = 0; i < s_sym_count; i++)
-        if ((s_syms[i].info >> 4) != STB_LOCAL_) { first_global = i; break; }
-    return first_global;
+        if ((s_syms[i].info >> 4) != STB_LOCAL_) return i;
+    return s_sym_count;
 }

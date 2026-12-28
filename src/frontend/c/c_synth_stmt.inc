@@ -412,10 +412,6 @@ static bool pure_expansion_cacheable(IPCore *cal, FuncBodyInfo *fb, unsigned nar
 
 static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal *out) {
     IPCore *cal = &g_cf.cores[cid];
-    if (cf_safe_getenv("CF_SYNTH_INLINE_DEBUG"))
-        fprintf(stderr, "[synth-inline-try] %s static=%d hint=%d always=%d defined=%d\n",
-                cal->name, (int)cal->is_static, (int)cal->inline_hint,
-                (int)cal->always_inline, (int)cal->is_defined);
     if (!cal->is_defined || cal->is_variadic || nargs < cal->num_params) return false;
     if (cal->no_inline) return false; /* __attribute__((noinline)) is a hard request */
     for (int d = 0; d < s_inline_depth; d++)
@@ -489,6 +485,10 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
             for (size_t i = 0; i + 1 < tx.len; i++)
                 if (tx.ptr[i] == '%' && tx.ptr[i + 1] == 'c') { needs_inline = true; break; }
         }
+        if (g_cf.opt_size && !cal->always_inline && !needs_inline &&
+            cf_synth_callsite_count(cid) > 1 &&
+            (uint32_t)(fb->body_end - fb->body_tok) > 12)
+            return false; /* -Os: emit larger repeated static inlines out of line */
         if (!needs_inline) {
             /* Reserve room for the rest of large callers. Their own IR
              * can fill the node window even without inline expansion. */
@@ -496,10 +496,6 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
             if (caller && caller->body_end - caller->body_tok > MAX_NODES / 8 &&
                 !cal->always_inline) return false;
             uint32_t span = fb->body_end - fb->body_tok;
-            if (cf_safe_getenv("CF_SYNTH_INLINE_DEBUG"))
-                fprintf(stderr, "[synth-inline-tiny-check] %s span=%u ir=%u static=%d hint=%d nodes=%u\n",
-                        cal->name, span, fb->ir_count, (int)cal->is_static, (int)cal->inline_hint,
-                        g_cf.node_count);
             /* Size by the callee's synthesized IR node count when known
              * (token span is inflated by macro expansion); fall back to a
              * generous token bound for bodies not yet synthesized.
@@ -520,9 +516,6 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
                 if (tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("__builtin_alloca")))
                     return false;
             }
-            if (cf_safe_getenv("CF_SYNTH_INLINE_DEBUG"))
-                fprintf(stderr, "[synth-inline-tiny] %s into %s span=%u locals=%u\n",
-                        cal->name, s_cur_core ? s_cur_core->name : "?", span, s_local_count);
         }
     }
     for (uint8_t p = 0; p < cal->num_params; p++) {

@@ -33,6 +33,7 @@ enum X86Reg {
 
 enum X86FixKind {
     XF_LBL_REL32    = CF_X86_FIX_LBL_REL32,
+    XF_LBL_REL16    = CF_X86_FIX_LBL_REL16,
     XF_CORE_REL32   = CF_X86_FIX_CORE_REL32,
     XF_EXTERN_REL32 = CF_X86_FIX_EXTERN_REL32,
     XF_ABS_DATA     = CF_X86_FIX_ABS_DATA,
@@ -54,6 +55,7 @@ typedef struct {
     uint32_t patch_off;
     uint32_t kind;
     uint32_t target_id;
+    int32_t  addend;
     char     extern_name[CF_IDENT_SIZE];
 } X86Fixup;
 
@@ -64,12 +66,48 @@ static uint32_t s_fix_cnt;
 static uint32_t s_lbl[MAX_LABELS];
 static uint8_t  s_lbl_seen[MAX_LABELS];
 
+/* Recorded local branches allow a post-emission relaxation pass to shorten
+ * forward rel16 branches to rel8 once every function's layout is known. */
+#define X86_BR_OFF_TARGET 0x80000000u
+typedef struct {
+    uint32_t start;     /* offset of the first instruction byte */
+    uint32_t label;     /* target label id, or buffer offset | FLAG */
+    uint8_t  kind;      /* 0 = jmp, 1 = jcc */
+    uint8_t  cc;        /* condition code for jcc */
+    uint8_t  len;       /* emitted length before relaxation: 2/3/4/6 */
+    uint8_t  converted; /* long rel16 branch shortened to rel8 */
+} X86BrRec;
+static X86BrRec *s_br;
+static uint32_t s_br_cnt, s_br_cap;
+
+static void x86_br_record(uint32_t start, uint32_t target, uint8_t kind,
+                          uint8_t cc, uint8_t len) {
+    if (s_br_cnt == s_br_cap) {
+        uint32_t cap = s_br_cap ? s_br_cap * 2u : 512u;
+        X86BrRec *p = realloc(s_br, (size_t)cap * sizeof(*p));
+        if (!p) cf_die(0, "IA-32: cannot allocate branch table");
+        s_br = p;
+        s_br_cap = cap;
+    }
+    s_br[s_br_cnt++] = (X86BrRec){ start, target, kind, cc, len, 0 };
+}
+static bool x86_br_target_pos(const X86BrRec *r, uint32_t *pos) {
+    if (r->label & X86_BR_OFF_TARGET) {
+        *pos = r->label & ~X86_BR_OFF_TARGET;
+        return true;
+    }
+    if (!s_lbl_seen[r->label]) return false;
+    *pos = s_lbl[r->label];
+    return true;
+}
+
 /* Frame geometry for the core being emitted, all distances below ebp. */
 static int32_t  s_frame;
 static uint32_t s_extra_base;
 static uint32_t s_spill_base;
 static uint32_t s_local_base;
 static uint32_t s_local_top;   /* local_base + local_mem_bytes: the region's low end */
+static uint32_t s_slot_stride = 8;
 
 typedef struct {
     uint16_t wire;
@@ -107,33 +145,62 @@ static inline void e32(uint32_t v) {
  * In 32-bit mode the defaults are already 32-bit and the same helpers emit
  * 0x66 for the few explicit 16-bit operand accesses. */
 static bool s_code16;
+static bool s_use_rel16;
 
 static inline void p_op32(void) { if (s_code16) eb(0x66); }
 static inline void p_op16(void) { if (!s_code16) eb(0x66); }
 static inline void p_addr32(void) { if (s_code16) eb(0x67); }
+/* Emit the address-size prefix (if any) before the opcode.  Frame-relative
+ * accesses in -m16 mode use 16-bit [bp+disp] and need no 0x67 prefix. */
+static inline void p_addr(int base, int index) {
+    if (!(s_code16 && base == X_EBP && index < 0)) p_addr32();
+}
 
 static inline bool is_gpr(uint32_t r) { return r < 8u; }
 
 static uint32_t s_cur_node;
+static uint32_t s_busy_mask;
+static uint32_t s_saved_callee_mask;
+static bool     s_frame_omit;
+static bool     s_shared_epi;
+static bool     s_epi_emitted;
+static uint32_t s_epi_off;
+static uint8_t  s_const_fold[MAX_NODES];
+static uint8_t  s_stack_fold[MAX_NODES];
+static uint8_t  s_mem_fold[MAX_NODES];
+static uint8_t  s_flop_fold[MAX_NODES];
+static uint8_t  s_rmw_op[MAX_NODES];
+static uint8_t  s_rmw_wr[MAX_NODES];
+static uint8_t  s_abs_fold[MAX_NODES];
+static uint8_t  s_selfcopy_wr[MAX_NODES];
+static uint16_t s_wire_use_count[MAX_NODES];
+static uint16_t s_wire_unique_user[MAX_NODES];
+static FlopSlot *s_cur_slots;
 
 /* Pick one of the scratch registers eax/ecx/edx that none of a, b, c occupy.
  * Values >= 8 (not a GPR) never collide. */
 static uint32_t pick_scratch(uint32_t a, uint32_t b, uint32_t c) {
     static const uint32_t cand[3] = { X_EAX, X_ECX, X_EDX };
-    for (int i = 0; i < 3; i++)
-        if (cand[i] != a && cand[i] != b && cand[i] != c) return cand[i];
-    cf_die(0, "IA-32: no free scratch register (a=%u b=%u c=%u node=%u op=%s)", a, b, c,
-           s_cur_node, cf_op_name(g_cf.nodes[s_cur_node].op));
+    for (int i = 0; i < 3; i++) {
+        uint32_t r = cand[i];
+        if (r != a && r != b && r != c && !(s_busy_mask & (1u << r)))
+            return r;
+    }
+    /* A saved callee-saved register (already used by PnR) is a last resort;
+     * fixed-register sequences reserve eax/ecx/edx via the clobber table. */
+    static const uint32_t callee[3] = { X_EBX, X_ESI, X_EDI };
+    for (int i = 0; i < 3; i++) {
+        uint32_t r = callee[i];
+        if (!(s_saved_callee_mask & (1u << r))) continue;
+        if (r != a && r != b && r != c && !(s_busy_mask & (1u << r)))
+            return r;
+    }
+    cf_die(0, "IA-32: no free scratch register (a=%u b=%u c=%u node=%u op=%s busy=%03x saved=%03x)",
+           a, b, c, s_cur_node, cf_op_name(g_cf.nodes[s_cur_node].op),
+           s_busy_mask, s_saved_callee_mask);
     return X_EAX;
 }
 
-
-/* ebx/esi/edi are the only allocatable variable homes on IA-32; eax/ecx/edx
- * are emitter scratch.  A value living in a home register may be read again
- * later, so a lowering that wants to reuse its register as a result must not. */
-static bool x86_reg_is_home(uint32_t r) {
-    return r == X_EBX || r == X_ESI || r == X_EDI;
-}
 
 /* --- ModRM / SIB ------------------------------------------------------------ */
 static void modrm_rr(uint8_t reg, uint8_t rm) {
@@ -141,6 +208,18 @@ static void modrm_rr(uint8_t reg, uint8_t rm) {
 }
 
 static void modrm_mem(uint8_t reg, int base, int index, int scale, int32_t disp) {
+    /* In 16-bit real mode, frame-relative accesses using bp need no 0x67
+     * address-size prefix and use a 16-bit displacement.  All frame offsets
+     * are small (the setup image is < 64 KiB) and the stack pointer is a real
+     * mode sp, so [bp+disp8/16] addresses the same bytes as [ebp+disp32]. */
+    if (s_code16 && base == X_EBP && index < 0) {
+        /* 16-bit addressing: mod=01/10 rm=110 is [bp+disp8/16]. */
+        uint8_t mod = (disp == 0 || (disp >= -128 && disp <= 127)) ? 1u : 2u;
+        eb((uint8_t)((mod << 6) | ((reg & 7u) << 3) | 6u));
+        if (mod == 1) eb((uint8_t)(int8_t)disp);
+        else e16((uint16_t)(int16_t)disp);
+        return;
+    }
     if (base < 0) {
         if (index < 0) {
             eb((uint8_t)(((reg & 7u) << 3) | 5u)); /* mod=00 rm=101: disp32 */
@@ -166,12 +245,16 @@ static void modrm_mem(uint8_t reg, int base, int index, int scale, int32_t disp)
 
 /* --- Instruction primitives ------------------------------------------------- */
 static void mov_rr(uint8_t d, uint8_t s) { p_op32(); eb(0x89); modrm_rr(s, d); }
-static void mov_ri(uint8_t d, uint32_t v) { p_op32(); eb((uint8_t)(0xB8u + (d & 7u))); e32(v); }
+static void mov_ri_keep(uint8_t d, uint32_t v) { p_op32(); eb((uint8_t)(0xB8u + (d & 7u))); e32(v); }
+static void mov_ri(uint8_t d, uint32_t v) {
+    if (v == 0) { p_op32(); eb(0x31); modrm_rr(d, d); }
+    else mov_ri_keep(d, v);
+}
 static void mov_rm(uint8_t d, int base, int index, int scale, int32_t disp) {
-    p_addr32(); p_op32(); eb(0x8B); modrm_mem(d, base, index, scale, disp);
+    p_addr(base, index); p_op32(); eb(0x8B); modrm_mem(d, base, index, scale, disp);
 }
 static void mov_mr(int base, int index, int scale, int32_t disp, uint8_t s) {
-    p_addr32(); p_op32(); eb(0x89); modrm_mem(s, base, index, scale, disp);
+    p_addr(base, index); p_op32(); eb(0x89); modrm_mem(s, base, index, scale, disp);
 }
 
 static void alu_rr(unsigned idx, uint8_t d, uint8_t s) {
@@ -181,22 +264,97 @@ static void alu_rr(unsigned idx, uint8_t d, uint8_t s) {
 }
 static void alu_ri(unsigned idx, uint8_t d, int32_t imm) {
     p_op32();
-    if (imm >= -128 && imm <= 127) {
+    if (imm == 1 && (idx == 0 || idx == 5)) {
+        eb((uint8_t)((idx == 0 ? 0x40u : 0x48u) + d));
+    } else if (imm == -1 && (idx == 0 || idx == 5)) {
+        eb((uint8_t)((idx == 0 ? 0x48u : 0x40u) + d));
+    } else if (imm >= -128 && imm <= 127) {
         eb(0x83); modrm_rr((uint8_t)idx, d); eb((uint8_t)(int8_t)imm);
     } else {
         eb(0x81); modrm_rr((uint8_t)idx, d); e32((uint32_t)imm);
     }
 }
 
+/* ALU with a memory operand: `op r32, r/m32` (destination in reg) or
+ * `op r/m32, r32` (destination in memory, used for CMP). */
+static void alu_rm(unsigned idx, uint8_t d, int base, int index, int scale, int32_t disp) {
+    p_addr(base, index); p_op32();
+    eb((uint8_t)(0x03u | (idx << 3)));
+    modrm_mem(d, base, index, scale, disp);
+}
+static void alu_mr(unsigned idx, uint8_t s, int base, int index, int scale, int32_t disp) {
+    p_addr(base, index); p_op32();
+    eb((uint8_t)(0x01u | (idx << 3)));
+    modrm_mem(s, base, index, scale, disp);
+}
+static void alu_rm_imm(unsigned idx, int base, int index, int scale, int32_t disp, int32_t imm) {
+    p_addr(base, index);
+    if (imm == 1 && (idx == 0 || idx == 5)) {
+        p_op32(); eb(0xFF); modrm_mem((uint8_t)(idx == 0 ? 0u : 1u), base, index, scale, disp);
+    } else if (imm == -1 && (idx == 0 || idx == 5)) {
+        p_op32(); eb(0xFF); modrm_mem((uint8_t)(idx == 0 ? 1u : 0u), base, index, scale, disp);
+    } else {
+        p_op32();
+        if (imm >= -128 && imm <= 127) {
+            eb(0x83); modrm_mem((uint8_t)idx, base, index, scale, disp); eb((uint8_t)(int8_t)imm);
+        } else {
+            eb(0x81); modrm_mem((uint8_t)idx, base, index, scale, disp); e32((uint32_t)imm);
+        }
+    }
+}
+static void imul_rm(uint8_t d, int base, int index, int scale, int32_t disp) {
+    p_addr(base, index); p_op32(); eb(0x0F); eb(0xAF); modrm_mem(d, base, index, scale, disp);
+}
+static void mov_mi(int base, int index, int scale, int32_t disp, uint32_t imm) {
+    if ((int32_t)imm >= -128 && (int32_t)imm <= 127) {
+        if ((int32_t)imm == 0) {
+            /* and dword [mem], 0 clears without a scratch register and is
+             * shorter than xor+store or mov [mem], imm32. */
+            p_addr(base, index); p_op32(); eb(0x83);
+            modrm_mem(4, base, index, scale, disp); eb(0);
+            return;
+        }
+        if (base != X_ESP && index != X_ESP) {
+            p_op32(); eb(0x6A); eb((uint8_t)(int8_t)imm);
+            p_addr(base, index); p_op32(); eb(0x8F);
+            modrm_mem(0, base, index, scale, disp);
+            return;
+        }
+    }
+    p_addr(base, index); p_op32(); eb(0xC7); modrm_mem(0, base, index, scale, disp); e32(imm);
+}
+static void mov_mi16(int base, int index, int scale, int32_t disp, uint16_t imm) {
+    p_addr(base, index); p_op16(); eb(0xC7); modrm_mem(0, base, index, scale, disp); e16(imm);
+}
+static void mov_mi8(int base, int index, int scale, int32_t disp, uint8_t imm) {
+    p_addr(base, index); eb(0xC6); modrm_mem(0, base, index, scale, disp); eb(imm);
+}
+
 static void push_r(uint8_t r) { p_op32(); eb((uint8_t)(0x50u + (r & 7u))); }
 static void pop_r(uint8_t r)  { p_op32(); eb((uint8_t)(0x58u + (r & 7u))); }
 
 static void test_rr(uint8_t a, uint8_t b) { p_op32(); eb(0x85); modrm_rr(b, a); }
+static void test_rm_imm(int base, int index, int scale, int32_t disp, uint32_t imm) {
+    p_addr(base, index); p_op32(); eb(0xF7); modrm_mem(0, base, index, scale, disp); e32(imm);
+}
 
 static void imul_rr(uint8_t d, uint8_t s) { p_op32(); eb(0x0F); eb(0xAF); modrm_rr(d, s); }
 
 static void setcc_r8(uint8_t cc, uint8_t r) {
     eb(0x0F); eb((uint8_t)(0x90u + cc)); modrm_rr(0, r);
+}
+static void setcc_to_gpr(uint8_t cc, uint8_t d) {
+    if (d < 4) {
+        /* al/cl/dl/bl are directly addressable: set the low byte then
+         * zero-extend it in place without touching the comparison flags. */
+        setcc_r8(cc, d);
+        p_op32(); eb(0x0F); eb(0xB6); modrm_rr(d, d);
+    } else {
+        push_r(X_EAX);
+        setcc_r8(cc, X_EAX);
+        p_op32(); eb(0x0F); eb(0xB6); modrm_rr(d, X_EAX);
+        pop_r(X_EAX);
+    }
 }
 
 static uint8_t x86_cc(uint8_t cc) {
@@ -215,14 +373,29 @@ static uint8_t x86_cc(uint8_t cc) {
     }
 }
 
-static void add_fixup(uint32_t kind, uint32_t target_id) {
+static void add_fixup_add(uint32_t kind, uint32_t target_id, int32_t addend) {
     if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "IA-32 fixup table overflow");
     X86Fixup *f = &s_fix[s_fix_cnt++];
     f->patch_off = s_off;
     f->kind = kind;
     f->target_id = target_id;
+    f->addend = addend;
     f->extern_name[0] = '\0';
     e32(0);
+}
+static void add_fixup(uint32_t kind, uint32_t target_id) {
+    add_fixup_add(kind, target_id, 0);
+}
+
+static void add_fixup16(uint32_t kind, uint32_t target_id) {
+    if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "IA-32 fixup table overflow");
+    X86Fixup *f = &s_fix[s_fix_cnt++];
+    f->patch_off = s_off;
+    f->kind = kind;
+    f->target_id = target_id;
+    f->addend = 0;
+    f->extern_name[0] = '\0';
+    e16(0);
 }
 
 /* mov r32, imm32 where the immediate is resolved by a fixup. */
@@ -236,10 +409,10 @@ static void mov_fix32(uint8_t rd, uint32_t kind, uint32_t target_id) {
 /* Bases mark the high end of each downward-growing area. Slot zero must
  * fit a full double below that boundary, clear of the saved edi. */
 static int32_t extra_disp(uint32_t slot) {
-    return -(int32_t)(s_extra_base + (slot + 1u) * 8u);
+    return -(int32_t)(s_extra_base + (slot + 1u) * s_slot_stride);
 }
 static int32_t spill_disp(uint32_t slot) {
-    return -(int32_t)(s_spill_base + (slot + 1u) * 8u);
+    return -(int32_t)(s_spill_base + (slot + 1u) * s_slot_stride);
 }
 /* Local objects are laid out upward from the low end of the local region, so
  * the object at `off` starts at [ebp - local_top + off].  Addressing them from
@@ -249,15 +422,26 @@ static int32_t local_disp(uint32_t off) {
 }
 
 /* --- Operand loading / result storing --------------------------------------- */
+static uint32_t scratch_slot(uint32_t requested) {
+    if (is_gpr(requested) && !(s_busy_mask & (1u << requested))) return requested;
+    return pick_scratch(8, 8, 8);
+}
+
 static uint32_t load_int_op(uint16_t w, uint32_t scratch) {
     if (w == WIRE_NONE) cf_die(0, "IA-32: missing operand");
     const Node *m = &g_cf.nodes[w];
+    if (s_flop_fold[w] && m->op == OP_FFLOP_RD && s_cur_slots) {
+        uint32_t r = scratch_slot(scratch);
+        mov_rm((uint8_t)r, X_EBP, -1, 0, extra_disp(s_cur_slots[m->imm].spill_idx));
+        return r;
+    }
     /* A constant that PnR homed in a GPR is already materialized there by
      * its OP_CONST node: use that register instead of re-emitting mov $imm. */
     if (is_gpr(m->reg) && !(m->flags & FLAG_FLOAT)) return m->reg;
     if (m->op == OP_CONST && !(m->flags & FLAG_FLOAT)) {
-        mov_ri((uint8_t)scratch, (uint32_t)g_cf.consts[m->imm]);
-        return scratch;
+        uint32_t r = scratch_slot(scratch);
+        mov_ri((uint8_t)r, (uint32_t)g_cf.consts[m->imm]);
+        return r;
     }
     if (m->flags & FLAG_FLOAT)
         cf_die(0, "IA-32: floating-point operand used as an integer (wire=%u op=%s reg=%u consumer=%u %s aux=%u)",
@@ -265,16 +449,55 @@ static uint32_t load_int_op(uint16_t w, uint32_t scratch) {
                cf_op_name(g_cf.nodes[s_cur_node].op), g_cf.nodes[s_cur_node].aux);
     if (is_gpr(m->reg)) return m->reg;
     if (m->reg == REG_SPILLED) {
-        mov_rm((uint8_t)scratch, X_EBP, -1, 0, spill_disp(m->next));
-        return scratch;
+        uint32_t r = scratch_slot(scratch);
+        mov_rm((uint8_t)r, X_EBP, -1, 0, spill_disp(m->next));
+        return r;
     }
     cf_die(0, "IA-32: unallocated operand (wire=%u op=%s reg=%u flags=%02x imm=%d)",
            w, cf_op_name(m->op), m->reg, m->flags, m->imm);
     return scratch;
 }
 
+static void load_into(uint16_t w, uint32_t rd) {
+    uint32_t r = load_int_op(w, rd);
+    if (r != rd) mov_rr((uint8_t)rd, (uint8_t)r);
+}
+
+/* Like load_int_op() with lazy scratch selection: if the operand already
+ * has a register home no scratch is picked (so all three exclusion regs may
+ * be live), otherwise a free scratch excluding a, b and c is used. */
+static uint32_t load_int_ex(uint16_t w, uint32_t a, uint32_t b, uint32_t c) {
+    if (w == WIRE_NONE) cf_die(0, "IA-32: missing operand");
+    const Node *m = &g_cf.nodes[w];
+    if (s_flop_fold[w] && m->op == OP_FFLOP_RD && s_cur_slots) {
+        uint32_t r = pick_scratch(a, b, c);
+        mov_rm((uint8_t)r, X_EBP, -1, 0, extra_disp(s_cur_slots[m->imm].spill_idx));
+        return r;
+    }
+    if (is_gpr(m->reg) && !(m->flags & FLAG_FLOAT)) return m->reg;
+    if (m->op == OP_CONST && !(m->flags & FLAG_FLOAT)) {
+        uint32_t r = pick_scratch(a, b, c);
+        mov_ri((uint8_t)r, (uint32_t)g_cf.consts[m->imm]);
+        return r;
+    }
+    if (m->flags & FLAG_FLOAT)
+        cf_die(0, "IA-32: floating-point operand used as an integer (wire=%u op=%s reg=%u consumer=%u %s aux=%u)",
+               w, cf_op_name(m->op), m->reg, s_cur_node,
+               cf_op_name(g_cf.nodes[s_cur_node].op), g_cf.nodes[s_cur_node].aux);
+    if (is_gpr(m->reg)) return m->reg;
+    if (m->reg == REG_SPILLED) {
+        uint32_t r = pick_scratch(a, b, c);
+        mov_rm((uint8_t)r, X_EBP, -1, 0, spill_disp(m->next));
+        return r;
+    }
+    cf_die(0, "IA-32: unallocated operand (wire=%u op=%s reg=%u flags=%02x imm=%d)",
+           w, cf_op_name(m->op), m->reg, m->flags, m->imm);
+    return 8;
+}
+
 static uint32_t dst_int_reg(const Node *n, uint32_t scratch) {
-    return is_gpr(n->reg) ? n->reg : scratch;
+    if (is_gpr(n->reg)) return n->reg;
+    return scratch_slot(scratch);
 }
 
 /* A constant operand that fits a 32-bit IA-32 immediate. */
@@ -288,6 +511,13 @@ static bool x86_const32(uint16_t w, int32_t *out) {
     return true;
 }
 
+/* A non-float value parked in its spill slot (loadable as a memory operand). */
+static bool x86_is_spill(uint16_t w) {
+    if (w == WIRE_NONE) return false;
+    const Node *m = &g_cf.nodes[w];
+    return !(m->flags & FLAG_FLOAT) && m->reg == REG_SPILLED && m->op != OP_CONST;
+}
+
 static void store_int_dst(const Node *n, uint32_t r) {
     if (is_gpr(n->reg)) {
         if (n->reg != r) mov_rr((uint8_t)n->reg, (uint8_t)r);
@@ -298,12 +528,42 @@ static void store_int_dst(const Node *n, uint32_t r) {
 
 /* --- Branches --------------------------------------------------------------- */
 static void jmp_rel32(uint32_t label) {
+    if (s_use_rel16) {
+        uint32_t start = s_off;
+        if (s_lbl_seen[label]) {
+            int32_t rel = (int32_t)s_lbl[label] - (int32_t)(s_off + 2);
+            if (rel >= -128 && rel <= 127) {
+                eb(0xEB); eb((uint8_t)(int8_t)rel);
+                x86_br_record(start, label, 0, 0, 2);
+                return;
+            }
+        }
+        eb(0xE9);
+        add_fixup16(XF_LBL_REL16, label);
+        x86_br_record(start, label, 0, 0, 3);
+        return;
+    }
     p_op32();
     eb(0xE9);
     add_fixup(XF_LBL_REL32, label);
 }
 
 static void jcc_rel32(uint8_t cc, uint32_t label) {
+    if (s_use_rel16) {
+        uint32_t start = s_off;
+        if (s_lbl_seen[label]) {
+            int32_t rel = (int32_t)s_lbl[label] - (int32_t)(s_off + 2);
+            if (rel >= -128 && rel <= 127) {
+                eb((uint8_t)(0x70u + cc)); eb((uint8_t)(int8_t)rel);
+                x86_br_record(start, label, 1, cc, 2);
+                return;
+            }
+        }
+        eb(0x0F); eb((uint8_t)(0x80u + cc));
+        add_fixup16(XF_LBL_REL16, label);
+        x86_br_record(start, label, 1, cc, 4);
+        return;
+    }
     p_op32();
     eb(0x0F); eb((uint8_t)(0x80u + cc));
     add_fixup(XF_LBL_REL32, label);
@@ -348,58 +608,125 @@ static int32_t x86_arg_bytes(CType t) {
     return 4;
 }
 
-static uint32_t s_saved_callee_mask;
 
 /* Which callee-saved GPRs (ebx=3, esi=6, edi=7) a function actually uses.
  * Any inline asm may clobber all three (operands are staged directly into
  * physical registers), so keep all of them for asm functions. */
 static uint32_t x86_callee_saved_mask(IPCore *core) {
     uint32_t mask = 0;
+    for (uint16_t s = 0; s < core->num_locals; s++) {
+        uint8_t p = core->slots[s].phys;
+        if (p == X_EBX || p == X_ESI || p == X_EDI) mask |= (1u << p);
+    }
     for (uint32_t ni = core->start_node; ni < core->end_node; ni++) {
         const Node *n = &g_cf.nodes[ni];
         if (n->flags & FLAG_DEAD) continue;
-        if (n->op == OP_ASM_BYTES || n->op == OP_X86_ASM_STAGE ||
-            n->op == OP_X86_ASM_STORE || n->op == OP_ASM_FIXED ||
-            n->op == OP_ASM_SECTION_DATA)
+        if (n->op == OP_ASM_FIXED || n->op == OP_ASM_SECTION_DATA)
             return (1u << X_EBX) | (1u << X_ESI) | (1u << X_EDI);
+        if (n->op == OP_X86_ASM_STAGE) {
+            uint32_t r = (uint32_t)n->imm;
+            if (r == X_EBX || r == X_ESI || r == X_EDI) mask |= (1u << r);
+            continue;
+        }
+        if (n->op == OP_X86_ASM_STORE) {
+            uint32_t r = n->aux;
+            if (r == X_EBX || r == X_ESI || r == X_EDI) mask |= (1u << r);
+            continue;
+        }
+        if (n->op == OP_ASM_BYTES) {
+            mask |= ((uint32_t)n->next) &
+                    ((1u << X_EBX) | (1u << X_ESI) | (1u << X_EDI));
+            continue;
+        }
+        if (n->op == OP_REG_READ || n->op == OP_REG_WRITE) {
+            uint32_t r = (uint32_t)n->imm;
+            if (r == X_EBX || r == X_ESI || r == X_EDI) mask |= (1u << r);
+            continue;
+        }
         if (n->reg == X_EBX || n->reg == X_ESI || n->reg == X_EDI)
             mask |= (1u << n->reg);
     }
     return mask;
 }
 
+static bool core_uses_frame_pointer(IPCore *core) {
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->op == OP_FRAME_ADDR || n->op == OP_RET_ADDR ||
+            n->op == OP_ALLOCA || n->op == OP_VA_BASE)
+            return true;
+    }
+    return false;
+}
+
+static bool core_needs_wide_slots(IPCore *core) {
+    for (uint16_t s = 0; s < core->num_locals; s++)
+        if (core->slots[s].is_fp || core->slots[s].is_vec) return true;
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if ((n->flags & FLAG_FLOAT) || cf_wire_is_vec(core, n)) return true;
+    }
+    return false;
+}
+
 static void emit_prologue(IPCore *core) {
-    /* [ebp-4..-12] hold ebx/esi/edi, so frame slots start below them. */
-    uint32_t raw = 16u + (uint32_t)core->num_extra_flops * 8u +
-                   (uint32_t)core->num_spills * 8u + core->local_mem_bytes;
-    /* After `push ebp` esp is 8 mod 16.  A frame of 8 mod 16 bytes leaves
-     * esp 16-byte aligned in the body, which is what call sites need.  In
-     * 16-bit real-mode setup code (gcc uses -mpreferred-stack-boundary=2)
-     * 4-byte alignment suffices and saves frame bytes. */
-    if (s_code16) s_frame = (int32_t)((raw + 3u) & ~3u);
-    else s_frame = (int32_t)((raw + 8u + 15u) & ~15u);
-
-    p_op32();
-    eb(0x55);              /* push ebp */
-    p_op32();
-    eb(0x89); eb(0xE5);    /* mov ebp, esp */
-    g_cf.dos_stack_bytes += (uint64_t)s_frame + 128u;
-    if (s_frame) { p_op32(); eb(0x81); eb(0xEC); e32((uint32_t)s_frame); } /* sub esp, frame */
-
+    s_slot_stride = core_needs_wide_slots(core) ? 8u : 4u;
     s_saved_callee_mask = x86_callee_saved_mask(core);
-    if (s_saved_callee_mask & (1u << X_EBX)) mov_mr(X_EBP, -1, 0, -4,  X_EBX);
-    if (s_saved_callee_mask & (1u << X_ESI)) mov_mr(X_EBP, -1, 0, -8,  X_ESI);
-    if (s_saved_callee_mask & (1u << X_EDI)) mov_mr(X_EBP, -1, 0, -12, X_EDI);
-
-    s_extra_base = 16u;
-    s_spill_base = s_extra_base + (uint32_t)core->num_extra_flops * 8u;
-    s_local_base = s_spill_base + (uint32_t)core->num_spills * 8u;
+    uint32_t nsave = 0;
+    if (s_saved_callee_mask & (1u << X_EBX)) nsave++;
+    if (s_saved_callee_mask & (1u << X_ESI)) nsave++;
+    if (s_saved_callee_mask & (1u << X_EDI)) nsave++;
+    uint32_t raw;
+    if (s_code16) {
+        s_extra_base = nsave * 4u;
+        raw = s_extra_base + (uint32_t)core->num_extra_flops * s_slot_stride +
+              (uint32_t)core->num_spills * s_slot_stride + core->local_mem_bytes;
+        s_frame = (int32_t)((raw + 3u) & ~3u);
+    } else {
+        s_extra_base = 16u;
+        raw = 16u + (uint32_t)core->num_extra_flops * s_slot_stride +
+              (uint32_t)core->num_spills * s_slot_stride + core->local_mem_bytes;
+        s_frame = (int32_t)((raw + 8u + 15u) & ~15u);
+    }
+    s_spill_base = s_extra_base + (uint32_t)core->num_extra_flops * s_slot_stride;
+    s_local_base = s_spill_base + (uint32_t)core->num_spills * s_slot_stride;
     s_local_top  = s_local_base + core->local_mem_bytes;
-
     if (cf_safe_getenv("CF_PNR_CHECK") != NULL &&
         s_local_base + core->local_mem_bytes > (uint32_t)s_frame)
         cf_die(0, "IA-32 core '%s': locals end at %u but the frame is only %d bytes",
                core->name, s_local_base + core->local_mem_bytes, s_frame);
+
+    s_frame_omit = s_code16 && s_frame == 0 && nsave == 0 &&
+                   !core_uses_frame_pointer(core);
+    if (!s_frame_omit) {
+        p_op32();
+        eb(0x55);              /* push ebp */
+        p_op32();
+        eb(0x89); eb(0xE5);    /* mov ebp, esp */
+        g_cf.dos_stack_bytes += (uint64_t)s_frame + 128u;
+        if (s_code16) {
+            if (s_saved_callee_mask & (1u << X_EBX)) push_r(X_EBX);
+            if (s_saved_callee_mask & (1u << X_ESI)) push_r(X_ESI);
+            if (s_saved_callee_mask & (1u << X_EDI)) push_r(X_EDI);
+            int32_t rem = s_frame - (int32_t)(nsave * 4u);
+            if (rem > 0) {
+                p_op32();
+                if (rem <= 127) { eb(0x83); eb(0xEC); eb((uint8_t)rem); }
+                else { eb(0x81); eb(0xEC); e32((uint32_t)rem); }
+            }
+        } else {
+            if (s_frame) {
+                p_op32();
+                if (s_frame <= 127) { eb(0x83); eb(0xEC); eb((uint8_t)s_frame); }
+                else { eb(0x81); eb(0xEC); e32((uint32_t)s_frame); }
+            }
+            if (s_saved_callee_mask & (1u << X_EBX)) mov_mr(X_EBP, -1, 0, -4,  X_EBX);
+            if (s_saved_callee_mask & (1u << X_ESI)) mov_mr(X_EBP, -1, 0, -8,  X_ESI);
+            if (s_saved_callee_mask & (1u << X_EDI)) mov_mr(X_EBP, -1, 0, -12, X_EDI);
+        }
+    }
 
     /* Incoming arguments: [ebp+8], [ebp+12], ... (cdecl).  Each argument
      * occupies its ABI size rounded to 4 bytes.  With -mregparm the first
@@ -432,7 +759,7 @@ static void emit_prologue(IPCore *core) {
              * callee's struct-param code expects an address to copy from, so
              * hand it the address of the incoming bytes. */
             uint32_t sz = (cf_type_size(pty) + 3u) & ~3u;
-            p_addr32(); p_op32(); eb(0x8D); modrm_mem(X_EAX, X_EBP, -1, 0, src); /* lea eax, [ebp+src] */
+            p_addr(X_EBP, -1); p_op32(); eb(0x8D); modrm_mem(X_EAX, X_EBP, -1, 0, src); /* lea eax, [ebp+src] */
             if (phys == REG_SPILLED)
                 mov_mr(X_EBP, -1, 0, extra_disp(core->slots[p].spill_idx), X_EAX);
             else if (phys != REG_NONE) {
@@ -457,6 +784,29 @@ static void emit_prologue(IPCore *core) {
 }
 
 static void emit_epilogue(void) {
+    if (s_frame_omit) {
+        p_op32(); eb(0xC3);
+        return;
+    }
+    if (s_code16) {
+        if (s_saved_callee_mask) {
+            uint32_t nsave = 0;
+            if (s_saved_callee_mask & (1u << X_EBX)) nsave++;
+            if (s_saved_callee_mask & (1u << X_ESI)) nsave++;
+            if (s_saved_callee_mask & (1u << X_EDI)) nsave++;
+            p_op32(); eb(0x8D);
+            modrm_mem(X_ESP, X_EBP, -1, 0, -(int32_t)nsave * 4);
+            if (s_saved_callee_mask & (1u << X_EDI)) pop_r(X_EDI);
+            if (s_saved_callee_mask & (1u << X_ESI)) pop_r(X_ESI);
+            if (s_saved_callee_mask & (1u << X_EBX)) pop_r(X_EBX);
+            pop_r(X_EBP);
+            p_op32(); eb(0xC3);
+            return;
+        }
+        p_op32(); eb(0xC9);
+        p_op32(); eb(0xC3);
+        return;
+    }
     if (s_saved_callee_mask & (1u << X_EBX)) mov_rm(X_EBX, X_EBP, -1, 0, -4);
     if (s_saved_callee_mask & (1u << X_ESI)) mov_rm(X_ESI, X_EBP, -1, 0, -8);
     if (s_saved_callee_mask & (1u << X_EDI)) mov_rm(X_EDI, X_EBP, -1, 0, -12);
@@ -473,14 +823,14 @@ static void byte_store(int base, int index, int scale, int32_t disp, uint8_t val
     int32_t d = disp;
     if (value > 3) {
         if (b == X_EAX || idx == X_EAX) {
-            p_addr32(); p_op32(); eb(0x8D); modrm_mem(X_ECX, b, idx, sc, d); /* lea ecx, [addr] */
+            p_addr(b, idx); p_op32(); eb(0x8D); modrm_mem(X_ECX, b, idx, sc, d); /* lea ecx, [addr] */
             b = X_ECX; idx = -1; sc = 0; d = 0;
         }
         p_op32(); eb((uint8_t)(0x90u + value)); /* xchg eax, value */
-        p_addr32(); eb(0x88); modrm_mem(X_EAX, b, idx, sc, d);
+        p_addr(b, idx); eb(0x88); modrm_mem(X_EAX, b, idx, sc, d);
         p_op32(); eb((uint8_t)(0x90u + value));
     } else {
-        p_addr32(); eb(0x88); modrm_mem(value, b, idx, sc, d);
+        p_addr(b, idx); eb(0x88); modrm_mem(value, b, idx, sc, d);
     }
 }
 
@@ -505,24 +855,50 @@ static int32_t dst_fp_disp(const Node *n) {
 static bool node_f32(const Node *n) { return (n->flags & FLAG_F32) != 0; }
 
 static void x87_mem(uint8_t opcode, uint8_t reg, int32_t disp) {
-    p_addr32(); eb(opcode); modrm_mem(reg, X_EBP, -1, 0, disp);
+    p_addr(X_EBP, -1); eb(opcode); modrm_mem(reg, X_EBP, -1, 0, disp);
 }
 static void fp_load(int32_t disp, bool f32)  { x87_mem(f32 ? 0xD9 : 0xDD, 0, disp); } /* fld  */
 static void fp_store(int32_t disp, bool f32) { x87_mem(f32 ? 0xD9 : 0xDD, 3, disp); } /* fstp */
 static void fp_arith(uint8_t sub, int32_t disp, bool f32) {
     /* sub: 0 add, 1 mul, 4 sub, 6 div */
-    p_addr32(); eb(f32 ? 0xD8 : 0xDC); modrm_mem(sub, X_EBP, -1, 0, disp);
+    p_addr(X_EBP, -1); eb(f32 ? 0xD8 : 0xDC); modrm_mem(sub, X_EBP, -1, 0, disp);
+}
+
+static bool abs_mem_info(uint16_t base_w, uint32_t *kind, uint32_t *target);
+
+static bool fold_const_index(uint16_t index_w, uint8_t scale, int32_t *disp) {
+    if (index_w == WIRE_NONE) return false;
+    int32_t ci;
+    if (!x86_const32(index_w, &ci)) return false;
+    *disp = (int32_t)((uint32_t)*disp + (uint32_t)ci * scale);
+    return true;
 }
 
 /* Load `kind` from [base + index*scale + disp] into `dst`. */
 static void emit_load_mem(uint32_t dst, uint8_t kind, uint16_t base_w,
                           uint16_t index_w, uint8_t scale, int32_t disp) {
-    uint32_t base = load_int_op(base_w, pick_scratch(dst, 8, 8));
+    uint32_t base = 0;
+    int32_t mdisp = disp;
+    uint32_t abs_kind = 0, abs_target = 0;
+    bool absf = abs_mem_info(base_w, &abs_kind, &abs_target);
+    bool folded = !absf && base_w != WIRE_NONE &&
+                  g_cf.nodes[base_w].op == OP_STACK_ADDR && s_stack_fold[base_w];
+    if (absf) {
+        /* absolute [disp32] operand with a relocation in the displacement */
+        if (index_w != WIRE_NONE) cf_die(0, "IA-32: indexed absolute load");
+    } else if (folded) {
+        base = X_EBP;
+        mdisp += local_disp((uint32_t)g_cf.nodes[base_w].imm);
+    } else {
+        /* If dst is a free scratch, the base may be loaded straight into it
+         * and then overwritten by the final load from [base+...]. */
+        base = load_int_ex(base_w, 8, 8, 8);
+    }
     int index = -1;
-    if (index_w != WIRE_NONE)
-        index = (int)load_int_op(index_w, pick_scratch(base, dst, 8));
+    if (!fold_const_index(index_w, scale, &mdisp) && index_w != WIRE_NONE)
+        index = (int)load_int_ex(index_w, dst, folded ? X_EBP : base, 8);
 
-    p_addr32();
+    p_addr(absf ? -1 : (int)base, index);
     switch (kind) {
     case MEM_U8:  p_op32(); eb(0x0F); eb(0xB6); break;
     case MEM_I8:  p_op32(); eb(0x0F); eb(0xBE); break;
@@ -531,7 +907,12 @@ static void emit_load_mem(uint32_t dst, uint8_t kind, uint16_t base_w,
     case MEM_I32: case MEM_U32: p_op32(); eb(0x8B); break;
     default: cf_die(0, "IA-32: unsupported memory kind %u for a scalar load", kind);
     }
-    modrm_mem((uint8_t)dst, (int)base, index, scale, disp);
+    if (absf) {
+        eb((uint8_t)(((dst & 7u) << 3) | 5u));
+        add_fixup_add(abs_kind, abs_target, mdisp);
+    } else {
+        modrm_mem((uint8_t)dst, (int)base, index, scale, mdisp);
+    }
 }
 
 /* Store `value_w` to [base + index*scale + disp].  Base and index are
@@ -539,22 +920,96 @@ static void emit_load_mem(uint32_t dst, uint8_t kind, uint16_t base_w,
 static void emit_store_mem(uint8_t kind, uint16_t value_w, uint16_t base_w,
                            uint16_t index_w, uint8_t scale, int32_t disp) {
     const Node *vn = &g_cf.nodes[value_w];
+    uint32_t abs_kind = 0, abs_target = 0;
+    bool absf = abs_mem_info(base_w, &abs_kind, &abs_target);
+    if (absf) {
+        int32_t cimm;
+        bool vconst = x86_const32(value_w, &cimm) &&
+                      (!is_gpr(vn->reg) || s_const_fold[value_w]);
+        if (vconst) {
+            uint32_t width = cf_mem_width(kind);
+            p_addr(-1, -1);
+            if (kind == MEM_U16 || kind == MEM_I16) {
+                p_op16(); eb(0xC7); eb(5u); add_fixup_add(abs_kind, abs_target, disp); e16((uint16_t)cimm);
+            } else {
+                p_op32(); eb(0xC7); eb(5u); add_fixup_add(abs_kind, abs_target, disp); e32((uint32_t)cimm);
+            }
+            (void)width;
+            return;
+        }
+        uint32_t value = load_int_ex(value_w, 8, 8, 8);
+        p_addr(-1, -1);
+        if (kind == MEM_U16 || kind == MEM_I16) {
+            p_op16(); eb(0x89); eb((uint8_t)(((value & 7u) << 3) | 5u));
+        } else {
+            p_op32(); eb(0x89); eb((uint8_t)(((value & 7u) << 3) | 5u));
+        }
+        add_fixup_add(abs_kind, abs_target, disp);
+        return;
+    }
+    bool folded = base_w != WIRE_NONE &&
+                  g_cf.nodes[base_w].op == OP_STACK_ADDR && s_stack_fold[base_w];
+    int32_t mdisp = disp;
+    if (folded) mdisp += local_disp((uint32_t)g_cf.nodes[base_w].imm);
     uint32_t vhome = is_gpr(vn->reg) ? vn->reg : 8;
-    uint32_t base = load_int_op(base_w, pick_scratch(vhome, 8, 8));
+    uint32_t base;
     int index = -1;
-    if (index_w != WIRE_NONE)
-        index = (int)load_int_op(index_w, pick_scratch(vhome, base, 8));
-    uint32_t value = load_int_op(value_w, pick_scratch(base, index >= 0 ? (uint32_t)index : 8, 8));
-
+    if (folded) {
+        base = X_EBP;
+        if (index_w != WIRE_NONE && !fold_const_index(index_w, scale, &mdisp)) {
+            int32_t cimm;
+            bool vconst = x86_const32(value_w, &cimm) &&
+                          (!is_gpr(vn->reg) || s_const_fold[value_w]);
+            if (vconst) {
+                uint32_t tmpidx = load_int_ex(index_w, 8, 8, 8);
+                index = (int)tmpidx;
+                switch (kind) {
+                case MEM_U8: case MEM_I8:  mov_mi8((int)base, index, scale, mdisp, (uint8_t)cimm); return;
+                case MEM_U16: case MEM_I16: mov_mi16((int)base, index, scale, mdisp, (uint16_t)cimm); return;
+                case MEM_I32: case MEM_U32: mov_mi((int)base, index, scale, mdisp, (uint32_t)cimm); return;
+                default: cf_die(0, "IA-32: unsupported memory kind %u for a scalar store", kind);
+                }
+            }
+            index = (int)load_int_ex(index_w, vhome, 8, 8);
+        }
+    } else {
+        base = load_int_op(base_w, pick_scratch(vhome, 8, 8));
+        if (index_w != WIRE_NONE && !fold_const_index(index_w, scale, &mdisp)) {
+            int32_t cimm;
+            bool vconst = x86_const32(value_w, &cimm) &&
+                          (!is_gpr(vn->reg) || s_const_fold[value_w]);
+            if (vconst) {
+                int idx = (int)load_int_ex(index_w, base, 8, 8);
+                switch (kind) {
+                case MEM_U8: case MEM_I8:  mov_mi8((int)base, idx, scale, mdisp, (uint8_t)cimm); return;
+                case MEM_U16: case MEM_I16: mov_mi16((int)base, idx, scale, mdisp, (uint16_t)cimm); return;
+                case MEM_I32: case MEM_U32: mov_mi((int)base, idx, scale, mdisp, (uint32_t)cimm); return;
+                default: cf_die(0, "IA-32: unsupported memory kind %u for a scalar store", kind);
+                }
+            }
+            index = (int)load_int_ex(index_w, base, 8, 8);
+        }
+    }
+    int32_t cimm;
+    if (x86_const32(value_w, &cimm) &&
+        (!is_gpr(vn->reg) || s_const_fold[value_w])) {
+        switch (kind) {
+        case MEM_U8: case MEM_I8:  mov_mi8((int)base, index, scale, mdisp, (uint8_t)cimm); return;
+        case MEM_U16: case MEM_I16: mov_mi16((int)base, index, scale, mdisp, (uint16_t)cimm); return;
+        case MEM_I32: case MEM_U32: mov_mi((int)base, index, scale, mdisp, (uint32_t)cimm); return;
+        default: cf_die(0, "IA-32: unsupported memory kind %u for a scalar store", kind);
+        }
+    }
+    uint32_t value = load_int_ex(value_w, base, index >= 0 ? (uint32_t)index : 8, 8);
     switch (kind) {
     case MEM_U8: case MEM_I8:
-        byte_store((int)base, index, scale, disp, (uint8_t)value);
+        byte_store((int)base, index, scale, mdisp, (uint8_t)value);
         break;
     case MEM_U16: case MEM_I16:
-        p_addr32(); p_op16(); eb(0x89); modrm_mem((uint8_t)value, (int)base, index, scale, disp);
+        p_addr((int)base, index); p_op16(); eb(0x89); modrm_mem((uint8_t)value, (int)base, index, scale, mdisp);
         break;
     case MEM_I32: case MEM_U32:
-        p_addr32(); p_op32(); eb(0x89); modrm_mem((uint8_t)value, (int)base, index, scale, disp);
+        p_addr((int)base, index); p_op32(); eb(0x89); modrm_mem((uint8_t)value, (int)base, index, scale, mdisp);
         break;
     default:
         cf_die(0, "IA-32: unsupported memory kind %u for a scalar store", kind);
@@ -580,20 +1035,314 @@ static bool x86_handles_fp(uint8_t op) {
 }
 
 /* --- Per-core emission ------------------------------------------------------ */
+/* Which integer CONST nodes can be dropped entirely because every use encodes
+ * the immediate in the instruction (ALU/CMP immediate, MOV [mem],imm,
+ * FLOP-store immediate, push imm, ...).  Skipping the OP_CONST materialisation
+ * removes a `mov reg, imm32` per constant. */
+static bool x86_const_use_foldable(const Node *u, int pos) {
+    switch (u->op) {
+    case OP_ADD: case OP_AND: case OP_OR: case OP_XOR:
+        return pos == 1;
+    case OP_SUB:
+        return pos == 1;
+    case OP_CMP: case OP_BR_CMP:
+        return pos == 1;
+    case OP_MEM_ST:
+        if (pos == 1) return true; /* constant index folded into displacement */
+        if (pos != 2) return false;
+        if (MEM_AUX_KIND(u->aux) == MEM_F32 || MEM_AUX_KIND(u->aux) == MEM_F64)
+            return false;
+        return true;
+    case OP_MEM_LD:
+        return pos == 1;
+    case OP_FFLOP_WR:
+        return pos == 0 && !(u->flags & FLAG_FLOAT);
+    case OP_RET:
+        return pos == 0 && u->imm != 8 && !(u->flags & FLAG_FLOAT);
+    case OP_ARG:
+        return pos == 0 && u->imm != 8 && u->imm >= 0 &&
+               !(u->aux & ARG_QUAD) && !(u->flags & FLAG_FLOAT);
+    case OP_X86_ASM_STAGE:
+        return pos == 0;
+    default:
+        return false;
+    }
+}
+
+static bool mem_fold_no_barrier_between(uint32_t from, uint32_t to) {
+    for (uint32_t k = from + 1; k < to; k++) {
+        const Node *n = &g_cf.nodes[k];
+        if (n->flags & FLAG_DEAD) continue;
+        uint8_t op = n->op;
+        if (op == OP_MEM_ST || op == OP_ATOMIC_ST || op == OP_ATOMIC_ADD ||
+            op == OP_ATOMIC_RMW || op == OP_ATOMIC_CAS ||
+            cf_op_is_inline_asm(op) || op == OP_COMPILER_BARRIER ||
+            op == OP_CORE_CALL || op == OP_CORE_TAIL || op == OP_CALL_IND ||
+            op == OP_EXTERN_CALL || op == OP_LABEL || op == OP_JMP ||
+            op == OP_JMP_IND || op == OP_SWITCH_TBL || op == OP_RET ||
+            op == OP_BRZ || op == OP_BRNZ || op == OP_BR_CMP ||
+            op == OP_BR_CMP_IMM || op == OP_BR_FCMP || op == OP_MEM_BLOCK ||
+            op == OP_POKE8 || op == OP_POKE32 || op == OP_POKE64 || op == OP_VSTORE ||
+            op == OP_WFI || op == OP_POWEROFF || op == OP_BREAKPOINT)
+            return false;
+    }
+    return true;
+}
+
+/* Returns the frame displacement when wire w is available directly in a
+ * spilled memory slot (either an already-spilled value or a single-use
+ * FFLOP_RD being folded into its consumer). */
+static bool x86_mem_operand(uint16_t w, int32_t *disp) {
+    if (w == WIRE_NONE) return false;
+    const Node *m = &g_cf.nodes[w];
+    if (s_flop_fold[w] && m->op == OP_FFLOP_RD && s_cur_slots) {
+        *disp = extra_disp(s_cur_slots[m->imm].spill_idx);
+        return true;
+    }
+    if (!(m->flags & FLAG_FLOAT) && m->op != OP_CONST && m->reg == REG_SPILLED) {
+        *disp = spill_disp(m->next);
+        return true;
+    }
+    return false;
+}
+
+static bool abs_mem_info(uint16_t base_w, uint32_t *kind, uint32_t *target) {
+    if (base_w == WIRE_NONE || !s_abs_fold[base_w]) return false;
+    const Node *n = &g_cf.nodes[base_w];
+    *target = (uint32_t)n->imm;
+    if (n->op == OP_GLOB_ADDR) *kind = XF_ABS_DATA;
+    else if (n->op == OP_CORE_ADDR && n->aux == 1) *kind = XF_ABS_EXTERN;
+    else return false;
+    return true;
+}
+
+static bool flop_fold_scan_safe(uint32_t from, uint32_t to, int slot) {
+    for (uint32_t k = from + 1; k < to; k++) {
+        const Node *n = &g_cf.nodes[k];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->op == OP_FFLOP_WR && n->imm == slot) return false;
+        if (n->op == OP_LABEL || n->op == OP_JMP || n->op == OP_JMP_IND ||
+            n->op == OP_SWITCH_TBL || n->op == OP_RET || n->op == OP_CORE_TAIL ||
+            n->op == OP_BRZ || n->op == OP_BRNZ || n->op == OP_BR_CMP ||
+            n->op == OP_BR_CMP_IMM || n->op == OP_BR_FCMP ||
+            cf_op_is_inline_asm(n->op) || n->op == OP_COMPILER_BARRIER ||
+            n->op == OP_MEM_BLOCK || cf_op_is_atomic(n->op))
+            return false;
+    }
+    return true;
+}
+
+static void compute_const_fold(IPCore *core) {
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        Node *n = &g_cf.nodes[i];
+        s_const_fold[i] = (n->op == OP_CONST && !(n->flags & FLAG_FLOAT) &&
+                           !(n->flags & FLAG_DEAD)) ? 1 : 0;
+        s_stack_fold[i] = (n->op == OP_STACK_ADDR && !(n->flags & FLAG_DEAD)) ? 1 : 0;
+        s_mem_fold[i] = 0;
+        s_flop_fold[i] = 0;
+        s_abs_fold[i] = ((n->op == OP_GLOB_ADDR ||
+                          (n->op == OP_CORE_ADDR && n->aux == 1)) &&
+                         !(n->flags & FLAG_DEAD)) ? 1 : 0;
+        s_wire_use_count[i] = 0;
+        s_wire_unique_user[i] = 0;
+    }
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        uint16_t ws[3] = { n->in0, n->in1, n->in2 };
+        for (int pos = 0; pos < 3; pos++) {
+            uint16_t w = ws[pos];
+            if (w == WIRE_NONE || w >= core->end_node) continue;
+            if (s_wire_use_count[w] < 65535) s_wire_use_count[w]++;
+            s_wire_unique_user[w] = (uint16_t)i;
+        }
+    }
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        s_rmw_op[i] = 0; s_rmw_wr[i] = 0; s_selfcopy_wr[i] = 0;
+    }
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *wr = &g_cf.nodes[i];
+        if ((wr->flags & FLAG_DEAD) || wr->op != OP_FFLOP_WR ||
+            (wr->flags & FLAG_FLOAT) || wr->in0 == WIRE_NONE || wr->in0 >= i)
+            continue;
+        const Node *src = &g_cf.nodes[wr->in0];
+        if (src->op != OP_FFLOP_RD || src->imm != wr->imm) continue;
+        bool safe = true;
+        for (uint32_t k = wr->in0 + 1; k < i; k++) {
+            const Node *kn = &g_cf.nodes[k];
+            if (kn->flags & FLAG_DEAD) continue;
+            if (kn->op == OP_FFLOP_WR && kn->imm == wr->imm) { safe = false; break; }
+            if (kn->op == OP_LABEL || kn->op == OP_JMP || kn->op == OP_JMP_IND ||
+                kn->op == OP_SWITCH_TBL || kn->op == OP_RET || kn->op == OP_CORE_TAIL ||
+                kn->op == OP_BRZ || kn->op == OP_BRNZ || kn->op == OP_BR_CMP ||
+                kn->op == OP_BR_CMP_IMM || kn->op == OP_BR_FCMP ||
+                cf_op_is_inline_asm(kn->op) || kn->op == OP_COMPILER_BARRIER) {
+                safe = false; break;
+            }
+        }
+        if (safe) s_selfcopy_wr[i] = 1;
+    }
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *wr = &g_cf.nodes[i];
+        if ((wr->flags & FLAG_DEAD) || wr->op != OP_FFLOP_WR ||
+            (wr->flags & FLAG_FLOAT)) continue;
+        int slot = wr->imm;
+        if (slot < 0 || (uint32_t)slot >= core->num_locals) continue;
+        if (wr->in0 == WIRE_NONE || wr->in0 >= i ||
+            s_wire_use_count[wr->in0] != 1 ||
+            s_wire_unique_user[wr->in0] != i) continue;
+        uint32_t opi = wr->in0;
+        const Node *on = &g_cf.nodes[opi];
+        if ((on->flags & FLAG_DEAD) ||
+            (on->op != OP_ADD_IMM && on->op != OP_SUB_IMM && on->op != OP_AND_IMM))
+            continue;
+        if (on->in0 == WIRE_NONE || on->in0 >= opi ||
+            s_wire_use_count[on->in0] != 1 ||
+            s_wire_unique_user[on->in0] != opi) continue;
+        const Node *rd = &g_cf.nodes[on->in0];
+        if (rd->op != OP_FFLOP_RD || rd->imm != slot || (rd->flags & FLAG_FLOAT)) continue;
+        bool safe = true;
+        for (uint32_t k = on->in0 + 1; k < i; k++) {
+            const Node *kn = &g_cf.nodes[k];
+            if (kn->flags & FLAG_DEAD) continue;
+            if (kn->op == OP_FFLOP_RD || kn->op == OP_FFLOP_WR) {
+                if (kn->imm == slot) { safe = false; break; }
+            }
+            if (kn->op == OP_LABEL || kn->op == OP_JMP || kn->op == OP_JMP_IND ||
+                kn->op == OP_SWITCH_TBL || kn->op == OP_RET || kn->op == OP_CORE_TAIL ||
+                kn->op == OP_BRZ || kn->op == OP_BRNZ || kn->op == OP_BR_CMP ||
+                kn->op == OP_BR_CMP_IMM || kn->op == OP_BR_FCMP ||
+                cf_op_is_inline_asm(kn->op) || kn->op == OP_COMPILER_BARRIER ||
+                kn->op == OP_MEM_BLOCK || cf_op_is_atomic(kn->op)) {
+                safe = false; break;
+            }
+        }
+        if (!safe) continue;
+        s_rmw_op[opi] = 1;
+        s_rmw_wr[i] = 1;
+    }
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if ((n->flags & FLAG_DEAD) || n->op != OP_FFLOP_RD ||
+            (n->flags & FLAG_FLOAT)) continue;
+        int slot = n->imm;
+        if (slot < 0 || (uint32_t)slot >= core->num_locals) continue;
+        if (core->slots[slot].phys != REG_SPILLED) continue;
+        if (s_wire_use_count[i] != 1) continue;
+        uint32_t u = s_wire_unique_user[i];
+        if (u <= i || u >= core->end_node) continue;
+        const Node *user = &g_cf.nodes[u];
+        if (user->flags & FLAG_DEAD) continue;
+        if (!flop_fold_scan_safe(i, u, slot)) continue;
+        s_flop_fold[i] = 1;
+    }
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        uint16_t ws[3] = { n->in0, n->in1, n->in2 };
+        for (int pos = 0; pos < 3; pos++) {
+            uint16_t w = ws[pos];
+            if (w == WIRE_NONE || w >= i) continue;
+            const Node *m = &g_cf.nodes[w];
+            if (s_abs_fold[w]) {
+                uint8_t mop = n->op;
+                bool ok = pos == 0 && n->in1 == WIRE_NONE &&
+                          (mop == OP_MEM_LD || mop == OP_MEM_ST) &&
+                          (mop != OP_MEM_ST ||
+                           cf_mem_width(MEM_AUX_KIND(n->aux)) >= 2);
+                if (!ok) s_abs_fold[w] = 0;
+            }
+            if (m->op == OP_STACK_ADDR && s_stack_fold[w]) {
+                if (!(pos == 0 && (n->op == OP_MEM_LD || n->op == OP_MEM_ST ||
+                                   n->op == OP_ATOMIC_LD || n->op == OP_ATOMIC_ST)))
+                    s_stack_fold[w] = 0;
+            }
+            if (m->op == OP_MEM_LD && !(m->flags & FLAG_FLOAT) &&
+                s_wire_use_count[w] == 1 && !s_mem_fold[w] &&
+                mem_fold_no_barrier_between(w, i)) {
+                uint8_t kind = MEM_AUX_KIND(m->aux);
+                uint32_t width = cf_mem_width(kind);
+                bool ok = false;
+                if ((n->op == OP_BRZ || n->op == OP_BRNZ) && pos == 0 &&
+                    (width == 1 || width == 2 || width == 4))
+                    ok = true;
+                else if ((n->op == OP_BR_CMP) && width == 4 &&
+                         (pos == 0 || pos == 1)) {
+                    /* Only one folded memory operand per compare. */
+                    int other_pos = pos == 0 ? 1 : 0;
+                    uint16_t other = other_pos == 0 ? n->in0 : n->in1;
+                    if (pos == 0 || s_mem_fold[other] == 0) ok = true;
+                    if (pos == 1 && other != WIRE_NONE) {
+                        const Node *om = &g_cf.nodes[other];
+                        if (om->op == OP_MEM_LD && s_wire_use_count[other] == 1)
+                            ok = false;
+                    }
+                } else if (n->op == OP_BR_CMP_IMM && pos == 0 && width == 4) {
+                    ok = true;
+                } else if (n->op == OP_CALL_IND && pos == 0 && width == 4 &&
+                           m->in1 == WIRE_NONE && m->in0 != WIRE_NONE &&
+                           (g_cf.nodes[m->in0].op == OP_CORE_ADDR ||
+                            g_cf.nodes[m->in0].op == OP_GLOB_ADDR) &&
+                           s_wire_use_count[m->in0] == 1) {
+                    ok = true;
+                } else if ((n->op == OP_ADD || n->op == OP_SUB || n->op == OP_AND ||
+                            n->op == OP_OR || n->op == OP_XOR || n->op == OP_MUL) &&
+                           width == 4 && (pos == 0 || pos == 1)) {
+                    int32_t idxci;
+                    if (m->in1 != WIRE_NONE && !x86_const32(m->in1, &idxci)) break;
+                    uint16_t other = pos == 0 ? n->in1 : n->in0;
+                    int32_t other_const_v;
+                    bool other_const = x86_const32(other, &other_const_v);
+                    bool pos_ok = pos == 1 || (n->op != OP_SUB);
+                    if (pos_ok && !other_const && !s_mem_fold[other]) ok = true;
+                }
+                if (ok) s_mem_fold[w] = 1;
+            }
+            if (m->op != OP_CONST || (m->flags & FLAG_FLOAT)) continue;
+            int32_t cimm;
+            if (!x86_const32(w, &cimm) || !x86_const_use_foldable(n, pos))
+                s_const_fold[w] = 0;
+        }
+    }
+}
+
+static void mem_ld_address(const Node *mn, uint32_t excl_a, uint32_t excl_b,
+                           uint32_t *base_out, int *idx_out, int32_t *disp_out,
+                           uint8_t *scale_out) {
+    uint32_t base;
+    int32_t d = mn->imm;
+    bool folded = mn->in0 != WIRE_NONE &&
+                  g_cf.nodes[mn->in0].op == OP_STACK_ADDR && s_stack_fold[mn->in0];
+    if (folded) {
+        base = X_EBP;
+        d += local_disp((uint32_t)g_cf.nodes[mn->in0].imm);
+    } else {
+        base = load_int_ex(mn->in0, excl_a, excl_b, 8);
+    }
+    int idx = -1;
+    uint8_t sc = MEM_AUX_SCALE(mn->aux);
+    if (!fold_const_index(mn->in1, sc, &d) && mn->in1 != WIRE_NONE)
+        idx = (int)load_int_ex(mn->in1, base, excl_a, 8);
+    *base_out = base;
+    *idx_out = idx;
+    *disp_out = d;
+    *scale_out = sc;
+}
+
 static void load_extended(uint16_t wire) {
     unsigned src = load_int_op(wire, X_EAX);
-    p_addr32(); eb(0xdb); modrm_mem(5, src, -1, 0, 0); /* fldt */
+    p_addr(src, -1); eb(0xdb); modrm_mem(5, src, -1, 0, 0); /* fldt */
 }
 
 static void store_extended(unsigned dst) {
-    p_addr32(); eb(0xdb); modrm_mem(7, dst, -1, 0, 0); /* fstpt */
-    p_addr32(); p_op16(); eb(0xc7); modrm_mem(0, dst, -1, 0, 10); e16(0);
+    p_addr(dst, -1); eb(0xdb); modrm_mem(7, dst, -1, 0, 0); /* fstpt */
+    p_addr(dst, -1); p_op16(); eb(0xc7); modrm_mem(0, dst, -1, 0, 10); e16(0);
 }
 
 /* Exact powers of two as binary32 constants, consumed directly from esp. */
 static void x87_bias(unsigned exponent, unsigned operation) {
     p_op32(); eb(0x68); e32((127u + exponent) << 23);
-    p_addr32(); eb(0xd8); modrm_mem(operation, X_ESP, -1, 0, 0);
+    p_addr(X_ESP, -1); eb(0xd8); modrm_mem(operation, X_ESP, -1, 0, 0);
     p_op32(); eb(0x83); eb(0xc4); eb(4);
 }
 
@@ -638,9 +1387,9 @@ static void emit_extended(const Node *n) {
         return;
     case X87_FROM_I64: case X87_FROM_U64: {
         unsigned src = load_int_op(n->in0, X_EAX);
-        p_addr32(); eb(0xdf); modrm_mem(5, src, -1, 0, 0); /* fildq */
+        p_addr(src, -1); eb(0xdf); modrm_mem(5, src, -1, 0, 0); /* fildq */
         if (n->aux == X87_FROM_U64) {
-            p_addr32(); p_op32(); eb(0x83); modrm_mem(7, src, -1, 0, 4); eb(0);
+            p_addr(src, -1); p_op32(); eb(0x83); modrm_mem(7, src, -1, 0, 4); eb(0);
             uint32_t positive = short_jcc(9);
             x87_bias(64, 0);
             patch_short(positive);
@@ -652,20 +1401,20 @@ static void emit_extended(const Node *n) {
         unsigned dst = load_int_op(n->in2, X_ECX);
         /* Truncate before rebiasing unsigned values into the signed range. */
         p_op32(); eb(0x83); eb(0xec); eb(4);
-        p_addr32(); eb(0xd9); modrm_mem(7, X_ESP, -1, 0, 0);
+        p_addr(X_ESP, -1); eb(0xd9); modrm_mem(7, X_ESP, -1, 0, 0);
         mov_rm(X_EAX, X_ESP, -1, 0, 0);
         p_op16(); eb(0x0d); e16(0x0c00);
-        p_addr32(); p_op16(); eb(0x89); modrm_mem(X_EAX, X_ESP, -1, 0, 2);
-        p_addr32(); eb(0xd9); modrm_mem(5, X_ESP, -1, 0, 2);
+        p_addr(X_ESP, -1); p_op16(); eb(0x89); modrm_mem(X_EAX, X_ESP, -1, 0, 2);
+        p_addr(X_ESP, -1); eb(0xd9); modrm_mem(5, X_ESP, -1, 0, 2);
         if (n->aux == X87_TO_U64) {
             eb(0xd9); eb(0xfc); /* frndint */
             x87_bias(63, 4);
         }
-        p_addr32(); eb(0xdf); modrm_mem(7, dst, -1, 0, 0); /* fistpq */
-        p_addr32(); eb(0xd9); modrm_mem(5, X_ESP, -1, 0, 0);
+        p_addr(dst, -1); eb(0xdf); modrm_mem(7, dst, -1, 0, 0); /* fistpq */
+        p_addr(X_ESP, -1); eb(0xd9); modrm_mem(5, X_ESP, -1, 0, 0);
         p_op32(); eb(0x83); eb(0xc4); eb(4);
         if (n->aux == X87_TO_U64) {
-            p_addr32(); p_op32(); eb(0x81); modrm_mem(6, dst, -1, 0, 4); e32(0x80000000u);
+            p_addr(dst, -1); p_op32(); eb(0x81); modrm_mem(6, dst, -1, 0, 4); e32(0x80000000u);
         }
         store_int_dst(n, dst);
         return;
@@ -677,13 +1426,84 @@ static void emit_extended(const Node *n) {
     store_int_dst(n, dst);
 }
 
+static void emit_ret_epilogue(void) {
+    if (!s_shared_epi || !s_epi_emitted) {
+        if (s_shared_epi && !s_epi_emitted) {
+            s_epi_off = s_off;
+            s_epi_emitted = true;
+        }
+        emit_epilogue();
+        return;
+    }
+    uint32_t start = s_off;
+    uint32_t target = s_epi_off | X86_BR_OFF_TARGET;
+    int32_t rel8 = (int32_t)s_epi_off - (int32_t)(s_off + 2);
+    if (rel8 >= -128 && rel8 <= 127) {
+        eb(0xEB); eb((uint8_t)(int8_t)rel8);
+        if (s_use_rel16) x86_br_record(start, target, 0, 0, 2);
+        return;
+    }
+    if (s_code16) {
+        int32_t rel16 = (int32_t)s_epi_off - (int32_t)(s_off + 3);
+        if (rel16 >= -32768 && rel16 <= 32767) {
+            eb(0xE9); e16((uint16_t)(int16_t)rel16);
+            if (s_use_rel16) x86_br_record(start, target, 0, 0, 3);
+            return;
+        }
+        p_op32();
+    }
+    eb(0xE9);
+    e32((uint32_t)((int32_t)s_epi_off - (int32_t)(s_off + 4)));
+    if (s_use_rel16) x86_br_record(start, target, 0, 0, 6);
+}
+
 static void emit_core_code(IPCore *core) {
+    s_cur_slots = core->slots;
+    compute_const_fold(core);
+    int live_rets = 0;
+    for (uint32_t k = core->start_node; k < core->end_node; k++) {
+        const Node *kn = &g_cf.nodes[k];
+        if (!(kn->flags & FLAG_DEAD) && kn->op == OP_RET) live_rets++;
+    }
+    s_shared_epi = live_rets > 1;
+    s_epi_emitted = false;
+    s_epi_off = 0;
+    /* 16-bit near branches shrink jumps by three bytes in -m16 mode.  Large
+     * generated functions (which could exceed the +/-32 KiB rel16 range) keep
+     * the rel32 encoding. */
+    s_use_rel16 = s_code16 && (core->end_node - core->start_node) < 1200u;
     emit_prologue(core);
     core->body_offset = s_off;
 
+    uint32_t reg_busy_until[8] = {0};
+    uint32_t slot_min[MAX_LOCALS], slot_max[MAX_LOCALS];
+    for (uint16_t s = 0; s < core->num_locals; s++) {
+        slot_min[s] = UINT32_MAX; slot_max[s] = 0;
+        if (s < core->num_params && is_gpr(core->slots[s].phys))
+            slot_min[s] = core->start_node;
+    }
+    for (uint32_t k = core->start_node; k < core->end_node; k++) {
+        const Node *kn = &g_cf.nodes[k];
+        if (kn->flags & FLAG_DEAD) continue;
+        if (kn->op == OP_FFLOP_RD || kn->op == OP_FFLOP_WR) {
+            int sl = kn->imm;
+            if (sl >= 0 && sl < core->num_locals && is_gpr(core->slots[sl].phys)) {
+                if (k < slot_min[sl]) slot_min[sl] = k;
+                if (k > slot_max[sl]) slot_max[sl] = k;
+            }
+        }
+    }
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         s_cur_node = i;
+        s_busy_mask = 0;
+        for (int r = 0; r < 8; r++)
+            if (reg_busy_until[r] > i) s_busy_mask |= (1u << r);
+        for (uint16_t s = 0; s < core->num_locals; s++) {
+            uint8_t p = core->slots[s].phys;
+            if (is_gpr(p) && slot_min[s] <= i && i <= slot_max[s])
+                s_busy_mask |= (1u << p);
+        }
         if (n->flags & FLAG_DEAD) continue;
         if (CF_DEBUG) cf_debug_pc(s_off, CF_DEBUG->nodes[i]);
         uint8_t op = n->op;
@@ -699,16 +1519,16 @@ static void emit_core_code(IPCore *core) {
                 int32_t d = fp_disp(n);
                 uint64_t bits = (uint64_t)g_cf.consts[n->imm];
                 if (node_f32(n)) {
-                    p_addr32(); p_op32(); eb(0xC7); modrm_mem(0, X_EBP, -1, 0, d); e32((uint32_t)bits);
+                    p_addr(X_EBP, -1); p_op32(); eb(0xC7); modrm_mem(0, X_EBP, -1, 0, d); e32((uint32_t)bits);
                 } else {
-                    p_addr32(); p_op32(); eb(0xC7); modrm_mem(0, X_EBP, -1, 0, d);     e32((uint32_t)bits);
-                    p_addr32(); p_op32(); eb(0xC7); modrm_mem(0, X_EBP, -1, 0, d + 4); e32((uint32_t)(bits >> 32));
+                    p_addr(X_EBP, -1); p_op32(); eb(0xC7); modrm_mem(0, X_EBP, -1, 0, d);     e32((uint32_t)bits);
+                    p_addr(X_EBP, -1); p_op32(); eb(0xC7); modrm_mem(0, X_EBP, -1, 0, d + 4); e32((uint32_t)(bits >> 32));
                 }
                 break;
             }
-            /* A spilled constant is rematerialized at each use by
-             * load_int_op(): its spill slot is never read. */
-            if (n->reg == REG_SPILLED || n->reg == REG_NONE) break;
+            /* A folded constant is embedded in each use's instruction; a
+             * spilled constant is rematerialized by load_int_op(). */
+            if (s_const_fold[i] || n->reg == REG_SPILLED || n->reg == REG_NONE) break;
             uint32_t rd = dst_int_reg(n, X_EAX);
             mov_ri((uint8_t)rd, (uint32_t)g_cf.consts[n->imm]);
             store_int_dst(n, rd);
@@ -716,7 +1536,7 @@ static void emit_core_code(IPCore *core) {
         }
         case OP_COPY: {
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
+            uint32_t rs = load_int_op(n->in0, rd);
             if (rd != rs) mov_rr((uint8_t)rd, (uint8_t)rs);
             store_int_dst(n, rd);
             break;
@@ -726,10 +1546,10 @@ static void emit_core_code(IPCore *core) {
             int32_t cimm;
             bool commutative = op != OP_SUB;
             uint16_t var_w = n->in0;
-            if (x86_const32(n->in1, &cimm)) {
+            if (op != OP_MUL && x86_const32(n->in1, &cimm)) {
                 /* op $imm, rd */
                 uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
-                uint32_t a = load_int_op(var_w, pick_scratch(rd, 8, 8));
+                uint32_t a = load_int_op(var_w, rd);
                 if (rd != a) mov_rr((uint8_t)rd, (uint8_t)a);
                 unsigned idx = op == OP_ADD ? 0u : op == OP_OR ? 1u : op == OP_AND ? 4u :
                                op == OP_SUB ? 5u : op == OP_XOR ? 6u : 0u;
@@ -739,7 +1559,7 @@ static void emit_core_code(IPCore *core) {
             }
             if (commutative && x86_const32(n->in0, &cimm)) {
                 uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
-                uint32_t a = load_int_op(n->in1, pick_scratch(rd, 8, 8));
+                uint32_t a = load_int_op(n->in1, rd);
                 if (rd != a) mov_rr((uint8_t)rd, (uint8_t)a);
                 unsigned idx = op == OP_ADD ? 0u : op == OP_OR ? 1u : op == OP_AND ? 4u : 6u;
                 alu_ri(idx, (uint8_t)rd, cimm);
@@ -747,24 +1567,63 @@ static void emit_core_code(IPCore *core) {
                 break;
             }
             uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
-            uint32_t a = load_int_op(n->in0, pick_scratch(rd, 8, 8));
-            uint32_t b = load_int_op(n->in1, pick_scratch(rd, a, 8));
             unsigned idx = op == OP_ADD ? 0u : op == OP_OR ? 1u : op == OP_AND ? 4u :
                            op == OP_SUB ? 5u : op == OP_XOR ? 6u : 0u;
-            if (op == OP_MUL) {
-                if (rd == b && rd != a) { uint32_t t = a; a = b; b = t; }
+            bool ldm0 = n->in0 != WIRE_NONE && s_mem_fold[n->in0];
+            bool ldm1 = n->in1 != WIRE_NONE && s_mem_fold[n->in1];
+            if (ldm0 || ldm1) {
+                const Node *mn = &g_cf.nodes[ldm0 ? n->in0 : n->in1];
+                uint16_t other = ldm0 ? n->in1 : n->in0;
+                uint32_t a = load_int_op(other, rd);
+                uint32_t base; int idxD; int32_t d; uint8_t sc;
+                mem_ld_address(mn, rd, a, &base, &idxD, &d, &sc);
+                if ((int)base == (int)rd && rd != a) {
+                    uint32_t t = pick_scratch(rd, a, 8);
+                    mov_rr((uint8_t)t, (uint8_t)rd);
+                    base = t;
+                }
                 if (rd != a) mov_rr((uint8_t)rd, (uint8_t)a);
-                imul_rr((uint8_t)rd, (uint8_t)b);
-            } else if (op == OP_SUB && rd == b && rd != a) {
-                /* rd = a - rd: negate rd then add a. */
-                p_op32(); eb(0xF7); modrm_rr(3, (uint8_t)rd); /* neg rd */
-                alu_rr(0, (uint8_t)rd, (uint8_t)a);
-            } else if (rd == b && rd != a) {
-                /* Commutative: rd already holds one operand. */
-                alu_rr(idx, (uint8_t)rd, (uint8_t)a);
+                if (op == OP_MUL) imul_rm((uint8_t)rd, (int)base, idxD, sc, d);
+                else if (ldm0 && op != OP_SUB)
+                    alu_rm(idx, (uint8_t)rd, (int)base, idxD, sc, d);
+                else
+                    alu_rm(idx, (uint8_t)rd, (int)base, idxD, sc, d);
+                store_int_dst(n, rd);
+                break;
+            }
+            /* Fold a memory-operand right operand (or left one for
+             * commutative ops) into the ALU instruction instead of loading. */
+            int32_t md0 = 0, md1 = 0;
+            bool m0 = x86_mem_operand(n->in0, &md0);
+            bool m1 = x86_mem_operand(n->in1, &md1);
+            if (op != OP_SUB && m0 && !m1) {
+                uint32_t b = load_int_op(n->in1, rd);
+                if (rd != b) mov_rr((uint8_t)rd, (uint8_t)b);
+                if (op == OP_MUL) imul_rm((uint8_t)rd, X_EBP, -1, 0, md0);
+                else alu_rm(idx, (uint8_t)rd, X_EBP, -1, 0, md0);
+            } else if (m1) {
+                uint32_t a = load_int_op(n->in0, rd);
+                if (rd != a) mov_rr((uint8_t)rd, (uint8_t)a);
+                if (op == OP_MUL) imul_rm((uint8_t)rd, X_EBP, -1, 0, md1);
+                else alu_rm(idx, (uint8_t)rd, X_EBP, -1, 0, md1);
             } else {
-                if (rd != a) mov_rr((uint8_t)rd, (uint8_t)a);
-                alu_rr(idx, (uint8_t)rd, (uint8_t)b);
+                uint32_t a = load_int_op(n->in0, rd);
+                uint32_t b = load_int_ex(n->in1, rd, a, 8);
+                if (op == OP_MUL) {
+                    if (rd == b && rd != a) { uint32_t t = a; a = b; b = t; }
+                    if (rd != a) mov_rr((uint8_t)rd, (uint8_t)a);
+                    imul_rr((uint8_t)rd, (uint8_t)b);
+                } else if (op == OP_SUB && rd == b && rd != a) {
+                    /* rd = a - rd: negate rd then add a. */
+                    p_op32(); eb(0xF7); modrm_rr(3, (uint8_t)rd); /* neg rd */
+                    alu_rr(0, (uint8_t)rd, (uint8_t)a);
+                } else if (rd == b && rd != a) {
+                    /* Commutative: rd already holds one operand. */
+                    alu_rr(idx, (uint8_t)rd, (uint8_t)a);
+                } else {
+                    if (rd != a) mov_rr((uint8_t)rd, (uint8_t)a);
+                    alu_rr(idx, (uint8_t)rd, (uint8_t)b);
+                }
             }
             store_int_dst(n, rd);
             break;
@@ -802,7 +1661,7 @@ static void emit_core_code(IPCore *core) {
         }
         case OP_SHL_IMM: case OP_ASR_IMM: case OP_LSR_IMM: {
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
+            uint32_t rs = load_int_op(n->in0, rd);
             unsigned cnt = n->aux & 31u;
             /* Shift destroys its operand.  When the input is a live home in a
              * different register, shifting it in place would corrupt that
@@ -817,8 +1676,9 @@ static void emit_core_code(IPCore *core) {
         }
 
         case OP_ADD_IMM: case OP_SUB_IMM: case OP_AND_IMM: {
+            if (s_rmw_op[i]) break;
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
+            uint32_t rs = load_int_op(n->in0, rd);
             unsigned idx = op == OP_ADD_IMM ? 0u : op == OP_SUB_IMM ? 5u : 4u;
             if (rd != rs) mov_rr((uint8_t)rd, (uint8_t)rs);
             /* AND_IMM keeps its mask in the constant pool; the arithmetic
@@ -831,7 +1691,7 @@ static void emit_core_code(IPCore *core) {
 
         case OP_NEG: {
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
+            uint32_t rs = load_int_op(n->in0, rd);
             if (rd != rs) mov_rr((uint8_t)rd, (uint8_t)rs);
             p_op32(); eb(0xF7); modrm_rr(3, (uint8_t)rd);
             store_int_dst(n, rd);
@@ -839,7 +1699,7 @@ static void emit_core_code(IPCore *core) {
         }
         case OP_BITNOT: {
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
+            uint32_t rs = load_int_op(n->in0, rd);
             if (rd != rs) mov_rr((uint8_t)rd, (uint8_t)rs);
             p_op32(); eb(0xF7); modrm_rr(2, (uint8_t)rd);
             store_int_dst(n, rd);
@@ -847,13 +1707,14 @@ static void emit_core_code(IPCore *core) {
         }
         case OP_ABS: {
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
+            uint32_t rs = load_int_op(n->in0, rd);
             if (rd != rs) mov_rr((uint8_t)rd, (uint8_t)rs);
-            uint32_t t = pick_scratch(rd, 8, 8);
-            mov_rr((uint8_t)t, (uint8_t)rd);
-            p_op32(); eb(0xC1); modrm_rr(7, (uint8_t)t); eb(31);   /* sar t, 31 */
-            p_op32(); eb(0x31); modrm_rr((uint8_t)t, (uint8_t)rd); /* xor rd, t */
-            alu_rr(5, (uint8_t)rd, (uint8_t)t);           /* sub rd, t */
+            /* Branchless in two regs; the branch form needs only rd and is
+             * smaller anyway (absent from the hot path only when negative). */
+            test_rr((uint8_t)rd, (uint8_t)rd);
+            uint32_t at = short_jcc(0x9); /* jns done */
+            p_op32(); eb(0xF7); modrm_rr(3, (uint8_t)rd); /* neg rd */
+            patch_short(at);
             store_int_dst(n, rd);
             break;
         }
@@ -862,14 +1723,14 @@ static void emit_core_code(IPCore *core) {
              * the 64-bit leading-zero count (64 if 0), so on a 32-bit word
              * the answer is 63 - bsr, or 64 when the value is zero. */
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
-            uint32_t t = pick_scratch(rd, rs, 8);
-            p_op32(); eb(0x0F); eb(0xBD); modrm_rr((uint8_t)t, (uint8_t)rs); /* bsr t, rs */
+            uint32_t rs = load_int_op(n->in0, rd);
+            if (rd != rs) mov_rr((uint8_t)rd, (uint8_t)rs);
+            p_op32(); eb(0x0F); eb(0xBD); modrm_rr((uint8_t)rd, (uint8_t)rd); /* bsr rd, rd */
             uint32_t at = short_jcc(0x5);                          /* jnz found */
-            mov_ri((uint8_t)t, 0xFFFFFFFFu);                       /* 63 - (-1) = 64 */
+            mov_ri((uint8_t)rd, 0xFFFFFFFFu);                      /* 63 - (-1) = 64 */
             patch_short(at);
-            mov_ri((uint8_t)rd, 63);
-            alu_rr(5, (uint8_t)rd, (uint8_t)t);                    /* sub rd, t */
+            p_op32(); eb(0xF7); modrm_rr(3, (uint8_t)rd);          /* neg rd */
+            alu_ri(0, (uint8_t)rd, 63);                            /* rd = 63 - old */
             store_int_dst(n, rd);
             break;
         }
@@ -877,13 +1738,12 @@ static void emit_core_code(IPCore *core) {
             /* bsf gives the index of the lowest set bit; the IR contract is
              * the 64-bit trailing-zero count (64 if 0). */
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
-            uint32_t t = pick_scratch(rd, rs, 8);
-            p_op32(); eb(0x0F); eb(0xBC); modrm_rr((uint8_t)t, (uint8_t)rs); /* bsf t, rs */
+            uint32_t rs = load_int_op(n->in0, rd);
+            if (rd != rs) mov_rr((uint8_t)rd, (uint8_t)rs);
+            p_op32(); eb(0x0F); eb(0xBC); modrm_rr((uint8_t)rd, (uint8_t)rd); /* bsf rd, rd */
             uint32_t at = short_jcc(0x5);                          /* jnz found */
-            mov_ri((uint8_t)t, 64);
+            mov_ri((uint8_t)rd, 64);
             patch_short(at);
-            if (rd != t) mov_rr((uint8_t)rd, (uint8_t)t);
             store_int_dst(n, rd);
             break;
         }
@@ -891,7 +1751,7 @@ static void emit_core_code(IPCore *core) {
             /* Baseline IA-32 has no popcnt instruction: SWAR, needing only
              * the destination register plus one emitter scratch. */
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t x = load_int_op(n->in0, pick_scratch(rd, 8, 8));
+            uint32_t x = load_int_op(n->in0, rd);
             if (rd != x) mov_rr((uint8_t)rd, (uint8_t)x);
             uint32_t t = pick_scratch(rd, 8, 8);
             /* x -= (x >> 1) & 0x55555555 */
@@ -924,14 +1784,20 @@ static void emit_core_code(IPCore *core) {
         }
         case OP_SXTB: case OP_SXTH: case OP_UXTB: case OP_UXTH: {
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
             bool sgn = op == OP_SXTB || op == OP_SXTH;
             bool byte = op == OP_SXTB || op == OP_UXTB;
+            int32_t md = 0;
+            if (x86_mem_operand(n->in0, &md)) {
+                p_op32(); eb(0x0F);
+                eb((uint8_t)(byte ? (sgn ? 0xBE : 0xB6) : (sgn ? 0xBF : 0xB7)));
+                modrm_mem((uint8_t)rd, X_EBP, -1, 0, md);
+                store_int_dst(n, rd);
+                break;
+            }
+            uint32_t rs = load_int_op(n->in0, rd);
             /* In 32-bit encodings the byte forms of registers 4..7 are
-             * AH/CH/DH/BH, not the low bytes of ESP/EBP/ESI/EDI, and those
-             * low bytes are only nameable with a REX prefix.  A char living
-             * in esi/edi (two of the three allocatable homes) must therefore
-             * be copied to a legacy byte register before the extension. */
+             * AH/CH/DH/BH, not the low bytes of ESP/EBP/ESI/EDI.  A char in
+             * esi/edi must be copied to a legacy byte register first. */
             if (byte && rs > X_EBX) {
                 uint32_t t = pick_scratch(rd, 8, 8);
                 mov_rr((uint8_t)t, (uint8_t)rs);
@@ -944,48 +1810,56 @@ static void emit_core_code(IPCore *core) {
         }
         case OP_SXTW: case OP_UXTW: {
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
+            uint32_t rs = load_int_op(n->in0, rd);
             if (rd != rs) mov_rr((uint8_t)rd, (uint8_t)rs);
             store_int_dst(n, rd);
             break;
         }
         case OP_LNOT: {
             uint32_t rd = dst_int_reg(n, X_EAX);
-            uint32_t rs = load_int_op(n->in0, pick_scratch(rd, 8, 8));
-            uint32_t t = pick_scratch(rd, rs, 8);
+            uint32_t rs = load_int_op(n->in0, rd);
             /* Zeroing must not touch the flags that `test` sets below: `xor`
              * would clear ZF and CF and make sete/setne meaningless. */
-            mov_ri((uint8_t)t, 0);
             test_rr((uint8_t)rs, (uint8_t)rs);
-            setcc_r8(0x4, (uint8_t)t);                  /* sete t */
-            if (rd != t) mov_rr((uint8_t)rd, (uint8_t)t);
+            setcc_to_gpr(0x4, (uint8_t)rd);
             store_int_dst(n, rd);
             break;
         }
 
         case OP_CMP: case OP_CMP_IMM: {
-            uint32_t a = load_int_op(n->in0, pick_scratch(8, 8, 8));
-            int32_t cimm;
+            int32_t cimm, md0 = 0, md1 = 0;
+            bool m0 = x86_mem_operand(n->in0, &md0);
+            bool m1 = x86_mem_operand(n->in1, &md1);
             if (op == OP_CMP_IMM) {
-                alu_ri(7, (uint8_t)a, n->imm);
+                if (m0)
+                    alu_rm_imm(7, X_EBP, -1, 0, md0, n->imm);
+                else {
+                    uint32_t a = load_int_ex(n->in0, 8, 8, 8);
+                    alu_ri(7, (uint8_t)a, n->imm);
+                }
             } else if (x86_const32(n->in1, &cimm)) {
-                alu_ri(7, (uint8_t)a, cimm);
+                if (m0)
+                    alu_rm_imm(7, X_EBP, -1, 0, md0, cimm);
+                else {
+                    uint32_t a = load_int_ex(n->in0, 8, 8, 8);
+                    alu_ri(7, (uint8_t)a, cimm);
+                }
+            } else if (m0 && m1) {
+                uint32_t b = load_int_ex(n->in1, 8, 8, 8);
+                alu_mr(7, (uint8_t)b, X_EBP, -1, 0, md0);
+            } else if (m0) {
+                uint32_t b = load_int_ex(n->in1, 8, 8, 8);
+                alu_mr(7, (uint8_t)b, X_EBP, -1, 0, md0);
+            } else if (m1) {
+                uint32_t a = load_int_ex(n->in0, 8, 8, 8);
+                alu_rm(7, (uint8_t)a, X_EBP, -1, 0, md1);
             } else {
-                uint32_t b = load_int_op(n->in1, pick_scratch(a, 8, 8));
+                uint32_t a = load_int_ex(n->in0, 8, 8, 8);
+                uint32_t b = load_int_ex(n->in1, a, 8, 8);
                 alu_rr(7, (uint8_t)a, (uint8_t)b);
             }
-            uint32_t rd = dst_int_reg(n, pick_scratch(a, 8, 8));
-            if (rd < 4) {
-                /* MOV (not XOR) so the comparison flags survive to setcc. */
-                mov_ri((uint8_t)rd, 0);
-                setcc_r8(x86_cc(n->aux), (uint8_t)rd);
-            } else {
-                push_r(X_EAX);
-                mov_ri(X_EAX, 0);
-                setcc_r8(x86_cc(n->aux), X_EAX);
-                p_op32(); eb(0x0F); eb(0xB6); modrm_rr((uint8_t)rd, X_EAX); /* movzx rd, al */
-                pop_r(X_EAX);
-            }
+            uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
+            setcc_to_gpr(x86_cc(n->aux), (uint8_t)rd);
             store_int_dst(n, rd);
             break;
         }
@@ -1035,7 +1909,7 @@ static void emit_core_code(IPCore *core) {
         case OP_MUX: {
             if (n->flags & FLAG_FLOAT) {
             bool f32 = node_f32(n);
-            uint32_t cond = load_int_op(n->in2, pick_scratch(8, 8, 8));
+            uint32_t cond = load_int_ex(n->in2, 8, 8, 8);
             uint32_t cslot = pick_scratch(cond, 8, 8);
             (void)cslot;
             int32_t dst = dst_fp_disp(n);
@@ -1064,25 +1938,31 @@ static void emit_core_code(IPCore *core) {
             patch_short(done);
             break;
             }
-            /* (in2 ? in0 : in1) */
-            uint32_t t = load_int_op(n->in0, X_EAX);   /* true  */
-            uint32_t u = load_int_op(n->in1, pick_scratch(t, 8, 8)); /* false */
-            uint32_t c = load_int_op(n->in2, pick_scratch(t, u, 8));
-            /* A conditional chain shares one condition wire across several
-             * selects, and that wire may live in a home register: computing
-             * the select in place would destroy it for the next select.
-             * Only reuse the condition's register when it is emitter scratch. */
-            uint32_t r = x86_reg_is_home(c) ? pick_scratch(t, u, c) : c;
-            test_rr((uint8_t)c, (uint8_t)c);
-            mov_rr((uint8_t)r, (uint8_t)u);
-            if (cf_x86_686()) {
-                p_op32(); eb(0x0F); eb(0x45); modrm_rr((uint8_t)r, (uint8_t)t); /* cmovnz */
-            } else {
-                uint32_t at = short_jcc(0x4); /* jz done */
-                mov_rr((uint8_t)r, (uint8_t)t);
-                patch_short(at);
+            /* (in2 ? in0 : in1).  Branch on the condition and load only the
+             * selected arm into the destination; this needs one scratch
+             * register rather than keeping three values live at once. */
+            uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
+            const Node *cn = &g_cf.nodes[n->in2];
+            int32_t ci;
+            bool cconst = !is_gpr(cn->reg) && x86_const32(n->in2, &ci);
+            if (cconst) {
+                load_into(ci ? n->in0 : n->in1, rd);
+                store_int_dst(n, rd);
+                break;
             }
-            store_int_dst(n, r);
+            if (x86_is_spill(n->in2))
+                alu_rm_imm(7, X_EBP, -1, 0, spill_disp(cn->next), 0); /* cmp c, 0 */
+            else {
+                uint32_t c = load_int_op(n->in2, rd);
+                test_rr((uint8_t)c, (uint8_t)c);
+            }
+            uint32_t jtrue = short_jcc(0x5); /* jnz -> in0 */
+            load_into(n->in1, rd);
+            uint32_t jdone = short_jmp();
+            patch_short(jtrue);
+            load_into(n->in0, rd);
+            patch_short(jdone);
+            store_int_dst(n, rd);
             break;
         }
         case OP_FNEG: case OP_FABS: case OP_FSQRT: {
@@ -1188,12 +2068,12 @@ static void emit_core_code(IPCore *core) {
             uint32_t r = load_int_op(n->in0, X_EAX);
             if (op == OP_ITOF) {
                 push_r((uint8_t)r);
-                p_addr32(); eb(0xDB); modrm_mem(0, X_ESP, -1, 0, 0); /* fild dword [esp] */
+                p_addr(X_ESP, -1); eb(0xDB); modrm_mem(0, X_ESP, -1, 0, 0); /* fild dword [esp] */
                 p_op32(); eb(0x83); eb(0xC4); eb(4);
             } else {
                 p_op32(); eb(0x6A); eb(0);                /* push 0 (high word) */
                 push_r((uint8_t)r);
-                p_addr32(); eb(0xDF); modrm_mem(5, X_ESP, -1, 0, 0);  /* fild qword [esp] */
+                p_addr(X_ESP, -1); eb(0xDF); modrm_mem(5, X_ESP, -1, 0, 0);  /* fild qword [esp] */
                 p_op32(); eb(0x83); eb(0xC4); eb(8);
             }
             int32_t dd = dst_fp_disp(n);
@@ -1208,16 +2088,16 @@ static void emit_core_code(IPCore *core) {
             int32_t src = fp_disp(&g_cf.nodes[n->in0]);
             push_r(X_EAX);
             p_op32(); eb(0x83); eb(0xEC); eb(12);             /* sub esp, 12 */
-            p_addr32(); eb(0xD9); modrm_mem(7, X_ESP, -1, 0, 4);          /* fnstcw [esp+4] */
-            p_addr32(); p_op16(); eb(0x8B); modrm_mem(0, X_ESP, -1, 0, 4);/* mov ax, [esp+4] */
+            p_addr(X_ESP, -1); eb(0xD9); modrm_mem(7, X_ESP, -1, 0, 4);          /* fnstcw [esp+4] */
+            p_addr(X_ESP, -1); p_op16(); eb(0x8B); modrm_mem(0, X_ESP, -1, 0, 4);/* mov ax, [esp+4] */
             p_op16(); eb(0x0D); e16(0x0C00);                  /* or ax, 0x0C00 */
-            p_addr32(); p_op16(); eb(0x89); modrm_mem(0, X_ESP, -1, 0, 0);/* mov [esp], ax */
-            p_addr32(); eb(0xD9); modrm_mem(5, X_ESP, -1, 0, 0);          /* fldcw [esp] */
-            p_addr32(); x87_mem(f32 ? 0xD9 : 0xDD, 0, src);   /* fld */
-            if (op == OP_FTOI) { p_addr32(); eb(0xDB); modrm_mem(3, X_ESP, -1, 0, 8); } /* fistp dword */
-            else               { p_addr32(); eb(0xDF); modrm_mem(7, X_ESP, -1, 0, 8); } /* fistp qword */
-            p_addr32(); eb(0xD9); modrm_mem(5, X_ESP, -1, 0, 4);          /* fldcw [esp+4] */
-            p_addr32(); p_op32(); eb(0x8B); modrm_mem(X_ECX, X_ESP, -1, 0, 8);      /* mov ecx, [esp+8] */
+            p_addr(X_ESP, -1); p_op16(); eb(0x89); modrm_mem(0, X_ESP, -1, 0, 0);/* mov [esp], ax */
+            p_addr(X_ESP, -1); eb(0xD9); modrm_mem(5, X_ESP, -1, 0, 0);          /* fldcw [esp] */
+            x87_mem(f32 ? 0xD9 : 0xDD, 0, src);   /* fld */
+            if (op == OP_FTOI) { p_addr(X_ESP, -1); eb(0xDB); modrm_mem(3, X_ESP, -1, 0, 8); } /* fistp dword */
+            else               { p_addr(X_ESP, -1); eb(0xDF); modrm_mem(7, X_ESP, -1, 0, 8); } /* fistp qword */
+            p_addr(X_ESP, -1); eb(0xD9); modrm_mem(5, X_ESP, -1, 0, 4);          /* fldcw [esp+4] */
+            p_addr(X_ESP, -1); p_op32(); eb(0x8B); modrm_mem(X_ECX, X_ESP, -1, 0, 8);      /* mov ecx, [esp+8] */
             p_op32(); eb(0x83); eb(0xC4); eb(12);             /* add esp, 12 */
             pop_r(X_EAX);
             store_int_dst(n, X_ECX);
@@ -1225,6 +2105,7 @@ static void emit_core_code(IPCore *core) {
         }
 
         case OP_FFLOP_RD: {
+            if (s_flop_fold[i]) break;
             int slot = n->imm;
             if (n->flags & FLAG_FLOAT) {
                 int32_t src = extra_disp(core->slots[slot].spill_idx);
@@ -1251,6 +2132,24 @@ static void emit_core_code(IPCore *core) {
         }
         case OP_FFLOP_WR: {
             int slot = n->imm;
+            if (s_selfcopy_wr[i]) break;
+            if (s_rmw_wr[i]) {
+                uint32_t opi = n->in0;
+                const Node *on = &g_cf.nodes[opi];
+                const Node *rdn = &g_cf.nodes[on->in0];
+                (void)rdn;
+                int32_t imm = on->op == OP_AND_IMM
+                            ? (int32_t)g_cf.consts[on->imm] : on->imm;
+                unsigned idx = on->op == OP_ADD_IMM ? 0u :
+                               on->op == OP_SUB_IMM ? 5u : 4u;
+                uint8_t phys = core->slots[slot].phys;
+                if (phys == REG_SPILLED)
+                    alu_rm_imm(idx, X_EBP, -1, 0,
+                               extra_disp(core->slots[slot].spill_idx), imm);
+                else if (is_gpr(phys))
+                    alu_ri(idx, phys, imm);
+                break;
+            }
             if (n->flags & FLAG_FLOAT) {
                 int32_t src = fp_disp(&g_cf.nodes[n->in0]);
                 int32_t dst = extra_disp(core->slots[slot].spill_idx);
@@ -1260,8 +2159,18 @@ static void emit_core_code(IPCore *core) {
                 mov_mr(X_EBP, -1, 0, dst + 4, X_EAX);
                 break;
             }
-            uint32_t rs = load_int_op(n->in0, X_EAX);
             uint8_t phys = core->slots[slot].phys;
+            int32_t cimm;
+            const Node *src = &g_cf.nodes[n->in0];
+            if (x86_const32(n->in0, &cimm) &&
+                (!is_gpr(src->reg) || s_const_fold[n->in0])) {
+                if (phys == REG_SPILLED)
+                    mov_mi(X_EBP, -1, 0, extra_disp(core->slots[slot].spill_idx), (uint32_t)cimm);
+                else if (is_gpr(phys))
+                    mov_ri(phys, (uint32_t)cimm);
+                break;
+            }
+            uint32_t rs = load_int_op(n->in0, X_EAX);
             if (is_gpr(phys)) {
                 if (rs != phys) mov_rr(phys, (uint8_t)rs);
             } else if (phys == REG_SPILLED) {
@@ -1280,12 +2189,14 @@ static void emit_core_code(IPCore *core) {
             break;
         }
         case OP_STACK_ADDR: {
+            if (s_stack_fold[i]) break;
             uint32_t rd = dst_int_reg(n, X_EAX);
-            p_addr32(); p_op32(); eb(0x8D); modrm_mem((uint8_t)rd, X_EBP, -1, 0, local_disp((uint32_t)n->imm));
+            p_addr(X_EBP, -1); p_op32(); eb(0x8D); modrm_mem((uint8_t)rd, X_EBP, -1, 0, local_disp((uint32_t)n->imm));
             store_int_dst(n, rd);
             break;
         }
         case OP_GLOB_ADDR: {
+            if (s_abs_fold[i]) break;
             uint32_t rd = dst_int_reg(n, X_EAX);
             mov_fix32((uint8_t)rd, XF_ABS_DATA, (uint32_t)n->imm);
             store_int_dst(n, rd);
@@ -1314,7 +2225,7 @@ static void emit_core_code(IPCore *core) {
             } else {
                 eb(0x65); eb(0xA1); e32(0);          /* mov eax, gs:[0] */
                 mov_fix32(X_ECX, XF_ABS_TLS, (uint32_t)n->imm);
-                eb(0x8B); modrm_mem(X_ECX, X_ECX, -1, 0, 0); /* mov ecx,[ecx] */
+                p_addr(X_ECX, -1); eb(0x8B); modrm_mem(X_ECX, X_ECX, -1, 0, 0); /* mov ecx,[ecx] */
                 alu_rr(0, X_EAX, X_ECX);             /* add eax, ecx */
             }
             if (rd != X_EAX) mov_rr((uint8_t)rd, X_EAX);
@@ -1328,6 +2239,7 @@ static void emit_core_code(IPCore *core) {
             break;
         }
         case OP_CORE_ADDR: {
+            if (s_abs_fold[i]) break;
             uint32_t rd = dst_int_reg(n, X_EAX);
             if (n->aux == 1) {
                 if (!x86_object_mode())
@@ -1341,13 +2253,15 @@ static void emit_core_code(IPCore *core) {
         }
 
         case OP_MEM_LD: {
+            if (s_mem_fold[i]) break;
             uint8_t kind = MEM_AUX_KIND(n->aux);
             if (kind == MEM_F32 || kind == MEM_F64) {
                 bool f32 = kind == MEM_F32;
-                uint32_t base = load_int_op(n->in0, pick_scratch(8, 8, 8));
+                uint32_t base = load_int_ex(n->in0, 8, 8, 8);
                 int idx = -1;
                 if (n->in1 != WIRE_NONE)
-                    idx = (int)load_int_op(n->in1, pick_scratch(base, 8, 8));
+                    idx = (int)load_int_ex(n->in1, base, 8, 8);
+                p_addr((int)base, idx);
                 eb(f32 ? 0xD9 : 0xDD);
                 modrm_mem(0, (int)base, idx, MEM_AUX_SCALE(n->aux), n->imm); /* fld */
                 int32_t dd = dst_fp_disp(n);
@@ -1365,15 +2279,16 @@ static void emit_core_code(IPCore *core) {
             uint8_t kind = MEM_AUX_KIND(n->aux);
             if (kind == MEM_F32 || kind == MEM_F64) {
                 bool f32 = kind == MEM_F32;
-                uint32_t base = load_int_op(n->in0, pick_scratch(8, 8, 8));
+                uint32_t base = load_int_ex(n->in0, 8, 8, 8);
                 int idx = -1;
                 if (n->in1 != WIRE_NONE)
-                    idx = (int)load_int_op(n->in1, pick_scratch(base, 8, 8));
+                    idx = (int)load_int_ex(n->in1, base, 8, 8);
                 fp_load(fp_disp(&g_cf.nodes[n->in2]), f32);
                 /* fstp [base + idx*scale + disp].  fp_store only encodes an
                  * ebp base, so the store is emitted by hand - and it must be
                  * the only thing emitted: a placeholder that is rewound by
                  * the wrong length leaves a stray opcode byte in the stream. */
+                p_addr((int)base, idx);
                 eb(f32 ? 0xD9 : 0xDD);
                 modrm_mem(3, (int)base, idx, MEM_AUX_SCALE(n->aux), n->imm);
                 break;
@@ -1402,21 +2317,89 @@ static void emit_core_code(IPCore *core) {
             jmp_rel32((uint32_t)n->imm);
             break;
         case OP_BRZ: case OP_BRNZ: {
-            uint32_t rs = load_int_op(n->in0, pick_scratch(8, 8, 8));
-            test_rr((uint8_t)rs, (uint8_t)rs);
+            if (n->in0 != WIRE_NONE && s_mem_fold[n->in0]) {
+                const Node *mn = &g_cf.nodes[n->in0];
+                uint32_t base; int idx; int32_t d; uint8_t sc;
+                mem_ld_address(mn, 8, 8, &base, &idx, &d, &sc);
+                uint32_t width = cf_mem_width(MEM_AUX_KIND(mn->aux));
+                if (width == 1) {
+                    p_addr((int)base, idx); eb(0x80); modrm_mem(7, (int)base, idx, sc, d); eb(0);
+                } else if (width == 2) {
+                    p_addr((int)base, idx); p_op16(); eb(0x83); modrm_mem(7, (int)base, idx, sc, d); eb(0);
+                } else {
+                    p_addr((int)base, idx); p_op32(); eb(0x83); modrm_mem(7, (int)base, idx, sc, d); eb(0);
+                }
+            } else {
+                int32_t md0 = 0;
+                if (x86_mem_operand(n->in0, &md0)) {
+                    p_addr(X_EBP, -1); p_op32(); eb(0x83); modrm_mem(7, X_EBP, -1, 0, md0); eb(0);
+                } else {
+                    uint32_t rs = load_int_ex(n->in0, 8, 8, 8);
+                    test_rr((uint8_t)rs, (uint8_t)rs);
+                }
+            }
             jcc_rel32(op == OP_BRZ ? 0x4 : 0x5, (uint32_t)n->imm);
             break;
         }
         case OP_BR_CMP: {
-            uint32_t a = load_int_op(n->in0, pick_scratch(8, 8, 8));
-            uint32_t b = load_int_op(n->in1, pick_scratch(a, 8, 8));
-            alu_rr(7, (uint8_t)a, (uint8_t)b);
+            if (n->in0 != WIRE_NONE && s_mem_fold[n->in0]) {
+                uint32_t b = load_int_ex(n->in1, 8, 8, 8);
+                const Node *mn = &g_cf.nodes[n->in0];
+                uint32_t base; int idx; int32_t d; uint8_t sc;
+                mem_ld_address(mn, b, 8, &base, &idx, &d, &sc);
+                alu_mr(7, (uint8_t)b, (int)base, idx, sc, d);
+                jcc_rel32(x86_cc(n->aux), (uint32_t)n->imm);
+                break;
+            }
+            if (n->in1 != WIRE_NONE && s_mem_fold[n->in1]) {
+                uint32_t a = load_int_ex(n->in0, 8, 8, 8);
+                const Node *mn = &g_cf.nodes[n->in1];
+                uint32_t base; int idxD; int32_t d; uint8_t sc;
+                mem_ld_address(mn, a, 8, &base, &idxD, &d, &sc);
+                alu_rm(7, (uint8_t)a, (int)base, idxD, sc, d);
+                jcc_rel32(x86_cc(n->aux), (uint32_t)n->imm);
+                break;
+            }
+            int32_t cimm, md0 = 0, md1 = 0;
+            bool m0 = x86_mem_operand(n->in0, &md0);
+            bool m1 = x86_mem_operand(n->in1, &md1);
+            if (x86_const32(n->in1, &cimm)) {
+                if (m0)
+                    alu_rm_imm(7, X_EBP, -1, 0, md0, cimm);
+                else {
+                    uint32_t a = load_int_ex(n->in0, 8, 8, 8);
+                    alu_ri(7, (uint8_t)a, cimm);
+                }
+            } else if (m1) {
+                uint32_t a = load_int_ex(n->in0, 8, 8, 8);
+                alu_rm(7, (uint8_t)a, X_EBP, -1, 0, md1);
+            } else if (m0) {
+                uint32_t b = load_int_ex(n->in1, 8, 8, 8);
+                alu_mr(7, (uint8_t)b, X_EBP, -1, 0, md0);
+            } else {
+                uint32_t a = load_int_ex(n->in0, 8, 8, 8);
+                uint32_t b = load_int_ex(n->in1, a, 8, 8);
+                alu_rr(7, (uint8_t)a, (uint8_t)b);
+            }
             jcc_rel32(x86_cc(n->aux), (uint32_t)n->imm);
             break;
         }
         case OP_BR_CMP_IMM: {
-            uint32_t a = load_int_op(n->in0, pick_scratch(8, 8, 8));
-            alu_ri(7, (uint8_t)a, (int32_t)n->next);
+            if (n->in0 != WIRE_NONE && s_mem_fold[n->in0]) {
+                const Node *mn = &g_cf.nodes[n->in0];
+                uint32_t base; int idx; int32_t d; uint8_t sc;
+                mem_ld_address(mn, 8, 8, &base, &idx, &d, &sc);
+                alu_rm_imm(7, (int)base, idx, sc, d, (int32_t)n->next);
+                jcc_rel32(x86_cc(n->aux), (uint32_t)n->imm);
+                break;
+            }
+            int32_t md0 = 0;
+            if (x86_mem_operand(n->in0, &md0))
+                alu_rm_imm(7, X_EBP, -1, 0, md0, (int32_t)n->next);
+            else {
+                uint32_t a = load_int_ex(n->in0, 8, 8, 8);
+                alu_ri(7, (uint8_t)a, (int32_t)n->next);
+            }
             jcc_rel32(x86_cc(n->aux), (uint32_t)n->imm);
             break;
         }
@@ -1477,7 +2460,7 @@ static void emit_core_code(IPCore *core) {
                 if (s_args[k].bytes) {
                     /* Struct by value: push its bytes (highest word first) so
                      * byte 0 lands at [esp], exactly as the cdecl ABI wants. */
-                    uint32_t r = load_int_op(s_args[k].wire, pick_scratch(8, 8, 8));
+                    uint32_t r = load_int_ex(s_args[k].wire, 8, 8, 8);
                     uint32_t nw = (s_args[k].bytes + 3u) / 4u;
                     uint32_t tmp = (r == X_EAX) ? X_ECX : X_EAX;
                     for (int w = (int)nw - 1; w >= 0; w--) {
@@ -1490,17 +2473,32 @@ static void emit_core_code(IPCore *core) {
                     /* Doubles/floats travel on the stack from their spill home. */
                     int32_t d = fp_disp(&g_cf.nodes[s_args[k].wire]);
                     if (s_args[k].f32) {
-                        p_addr32(); p_op32(); eb(0xFF); modrm_mem(6, X_EBP, -1, 0, d);   /* push [ebp+d] */
+                        p_addr(X_EBP, -1); p_op32(); eb(0xFF); modrm_mem(6, X_EBP, -1, 0, d);   /* push [ebp+d] */
                     } else {
-                        p_addr32(); p_op32(); eb(0xFF); modrm_mem(6, X_EBP, -1, 0, d + 4); /* push [ebp+d+4] */
-                        p_addr32(); p_op32(); eb(0xFF); modrm_mem(6, X_EBP, -1, 0, d);     /* push [ebp+d]   */
+                        p_addr(X_EBP, -1); p_op32(); eb(0xFF); modrm_mem(6, X_EBP, -1, 0, d + 4); /* push [ebp+d+4] */
+                        p_addr(X_EBP, -1); p_op32(); eb(0xFF); modrm_mem(6, X_EBP, -1, 0, d);     /* push [ebp+d]   */
                     }
                     continue;
                 }
-                uint32_t r = load_int_op(s_args[k].wire, pick_scratch(8, 8, 8));
+                int32_t pdisp;
+                if (!s_args[k].wide && !(g_cf.nodes[s_args[k].wire].flags & FLAG_FLOAT) &&
+                    x86_mem_operand(s_args[k].wire, &pdisp)) {
+                    p_addr(X_EBP, -1); p_op32(); eb(0xFF);
+                    modrm_mem(6, X_EBP, -1, 0, pdisp); /* push dword [ebp+d] */
+                    continue;
+                }
+                int32_t pcimm;
+                if (!s_args[k].wide && x86_const32(s_args[k].wire, &pcimm) &&
+                    (!is_gpr(g_cf.nodes[s_args[k].wire].reg) || s_const_fold[s_args[k].wire])) {
+                    p_op32();
+                    if (pcimm >= -128 && pcimm <= 127) { eb(0x6A); eb((uint8_t)(int8_t)pcimm); }
+                    else { eb(0x68); e32((uint32_t)pcimm); }
+                    continue;
+                }
+                uint32_t r = load_int_ex(s_args[k].wire, 8, 8, 8);
                 if (s_args[k].wide) {
-                    p_addr32(); p_op32(); eb(0xFF); modrm_mem(6, (int)r, -1, 0, 4);
-                    p_addr32(); p_op32(); eb(0xFF); modrm_mem(6, (int)r, -1, 0, 0);
+                    p_addr((int)r, -1); p_op32(); eb(0xFF); modrm_mem(6, (int)r, -1, 0, 4);
+                    p_addr((int)r, -1); p_op32(); eb(0xFF); modrm_mem(6, (int)r, -1, 0, 0);
                 } else {
                     push_r((uint8_t)r);
                 }
@@ -1511,6 +2509,12 @@ static void emit_core_code(IPCore *core) {
                 for (int k = 0; k < s_argc; k++) {
                     if (rp_assign[k] != want) continue;
                     uint32_t rr = s_regparm_regs[want];
+                    int32_t pcimm;
+                    if (x86_const32(s_args[k].wire, &pcimm) &&
+                        (!is_gpr(g_cf.nodes[s_args[k].wire].reg) || s_const_fold[s_args[k].wire])) {
+                        mov_ri((uint8_t)rr, (uint32_t)pcimm);
+                        continue;
+                    }
                     uint32_t r = load_int_op(s_args[k].wire, rr);
                     if (r != rr) mov_rr((uint8_t)rr, (uint8_t)r);
                 }
@@ -1520,8 +2524,17 @@ static void emit_core_code(IPCore *core) {
             uint32_t cleanup = (words + pad) * 4u;
             s_argc = 0;
             if (op == OP_CALL_IND) {
-                uint32_t fn = load_int_op(n->in0, pick_scratch(8, 8, 8));
-                p_op32(); eb(0xFF); modrm_rr(2, (uint8_t)fn);
+                if (n->in0 != WIRE_NONE && s_mem_fold[n->in0]) {
+                    const Node *mn = &g_cf.nodes[n->in0];
+                    uint32_t akind = 0, atarget = 0;
+                    if (!abs_mem_info(mn->in0, &akind, &atarget))
+                        cf_die(0, "IA-32: folded indirect call without absolute target");
+                    p_addr(-1, -1); p_op32(); eb(0xFF); eb(0x15);
+                    add_fixup_add(akind, atarget, mn->imm);
+                } else {
+                    uint32_t fn = load_int_ex(n->in0, 8, 8, 8);
+                    p_op32(); eb(0xFF); modrm_rr(2, (uint8_t)fn);
+                }
             } else {
                 p_op32(); eb(0xE8);
                 add_fixup(op == OP_EXTERN_CALL ? XF_EXTERN_REL32 : XF_CORE_REL32,
@@ -1537,8 +2550,8 @@ static void emit_core_code(IPCore *core) {
                 /* 64-bit integer result in edx:eax, stored into its slot. */
                 uint32_t slot = load_int_op(n->in2, X_ECX);
                 if (slot != X_ECX) mov_rr(X_ECX, (uint8_t)slot);
-                p_addr32(); p_op32(); eb(0x89); modrm_mem(X_EAX, X_ECX, -1, 0, 0);
-                p_addr32(); p_op32(); eb(0x89); modrm_mem(X_EDX, X_ECX, -1, 0, 4);
+                p_addr(X_ECX, -1); p_op32(); eb(0x89); modrm_mem(X_EAX, X_ECX, -1, 0, 0);
+                p_addr(X_ECX, -1); p_op32(); eb(0x89); modrm_mem(X_EDX, X_ECX, -1, 0, 4);
             } else if (n->flags & FLAG_FLOAT) {
                 /* Floating-point results come back in st(0); park them in the
                  * wire's spill home (float/double only exist as spilled). */
@@ -1555,72 +2568,76 @@ static void emit_core_code(IPCore *core) {
         case OP_RET:
             if (n->in0 != WIRE_NONE && ty_is_quad(core->ret_type)) {
                 load_extended(n->in0);
-                emit_epilogue();
+                emit_ret_epilogue();
                 break;
             }
             if (n->in0 != WIRE_NONE && n->imm == 8) {
                 /* 64-bit integer result: low word in eax, high word in edx. */
                 uint32_t base = load_int_op(n->in0, X_ECX);
-                p_addr32(); p_op32(); eb(0x8B); modrm_mem(X_EAX, (int)base, -1, 0, 0);
-                p_addr32(); p_op32(); eb(0x8B); modrm_mem(X_EDX, (int)base, -1, 0, 4);
-                emit_epilogue();
+                p_addr((int)base, -1); p_op32(); eb(0x8B); modrm_mem(X_EAX, (int)base, -1, 0, 0);
+                p_addr((int)base, -1); p_op32(); eb(0x8B); modrm_mem(X_EDX, (int)base, -1, 0, 4);
+                emit_ret_epilogue();
                 break;
             }
             if (n->in0 != WIRE_NONE) {
                 if (n->flags & FLAG_FLOAT) {
                     fp_load(fp_disp(&g_cf.nodes[n->in0]), node_f32(n));
                 } else {
-                    uint32_t r = load_int_op(n->in0, X_EAX);
-                    if (r != X_EAX) mov_rr(X_EAX, (uint8_t)r);
+                    int32_t cimm;
+                    if (x86_const32(n->in0, &cimm) &&
+                        (!is_gpr(g_cf.nodes[n->in0].reg) || s_const_fold[n->in0])) {
+                        mov_ri(X_EAX, (uint32_t)cimm);
+                    } else {
+                        uint32_t r = load_int_op(n->in0, X_EAX);
+                        if (r != X_EAX) mov_rr(X_EAX, (uint8_t)r);
+                    }
                 }
             }
-            emit_epilogue();
+            emit_ret_epilogue();
             break;
 
         case OP_MUX_CMP_IMM: {
-            uint32_t t = load_int_op(n->in0, X_EAX);
-            uint32_t u = load_int_op(n->in1, pick_scratch(t, 8, 8));
-            uint32_t c = load_int_op(n->in2, pick_scratch(t, u, 8));
-            alu_ri(7, (uint8_t)c, n->imm); /* cmp c, imm */
-            /* See OP_MUX: never select into a home register that still holds
-             * the condition, it is read again by the next select. */
-            uint32_t r = x86_reg_is_home(c) ? pick_scratch(t, u, c) : c;
-            mov_rr((uint8_t)r, (uint8_t)u);
-            if (cf_x86_686()) {
-                p_op32(); eb(0x0F); eb((uint8_t)(0x40u + x86_cc(n->aux))); modrm_rr((uint8_t)r, (uint8_t)t);
-            } else {
-                uint32_t at = short_jcc((uint8_t)(x86_cc(n->aux) ^ 1u));
-                mov_rr((uint8_t)r, (uint8_t)t);
-                patch_short(at);
+            uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
+            const Node *cn = &g_cf.nodes[n->in2];
+            if (x86_is_spill(n->in2))
+                alu_rm_imm(7, X_EBP, -1, 0, spill_disp(cn->next), (int32_t)n->imm);
+            else {
+                uint32_t c = load_int_op(n->in2, rd);
+                alu_ri(7, (uint8_t)c, (int32_t)n->imm);
             }
-            store_int_dst(n, r);
+            uint32_t jtrue = short_jcc(x86_cc(n->aux)); /* cc -> in0 */
+            load_into(n->in1, rd);
+            uint32_t jdone = short_jmp();
+            patch_short(jtrue);
+            load_into(n->in0, rd);
+            patch_short(jdone);
+            store_int_dst(n, rd);
             break;
         }
         case OP_MUX_TST1: {
-            uint32_t t = load_int_op(n->in0, X_EAX);
-            uint32_t u = load_int_op(n->in1, pick_scratch(t, 8, 8));
-            uint32_t c = load_int_op(n->in2, pick_scratch(t, u, 8));
-            p_op32(); eb(0xF7); modrm_rr(0, (uint8_t)c); e32(1); /* test c, 1 */
-            /* See OP_MUX: never select into a home register that still holds
-             * the condition. */
-            uint32_t r = x86_reg_is_home(c) ? pick_scratch(t, u, c) : c;
-            mov_rr((uint8_t)r, (uint8_t)u);
-            if (n->aux) alu_ri(0, (uint8_t)r, (int32_t)n->aux);
-            if (cf_x86_686()) {
-                p_op32(); eb(0x0F); eb(0x44); modrm_rr((uint8_t)r, (uint8_t)t); /* cmovz */
-            } else {
-                uint32_t at = short_jcc(0x5); /* jnz done */
-                mov_rr((uint8_t)r, (uint8_t)t);
-                patch_short(at);
+            uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
+            const Node *cn = &g_cf.nodes[n->in2];
+            if (x86_is_spill(n->in2))
+                test_rm_imm(X_EBP, -1, 0, spill_disp(cn->next), 1);
+            else {
+                uint32_t c = load_int_op(n->in2, rd);
+                test_rm_imm((int)c, -1, 0, 0, 1); /* c is the base register */
             }
-            store_int_dst(n, r);
+            uint32_t jzero = short_jcc(0x4); /* bit0==0 -> in0 */
+            load_into(n->in1, rd);
+            if (n->aux) alu_ri(0, (uint8_t)rd, (int32_t)n->aux);
+            uint32_t jdone = short_jmp();
+            patch_short(jzero);
+            load_into(n->in0, rd);
+            patch_short(jdone);
+            store_int_dst(n, rd);
             break;
         }
 
         case OP_DSP_ADD_SHL: case OP_DSP_ADD_ASR: {
             uint32_t rd = dst_int_reg(n, X_EAX);
             uint32_t a = load_int_op(n->in0, pick_scratch(rd, 8, 8));
-            uint32_t b = load_int_op(n->in1, pick_scratch(rd, a, 8));
+            uint32_t b = load_int_ex(n->in1, rd, a, 8);
             uint32_t t = X_EAX;
             if (rd == X_EAX || a == X_EAX || b == X_EAX) {
                 t = X_ECX;
@@ -1634,24 +2651,26 @@ static void emit_core_code(IPCore *core) {
             break;
         }
         case OP_DSP_MADD: case OP_DSP_MSUB: {
-            /* Load the addend straight into the destination so the product only
-             * needs two scratch registers, not three. */
+            /* The destination register may be reused from the last-use home
+             * of any operand, including an operand materialised by its own
+             * OP_CONST node.  Read the operands first and keep the addend on
+             * the stack until the product has been formed, so writing rd
+             * cannot invalidate an operand still waiting to be read. */
             uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
-            uint32_t c = load_int_op(n->in2, rd == X_EAX ? X_ECX : X_EAX);
-            if (rd != c) mov_rr((uint8_t)rd, (uint8_t)c);
+            uint32_t c = load_int_op(n->in2, pick_scratch(rd, 8, 8));
+            push_r((uint8_t)c);
             uint32_t a = load_int_op(n->in0, pick_scratch(rd, 8, 8));
-            uint32_t b = load_int_op(n->in1, pick_scratch(rd, a, 8));
-            /* imul is two-address: it writes its first operand.  A home
-             * register can still be read by a later use of the same wire,
-             * so copy it to a scratch first. */
-            if (x86_reg_is_home(a)) {
-                uint32_t t = pick_scratch(rd, b, 8);
-                mov_rr((uint8_t)t, (uint8_t)a);
-                a = t;
+            uint32_t b = load_int_ex(n->in1, rd, a, 8);
+            if (b == rd) {
+                imul_rr((uint8_t)rd, (uint8_t)a);
+            } else {
+                if (a != rd) mov_rr((uint8_t)rd, (uint8_t)a);
+                imul_rr((uint8_t)rd, (uint8_t)b);
             }
-            imul_rr((uint8_t)a, (uint8_t)b);
-            if (op == OP_DSP_MADD) alu_rr(0, (uint8_t)rd, (uint8_t)a);
-            else alu_rr(5, (uint8_t)rd, (uint8_t)a); /* rd -= product */
+            uint32_t t = pick_scratch(rd, 8, 8);
+            pop_r((uint8_t)t);
+            if (op == OP_DSP_MADD) alu_rr(0, (uint8_t)rd, (uint8_t)t);
+            else alu_rr(5, (uint8_t)rd, (uint8_t)t); /* rd -= product */
             store_int_dst(n, rd);
             break;
         }
@@ -1715,7 +2734,9 @@ static void emit_core_code(IPCore *core) {
              * already-staged operands cannot be clobbered. */
             uint8_t dst = (uint8_t)n->imm;
             const Node *m = &g_cf.nodes[n->in0];
-            if (m->op == OP_CONST && !(m->flags & FLAG_FLOAT)) {
+            if (s_flop_fold[n->in0] && m->op == OP_FFLOP_RD) {
+                mov_rm(dst, X_EBP, -1, 0, extra_disp(s_cur_slots[m->imm].spill_idx));
+            } else if (m->op == OP_CONST && !(m->flags & FLAG_FLOAT)) {
                 mov_ri(dst, (uint32_t)g_cf.consts[m->imm]);
             } else if (m->flags & FLAG_FLOAT) {
                 cf_die(0, "IA-32: floating-point inline assembly operands are not supported yet");
@@ -1729,8 +2750,19 @@ static void emit_core_code(IPCore *core) {
             break;
         }
         case OP_X86_ASM_STORE: {
-            /* Store the operand's physical register (aux) to its frame home. */
-            mov_mr(X_EBP, -1, 0, local_disp((uint32_t)n->imm), n->aux);
+            /* Store the operand's physical register (aux) to its frame home,
+             * or directly to a flop slot when next == 0xFFFF (imm = slot). */
+            if (n->next == 0xFFFFu) {
+                int slot = n->imm;
+                uint8_t phys = core->slots[slot].phys;
+                if (is_gpr(phys)) {
+                    if (phys != n->aux) mov_rr(phys, n->aux);
+                } else if (phys == REG_SPILLED) {
+                    mov_mr(X_EBP, -1, 0, extra_disp(core->slots[slot].spill_idx), n->aux);
+                }
+            } else {
+                mov_mr(X_EBP, -1, 0, local_disp((uint32_t)n->imm), n->aux);
+            }
             break;
         }
         case OP_REG_READ: {
@@ -1789,7 +2821,7 @@ static void emit_core_code(IPCore *core) {
 
         case OP_ATOMIC_LD: {
             uint8_t kind = (uint8_t)n->aux;
-            uint32_t base = load_int_op(n->in0, pick_scratch(8, 8, 8));
+            uint32_t base = load_int_ex(n->in0, 8, 8, 8);
             uint32_t rd = dst_int_reg(n, pick_scratch(base, 8, 8));
             /* n->imm is the memory order here, not a displacement. */
             emit_load_mem(rd, kind, n->in0, n->in1, 0, 0);
@@ -1797,7 +2829,7 @@ static void emit_core_code(IPCore *core) {
             break;
         }
         case OP_ATOMIC_ST: {
-            uint32_t value = load_int_op(n->in1, pick_scratch(8, 8, 8));
+            uint32_t value = load_int_ex(n->in1, 8, 8, 8);
             /* n->imm is the memory order here, not a displacement. */
             emit_store_mem((uint8_t)n->aux, n->in1, n->in0, WIRE_NONE, 0, 0);
             (void)value;
@@ -1823,8 +2855,9 @@ static void emit_core_code(IPCore *core) {
                     uint32_t ptr = load_int_op(n->in1, X_EAX);
                     if (ptr != X_EBX) mov_rr(X_EBX, ptr);
                 } else mov_rr(X_EBX, X_EDX);
+                p_addr(cas ? X_EBX : X_ECX, -1);
                 if (width == 2) p_op16(); else if (width == 4) p_op32();
-                p_addr32(); eb(width == 1 ? 0x8a : 0x8b);
+                eb(width == 1 ? 0x8a : 0x8b);
                 modrm_mem(X_EAX, cas ? X_EBX : X_ECX, -1, 0, 0);
                 uint32_t retry = s_off;
                 if (!cas) {
@@ -1833,27 +2866,26 @@ static void emit_core_code(IPCore *core) {
                            X_EDX, X_EBX);
                 }
                 eb(0xf0);
+                p_addr(X_ECX, -1);
                 if (width == 2) p_op16(); else if (width == 4) p_op32();
-                p_addr32();
                 eb(0x0f); eb(width == 1 ? 0xb0 : 0xb1); /* lock cmpxchg */
                 modrm_mem(X_EDX, X_ECX, -1, 0, 0);
                 if (cas) {
                     uint32_t ok = short_jcc(4);
+                    p_addr(X_EBX, -1);
                     if (width == 2) p_op16(); else if (width == 4) p_op32();
-                    p_addr32();
                     eb(width == 1 ? 0x88 : 0x89);
                     modrm_mem(X_EAX, X_EBX, -1, 0, 0);
                     patch_short(ok);
-                    mov_ri(X_EAX, 0);
-                    setcc_r8(4, X_EAX);
+                    setcc_to_gpr(4, X_EAX);
                 } else {
                     eb(0x75); eb((uint8_t)(retry - s_off - 1));
                 }
                 pop_r(X_EBX);
             } else {
                 if (op == OP_ATOMIC_ADD) eb(0xf0);
+                p_addr(X_ECX, -1);
                 if (width == 2) p_op16(); else if (width == 4) p_op32();
-                p_addr32();
                 if (op == OP_ATOMIC_ADD) { eb(0x0f); eb(width == 1 ? 0xc0 : 0xc1); }
                 else eb(width == 1 ? 0x86 : 0x87);
                 modrm_mem(X_EDX, X_ECX, -1, 0, 0);
@@ -1872,7 +2904,7 @@ static void emit_core_code(IPCore *core) {
                 cf_die(0, "IA-32: only the stack va_list area is supported");
             uint32_t rd = dst_int_reg(n, X_EAX);
             /* First variadic argument: right after the named ones. */
-            p_addr32(); p_op32(); eb(0x8D); modrm_mem((uint8_t)rd, X_EBP, -1, 0, 8 + n->imm);
+            p_addr(X_EBP, -1); p_op32(); eb(0x8D); modrm_mem((uint8_t)rd, X_EBP, -1, 0, 8 + n->imm);
             store_int_dst(n, rd);
             break;
         }
@@ -1882,6 +2914,10 @@ static void emit_core_code(IPCore *core) {
 
         default:
             cf_die(0, "IA-32: op %s is not implemented yet", cf_op_name(op));
+        }
+        if (is_gpr(n->reg)) {
+            uint32_t lu = cf_pnr_last_use(i) + 1u;
+            if (lu > reg_busy_until[n->reg]) reg_busy_until[n->reg] = lu;
         }
     }
 }
@@ -1927,6 +2963,129 @@ void cf_x86_dos32_patch(uint8_t *code, uint32_t code_base, uint32_t str_base, ui
     }
 }
 
+/* Map an original buffer offset through the deletions selected by converted
+ * short branches.  A branch deletion covers [start+2, start+len). */
+static int64_t x86_relax_map(uint32_t pos, uint32_t self, bool include_self) {
+    int64_t out = (int64_t)pos;
+    for (uint32_t j = 0; j < s_br_cnt; j++) {
+        const X86BrRec *r = &s_br[j];
+        if (r->len <= 2) continue;
+        if (!r->converted && !(include_self && j == self)) continue;
+        if (pos >= r->start + r->len) out -= (int64_t)(r->len - 2u);
+    }
+    return out;
+}
+
+static void x86_relax_branches(void) {
+    if (!s_br_cnt) return;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (uint32_t i = 0; i < s_br_cnt; i++) {
+            X86BrRec *r = &s_br[i];
+            uint32_t tpos;
+            if ((r->len != 3 && r->len != 4) || r->converted) continue;
+            if (!x86_br_target_pos(r, &tpos)) continue;
+            /* Consider this branch shortened as well: its own trailing bytes
+             * disappear before a forward target. */
+            int64_t fs = x86_relax_map(r->start, i, true);
+            int64_t ft = x86_relax_map(tpos, i, true);
+            int64_t rel = ft - (fs + 2);
+            if (rel >= -128 && rel <= 127) {
+                r->converted = 1;
+                changed = true;
+            }
+        }
+    }
+    uint32_t total_del = 0;
+    for (uint32_t i = 0; i < s_br_cnt; i++)
+        if (s_br[i].converted) total_del += (uint32_t)(s_br[i].len - 2u);
+    if (!total_del) return;
+
+    uint32_t old_len = s_off;
+    uint8_t *nb = malloc(old_len - total_del);
+    if (!nb) cf_die(0, "IA-32: relaxation out of memory");
+    uint32_t pos = 0, out = 0;
+    for (uint32_t i = 0; i < s_br_cnt; i++) {
+        const X86BrRec *r = &s_br[i];
+        if (!r->converted) continue;
+        uint32_t ds = r->start + 2u;
+        uint32_t dl = (uint32_t)(r->len - 2u);
+        if (ds < pos) cf_die(0, "IA-32: overlapping branch relaxation ranges");
+        if (ds > pos) { memcpy(nb + out, g_cf.jit_buf + pos, ds - pos); out += ds - pos; }
+        pos = ds + dl;
+    }
+    if (pos < old_len) { memcpy(nb + out, g_cf.jit_buf + pos, old_len - pos); out += old_len - pos; }
+    if (out != old_len - total_del) cf_die(0, "IA-32: branch relaxation length mismatch");
+
+    /* Rewrite every recorded branch displacement against the compacted layout. */
+    for (uint32_t i = 0; i < s_br_cnt; i++) {
+        X86BrRec *r = &s_br[i];
+        uint32_t tpos;
+        if (!x86_br_target_pos(r, &tpos))
+            cf_die(0, "IA-32: unresolved branch label %u", r->label);
+        uint32_t fs = (uint32_t)x86_relax_map(r->start, 0, false);
+        uint32_t ft = (uint32_t)x86_relax_map(tpos, 0, false);
+        if (r->converted) {
+            int32_t rel = (int32_t)ft - (int32_t)(fs + 2);
+            if (rel < -128 || rel > 127)
+                cf_die(0, "IA-32: relaxed branch out of range (%d)", rel);
+            nb[fs] = r->kind == 0 ? 0xEB : (uint8_t)(0x70u + r->cc);
+            nb[fs + 1] = (uint8_t)(int8_t)rel;
+        } else if (r->len == 2) {
+            int32_t rel = (int32_t)ft - (int32_t)(fs + 2);
+            if (rel < -128 || rel > 127)
+                cf_die(0, "IA-32: short branch out of range (%d)", rel);
+            nb[fs + 1] = (uint8_t)(int8_t)rel;
+        } else if (r->len == 3) {
+            int32_t rel = (int32_t)ft - (int32_t)(fs + 3);
+            if (rel < -32768 || rel > 32767)
+                cf_die(0, "IA-32: rel16 branch out of range (%d)", rel);
+            int16_t d = (int16_t)rel;
+            memcpy(nb + fs + 1, &d, 2);
+        } else if (r->len == 4) {
+            int32_t rel = (int32_t)ft - (int32_t)(fs + 4);
+            if (rel < -32768 || rel > 32767)
+                cf_die(0, "IA-32: rel16 branch out of range (%d)", rel);
+            int16_t d = (int16_t)rel;
+            memcpy(nb + fs + 2, &d, 2);
+        } else {
+            int32_t rel = (int32_t)ft - (int32_t)(fs + 6);
+            memcpy(nb + fs + 2, &rel, 4);
+        }
+    }
+
+    memcpy(g_cf.jit_buf, nb, old_len - total_del);
+    free(nb);
+    s_off = old_len - total_del;
+
+    /* Shift labels, remaining fixups, core starts and debug line offsets. */
+    for (uint32_t i = 0; i < MAX_LABELS; i++)
+        if (s_lbl_seen[i])
+            s_lbl[i] = (uint32_t)x86_relax_map(s_lbl[i], 0, false);
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < s_fix_cnt; i++) {
+        X86Fixup *fx = &s_fix[i];
+        if (fx->kind == XF_LBL_REL16) continue; /* branches are resolved above */
+        fx->patch_off = (uint32_t)x86_relax_map(fx->patch_off, 0, false);
+        s_fix[w++] = *fx;
+    }
+    s_fix_cnt = w;
+    for (uint32_t c = 0; c < g_cf.core_count; c++) {
+        IPCore *core = &g_cf.cores[c];
+        if (core->jit_offset)
+            core->jit_offset = (uint32_t)x86_relax_map(core->jit_offset, 0, false);
+    }
+    if (CF_DEBUG) {
+        for (uint32_t i = 0; i < CF_DEBUG->count; i++)
+            CF_DEBUG->rows[i].offset =
+                (uint32_t)x86_relax_map(CF_DEBUG->rows[i].offset, 0, false);
+        for (uint32_t i = 0; i < CF_DEBUG->mark_count; i++)
+            CF_DEBUG->marks[i].offset =
+                (uint32_t)x86_relax_map(CF_DEBUG->marks[i].offset, 0, false);
+    }
+}
+
 static void patch_fixups(void) {
     uint32_t puts_off = 0, putchar_off = 0;
     for (uint32_t f = 0; f < s_fix_cnt; f++) {
@@ -1934,7 +3093,7 @@ static void patch_fixups(void) {
         int32_t rel = 0;
         uint32_t abs = 0;
         /* In object mode the linker owns everything except intra-core labels. */
-        if (x86_object_mode() && fx->kind != XF_LBL_REL32) continue;
+        if (x86_object_mode() && fx->kind != XF_LBL_REL32 && fx->kind != XF_LBL_REL16) continue;
         if (cf_target_dos32()) {
             if (fx->kind == XF_EXTERN_REL32) {
                 bool line = cf_console_puts(&g_cf.externs[fx->target_id]);
@@ -1950,17 +3109,17 @@ static void patch_fixups(void) {
                 continue;
             }
             if (fx->kind == XF_ABS_DATA) {
-                dos_fix_add(0, fx->patch_off, fx->target_id);
+                dos_fix_add(0, fx->patch_off, fx->target_id + (uint32_t)fx->addend);
                 memset(g_cf.jit_buf + fx->patch_off, 0, 4);
                 continue;
             }
             if (fx->kind == XF_ABS_STRING) {
-                dos_fix_add(1, fx->patch_off, fx->target_id);
+                dos_fix_add(1, fx->patch_off, fx->target_id + (uint32_t)fx->addend);
                 memset(g_cf.jit_buf + fx->patch_off, 0, 4);
                 continue;
             }
             if (fx->kind == XF_ABS_CORE) {
-                dos_fix_add(2, fx->patch_off, (uint32_t)g_cf.cores[fx->target_id].jit_offset);
+                dos_fix_add(2, fx->patch_off, (uint32_t)g_cf.cores[fx->target_id].jit_offset + (uint32_t)fx->addend);
                 memset(g_cf.jit_buf + fx->patch_off, 0, 4);
                 continue;
             }
@@ -1977,23 +3136,33 @@ static void patch_fixups(void) {
             rel = (int32_t)s_lbl[fx->target_id] - (int32_t)(fx->patch_off + 4);
             memcpy(g_cf.jit_buf + fx->patch_off, &rel, 4);
             break;
+        case XF_LBL_REL16: {
+            if (!s_lbl_seen[fx->target_id]) cf_die(0, "IA-32: unresolved label %u", fx->target_id);
+            rel = (int32_t)s_lbl[fx->target_id] - (int32_t)(fx->patch_off + 2);
+            if (rel < -32768 || rel > 32767)
+                cf_die(0, "IA-32: rel16 branch out of range (%d) to label %u",
+                       rel, fx->target_id);
+            int16_t r16 = (int16_t)rel;
+            memcpy(g_cf.jit_buf + fx->patch_off, &r16, 2);
+            break;
+        }
         case XF_CORE_REL32:
             rel = (int32_t)g_cf.cores[fx->target_id].jit_offset - (int32_t)(fx->patch_off + 4);
             memcpy(g_cf.jit_buf + fx->patch_off, &rel, 4);
             break;
         case XF_ABS_DATA:
-            abs = (uint32_t)(BM_X86_DATA_BASE + fx->target_id);
+            abs = (uint32_t)(BM_X86_DATA_BASE + fx->target_id + fx->addend);
             memcpy(g_cf.jit_buf + fx->patch_off, &abs, 4);
             break;
         case XF_ABS_STRING:
-            abs = (uint32_t)(BM_X86_STR_BASE + fx->target_id);
+            abs = (uint32_t)(BM_X86_STR_BASE + fx->target_id + fx->addend);
             memcpy(g_cf.jit_buf + fx->patch_off, &abs, 4);
             break;
         case XF_ABS_CORE:
             /* jit_offset is relative to the code blob; the bare-metal image
              * puts a 0x23-byte multiboot stub in front of it. */
             abs = (uint32_t)(BM_X86_CODE_BASE + 0x23u +
-                             g_cf.cores[fx->target_id].jit_offset);
+                             g_cf.cores[fx->target_id].jit_offset + fx->addend);
             memcpy(g_cf.jit_buf + fx->patch_off, &abs, 4);
             break;
         case XF_LBL_ABS32:
@@ -2017,6 +3186,7 @@ void cf_bitstream_emit_x86(void) {
     s_off = 0;
     s_end = cf_jit_capacity();
     s_fix_cnt = 0;
+    s_br_cnt = 0;
     s_dos_cnt = 0;
     memset((void *)s_lbl, 0, sizeof(s_lbl));
     memset((void *)s_lbl_seen, 0, sizeof(s_lbl_seen));
@@ -2028,6 +3198,7 @@ void cf_bitstream_emit_x86(void) {
         for (uint32_t f = 0; f < s_fix_cnt; f++)
             fprintf(stderr, "[fixup] off=%u kind=%u target=%u\n",
                     s_fix[f].patch_off, s_fix[f].kind, s_fix[f].target_id);
+    x86_relax_branches();
     patch_fixups();
     g_cf.jit_len = s_off;
 }
@@ -2040,6 +3211,11 @@ void cf_x86_fixup_get(uint32_t index, uint32_t *patch_off, uint32_t *kind, uint3
     *patch_off = s_fix[index].patch_off;
     *kind     = s_fix[index].kind;
     *target   = s_fix[index].target_id;
+}
+
+int32_t cf_x86_fixup_addend(uint32_t index) {
+    if (index >= s_fix_cnt) cf_die(0, "IA-32 fixup index out of range");
+    return s_fix[index].addend;
 }
 
 uint32_t cf_x86_label_offset(uint32_t id) {

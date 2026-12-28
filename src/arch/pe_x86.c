@@ -251,6 +251,7 @@ static int xg_snapshot_unit(X86Agg *agg) {
         X86FixRec rec;
         memset(&rec, 0, sizeof(rec));
         rec.off = code_base + off;
+        rec.addend = cf_x86_fixup_addend(i);
         switch (kind) {
         case CF_X86_FIX_CORE_REL32:
             rec.kind = XF_IMG_REL_CODE;
@@ -1206,7 +1207,7 @@ int cf_coff_x86_write(const char *path) {
                 if (agg.sym[k].is_code && agg.sym[k].offset <= f->target &&
                     (!have || agg.sym[k].offset > best)) { best = agg.sym[k].offset; have = true; }
             addend = have ? f->target - best : 0;
-            xg_put32(agg.code + f->off, (uint32_t)((int32_t)addend - 4));
+            xg_put32(agg.code + f->off, (uint32_t)((int32_t)addend - 4 + (int32_t)f->addend));
             XG_REL_ADD(0, f->off, symidx, 0x0014);
         } else if (f->kind == XF_IMG_ABS_CODE || f->kind == XF_IMG_ABS_DATA ||
                    f->kind == XF_IMG_ABS_STRING) {
@@ -1217,19 +1218,19 @@ int cf_coff_x86_write(const char *path) {
                 for (uint32_t k = 0; k < agg.nsym; k++)
                     if ((agg.sym[k].is_code ? 0u : 1u) == space && agg.sym[k].offset <= f->target &&
                         (!have || agg.sym[k].offset > best)) { best = agg.sym[k].offset; have = true; }
-            addend = have ? f->target - best : f->target;
+            addend = (have ? f->target - best : f->target) + (uint32_t)f->addend;
             symidx = space == 2 ? sec_sym[1] : XG_SYM_FOR(space, f->target, 0);
             xg_put32(agg.code + f->off, addend);
             XG_REL_ADD(0, f->off, symidx, 0x0006);
         } else if (f->kind == XF_IMG_REL_EXT) {
             int sid = xg_lookup(&agg, f->name);
             symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, f->name, f->weak, f->literal);
-            xg_put32(agg.code + f->off, (uint32_t)-4);
+            xg_put32(agg.code + f->off, (uint32_t)(-4 + f->addend));
             XG_REL_ADD(0, f->off, symidx, 0x0014);
         } else if (f->kind == XF_IMG_ABS_EXT) {
             int sid = xg_lookup(&agg, f->name);
             symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, f->name, f->weak, f->literal);
-            xg_put32(agg.code + f->off, 0);
+            xg_put32(agg.code + f->off, (uint32_t)f->addend);
             XG_REL_ADD(0, f->off, symidx, 0x0006);
         }
     }

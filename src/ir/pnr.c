@@ -37,6 +37,43 @@ static CF_SCRATCH(uint8_t, s_in_call_loop, MAX_NODES);
 static CF_SCRATCH(uint8_t, s_loop_depth, MAX_NODES);
 static CF_SCRATCH(uint32_t, s_cold_origin, MAX_NODES);
 static CF_SCRATCH(uint32_t, s_lbl_node, MAX_LABELS);
+static CF_SCRATCH(uint32_t, s_x86_clobber, MAX_NODES);
+
+/* IA-32 emitter register clobbers per node.  Values living in eax/ecx/edx
+ * (the caller-saved scratch registers that -Os also hands to combinational
+ * wires) may not overlap a node that hard-codes those registers. */
+static uint32_t x86_node_clobbers(const Node *n) {
+    uint8_t op = n->op;
+    uint32_t caller3 = (1u << 0) | (1u << 1) | (1u << 2);
+    if (n->flags & FLAG_FLOAT) return caller3;
+    switch (op) {
+    case OP_X87:
+    case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV:
+    case OP_FMIN: case OP_FMAX: case OP_FNEG: case OP_FABS: case OP_FSQRT:
+    case OP_FCMP: case OP_BR_FCMP: case OP_F32_TO_F64: case OP_F64_TO_F32:
+    case OP_ITOF: case OP_UTOF: case OP_FTOI: case OP_FTOU:
+    case OP_DSP_FMADD: case OP_DSP_FMSUB:
+        return caller3;
+    case OP_SDIV: case OP_SMOD: case OP_UDIV: case OP_UMOD:
+    case OP_MULHI32: case OP_SMULH:
+    case OP_INB: case OP_OUTB: case OP_OUTW:
+    case OP_ALLOCA: case OP_TLS_ADDR:
+    case OP_ATOMIC_LD: case OP_ATOMIC_ST: case OP_ATOMIC_ADD:
+    case OP_ATOMIC_RMW: case OP_ATOMIC_CAS:
+    case OP_ASM_BYTES: case OP_ASM_FIXED: case OP_ASM_SECTION_DATA:
+    case OP_X86_ASM_STAGE: case OP_X86_ASM_STORE:
+    case OP_REG_READ: case OP_REG_WRITE:
+        return caller3;
+    case OP_SHL: case OP_ASR: case OP_LSR:
+        return (1u << 0) | (1u << 1); /* eax, ecx */
+    case OP_CORE_CALL: case OP_CORE_TAIL: case OP_CALL_IND: case OP_EXTERN_CALL:
+        return caller3;
+    case OP_RET:
+        return 1u << 0;
+    default:
+        return 0;
+    }
+}
 
 /* Exact CFG Backwards Dataflow Liveness tables (zero malloc, PNR_WORDS*64 Flip-Flops) */
 #define MAX_PNR_BBS 2048
@@ -336,6 +373,105 @@ static inline bool pnr_comb_reg_free(uint8_t cand, uint32_t i,
     return true;
 }
 
+/* True when an IA-32 caller-saved candidate is not clobbered over the value's
+ * lifetime.  The defining node itself is skipped: its result is written
+ * after any fixed-register sequence completes. */
+/* True when the OP_ARG at arg_node is a scalar regparm argument whose target
+ * physical register is cand (eax for arg0, edx for arg1, ecx for arg2).  The
+ * whole call must have no stack arguments so call lowering cannot clobber an
+ * already-homed argument register while preparing another argument. */
+static bool x86_call_ind_foldable(const IPCore *core, uint32_t call_node) {
+    const Node *cn = &g_cf.nodes[call_node];
+    if (cn->op != OP_CALL_IND || cn->in0 == WIRE_NONE) return false;
+    const Node *mn = &g_cf.nodes[cn->in0];
+    if (mn->op != OP_MEM_LD || (mn->flags & FLAG_FLOAT)) return false;
+    if (cf_mem_width(MEM_AUX_KIND(mn->aux)) != 4) return false;
+    if (mn->in1 != WIRE_NONE || mn->in0 == WIRE_NONE) return false;
+    const Node *bn = &g_cf.nodes[mn->in0];
+    if (!(bn->op == OP_GLOB_ADDR ||
+          (bn->op == OP_CORE_ADDR && bn->aux == 1))) return false;
+    uint32_t uses = 0;
+    for (uint32_t k = core->start_node; k < core->end_node; k++) {
+        const Node *n = &g_cf.nodes[k];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->in0 == mn->in0) uses++;
+        if (n->in1 == mn->in0) uses++;
+        if (n->in2 == mn->in0) uses++;
+    }
+    if (uses != 1) return false;
+    for (uint32_t k = (uint32_t)cn->in0 + 1u; k < call_node; k++) {
+        const Node *n = &g_cf.nodes[k];
+        if (n->flags & FLAG_DEAD) continue;
+        uint8_t op = n->op;
+        if (op == OP_MEM_ST || op == OP_ATOMIC_ST || op == OP_ATOMIC_ADD ||
+            op == OP_ATOMIC_RMW || op == OP_ATOMIC_CAS ||
+            cf_op_is_inline_asm(op) || op == OP_COMPILER_BARRIER ||
+            op == OP_CORE_CALL || op == OP_CORE_TAIL || op == OP_CALL_IND ||
+            op == OP_EXTERN_CALL || op == OP_LABEL || op == OP_JMP ||
+            op == OP_JMP_IND || op == OP_SWITCH_TBL || op == OP_RET ||
+            op == OP_BRZ || op == OP_BRNZ || op == OP_BR_CMP ||
+            op == OP_BR_CMP_IMM || op == OP_BR_FCMP || op == OP_MEM_BLOCK ||
+            op == OP_POKE8 || op == OP_POKE32 || op == OP_POKE64 || op == OP_VSTORE ||
+            op == OP_WFI || op == OP_POWEROFF || op == OP_BREAKPOINT)
+            return false;
+    }
+    return true;
+}
+
+static bool x86_arg_can_use_caller_reg(const IPCore *core, uint32_t arg_node, uint8_t cand) {
+    if (g_cf.regparm <= 0) return false;
+    uint32_t c = arg_node + 1u;
+    while (c < core->end_node) {
+        const Node *n = &g_cf.nodes[c];
+        if ((n->flags & FLAG_DEAD) || n->op == OP_NOP || n->op == OP_ARG) { c++; continue; }
+        break;
+    }
+    if (c >= core->end_node) return false;
+    uint8_t cop = g_cf.nodes[c].op;
+    if (cop != OP_CORE_CALL && cop != OP_EXTERN_CALL &&
+        !(cop == OP_CALL_IND && x86_call_ind_foldable(core, c))) return false;
+    uint32_t first = arg_node;
+    while (first > core->start_node) {
+        uint32_t p = first - 1u;
+        while (p > core->start_node &&
+               ((g_cf.nodes[p].flags & FLAG_DEAD) || g_cf.nodes[p].op == OP_NOP))
+            p--;
+        if (g_cf.nodes[p].op == OP_ARG) first = p;
+        else break;
+    }
+    int nargs = 0, pos = -1;
+    for (uint32_t k = first; k < c; k++) {
+        const Node *an = &g_cf.nodes[k];
+        if ((an->flags & FLAG_DEAD) || an->op == OP_NOP) continue;
+        if (an->op != OP_ARG) return false;
+        if ((an->aux & ARG_QUAD) || an->imm == 8 || an->imm < 0) return false;
+        if (an->in0 != WIRE_NONE && (g_cf.nodes[an->in0].flags & FLAG_FLOAT)) return false;
+        if (k == arg_node) pos = nargs;
+        nargs++;
+    }
+    if (nargs > g_cf.regparm || pos < 0 || pos >= g_cf.regparm) return false;
+    uint8_t target = pos == 0 ? 0u : pos == 1 ? 2u : 1u; /* eax, edx, ecx */
+    return cand == target;
+}
+
+static bool x86_extra_reg_safe(const IPCore *core, uint32_t i, uint32_t end_use, uint8_t cand) {
+    if (cand > 2u) return true;
+    if (g_cf.nodes[end_use].op == OP_ARG &&
+        !x86_arg_can_use_caller_reg(core, end_use, cand)) return false;
+    uint32_t bit = 1u << cand;
+    for (uint32_t k = i + 1u; k <= end_use; k++)
+        if (s_x86_clobber[k] & bit) return false;
+    return true;
+}
+
+static bool x86_slot_clobber_free(uint32_t first, uint32_t last, uint8_t cand) {
+    if (cand > 2u) return true;
+    uint32_t bit = 1u << cand;
+    for (uint32_t k = first; k <= last && k < MAX_NODES; k++)
+        if (s_x86_clobber[k] & bit) return false;
+    return true;
+}
+
 static bool pnr_abi_interval_safe(const IPCore *core, int target_arch, uint32_t i,
                                   uint32_t end_use, uint8_t cand, bool is_fp,
                                   const uint32_t *slot_first, const uint32_t *slot_last,
@@ -575,6 +711,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         }
         s_call_pref[i] = call_cnt;
         s_asmstage_pref[i] = asmstage_cnt;
+        s_x86_clobber[i] = x86_node_clobbers(n);
     }
 
     /* FP values whose frame slot the emitter uses as multi-word scratch (and
@@ -632,6 +769,50 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 }
             }
         }
+    }
+
+    /* The emitter folds a single-use 32-bit MEM_LD into certain consumers,
+     * using its base/index wires at the consumer rather than at the load
+     * node.  Extend those wires' live ranges so registers/spill slots are
+     * preserved until the consumer. */
+    for (uint32_t i = end; i-- > start; ) {
+        const Node *n = &g_cf.nodes[i];
+        if ((n->flags & FLAG_DEAD) || n->op != OP_MEM_LD || n->in0 == WIRE_NONE ||
+            (n->flags & FLAG_FLOAT))
+            continue;
+        uint32_t u = s_first_use[i];
+        if (u == i || s_last_use[i] != u || u <= i || u >= end) continue;
+        const Node *un = &g_cf.nodes[u];
+        uint8_t cop = un->op;
+        uint32_t width = cf_mem_width(MEM_AUX_KIND(n->aux));
+        bool foldable = false;
+        if (cop == OP_BRZ || cop == OP_BRNZ)
+            foldable = (width == 1 || width == 2 || width == 4);
+        else if (cop == OP_BR_CMP || cop == OP_BR_CMP_IMM)
+            foldable = (width == 4);
+        else if (cop == OP_CALL_IND)
+            foldable = width == 4 && n->in1 == WIRE_NONE && n->in0 != WIRE_NONE &&
+                       (g_cf.nodes[n->in0].op == OP_CORE_ADDR ||
+                        g_cf.nodes[n->in0].op == OP_GLOB_ADDR) &&
+                       s_first_use[n->in0] != n->in0 &&
+                       s_last_use[n->in0] == n->in0;
+        else if (cop == OP_ADD || cop == OP_SUB || cop == OP_AND ||
+                 cop == OP_OR || cop == OP_XOR || cop == OP_MUL) {
+            if (width == 4 && (n->in1 == WIRE_NONE || n->in1 != WIRE_NONE)) {
+                uint16_t other = (un->in0 == i) ? un->in1 : un->in0;
+                int32_t cv;
+                const Node *om = (other != WIRE_NONE) ? &g_cf.nodes[other] : NULL;
+                bool oc = om && om->op == OP_CONST && !(om->flags & FLAG_FLOAT) &&
+                          g_cf.consts[om->imm] >= INT32_MIN &&
+                          g_cf.consts[om->imm] <= UINT32_MAX;
+                foldable = !oc;
+            }
+        }
+        if (!foldable) continue;
+        bool need_o = (n->in1 == WIRE_NONE || true);
+        (void)need_o;
+        if (s_last_use[n->in0] < u) s_last_use[n->in0] = u;
+        if (n->in1 != WIRE_NONE && s_last_use[n->in1] < u) s_last_use[n->in1] = u;
     }
 
     /* Map outlined cold blocks [main_end .. end) back to their originating branch site */
@@ -1323,10 +1504,30 @@ static void pnr_one_core(IPCore *core, int target_arch) {
          * until x87 lowering lands. */
         int max_int_used = 0;
         uint32_t x86_pinned = 0;
+        uint32_t x86_caller_pinned = 0;
+        bool x86_all_params_regparm = g_cf.regparm >= (int)core->num_params;
+        for (uint8_t pp = 0; x86_all_params_regparm && pp < core->num_params; pp++) {
+            CType pt = g_cf.param_types[core->param_offset + pp];
+            if (ty_is_struct(pt) || ty_is_wide_int(pt) || ty_is_float(pt) ||
+                ty_is_quad(pt) || cf_type_size(pt) > 4)
+                x86_all_params_regparm = false;
+        }
+        uint8_t asm_out_slot[MAX_LOCALS];
+        memset(asm_out_slot, 0, sizeof(asm_out_slot));
+        if (has_asm_stage) {
+            for (uint32_t k = start; k < end; k++) {
+                const Node *kn = &g_cf.nodes[k];
+                if (kn->op == OP_X86_ASM_STORE && kn->next == 0xFFFFu &&
+                    kn->imm >= 0 && (uint32_t)kn->imm < core->num_locals &&
+                    (uint32_t)kn->imm < MAX_LOCALS)
+                    asm_out_slot[kn->imm] = 1;
+            }
+        }
         for (uint16_t idx = 0; idx < core->num_locals; idx++) {
             uint16_t s = slot_order[idx];
             if (!slot_used[s]) continue;
-            if (core->slots[s].is_fp || core->slots[s].is_vec) {
+            if (core->slots[s].is_fp || core->slots[s].is_vec ||
+                (s < MAX_LOCALS && asm_out_slot[s])) {
                 core->slots[s].spill_idx = core->num_extra_flops++;
                 continue;
             }
@@ -1340,11 +1541,29 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 continue;
             }
             bool assigned = false;
-            /* Under -Os keep the callee-saved GPRs for combinational
-             * temporaries (measured ~22% smaller IA-32 setup code) instead
-             * of pinning flop slots to them. */
-            int max_flop_regs = g_cf.opt_size ? 0 : 3;
-            for (int k = 0; k < max_flop_regs; k++) {
+            /* A regparm scalar parameter can live in its incoming register
+             * for the whole function when no call/fixed-clobber node overlaps
+             * its live range.  This avoids the prologue stack store and keeps
+             * the value out of the frame. */
+            if (g_cf.opt_size && x86_all_params_regparm &&
+                s < core->num_params) {
+                static const uint8_t rp_regs[3] = { 0, 2, 1 }; /* eax,edx,ecx */
+                uint8_t rr = rp_regs[s];
+                if (!(x86_pinned & (1u << rr)) &&
+                    x86_slot_clobber_free(slot_first[s], slot_last[s], rr) &&
+                    pnr_reg_free_for_slot(core, rr, slot_first[s], slot_last[s],
+                                          slot_first, slot_last, slot_used)) {
+                    core->slots[s].phys = rr;
+                    x86_pinned |= (1u << rr);
+                    x86_caller_pinned |= (1u << rr);
+                    assigned = true;
+                }
+            }
+            /* Under -Os prefer keeping hot flop locals in the callee-saved
+             * GPRs; the extra caller-saved registers are used for flops only
+             * when the whole live range is call/clobber free. */
+            int max_flop_regs = g_cf.opt_size ? 1 : 3;
+            for (int k = 0; !assigned && k < max_flop_regs; k++) {
                 uint8_t r = X86_INT_PIN[k];
                 if (pnr_reg_free_for_slot(core, r, slot_first[s], slot_last[s],
                                           slot_first, slot_last, slot_used)) {
@@ -1356,12 +1575,35 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                     break;
                 }
             }
+            if (false && !assigned && g_cf.opt_size && !slot_cross_call[s] &&
+                s >= core->num_params && slot_first[s] > start) {
+                static const uint8_t extra[1] = { 0 }; /* eax */
+                for (int k = 0; k < 1; k++) {
+                    uint8_t r = extra[k];
+                    if ((x86_caller_pinned & (1u << r)) ||
+                        (x86_pinned & (1u << r))) continue;
+                    if (!x86_slot_clobber_free(slot_first[s], slot_last[s], r)) continue;
+                    if (pnr_reg_free_for_slot(core, r, slot_first[s], slot_last[s],
+                                              slot_first, slot_last, slot_used)) {
+                        core->slots[s].phys = r;
+                        x86_caller_pinned |= (1u << r);
+                        x86_pinned |= (1u << r);
+                        assigned = true;
+                        break;
+                    }
+                }
+            }
             if (!assigned) core->slots[s].spill_idx = core->num_extra_flops++;
         }
         core->num_int_flops = (uint16_t)max_int_used;
         core->num_fp_flops  = 0;
-        /* Combinational wires may use the callee-saved registers no flop
-         * pinned: the IA-32 emitter only uses eax/ecx/edx as scratch. */
+        /* Prefer caller-saved eax for call-free values so small leaf
+         * functions need not save/restore a callee-saved register; ecx/edx
+         * remain reserved emitter scratch. */
+        if (!(x86_pinned & (1u << 0)))
+            active_int_comb[n_active_int_comb++] = 0;
+        if (!(x86_pinned & (1u << 2)))
+            active_int_comb[n_active_int_comb++] = 2;
         for (int k = 0; k < 3; k++) {
             uint8_t cand = X86_INT_PIN[k];
             if (!(x86_pinned & (1u << cand)))
@@ -2043,6 +2285,9 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                      * slot is live: readers reload it assuming the emitter
                      * left it in place, so a wire assigned here may not
                      * overlap any homed slot's live range. */
+                    if (target_arch == ARCH_X86 &&
+                        !x86_extra_reg_safe(core, i, end_use, cand))
+                        continue;
                     if (!pnr_reg_free_for_slot(core, cand, i, end_use, slot_first, slot_last, slot_used))
                         continue;
                     if (i >= main_end) {
@@ -2464,6 +2709,10 @@ bool cf_pnr_is_loop_header(uint32_t label, uint32_t position) {
 
 bool cf_pnr_arm_int_store_only(uint32_t wire) {
     return s_last_use[wire] > wire && !s_arm_other_use[wire];
+}
+
+uint32_t cf_pnr_last_use(uint32_t node) {
+    return node < MAX_NODES ? s_last_use[node] : node;
 }
 
 static bool layout_ends(uint8_t op) {
