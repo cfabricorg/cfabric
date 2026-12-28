@@ -5886,6 +5886,46 @@ fn main() {
         assert failed.returncode and error in failed.stderr, failed
 
 
+def test_v_capture_modifiers():
+    run(CFABRIC, "--lang=v", "-e", """
+struct CaptureCounter {
+mut:
+    value int
+}
+fn main() {
+    atomic n := 3
+    shared counter := CaptureCounter{}
+    fn [atomic n, shared counter] () {
+        n++
+        lock counter { counter.value = n }
+    }()
+    assert n == 3
+    rlock counter { assert counter.value == 4 }
+}
+""")
+
+
+def test_v_logical_locations():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Generated {}
+#line 14 "model/input.v"
+fn (g Generated) where_from() string {
+    return @LOCATION
+}
+fn main() {
+    assert Generated{}.where_from() == 'model/input.v:15, main.Generated{}.where_from'
+    #line 50
+    assert @FILE_LINE == 'input.v:50'
+    assert @COLUMN == '12'
+    #line 8 "${unparsed"
+    assert '${@FILE}!' == r'${unparsed!'
+    assert @LINE == '9'
+    assert @BUILD_DATE.len == 10 && @BUILD_TIME.len == 8
+    assert @BUILD_TIMESTAMP.i64() > 0 && @PLATFORM.len > 0
+}
+""")
+
+
 def test_v_comptime_values():
     source = """
 $match @MOD {
@@ -5894,8 +5934,15 @@ $match @MOD {
 }
 const target = @OS
 const answer = 42
+const route = 'GET /users'
+const resource = route[5..]
 struct Label { title string }
 fn main() {
+    segment := resource.to_upper()
+    allowed := segment in ['USERS', 'POSTS']
+    $if allowed && 'SER' in segment && segment[0..2] == 'US' {
+        assert resource == 'users'
+    } $else { missing() }
     assert active
     assert target == @OS
     $if @FN != 'main' || $d('disabled', false) { missing() }
@@ -8247,6 +8294,8 @@ def main():
     test_v_binary_strings_and_defaults()
     test_v_recursive_collections_and_spawn()
     test_v_comptime_execution()
+    test_v_capture_modifiers()
+    test_v_logical_locations()
     test_v_comptime_values()
     test_v_comptime_mutable_borrow()
     test_v_comptime_field_conditions()
