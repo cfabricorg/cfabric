@@ -38,42 +38,6 @@ static void profile_hex(const Json *j, size_t i, char *out, size_t length) {
     free(value);
 }
 
-/* Match the tuner's sorted, compact JSON checksum even when an object
- * has been reordered. The schema contains only small ASCII field names. */
-static void profile_json(FILE *out, const Json *j, size_t token) {
-    if (json_is(j, token, '{')) {
-        struct Field { char *name; size_t value; } fields[10];
-        int n = 0;
-        for (size_t i = token + 1; i < j->tokens[token].next; i = j->tokens[i+1].next) {
-            char *name = json_string(j, i);
-            if (!name || n == 10) profile_invalid("unexpected field");
-            int k = n++;
-            while (k && strcmp(fields[k-1].name, name) > 0) {
-                fields[k] = fields[k-1];
-                k--;
-            }
-            if (k && !strcmp(fields[k-1].name, name)) profile_invalid("duplicate field");
-            fields[k] = (struct Field){name, i+1};
-        }
-        fputc('{', out);
-        for (int k = 0; k < n; k++) {
-            if (k) fputc(',', out);
-            json_quote(out, fields[k].name);
-            fputc(':', out);
-            profile_json(out, j, fields[k].value);
-            free(fields[k].name);
-        }
-        fputc('}', out);
-    } else if (json_is(j, token, '[')) {
-        fputc('[', out);
-        for (size_t i = json_first(j, token); i; i = json_next(j, token, i)) {
-            if (i != token+1) fputc(',', out);
-            profile_json(out, j, i);
-        }
-        fputc(']', out);
-    } else json_raw(out, j, token);
-}
-
 static void profile_checksum(const Json *j, size_t key, size_t samples) {
     profile_object(j, 1, 3);
     profile_object(j, key, 10);
@@ -85,11 +49,12 @@ static void profile_checksum(const Json *j, size_t key, size_t samples) {
     FILE *out = open_memstream(&data, &size);
     if (!out) cf_die(0, "cannot verify --gpu-profile");
     fputc('[', out);
-    profile_json(out, j, key);
+    bool ok = json_sorted(out, j, key);
     fputc(',', out);
-    profile_json(out, j, samples);
+    ok = ok && json_sorted(out, j, samples);
     fputc(']', out);
     if (fclose(out)) cf_die(0, "cannot verify --gpu-profile");
+    if (!ok) { free(data); profile_invalid("invalid or duplicate field"); }
     uint8_t digest[32];
     cf_sha256(data, size, digest);
     free(data);

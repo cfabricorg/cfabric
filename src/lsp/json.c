@@ -229,8 +229,12 @@ bool json_sorted(FILE *out, const Json *j, size_t token) {
         if (ok && n > 1) qsort(members, n, sizeof(JsonMember), json_compare_members);
         fputc('{', out);
         for (size_t i = 0; ok && i < n; i++) {
+            if (i && !strcmp(members[i-1].key, members[i].key)) {
+                ok = false;
+                break;
+            }
             if (i) fputc(',', out);
-            json_raw(out, j, members[i].index);
+            json_quote(out, members[i].key);
             fputc(':', out);
             ok = json_sorted(out, j, members[i].index + 1);
         }
