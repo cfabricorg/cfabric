@@ -576,8 +576,8 @@ assembly steps sequentially through `_spawnvp`, and passes explicit
 compressed and setup inputs so the host target cannot leak into preprocessing
 or object formats. The resulting `vmlinux`/`bzImage` are ELF/Linux images and
 can be booted under QEMU exactly like the POSIX-hosted build; the setup
-payload keeps the all-CFabric `_end` below `0x8000` (`0x7f90` on the reference
-allnoconfig tree). `test-windows-host` (optionally with
+payload keeps the all-CFabric `_end` below `0x8000` (`0x7fc0` on the reference
+allnoconfig tree with the Windows-hosted compiler). `test-windows-host` (optionally with
 `CF_WINE_KERNEL_SRC=/path/to/linux`) covers the smoke/self-host checks and the
 full build. Fork/parallel pools are sequential on Windows; the resulting image
 is reproducible across clean Windows-host builds.
