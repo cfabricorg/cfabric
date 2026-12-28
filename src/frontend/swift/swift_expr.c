@@ -6451,27 +6451,30 @@ static uint16_t sw_string_cut(SwiftParser *p, SwVal s, uint16_t start, uint16_t 
 static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int line) {
     int indices = p->types[s.type].kind == SW_T_STRING_INDICES;
     uint16_t start = indices ? s.w[2] : sw_const(0);
+    int first = indices && !strcmp(field, "first");
     int drop_while = !strcmp(field, "drop"), contains = !strcmp(field, "contains");
     SwLexer look = p->lex;
     int wrapped = !strcmp(look.t.text, "(");
     if (wrapped) sw_next(&look);
-    if (contains || drop_while || (!strcmp(field, "prefix") &&
+    if (first || contains || drop_while || (!strcmp(field, "prefix") &&
         (!strcmp(p->lex.t.text, "{") || (wrapped && !strcmp(look.t.text, "while"))))) {
         if (wrapped) {
             sw_expect_sym(p, "(");
-            sw_expect_word(p, contains ? "where" : "while");
+            sw_expect_word(p, first || contains ? "where" : "while");
             sw_expect_sym(p, ":");
         }
         unsigned cursor = sw_new_slot(p->core);
-        sw_write_slot(cursor, sw_const(0));
+        sw_write_slot(cursor, start);
         uint32_t loop = cf_new_label(line), done = cf_new_label(line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         uint16_t pos = sw_read_slot(cursor);
         sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, s.w[1]), WIRE_NONE, WIRE_NONE, done);
         uint16_t after = sw_index_step(p, s, pos, 0, line);
-        SwVal ch = sw_string_view(p, s, pos, after, SW_T_CHARACTER, line);
+        SwVal ch = first ? (SwVal){.type = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0),
+                                   .n = 1, .w = {pos}} :
+                           sw_string_view(p, s, pos, after, SW_T_CHARACTER, line);
         uint16_t keep;
-        if (sw_accept_sym(p, "\\")) {
+        if (!first && sw_accept_sym(p, "\\")) {
             sw_expect_sym(p, ".");
             int spaces = !strcmp(p->lex.t.text, "isWhitespace");
             if (!spaces && strcmp(p->lex.t.text, "isNewline")) sw_die(line, "unknown Character predicate");
@@ -6479,10 +6482,12 @@ static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int li
             keep = sw_whitespace(sw_scalar_code(p, ch, line), spaces, 1, 0);
         } else keep = sw_character_predicate(p, ch, line);
         if (wrapped) sw_expect_sym(p, ")");
-        sw_node(contains ? OP_BRNZ : OP_BRZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, done);
+        sw_node(first || contains ? OP_BRNZ : OP_BRZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, done);
         sw_write_slot(cursor, after);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        if (first) return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, ch.type), .n = 2,
+                                  .w = {sw_compare(CC_LO, pos, s.w[1]), pos}};
         if (contains) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_LO, pos, s.w[1])}};
         return sw_string_view(p, s, drop_while ? pos : sw_const(0), drop_while ? s.w[1] : pos, SW_T_SUBSTRING, line);
     }
@@ -8152,7 +8157,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_STRING_INDICES &&
-            (!strcmp(field, "dropFirst") || !strcmp(field, "dropLast"))) {
+            (!strcmp(field, "dropFirst") || !strcmp(field, "dropLast") || !strcmp(field, "first"))) {
             v = sw_string_window(p, v, field, line);
             continue;
         }
