@@ -1252,7 +1252,7 @@ static bool resolve_simd_arr(CfStr name, const LocalVar *iv_loc,
         if (!ty.is_array || ty.ptr_depth != 0 || ty.inner_shape != 0) return false;
         out->is_glob = true; out->on_stack = false; out->id = gi;
     }
-    if (ty.volatile_quals) return false;
+    if (ty.volatile_quals || ty.atomic_level) return false;
     out->base_ty = ty.base;
     switch (ty.base) {
     case TY_U8:  case TY_I8:  out->elem_sz = 1; out->elem_sh = 0; out->vec_kind = VEC_I8x16; out->lanes = 16; return true;

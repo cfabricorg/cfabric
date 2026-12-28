@@ -216,8 +216,11 @@ static void range_loop(Parser *p, Stmt *s) {
     /* Keep zero and the original signed extent visible to SIMD and worker
      * selection. Other ranges still snapshot both expressions exactly once. */
     if (!s->inclusive && s->value->kind == LITERAL && !strcmp(s->value->token.text, "0") &&
-        s->high->kind == VARIABLE && s->high->symbol->immutable && !s->high->symbol->iteration) {
-        emit(p, "for (long long v%d = 0; v%d < v%d; v%d++) ", id, id, s->high->symbol->id, id);
+        (s->high->kind == LITERAL ||
+         (s->high->kind == VARIABLE && s->high->symbol->immutable && !s->high->symbol->iteration))) {
+        emit(p, "for (long long v%d = 0; v%d < ", id, id);
+        expr(p, s->high);
+        emit(p, "; v%d++) ", id);
         block(p, s->body);
         return;
     }

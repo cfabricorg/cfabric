@@ -1223,6 +1223,9 @@ static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
                            CfStr iv_name, LocalVar *iv_loc, bool bound_is_const,
                            int64_t bound_c, LocalVar *bound_loc);
 
+static bool match_scaled_row(uint32_t start, uint32_t end, CfStr iv, CfStr *dst,
+                             CfStr *x, CfStr *weight, CfStr *scale);
+
 static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                CfStr iv_name, LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
@@ -1881,12 +1884,17 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
      * step above, a 3-element loop (which could never reach a 32B step) now
      * emits one vector iteration plus the exact scalar tail.
      * float and double arrays; `-=` on the destination stays scalar. */
-    if (in_len == 19 && tok_is_arr_iv(in_s, iv_name, &n0) &&
-        g_cf.tokens[in_s + 4].kind == TOK_PLUSEQ) {
-        bool form_b = (g_cf.tokens[in_s + 5].kind == TOK_LPAREN);
+    bool scaled_row = g_cf.tokens[in_s].kind == TOK_KW_FLOAT ||
+                      g_cf.tokens[in_s].kind == TOK_KW_DOUBLE;
+    if (scaled_row || (in_len == 19 && tok_is_arr_iv(in_s, iv_name, &n0) &&
+                       g_cf.tokens[in_s + 4].kind == TOK_PLUSEQ)) {
+        bool form_b = !scaled_row && g_cf.tokens[in_s + 5].kind == TOK_LPAREN;
+        bool one_scale = form_b || scaled_row;
         CfStr xa = {0}, ya = {0}, sa = {0}, sb = {0};
         bool sub_term = false, shape_ok = false;
-        if (form_b) {
+        if (scaled_row) {
+            shape_ok = match_scaled_row(in_s, in_e - 1, iv_name, &n0, &xa, &ya, &sa);
+        } else if (form_b) {
             shape_ok = tok_is_arr_iv(in_s + 6, iv_name, &xa) &&
                        (g_cf.tokens[in_s + 10].kind == TOK_PLUS ||
                         g_cf.tokens[in_s + 10].kind == TOK_MINUS) &&
@@ -1924,7 +1932,10 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             d_arr.base_ty == x_arr.base_ty && d_arr.base_ty == y_arr.base_ty &&
             (d_arr.base_ty == TY_F32 || d_arr.base_ty == TY_F64) &&
             simd_scalar_local(sa, iv_loc, bound_loc, d_arr.base_ty, &s1_loc) &&
-            (form_b || simd_scalar_local(sb, iv_loc, bound_loc, d_arr.base_ty, &s2_loc))) {
+            (one_scale || simd_scalar_local(sb, iv_loc, bound_loc, d_arr.base_ty, &s2_loc))) {
+            if (scaled_row && (d_arr.base_ty != (g_cf.tokens[in_s].kind == TOK_KW_FLOAT ? TY_F32 : TY_F64) ||
+                s1_loc->global_idx >= 0 || s1_loc->type.volatile_quals || s1_loc->type.atomic_level ||
+                !sum_register(iv_loc) || (!bound_is_const && !sum_register(bound_loc)))) return false;
             int step_e = simd_step_elems(bound_is_const, bound_c, d_arr.lanes, 2);
             int chunks = step_e / d_arr.lanes;
             int d_slot = alloc_temp_int_slot();
@@ -1932,7 +1943,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             int y_slot = alloc_temp_int_slot();
             int e_slot = alloc_temp_int_slot();
             int vs1_sl = alloc_temp_vec_slot();
-            int vs2_sl = form_b ? -1 : alloc_temp_vec_slot();
+            int vs2_sl = one_scale ? -1 : alloc_temp_vec_slot();
             uint8_t f32f = (d_arr.base_ty == TY_F32) ? FLAG_F32 : 0;
             uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
             uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
@@ -1957,7 +1968,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t v1  = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT | f32f, d_arr.vec_kind,
                                          s1w, WIRE_NONE, WIRE_NONE, 0);
                 emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, v1, WIRE_NONE, WIRE_NONE, vs1_sl);
-                if (!form_b) {
+                if (!one_scale) {
                     uint16_t s2w = coerce_wire(read_flop(s2_loc->slot), s2_loc->type, make_type(d_arr.base_ty));
                     if (sub_term) {
                         s2w = emit_node(OP_FNEG, FLAG_PURE | FLAG_FLOAT | f32f, 0, s2w, WIRE_NONE, WIRE_NONE, 0);
@@ -1979,15 +1990,21 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t xp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, x_slot);
                 uint16_t yp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, y_slot);
                 uint16_t vs1 = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, vs1_sl);
-                uint16_t vs2 = form_b ? WIRE_NONE
+                uint16_t vs2 = one_scale ? WIRE_NONE
                              : emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, vs2_sl);
                 for (int u = 0; u < chunks; u++) {
                     int32_t off = u * 16;
-                    uint16_t vd = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, dp, WIRE_NONE, WIRE_NONE, off);
+                    uint16_t vd = scaled_row ? WIRE_NONE : emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, dp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vx = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, xp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vy = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, yp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vr;
-                    if (form_b) {
+                    if (scaled_row) {
+                        /* Round the scaled value once and reuse both operands.
+                         * The output is write-only, including on an in-place row. */
+                        uint16_t z = emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind,
+                                               vx, vs1, WIRE_NONE, 0);
+                        vr = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, z, vy, z, 0);
+                    } else if (form_b) {
                         uint16_t sum = emit_node(sub_term ? OP_VSUB : OP_VADD,
                                                  FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, vx, vy, WIRE_NONE, 0);
                         vr = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, sum, vs1, vd, 0);
@@ -2254,6 +2271,32 @@ static uint32_t tok_find_top(TokRange r, uint16_t kind) {
         }
     }
     return found;
+}
+
+/* A local product reused in a pointwise residual, including the C
+ * emitted for Chapel forall. Keep additional stores and other statements
+ * out of the pattern. end excludes the final semicolon. */
+static bool match_scaled_row(uint32_t start, uint32_t end, CfStr iv, CfStr *dst,
+                             CfStr *x, CfStr *weight, CfStr *scale) {
+    const Token *t = g_cf.tokens;
+    if (end < start + 23 || t[start + 1].kind != TOK_IDENT || t[start + 2].kind != TOK_ASSIGN)
+        return false;
+    CfStr tmp = tok_name(&t[start + 1]);
+    uint32_t cut = tok_find_top((TokRange){start + 3, end}, TOK_SEMI);
+    if (cut + 6 >= end || !tok_is_arr_iv(cut + 1, iv, dst) || t[cut + 5].kind != TOK_ASSIGN)
+        return false;
+    TokRange init = tok_strip_parens((TokRange){start + 3, cut});
+    if (init.e != init.s + 6 || !tok_is_arr_iv(init.s, iv, x) ||
+        t[init.s + 4].kind != TOK_STAR || t[init.s + 5].kind != TOK_IDENT) return false;
+    *scale = tok_name(&t[init.s + 5]);
+    TokRange rhs = tok_strip_parens((TokRange){cut + 6, end});
+    if (rhs.e < rhs.s + 8 || !tok_is_ident_eq(&t[rhs.s], tmp) || t[rhs.s + 1].kind != TOK_PLUS)
+        return false;
+    TokRange product = tok_strip_parens((TokRange){rhs.s + 2, rhs.e});
+    if (product.e != product.s + 6 || !tok_is_ident_eq(&t[product.s], tmp) ||
+        t[product.s + 1].kind != TOK_STAR || !tok_is_arr_iv(product.s + 2, iv, weight)) return false;
+    return !cf_str_eq(tmp, iv) && !cf_str_eq(tmp, *x) && !cf_str_eq(tmp, *dst) &&
+           !cf_str_eq(tmp, *weight) && !cf_str_eq(tmp, *scale);
 }
 
 /* Recognize p[i], p[base+i] and p[i+base]. Keep offsets in registers and

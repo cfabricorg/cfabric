@@ -1380,7 +1380,11 @@ static void synth_stmt_value(ExprVal *value) {
                 simd_iv = !has_jump && !has_nested && !(s_par_body && s_par_body->narrays) &&
                           !ident_modified_in_tokens(body_pos, body_end, iv_name) &&
                           (bound_is_const || !ident_modified_in_tokens(body_pos, body_end, bound_name));
-            if (simd_iv && !has_branch && !has_ctrl && !has_call && !has_decl &&
+            /* A scoped floating temporary is legal only for the complete
+             * two-statement row pattern recognized by the SIMD pass. */
+            bool row_temp = body_pos < in_s && in_s < in_e &&
+                (g_cf.tokens[in_s].kind == TOK_KW_FLOAT || g_cf.tokens[in_s].kind == TOK_KW_DOUBLE);
+            if (simd_iv && !has_branch && !has_ctrl && !has_call && (!has_decl || row_temp) &&
                 body_len <= 34 &&
                 step_is_const && step_c == 1) {
                 if (try_synth_simd_for(in_s, in_e, body_pos, iv_name, iv_loc,

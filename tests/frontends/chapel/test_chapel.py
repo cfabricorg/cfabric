@@ -182,6 +182,50 @@ class Chapel(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stderr.count("VLOAD"), loads, result.stderr)
 
+    @unittest.skipUnless(platform.machine() in ("aarch64", "arm64", "x86_64", "AMD64"),
+                         "native SIMD")
+    def test_scaled_residual(self):
+        with tempfile.TemporaryDirectory() as directory:
+            src = Path(directory) / "residual.chpl"
+            src.write_text("""use CTypes;
+                export proc residual(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
+                                     y: c_ptr(real(32)), scale: real(32), n: int(32)) {
+                    forall i in 0..<n {
+                        const z = x[i] * scale;
+                        y[i] = z + z*w[i];
+                    }
+                }""")
+            obj = src.with_suffix(".o")
+            for flags in ([], ["--no-simd"], ["--overflow-checks"]):
+                result = run(*flags, "--netlist", "-c", "-o", obj, src)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("VFMA" in result.stderr, not flags)
+                if platform.system() != "Linux" or platform.machine() != "aarch64":
+                    continue
+                harness = src.with_suffix(".c")
+                harness.write_text("""
+                    extern void residual(const float*, const float*, float*, float, int);
+                    int main(void) {
+                        float a[128], ref[128];
+                        int offsets[] = {1, 2, 45, 46, 89};
+                        for (int n=-1; n<=33; n++) for (int j=0; j<5; j++) {
+                            int d=offsets[j];
+                            for (int i=0; i<128; i++) a[i]=ref[i]=(i%7-3)*0.125f;
+                            for (int i=0; i<n; i++) {
+                                float z=ref[1+i]*0.5f;
+                                ref[d+i]=z+z*ref[45+i];
+                            }
+                            residual(a+1,a+45,a+d,0.5f,n);
+                            for (int i=0; i<128; i++) if (a[i]!=ref[i]) return 1;
+                        }
+                        return 0;
+                    }
+                """)
+                binary = obj.with_suffix("")
+                result = run("--link", "-o", binary, harness, obj)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                subprocess.run([binary], check=True, timeout=10)
+
     def test_gpu_forall(self):
         src = ROOT / "examples/chapel/project.chpl"
         opts = ["--gpu-auto-loop", "--gpu-kernel=project"]
