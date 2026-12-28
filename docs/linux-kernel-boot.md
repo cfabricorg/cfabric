@@ -332,6 +332,29 @@ Implemented so far (Phase 1 + tools):
 * `cfpkg kernel tool mkpiggy <piggy.gz> <out.S>` — same assembly
   output as `arch/x86/boot/compressed/mkpiggy.c` (lengths from the
   gzip ISIZE trailer).
+* `cfpkg kernel tool ld [ld args...]` — internal linker-script linker
+  replacing GNU ld for every kernel link: the fixed-layout ELF32
+  realmode and setup images, the ELF64 `-pie` compressed decompressor,
+  the vDSO shared object (SysV + GNU hash, version script, `.dynamic`),
+  and the final ELF64 `vmlinux` linked from `built-in.a` with
+  `arch/x86/kernel/vmlinux.lds`. Supported script subset: `SECTIONS`,
+  input-section patterns (`*`, `?`, `[...]`), `SORT`/`SORT_BY_NAME`,
+  `KEEP`, `CONSTRUCTORS`, `AT()`, `ALIGN`, `ADDR`/`SIZEOF`/`ABSOLUTE`,
+  symbol assignments, `PROVIDE`/`HIDDEN`/`PROVIDE_HIDDEN`, `ASSERT`,
+  `PHDRS` (incl. `FILEHDR`/`PHDRS`), fill patterns, explicit section
+  addresses, `(INFO)` sections, `/DISCARD/`, `BYTE`/`SHORT`/`LONG`/
+  `QUAD`, and `VERSION`. Handles x86-64/i386 relocations (including
+  GOTPCREL→LEA relaxation so no `.got` is materialized), `--emit-relocs`,
+  `--build-id=sha1`, archives under `--whole-archive`, and GNU-style NOP
+  padding of executable sections. Verified against GNU ld on the 6.12
+  tree: the linked `realmode.bin`, `compressed/vmlinux.bin` and the
+  realmode relocs table are byte-identical to GNU ld's output; `setup.bin`
+  differs only because GNU ld deduplicates `SHF_MERGE|SHF_STRINGS`
+  strings (setup still fits below 0x8000); the kernel built with the
+  internal linker boots 18/18, including 3/3 under the `-icount
+  shift=8,sleep=off` repro, and two clean builds are byte-identical
+  (760 objects, `vmlinux`, `bzImage`). The build succeeds with a
+  poisoned `ld` on `PATH` that is never called.
 
 What a `--c-batch` in-process multi-TU mode measured (prototyped,
 then dropped): compiling 5 representative kernel TUs took 1.7 s in
@@ -686,8 +709,8 @@ for `record_param_consts` and the empty-body func-body lookup
   unwinding works, ORC unwinding is degraded), the sorttable pass
   is skipped, kallsyms uses identity tokens instead of compressed
   tokens (larger image, same semantics; deferred -- the
-  kallsyms-passes phase is 0.4 s), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), GNU `ld` (linker-script/shared links) and
-  gcc (`.S` assembly, compressed/setup C) remain external, only
+  kallsyms-passes phase is 0.4 s), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), only the gcc invocation for the
+  16-bit setup C objects (`-m16`, code16gcc) remains external, only
   x86_64 configs are supported, and a
   non-empty `CONFIG_INITRAMFS_SOURCE` is rejected. See "Building
   without Kbuild" above.

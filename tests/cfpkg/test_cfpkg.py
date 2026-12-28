@@ -696,6 +696,167 @@ def test_struct_return_by_value():
         assert out.stdout.strip() == "bad=0", out.stdout
 
 
+def test_internal_ld():
+    """cfpkg kernel tool ld: linker-script ELF linking (replaces GNU ld)."""
+    import struct as _s
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        # --- ELF64 x86-64: two objects, script with PHDRS, symbols, fill,
+        # ALIGN, SORT, KEEP, LONG data, /DISCARD/, PROVIDE, ASSERT, build-id.
+        (td / "entry.s").write_text(
+            "\t.section .text.entry,\"ax\"\n"
+            "\t.globl _start\n"
+            "_start:\n"
+            "\tlea _provided(%rip), %rdi\n"
+            "\tlea msg(%rip), %rsi\n"
+            "\tcall helper\n"
+            "\tmov %eax, %edi\n"
+            "\tmov $60, %eax\n"
+            "\tsyscall\n"
+            "\t.section .rodata,\"a\"\n"
+            "\t.globl msg\n"
+            "msg:\n"
+            "\t.asciz \"cfabric internal ld\"\n")
+        (td / "helper.s").write_text(
+            "\t.section .text.zz,\"ax\"\n"
+            "\t.globl zz_sym\n"
+            "zz_sym:\n"
+            "\tret\n"
+            "\t.section .text.aa,\"ax\"\n"
+            "\t.globl aa_sym\n"
+            "aa_sym:\n"
+            "\tret\n"
+            "\t.section .text.helper,\"ax\"\n"
+            "\t.globl helper\n"
+            "helper:\n"
+            "\tmov $42, %eax\n"
+            "\tret\n")
+        for stem in ("entry", "helper"):
+            r = subprocess.run([str(CFABRIC), "--arch=x64", "-c", str(td / f"{stem}.s"),
+                                 "-o", str(td / f"{stem}.o")],
+                                capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+        (td / "t.lds").write_text(
+            "ENTRY(_start)\n"
+            "PHDRS { text PT_LOAD FLAGS(5); }\n"
+            "SECTIONS {\n"
+            "  . = 0x400000;\n"
+            "  .text : {\n"
+            "    _text = .;\n"
+            "    KEEP(*(.text.entry))\n"
+            "    . = ALIGN(64);\n"
+            "    *(SORT(.text.*))\n"
+            "    _etext = .;\n"
+            "  } :text = 0xcccccccc\n"
+            "  . = ALIGN(0x1000);\n"
+            "  .rodata : {\n"
+            "    _rodata = .;\n"
+            "    *(.rodata)\n"
+            "    LONG(0x12345678)\n"
+            "    _erodata = .;\n"
+            "  } :text\n"
+            "  .notes : { KEEP(*(.note.*)) } :text\n"
+            "  /DISCARD/ : { *(.comment) }\n"
+            "  PROVIDE(_provided = _text);\n"
+            "  _end = ALIGN(ABSOLUTE(.), 0x1000);\n"
+            "  . = ASSERT(_end >= 0x401000, \"image too small\");\n"
+            "}\n")
+        exe = td / "out64"
+        r = run(["kernel", "tool", "ld", "-m", "elf_x86_64", "-z", "noexecstack",
+                 "-z", "max-page-size=0x1000", "--build-id=sha1",
+                 "--orphan-handling=warn", "-T", "t.lds",
+                 "entry.o", "helper.o", "-o", "out64"], cwd=td)
+        assert r.returncode == 0, r.stderr
+        data = exe.read_bytes()
+        assert data[:4] == b"\x7fELF" and data[4] == 2
+        e_type, = _s.unpack_from("<H", data, 16)
+        e_machine, = _s.unpack_from("<H", data, 18)
+        e_entry, = _s.unpack_from("<Q", data, 24)
+        e_phoff, = _s.unpack_from("<Q", data, 32)
+        e_phentsize, e_phnum = _s.unpack_from("<HH", data, 54)
+        assert (e_type, e_machine) == (2, 62)   # ET_EXEC, EM_X86_64
+        secs, syms = _elf64_sections(exe)
+        assert e_entry == syms["_start"] == syms["_text"] == 0x400000
+        assert syms["_provided"] == syms["_text"]
+        assert syms["aa_sym"] < syms["zz_sym"] < syms["_etext"]
+        assert syms["_rodata"] % 0x1000 == 0
+        assert syms["_end"] % 0x1000 == 0 and syms["_end"] >= 0x401000
+        # code fill pattern and trailing data directive
+        assert b"\xcc" * 8 in secs[".text"]
+        assert secs[".rodata"].endswith(_s.pack("<I", 0x12345678))
+        assert b"cfabric internal ld" in secs[".rodata"]
+        # build-id note is present
+        assert secs[".notes"][:4] == _s.pack("<I", 4)
+        assert secs[".notes"][12:16] == b"GNU\x00"
+        # PT_LOAD at 0x400000
+        loads = []
+        for i in range(e_phnum):
+            off = e_phoff + i * e_phentsize
+            p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = \
+                _s.unpack_from("<IIQQQQQQ", data, off)
+            if p_type == 1:
+                loads.append((p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz))
+        assert len(loads) == 1, loads
+        assert loads[0][0] == 5 and loads[0][2] == 0x400000
+        # deterministic output (same inputs -> byte-identical file)
+        exe2 = td / "out64b"
+        r = run(["kernel", "tool", "ld", "-m", "elf_x86_64", "-z", "noexecstack",
+                 "-z", "max-page-size=0x1000", "--build-id=sha1",
+                 "--orphan-handling=warn", "-T", "t.lds",
+                 "entry.o", "helper.o", "-o", "out64b"], cwd=td)
+        assert r.returncode == 0, r.stderr
+        assert exe2.read_bytes() == data
+        # and it runs: exit code 42 comes from helper via a PC32 relocation
+        out = subprocess.run([str(exe)])
+        assert out.returncode == 42, out.returncode
+
+        # --- ELF32 i386: --emit-relocs keeps .rel.text with linked offsets
+        # and the R_386_32 relocation is applied to the output bytes.
+        (td / "entry32.s").write_text(
+            "\t.section .text,\"ax\"\n"
+            "\t.globl _start\n"
+            "_start:\n"
+            "\tmov $val, %eax\n"
+            "\tret\n"
+            "\t.section .rodata,\"a\"\n"
+            "\t.globl val\n"
+            "val:\n"
+            "\t.long 7\n")
+        (td / "extra32.s").write_text(
+            "\t.section .text.extra,\"ax\"\n"
+            "\t.globl extra\n"
+            "extra:\n"
+            "\tret\n")
+        for stem in ("entry32", "extra32"):
+            r = subprocess.run([str(CFABRIC), "--arch=i386", "-c",
+                                 str(td / f"{stem}.s"), "-o", str(td / f"{stem}.o")],
+                                capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+        (td / "t32.lds").write_text(
+            "ENTRY(_start)\n"
+            "SECTIONS {\n"
+            "  . = 0x1000;\n"
+            "  .text : { *(.text) *(.text.*) }\n"
+            "  .rodata : { *(.rodata) }\n"
+            "  _end = .;\n"
+            "}\n")
+        r = run(["kernel", "tool", "ld", "-m", "elf_i386", "--emit-relocs",
+                 "-T", "t32.lds", "entry32.o", "extra32.o", "-o", "out32"], cwd=td)
+        assert r.returncode == 0, r.stderr
+        d32 = (td / "out32").read_bytes()
+        assert d32[:4] == b"\x7fELF" and d32[4] == 1
+        assert _s.unpack_from("<H", d32, 18)[0] == 3    # EM_386
+        secs32, relocs32 = _elf32_sections(td / "out32")
+        assert relocs32, "no relocations kept with --emit-relocs"
+        # R_386_32 at .text+1 against `val`, with linked (VMA) offset
+        rel_offsets = [(tgt, off, typ) for (tgt, off, typ, _sn, _sx, _sy) in relocs32]
+        assert (".text", 0x1001, 1) in rel_offsets, rel_offsets
+        val_addr = 0x1000 + len(secs32[".text"])
+        assert secs32[".text"] == b"\xb8" + _s.pack("<I", val_addr) + b"\xc3\xc3", \
+            secs32[".text"].hex(" ")
+        assert secs32[".rodata"] == _s.pack("<I", 7)
+
+
 def test_pie_absolute_fold_and_regparm():
     # `&sym +/- const` folds to an absolute materialization (movabs +
     # R_X86_64_64) for absolute-linked early-boot code, but must stay
@@ -5912,6 +6073,7 @@ def main():
         test_asm_altinstr_and_encodings,
         test_repro_date_macros,
         test_struct_return_by_value,
+        test_internal_ld,
         test_asm_suffix_prefix_audit,
         test_watch_providers,
         test_build_watch,
