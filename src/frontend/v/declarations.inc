@@ -584,6 +584,8 @@ static bool builtin_c_condition(void *context, VLexer condition) {
 static VForeign *register_vlib_foreign(VParser *p, VToken symbol) {
     VLexer declaration;
     int file = v_find_builtin_c_function(p->program, symbol.text, builtin_c_condition, p, &declaration);
+    if (file < 0 && current_module(p) == V_BUILTIN_NAMESPACE)
+        file = v_find_local_builtin_c_function(p->program, symbol.text, builtin_c_condition, p, &declaration);
     if (file < 0) return NULL;
     register_builtin_declaration(p, file, declaration, true);
     return find_foreign(symbol.text);

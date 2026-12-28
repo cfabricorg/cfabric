@@ -1108,6 +1108,24 @@ int v_find_builtin_constant(VProgram *program, CfStr name, bool local, VLexer *d
     return find_builtin_declaration(program, name, (CfStr){0}, local, V_CONST, declaration);
 }
 
+/* Only builtin bodies can see private C declarations in other builtin
+ * files. The caller already loaded the target-filtered builtin index. */
+int v_find_local_builtin_c_function(VProgram *program, CfStr name, VCondition test_condition,
+                                    void *context, VLexer *declaration) {
+    char symbol[CF_IDENT_SIZE];
+    if (name.len >= sizeof(symbol)) return -1;
+    cf_str_terminate(symbol, name);
+    VBuiltinSearch search = {.name = name, .receiver = CF_STR_LIT("C"), .kind = V_FN,
+                            .local = true, .test_condition = test_condition, .context = context};
+    for (size_t i = 0; i < program->builtin.entry_count; i++) {
+        VBuiltinEntry *entry = &program->builtin.entries[i];
+        if (!suffix(entry->path, ".c.v") || suffix(entry->path, "/cfns.c.v")) continue;
+        int file = find_builtin_in_file(program, entry, symbol, &search, declaration);
+        if (file >= 0) return file;
+    }
+    return -1;
+}
+
 int v_find_builtin_c_function(VProgram *program, CfStr name, VCondition test_condition,
                               void *context, VLexer *declaration) {
     char symbol[CF_IDENT_SIZE];
