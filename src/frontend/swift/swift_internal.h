@@ -735,6 +735,7 @@ typedef struct {
     int json_ready[2], json_date_strategy, json_formatting;
     uint32_t json_off[2];
     int field_arena_ready[2];
+    uint32_t byte_arena[2];
     uint32_t field_arena_off[2];
     const char *break_names[SW_MAX_BREAK];
     uint32_t break_labels[SW_MAX_BREAK];

@@ -3278,11 +3278,42 @@ void sw_lazy_local(SwiftParser *p, int line) {
     sw_write_slot(v->lazy_ready, sw_const(0));
 }
 
+/* Byte arrays use one word per element. Reserve a separate bounded pool
+ * only for programs that construct or refill these larger buffers. */
+static uint16_t sw_byte_storage(SwiftParser *p, uint16_t count, int line) {
+    enum { capacity = 128 * 1024 };
+    int actor = !!p->in_actor_method;
+    if (!p->byte_arena[actor]) {
+        const char *name = actor ? "__cf_swift_actor_bytes" : "__cf_swift_bytes";
+        p->byte_arena[actor] = 1 + sw_global_alloc(p, name, 8 + capacity * 8, 8, (CType){.base = TY_I64});
+    }
+    sw_index_check(sw_compare(CC_LS, count, sw_const(capacity)), line);
+    uint16_t bytes = sw_node(OP_MUL, FLAG_PURE, 0, count, sw_const(8), WIRE_NONE, 0);
+    uint16_t args[] = {sw_glob_addr(p->byte_arena[actor] - 1), bytes, sw_const(capacity * 8)};
+    return sw_cap_call_checked(p, CF_RT_CAP_POOL8_ALLOC, args, 3, line);
+}
+
+static SwVal sw_repeated_array(SwiftParser *p, int type, int line) {
+    if (p->types[type].kind != SW_T_VALUE_ARRAY || p->types[p->types[type].inner].kind != SW_T_UINT8)
+        sw_die(line, "repeated array constructor requires UInt8 elements");
+    sw_foundation_label(p, "repeating");
+    SwVal byte = sw_convert(p, sw_expr(p, 1), p->types[type].inner, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "count");
+    uint16_t count = sw_int_wire(p, sw_expr(p, 1), "array count", line);
+    sw_expect_sym(p, ")");
+    uint16_t base = sw_byte_storage(p, count, line);
+    uint16_t fill[] = {base, count, byte.w[0]};
+    sw_cap_call(p, CF_RT_CAP_BLOCK_FILL8, fill, 3, line);
+    return (SwVal){.type = type, .n = 2, .w = {base, count}};
+}
+
 static int sw_collection_constructor(SwLexer look) {
     look = sw_after_delimiters(look, "[", "]");
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "(")) return 0;
     sw_next(&look);
-    return look.t.kind == SW_SYM && !strcmp(look.t.text, ")");
+    return (look.t.kind == SW_SYM && !strcmp(look.t.text, ")")) ||
+           (look.t.kind == SW_ID && !strcmp(look.t.text, "repeating"));
 }
 
 /* In [.a, .b].contains(x), x supplies the missing element type.
@@ -4171,7 +4202,7 @@ SwVal sw_primary(SwiftParser *p) {
         if (sw_collection_constructor(p->lex)) {
             int type = sw_parse_type(p);
             sw_expect_sym(p, "(");
-            sw_expect_sym(p, ")");
+            if (!sw_accept_sym(p, ")")) return sw_repeated_array(p, type, line);
             SwVal empty = {.type = p->types[type].kind == SW_T_DICT ? SW_TYPE_EMPTY_DICT : SW_TYPE_EMPTY_ARRAY,
                            .n = 2, .w = {sw_const(0), sw_const(0)}};
             return sw_convert(p, empty, type, line);
