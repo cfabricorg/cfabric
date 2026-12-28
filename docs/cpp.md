@@ -43,6 +43,18 @@ dispatch (including virtual destructors and `delete` through a base
 pointer; secondary bases of multiple inheritance call directly), and
 exceptions.
 `make test-cpp` runs the differential suite (`tests/frontends/cpp/`).
+`make test-cpp-matrix` runs the cross-compiler matrix
+(`tests/frontends/cpp/test_cpp_matrix.py`): every case and program below
+on CFabric JIT/exe/no-opt against the g++/clang++ `-O0`/`-O2` consensus
+(host disagreements are quarantined, only CFabric mismatches fail).
+`--perf` prints a compact per-program table (compile/run/size for
+CFabric JIT vs g++ -O2 vs clang++ -O2, row winners highlighted);
+`--json` dumps full per-backend metrics. The big-example tier is
+`examples/cpp/` — faithful C++ ports of the single-file C examples
+(`raytracer`, `sudoku`, `sudoku_dlx`, `sort_merge`, `sort_quick`,
+`rule110`, `corewar` with `warriors/`), byte-identical output to the
+C originals. Current matrix state: 71/71 examples pass on every
+backend.
 
 `std::vector<T>` is a builtin synthetic type (data/size/capacity) with
 the common operations — `push_back`, `emplace_back`/`emplace`, `insert`,
@@ -121,10 +133,13 @@ specializations headed by template-template parameters, the
 detection-idiom forms of SFINAE, true multithreading (the `thread`/
 `mutex`/`condition_variable` support is a synchronous stub),
 `fstream` file operations, `thread_local` storage (accepted,
-currently ordinary storage), VLAs, and struct passing to C
-functions. Hosted dynamic global initialization via `.init_array`
-is implemented for ELF x86-64 only. `cerr` currently shares the
-`printf` path (the harness compares combined stdout+stderr).
+currently ordinary storage), VLAs, by-value struct passing to C
+functions (struct-*pointer* arguments to externs such as `free`/
+`memset` work), and `stderr`/`stdout`/`stdin` as extern variables
+(declared-only variables have no resolution mechanism yet; `cerr`
+output shares the `printf` path and the harness compares combined
+stdout+stderr). Hosted dynamic global initialization via
+`.init_array` is implemented for ELF x86-64 only.
 
 Measured against the Fujitsu tree (sparse clone, `--census`: 7,901
 sources, 7,114 reference outputs; `class` 30%, templates 15%, iostream
@@ -152,7 +167,23 @@ make test-compiler-test-suite-cpp                                # full run (clo
 python3 tests/external/compiler-test-suite-cpp/run.py --census   # feature census, no compiling
 python3 tests/external/compiler-test-suite-cpp/run.py --only 0000 --limit-per-dir 20
 make test-cpp                                                    # local differential suite
+make test-cpp-matrix                                             # CFabric vs g++/clang++ matrix
+python3 tests/frontends/cpp/test_cpp_matrix.py --only ex: --perf --jobs 4
 ```
 
 `--only <shard>` restricts to one directory, `--refresh` updates the clone
 (`CF_COMPILER_TEST_SUITE_DIR` overrides its location).
+
+Optimizer note: PnR now allocates `OP_FCMP`/`OP_FTOI`/`OP_FTOU` result
+wires from the integer register pool. These ops carry `FLAG_FLOAT` for
+their FP operands but produce integer results; assigning them FP
+registers made the x64 emitter alias the FP-encoded register number
+onto a GPR (xmm13 → r13), clobbering pinned flop homes — the root cause
+of the long-standing raytracer segfault under full optimization
+(correct at `CF_NO_OPT=1`, crash with the floor-branch + in-loop `sqrt`
+pattern). The frontend `label_addresses` dodge for extern+global cores
+was removed once the root cause landed; raytracer now runs fully
+optimized (checksum matches the hosts on all backends). Known
+remaining perf gaps vs g++ -O2 on such kernels: `sqrt` lowers to a
+libm call instead of inline `sqrtsd`, and cross-call FP flops spill to
+frame slots on SysV x86-64 (no callee-saved XMM file).
