@@ -323,6 +323,69 @@ void cf_vec_push_bits(void *field, size_t elem_size,
     cf_vec_push(field, elem_size, &bits);
 }
 
+/* Repeat-initialize a freshly zeroed Vec field (same ownership contract as
+ * cf_vec_init, but one allocation plus a tight fill loop instead of a
+ * per-element call through cf_vec_push). */
+void cf_vec_repeat_bits(void *field, size_t elem_size, size_t count,
+                        unsigned long long bits) {
+    if (!field) return;
+    size_t esz = elem_size ? elem_size : 1u;
+    CfRtBuf *buf = (CfRtBuf *)cfrt_buf_new(esz, count);
+    *(void **)field = buf;
+    buf->len = count;
+    unsigned char *dst = buf->data;
+    if (!dst || count == 0u) return;
+    if (esz == 1u) {
+        unsigned char v = (unsigned char)bits;
+        for (size_t i = 0; i < count; i++) dst[i] = v;
+    } else if (esz == 2u) {
+        unsigned short v = (unsigned short)bits;
+        for (size_t i = 0; i < count; i++) ((unsigned short *)dst)[i] = v;
+    } else if (esz == 4u) {
+        unsigned int v = (unsigned int)bits;
+        for (size_t i = 0; i < count; i++) ((unsigned int *)dst)[i] = v;
+    } else if (esz == 8u) {
+        unsigned long long v = bits;
+        for (size_t i = 0; i < count; i++) ((unsigned long long *)dst)[i] = v;
+    } else {
+        for (size_t i = 0; i < count; i++) {
+            unsigned char *out = dst + i * esz;
+            for (size_t k = 0; k < esz; k++)
+                out[k] = k < 8u ? (unsigned char)(bits >> (8u * k)) : 0;
+        }
+    }
+}
+
+void cf_vec_repeat(void *field, size_t elem_size, size_t count,
+                   const void *elem) {
+    if (!field) return;
+    size_t esz = elem_size ? elem_size : 1u;
+    CfRtBuf *buf = (CfRtBuf *)cfrt_buf_new(esz, count);
+    *(void **)field = buf;
+    buf->len = count;
+    unsigned char *dst = buf->data;
+    if (!dst || !elem || count == 0u) return;
+    const unsigned char *src = (const unsigned char *)elem;
+    if (esz == 1u) {
+        unsigned char v = src[0];
+        for (size_t i = 0; i < count; i++) dst[i] = v;
+    } else if (esz == 2u) {
+        unsigned short v = *(const unsigned short *)src;
+        for (size_t i = 0; i < count; i++) ((unsigned short *)dst)[i] = v;
+    } else if (esz == 4u) {
+        unsigned int v = *(const unsigned int *)src;
+        for (size_t i = 0; i < count; i++) ((unsigned int *)dst)[i] = v;
+    } else if (esz == 8u) {
+        unsigned long long v = *(const unsigned long long *)src;
+        for (size_t i = 0; i < count; i++) ((unsigned long long *)dst)[i] = v;
+    } else {
+        for (size_t i = 0; i < count; i++) {
+            unsigned char *out = dst + i * esz;
+            for (size_t k = 0; k < esz; k++) out[k] = src[k];
+        }
+    }
+}
+
 /* HashMap core: open-addressing table of heap-copied key/value byte
  * blobs. Keys are compared by content (length + bytes), so &str keys
  * hash equal across distinct buffers with the same text. */

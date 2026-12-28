@@ -3796,6 +3796,7 @@ static void pass_dce(uint32_t start, uint32_t end) {
 #include "opt_ifconv.inc"
 #include "opt_licm.inc"
 #include "opt_unroll.inc"
+#include "opt_copyvec.inc"
 #include "opt_sroa.inc"
 #include "opt_demand.inc"
 
@@ -3922,7 +3923,8 @@ static bool cf_opt_skip_pass(const char *list, const char *name) {
      * speed and are not needed for semantics. */
     if (g_cf.opt_size && name &&
         (!strcmp(name, "inline") || !strcmp(name, "if_convert") ||
-         !strcmp(name, "loop_peel") || !strcmp(name, "loop_unroll")))
+         !strcmp(name, "loop_peel") || !strcmp(name, "loop_unroll") ||
+         !strcmp(name, "copy_vectorize")))
         return true;
     if (!list || !*list || !name || !*list) return false;
     size_t nl = strlen(name);
@@ -4100,7 +4102,7 @@ void cf_opt_netlist(void) {
      * wastes more time than these four counters cost. */
     enum { P_CAS, P_SROA, P_TAIL, P_IFC, P_IDIOM, P_DIV, P_DSP, P_DCE,
            P_INLINE, P_LICM, P_PEEL, P_HOIST, P_OUTLINE, P_CFG, P_NULL, P_RANGE,
-           P_SWT, P_BSINK, P_LSFWD, P_UNROLL, P_TAILCALL, P_CSCAN, P_PAIR, P_DEMAND, P_SPECIALIZE, P_FOLD, P_COUNT };
+           P_SWT, P_BSINK, P_LSFWD, P_UNROLL, P_COPYVEC, P_TAILCALL, P_CSCAN, P_PAIR, P_DEMAND, P_SPECIALIZE, P_FOLD, P_COUNT };
     static int64_t pass_ns[P_COUNT];
     static const char *pass_names[P_COUNT];
     bool trace = cf_safe_getenv("CF_OPT_TRACE") != NULL;
@@ -4130,6 +4132,7 @@ void cf_opt_netlist(void) {
     OPT_NAME(P_RANGE, "contract_ranges");
     OPT_NAME(P_SWT, "switch_tail");   OPT_NAME(P_BSINK, "branch_sink");
     OPT_NAME(P_LSFWD, "loop_store_fwd"); OPT_NAME(P_UNROLL, "loop_unroll");
+    OPT_NAME(P_COPYVEC, "copy_vectorize");
     OPT_NAME(P_TAILCALL, "sibling_tail"); OPT_NAME(P_CSCAN, "callsite_scan");
     OPT_NAME(P_PAIR, "pair_const_stores");
     OPT_NAME(P_DEMAND, "demand");
@@ -4412,6 +4415,12 @@ void cf_opt_netlist(void) {
             RUN_CAS_IF_DIRTY(core);
             OPT_PASS(P_DCE, pass_dce(core->start_node, core->end_node));
         }
+        bool copyvec = false;
+        OPT_PASS(P_COPYVEC, copyvec = pass_copy_vectorize(core));
+        if (copyvec) {
+            cf_core_mark_dirty(core);
+            OPT_PASS(P_DCE, pass_dce(core->start_node, core->end_node));
+        }
         OPT_PASS(P_HOIST, pass_hoist_global_addrs(core));
         OPT_PASS(P_OUTLINE, pass_outline_cold_exits(core));
         OPT_PASS(P_CFG, pass_cfg_peephole(core));
@@ -4491,6 +4500,8 @@ const CfScratch cf_scratch_opt[] = {
     CF_SCRATCH_ENTRY(s_glob_elig),
     CF_SCRATCH_ENTRY(s_glob_ldepth),
     CF_SCRATCH_ENTRY(s_glob_diff),
+    CF_SCRATCH_ENTRY(s_copyvec_dep),
+    CF_SCRATCH_ENTRY(s_copyvec_map),
     CF_SCRATCH_ENTRY(s_cfg_lbl_jmp),
     CF_SCRATCH_ENTRY(s_cfg_lbl_ref),
     {NULL, 0}

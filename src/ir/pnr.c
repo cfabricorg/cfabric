@@ -1901,10 +1901,13 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         if (!ppc_fp_wire && n->op == OP_FFLOP_RD) {
             int slot = n->imm;
             uint8_t preg = core->slots[slot].phys;
-            /* Only pin when the flop itself dies here on 2-address targets
-             * (IA-32/x64 can overwrite input registers in-place).  3-address
-             * ARM64 and RV64 never clobber input operands on read. */
+            /* On IA-32 a flop read is only safe to pin when it dies here
+             * (2-address overwrites).  On x64 the emitter has 3-address LEA
+             * and never ties a pinned read into a result, so the clobber scan
+             * below is sufficient even for loop-carried slots that are
+             * written again later.  ARM64/RV64 reads are non-destructive. */
             if (target_arch != ARCH_ARM64 && target_arch != ARCH_RV64 &&
+                !(target_arch == ARCH_X64) &&
                 slot_last[slot] > (uint32_t)end_use) preg = REG_NONE;
             if (preg != REG_SPILLED && preg != REG_NONE && live_until[preg] <= i) {
                 bool clobbered = false;

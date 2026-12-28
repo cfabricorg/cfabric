@@ -79,6 +79,16 @@ static Wire vec_cfrt_call(Lower *l, const char *name, Type ret,
         ptypes[0] = scalar(RS_TY_PTR);
         ptypes[1] = scalar(RS_TY_USIZE);
         ptypes[2] = scalar(RS_TY_U64);
+    } else if (!strcmp(name, "cf_vec_repeat_bits")) {
+        ptypes[0] = scalar(RS_TY_PTR);
+        ptypes[1] = scalar(RS_TY_USIZE);
+        ptypes[2] = scalar(RS_TY_USIZE);
+        ptypes[3] = scalar(RS_TY_U64);
+    } else if (!strcmp(name, "cf_vec_repeat")) {
+        ptypes[0] = scalar(RS_TY_PTR);
+        ptypes[1] = scalar(RS_TY_USIZE);
+        ptypes[2] = scalar(RS_TY_USIZE);
+        ptypes[3] = scalar(RS_TY_PTR);
     }
     int id = runtime_cfrt_fn(l, name, ret, ptypes, n);
     return call(l, true, id, ret, args, n);
@@ -110,6 +120,30 @@ static void vec_init_field(Lower *l, Wire field, Type et, Wire cap) {
     store(scalar(RS_TY_PTR), field, 0, num(0));
     Wire args[3] = { field, num(esz), cap };
     (void)vec_cfrt_call(l, "cf_vec_init", scalar(RS_TY_VOID), args, 3);
+}
+
+/* Build a fresh Vec initialized with count copies of val in one runtime call
+ * instead of a per-element push loop. */
+static void vec_repeat_field(Lower *l, Wire field, Type et, Value val, Wire count) {
+    unsigned esz = layout(l, et).size;
+    if (!esz) esz = 1;
+    store(scalar(RS_TY_PTR), field, 0, num(0));
+    if (!record(l, et) && !pair(et)) {
+        Wire bits;
+        if (et.kind == RS_TY_VOID) {
+            bits = num(0);
+        } else {
+            Value cv = convert(l, et, val);
+            bits = convert(l, scalar(RS_TY_U64), cv).w;
+        }
+        Wire args[4] = { field, num(esz), count, bits };
+        (void)vec_cfrt_call(l, "cf_vec_repeat_bits", scalar(RS_TY_VOID), args, 4);
+    } else {
+        Wire tmp = frame(l, et);
+        put(l, tmp, 0, convert(l, et, val));
+        Wire args[4] = { field, num(esz), count, tmp };
+        (void)vec_cfrt_call(l, "cf_vec_repeat", scalar(RS_TY_VOID), args, 4);
+    }
 }
 
 static void vec_push_field(Lower *l, Wire field, Type et, Value val) {
@@ -220,18 +254,8 @@ static Value vec_literal(Lower *l, const RsExpr *e, Type t) {
         Value count = convert(l, scalar(RS_TY_USIZE),
                               expression(l, e->u.vec_lit.repeat_count));
         Value val = typed_expr(l, e->u.vec_lit.repeat_val, et);
-        vec_init_field(l, dest, et, count.w);
+        vec_repeat_field(l, dest, et, val, count.w);
         temp_register(l, dest, t);
-        Binding idx = temporary(l, scalar(RS_TY_USIZE));
-        set(l, idx, value(scalar(RS_TY_USIZE), num(0)));
-        unsigned loop = label(), done = label();
-        mark(loop);
-        branch(OP_BRNZ, cmp(CC_GE, get(l, idx).w, count.w), done);
-        vec_push_field(l, dest, et, val);
-        set(l, idx, value(scalar(RS_TY_USIZE),
-                          op2(OP_ADD, get(l, idx).w, num(1))));
-        jump(loop);
-        mark(done);
     } else {
         size_t count = e->u.vec_lit.elems.count;
         vec_init_field(l, dest, et, num((int64_t)count));
