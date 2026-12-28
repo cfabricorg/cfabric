@@ -864,6 +864,55 @@ the same input. Input lengths are in bytes and the output length is in
 FP32 elements. Each call waits for the result. Reuse the run from one
 thread at a time and finish with `cf_cuda_run_free`.
 
+#### Calibrating graph replay for C
+
+The native launch loop has different overhead from the Python driver
+calls. Add `--native` to the two-layer benchmark to measure both on the
+same compiled kernels. This example adds C timings to the packages in
+`deploy` from the export example above. Use a separate output directory
+to keep the originals.
+
+```sh
+make build/chapel_cuda_native
+python3 bench/chapel_cuda_resident.py --cols 128 --rows 128 512 --repeats 8 \
+    --graph-uses 1 32 --native --packages-in deploy --packages-out native
+```
+
+Omit `--packages-in deploy` to tune both runtimes from scratch.
+With `--packages-in`, Python uses the saved timings and the C executable
+performs a fresh calibration. The benchmark checks two changing inputs
+against separate Python calls before exporting each width.
+
+The package stores `native_samples_ns` alongside the Python `samples_ns`
+under the same graph key. Python continues to use its original timings.
+The C loader uses the native samples when present, including when they
+favor direct launches at every use count. For older packages it uses
+the Python estimate. Rebuild the C library before loading packages with
+the additional field. Loading and binding require no calibration probes.
+
+An application can also calibrate a live run with its own inputs and
+weights. Bind with zero expected uses to start in direct mode. In the
+[C example](../examples/chapel/run_package.c), insert this before
+`cf_cuda_run` to select the mode for 100 subsequent calls.
+
+```c
+CfCudaGraphTimings timings;
+if (cf_cuda_run_calibrate(run, (CfCudaInput){x, sizeof(x)}, NULL, 0,
+                          passes ? passes : 1, 100, &timings, error, sizeof(error))) {
+    fprintf(stderr, "%s\n", error);
+    cf_cuda_run_free(run);
+    return 1;
+}
+```
+
+Supply external residuals exactly as for `cf_cuda_run`. Calibration
+checks the first and warmed results against direct execution. It reports
+capture or execution errors to the caller. Success fixes the pass count
+for this run and leaves the selected mode active. `timings.min_uses` is
+the first profitable call count, or zero when replay saves no time.
+The live calibration changes only the binding. Use the benchmark export
+to reuse the measurements in another process.
+
 #### Two-layer timings on Thor
 
 The [chain benchmark](../bench/chapel_cuda_resident.py) compares two
@@ -951,6 +1000,46 @@ and the selected kernels. They exclude the cost of collecting a profile.
 | 128 | 17 | 6 | 1 |
 | 512 | 16 | 2 | 1 |
 | 2,048 | 12 | 2 | 1 |
+
+#### Native and Python graph choices on Thor
+
+The [paired measurements](../bench/chapel_cuda_native_thor.csv) cover
+six runs of each pass count with three hidden widths. Each pair uses
+identical row-major BF16 kernels, eight inputs, SiLU and an input
+residual. Repeat this loop six times to collect the same set of cases.
+
+```sh
+make build/chapel_cuda_native
+for count in 1 8 64; do
+    taskset -c 6 python3 bench/chapel_cuda_resident.py --native --graph-uses 32 \
+        --cols 128 --rows 128 512 2048 --repeats "$count" --packages-out "native-$count"
+done
+```
+
+The checked-in CSV adds the run number and seven raw nanosecond samples
+for each measurement from the exported packages. Use a fresh output
+directory for each run to retain the samples.
+
+Each runtime alternates the order of direct launches and graph replay
+over seven trials. Each timed group includes one synchronization after
+all passes. The timings exclude host transfers, verification and the
+cost of collecting the profile. `warm_graph_us` gives the median warmed
+replay time per group. `estimated_graph_us` also spreads capture and any
+extra first-replay time across the expected calls. A blank
+`min_graph_uses` means replay showed no savings.
+
+| Passes per call | Pairs | Different thresholds | Different choices at 32 calls |
+|---:|---:|---:|---:|
+| 1 | 18 | 11 | 7 |
+| 8 | 18 | 16 | 7 |
+| 64 | 18 | 7 | 5 |
+
+Using C timings changed the choice in 19 of 54 pairs. Eleven switched
+to direct launches and eight to replay. The median capture time across
+the 54 profiles was 44.6 µs for C and 65.5 µs for Python. The two
+runtimes ran sequentially on a busy shared GPU, and direct execution
+times varied substantially. These results do not establish a consistent
+end-to-end speedup. Calibrate under representative load.
 
 ### Metal projection scheduling
 
