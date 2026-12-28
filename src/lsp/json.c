@@ -192,3 +192,52 @@ void json_quote(FILE *out, const char *text) {
     }
     fputc('"', out);
 }
+
+typedef struct {
+    char *key;
+    size_t index;
+} JsonMember;
+
+static int json_compare_members(const void *left, const void *right) {
+    const JsonMember *a = left, *b = right;
+    int order = strcmp(a->key, b->key);
+    if (order) return order;
+    return (a->index > b->index) - (a->index < b->index);
+}
+
+bool json_sorted(FILE *out, const Json *j, size_t token) {
+    if (!token || token >= j->count) return false;
+    if (json_is(j, token, '[')) {
+        fputc('[', out);
+        for (size_t i = json_first(j, token); i; i = json_next(j, token, i)) {
+            if (i != token + 1) fputc(',', out);
+            if (!json_sorted(out, j, i)) return false;
+        }
+        fputc(']', out);
+    } else if (json_is(j, token, '{')) {
+        size_t end = j->tokens[token].next, count = 0;
+        for (size_t i = token + 1; i < end; i = j->tokens[i + 1].next) count++;
+        JsonMember *members = count ? calloc(count, sizeof(JsonMember)) : NULL;
+        if (count && !members) return false;
+        size_t n = 0;
+        for (size_t i = token + 1; i < end; i = j->tokens[i + 1].next) {
+            char *key = json_string(j, i);
+            if (!key) break;
+            members[n++] = (JsonMember){key, i};
+        }
+        bool ok = n == count;
+        if (ok && n > 1) qsort(members, n, sizeof(JsonMember), json_compare_members);
+        fputc('{', out);
+        for (size_t i = 0; ok && i < n; i++) {
+            if (i) fputc(',', out);
+            json_raw(out, j, members[i].index);
+            fputc(':', out);
+            ok = json_sorted(out, j, members[i].index + 1);
+        }
+        for (size_t i = 0; i < n; i++) free(members[i].key);
+        free(members);
+        if (!ok) return false;
+        fputc('}', out);
+    } else json_raw(out, j, token);
+    return !ferror(out);
+}
