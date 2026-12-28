@@ -504,8 +504,16 @@ cache. A tie within a layout selects fusion. The key covers the GPU and
 driver, shape, batch, layout, format, activation, enabled additions, timing
 settings and each kernel's PTX digest. A hit skips timing probes. Use `--retune`
 to refresh the timings under representative load. `--profile-out` copies
-the measurements for inspection. The compiler's offline `--gpu-profile`
+the measurements for later use. The compiler's offline `--gpu-profile`
 accepts vector profiles only. Use `-o` to export the batched kernels.
+
+For either projection type, the Python adapter accepts `--profile-in FILE`
+or `profile_in=path` to load a specific timing file. This skips schedule
+and layout probes even with an empty timing cache. The adapter still
+generates or loads the PTX and checks the GPU, driver, compilation options,
+kernel digests and timing settings. Missing, invalid or mismatched profiles
+raise an error. Use the same `--repeats` as the original run. An automatic
+layout profile can be reused with a different `--weight-uses` value.
 
 ### Reusing CUDA weights and buffers across calls
 

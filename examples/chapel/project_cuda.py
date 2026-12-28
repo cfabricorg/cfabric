@@ -340,15 +340,28 @@ def _valid_samples(samples, names):
                 for times in samples.values()))
 
 
-def _load(path, key, names):
+def _read_profile(path, names):
+    """Validate a timing snapshot independently of any local tuning cache."""
     try:
         record = json.loads(path.read_text())
+        key = record['key']
         samples = record['samples_ns']
-        if record['key'] != key or record['checksum'] != _digest([key, samples]):
-            return None
-        return samples if _valid_samples(samples, names) else None
-    except (OSError, ValueError, TypeError, KeyError):
-        return None
+        checksum = record['checksum']
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise ValueError(f'cannot read CUDA profile {path}: {error}') from error
+    if not isinstance(key, dict) or not _valid_samples(samples, names):
+        raise ValueError(f'invalid CUDA profile timings in {path}')
+    if checksum != _digest([key, samples]):
+        raise ValueError(f'CUDA profile checksum mismatch in {path}')
+    return key, samples
+
+
+def _check_profile_key(path, stored, expected):
+    # Compare canonical encodings so JSON true and 1 cannot match each other.
+    if _digest(stored) != _digest(expected):
+        fields = sorted(k for k in set(stored) | set(expected)
+                        if k not in stored or k not in expected or _digest(stored[k]) != _digest(expected[k]))
+        raise ValueError(f'CUDA profile {path} does not match {", ".join(fields)}')
 
 
 def _save(path, key, samples):
@@ -372,13 +385,30 @@ def _cache_root(cache_dir):
     return root
 
 
-def _measurements(profiles, key, kernels, names, measure, retune, profile_out):
-    profiles.mkdir(mode=0o700, exist_ok=True)
-    key['ptx'] = {name: sha256(ptx.encode()).hexdigest() for name, ptx in kernels.items()}
-    path = profiles/(_digest(key) + '.json')
-    samples = None if retune else _load(path, key, names)
+def _ptx_hashes(kernels):
+    return {name: sha256(ptx.encode()).hexdigest() for name, ptx in kernels.items()}
+
+
+def _profile_options(profile_in, profile_out, retune):
+    if profile_in is not None and (retune or profile_out is not None):
+        raise ValueError('profile_in cannot be combined with retune or profile_out')
+
+
+def _measurements(profiles, key, kernels, names, measure, retune, profile_out, profile_in=None):
+    key['ptx'] = _ptx_hashes(kernels)
+    path = Path(profile_in) if profile_in is not None else profiles/(_digest(key) + '.json')
+    samples = None
+    if not retune:
+        try:
+            stored, samples = _read_profile(path, names)
+            _check_profile_key(path, stored, key)
+        except ValueError:
+            if profile_in is not None:
+                raise
+            samples = None
     cached = samples is not None
     if not cached:
+        profiles.mkdir(mode=0o700, exist_ok=True)
         samples = measure()
         if not _valid_samples(samples, names):
             raise RuntimeError('incomplete CUDA projection timings')
@@ -400,8 +430,9 @@ def _winner(medians, repeats):
 
 def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
                        cache_dir=None, retune=False, repeats=64, compiler=ROOT/'cfabric',
-                       profile_out=None):
+                       profile_out=None, profile_in=None):
     """Time six configurations on first use and return the fastest verified projection."""
+    _profile_options(profile_in, profile_out, retune)
     if any(type(n) is not int or not 0 < n < 2**31 for n in (rows, cols, repeats)):
         raise ValueError('rows, cols and repeats must be positive int32 values')
     if features not in TYPES or weights not in TYPES:
@@ -420,7 +451,8 @@ def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
         return measure_projections(gpu, cases, rows, cols, features, weights, repeats)
 
     names = {f'{s}-{t}' for s, _, t, _ in cases}
-    medians, cached, path = _measurements(root/'profiles', key, kernels, names, measure, retune, profile_out)
+    medians, cached, path = _measurements(root/'profiles', key, kernels, names, measure, retune,
+                                         profile_out, profile_in)
     best, times = _winner(medians, repeats)
     schedule, threads = best.split('-')
     return Projection(gpu, rows, cols, features, weights, schedule, int(threads),
@@ -697,8 +729,9 @@ def resident_chain(*layers, graph=False):
 
 def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False, weight_uses=None,
                      use_bias=True, use_residual=True, device=0, cache_dir=None,
-                     retune=False, repeats=64, compiler=ROOT/'cfabric', profile_out=None):
+                     retune=False, repeats=64, compiler=ROOT/'cfabric', profile_out=None, profile_in=None):
     """Tune activation fusion. Set weight_uses to compare layouts for that many calls."""
+    _profile_options(profile_in, profile_out, retune)
     if any(type(n) is not int or not 0 < n < 2**31 for n in (rows, cols, batch, repeats)):
         raise ValueError('rows, cols, batch and repeats must be positive int32 values')
     if max(rows*cols, rows*batch, batch*cols) >= 2**31:
@@ -738,7 +771,8 @@ def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=Fa
         return measure_fusion(gpu, kernels, rows, cols, batch, weights, activation, repeats,
                               use_bias, use_residual)
 
-    medians, cached, path = _measurements(root/'fusion', key, kernels, names, measure, retune, profile_out)
+    medians, cached, path = _measurements(root/'fusion', key, kernels, names, measure, retune,
+                                         profile_out, profile_in)
     prefix = ''
     comparison = None
     if layout == 'auto':
@@ -782,7 +816,9 @@ def main():
     parser.add_argument('--features', choices=TYPES, default='FP32')
     parser.add_argument('--device', type=int, default=0, help='visible CUDA device ordinal')
     parser.add_argument('--cache-dir', type=Path)
-    parser.add_argument('--profile-out', type=Path, help='export timings (only vector profiles support --gpu-profile)')
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument('--profile-in', type=Path, help='require matching timings and skip tuning')
+    profiles.add_argument('--profile-out', type=Path, help='export timings (only vector profiles support --gpu-profile)')
     parser.add_argument('--retune', action='store_true', help='replace the timings after verification')
     parser.add_argument('--repeats', type=int, default=64, help='projections per timed sample')
     parser.add_argument('-o', type=Path, metavar='FILE', help='write projection PTX and any .activate.ptx or .pack.ptx companions')
@@ -809,10 +845,12 @@ def main():
             if args.packed or args.weight_uses is not None:
                 paths['pack_mma'] = args.o.with_suffix('.pack.ptx')
     outputs = [p.resolve() for p in paths.values()]
-    if len(set(outputs)) != len(outputs) or (args.profile_out and args.profile_out.resolve() in outputs):
-        parser.error('PTX and profile outputs must be different files')
+    profile = args.profile_in or args.profile_out
+    if len(set(outputs)) != len(outputs) or (profile and profile.resolve() in outputs):
+        parser.error('PTX outputs and profile must be different files')
     options = dict(rows=args.rows, cols=args.cols, device=args.device, cache_dir=args.cache_dir,
-                   repeats=args.repeats, retune=args.retune, profile_out=args.profile_out)
+                   repeats=args.repeats, retune=args.retune, profile_out=args.profile_out,
+                   profile_in=args.profile_in)
     try:
         if args.activation:
             plan = compile_residual(**options, batch=8 if args.batch is None else args.batch,

@@ -715,6 +715,21 @@ class Chapel(unittest.TestCase):
             self.assertEqual(reused.profile_path, export)
             self.assertEqual(export.read_bytes(), first.profile_path.read_bytes())
             measure.assert_called_once()
+            # A named input is authoritative even when a valid local cache exists.
+            with self.assertRaisesRegex(ValueError, "cannot read CUDA profile"):
+                tune(profile_in=Path(d)/"missing.json")
+            with self.assertRaisesRegex(ValueError, "does not match rows"):
+                tune(rows=64, profile_in=export)
+            for conflict in (dict(retune=True), dict(profile_out=export)):
+                with self.assertRaisesRegex(ValueError, "profile_in"):
+                    tune(profile_in=export, **conflict)
+            offline = tuner.compile_projection(65, 13, repeats=2, cache_dir=Path(d)/"fresh",
+                                               profile_in=export)
+            self.assertTrue(offline.cached)
+            self.assertEqual(offline.profile_path, export)
+            self.assertEqual(offline.steps, first.steps)
+            self.assertFalse((Path(d)/"fresh"/"profiles").exists())
+            measure.assert_called_once()
             profile, = (Path(d)/"profiles").iterdir()
             profile.write_text("{truncated")
             self.assertFalse(tune().cached)
@@ -788,6 +803,17 @@ class Chapel(unittest.TestCase):
             self.assertTrue(hit.cached)
             self.assertEqual(first.steps, hit.steps)
             self.assertEqual(first.profile_path.read_bytes(), exported.read_bytes())
+            restored = tune(profile_in=exported)
+            self.assertEqual(restored.steps, first.steps)
+            self.assertEqual(restored.profile_path, exported)
+            record = json.loads(exported.read_text())
+            record["samples_ns"]["separate"][0] += 1
+            exported.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                tune(profile_in=exported)
+            tuner._save(exported, record["key"], {"fused": [9000]*7})
+            with self.assertRaisesRegex(ValueError, "invalid CUDA profile timings"):
+                tune(profile_in=exported)
             measure.assert_called_once()
             for args in (dict(rows=64), dict(cols=16), dict(batch=8), dict(activation="SILU"),
                          dict(packed=True), dict(weights="FP16"), dict(use_bias=False),
@@ -918,6 +944,13 @@ class Chapel(unittest.TestCase):
             self.assertIn("mma.sync", projection)
             self.assertNotIn("ex2.approx", projection)
             self.assertIn("ex2.approx", apply)
+            measure.reset_mock()
+            imported = invoke("--packed", "--batch", "11", "--no-bias", "--profile-in", split["profile"])
+            self.assertTrue(imported["cached"])
+            self.assertEqual(imported["launches"], split["launches"])
+            with mock.patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                invoke("--packed", "--profile-in", split["prepare"]["ptx"])
+            measure.assert_not_called()
             measure.return_value = {"fused": [1000]*7, "separate": [2000]*7}
             fused = invoke("--weights", "FP16")
             self.assertEqual(fused["batch"], 8)
