@@ -264,6 +264,8 @@ class Chapel(unittest.TestCase):
         code = src.read_text()
         result = run("--gpu=metal", "--gpu-auto-loop", src)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("uint2 ch_bits = as_type<uint2>(ch_w[r * ch_cols + k])"), 4)
+        self.assertEqual(result.stdout.count("uint4(ch_bits << 16, ch_bits & 0xffff0000u)).xzyw"), 4)
         for width in range(1, 5):
             self.assertIn(f"ch_acc[4][{width}]", result.stdout)
             self.assertIn(f"float4 x[{width}]", result.stdout)
@@ -282,6 +284,7 @@ class Chapel(unittest.TestCase):
         fp16 = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e",
                    code.replace("bf16", "fp16"))
         self.assertEqual(fp16.returncode, 0, fp16.stderr)
+        self.assertNotIn("ch_bits", fp16.stdout)
         self.assertIn("simdgroup_half8x8 b0", fp16.stdout)
         self.assertIn("__METAL_VERSION__ >= 230", fp16.stdout)
         self.assertNotIn("simdgroup_bfloat8x8", fp16.stdout)

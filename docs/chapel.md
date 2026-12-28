@@ -198,7 +198,7 @@ vector. The compiler recognizes `base = row * cols` and a reduction over
 `x[i] * w[base + i]`, including packed conversions on either operand.
 This also lets four activations share a single BF16 weight vector. Aligned
 buffers use native four-element loads (8-byte alignment for packed weights,
-16 bytes for FP32). For a single input and aligned BF16 weights, Metal
+16 bytes for FP32). For aligned BF16 weights in single and batched projections, Metal
 reads four weights as two 32-bit words. Shifting the low halves and
 masking the high halves produces four FP32 values in column order
 0, 2, 1, 3. The generated `.xzyw` swizzle restores 0, 1, 2, 3 before

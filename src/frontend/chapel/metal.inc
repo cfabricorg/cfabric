@@ -8,6 +8,19 @@ static bool metal_expr(Expr *e) {
            metal_expr(e->left) && metal_expr(e->right);
 }
 
+/* Aligned tiles can split two words into four BF16 weights. Restore
+ * column order before sharing the vector across the active inputs. */
+static void metal_tile_weight(Parser *p, Expr *weight, const char *vector) {
+    if (weight->kind == PACKED_LOAD && !strcmp(weight->token.text, "__builtin_cfabric_bf16")) {
+        emit(p, "uint2 ch_bits = as_type<uint2>(%s);\n"
+                "float4 w = as_type<float4>(uint4(ch_bits << 16, ch_bits & 0xffff0000u)).xzyw;\n", vector);
+    } else {
+        emit(p, "float4 w = ");
+        metal_vector_load(p, weight, vector);
+        emit(p, ";\n");
+    }
+}
+
 /* Reuse each input vector across four adjacent rows. Preserve the
  * per-row SIMD reduction order and the original scalar epilogue. */
 static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
@@ -45,18 +58,8 @@ static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
     metal_vector_load(p, sum->left->left, "ch_x[k]");
     emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
             "uint j = k + r * ch_cols;\n");
-    Expr *weight = sum->left->right;
-    if (weight->kind == PACKED_LOAD && !strcmp(weight->token.text, "__builtin_cfabric_bf16")) {
-        /* Each 32-bit word already has the odd weight in its upper half.
-         * Restore column order before the FP32 dot product. */
-        emit(p, "uint2 ch_bits = as_type<uint2>(ch_w[j]);\n"
-                "ch_acc[r] += dot(ch_input, "
-                "as_type<float4>(uint4(ch_bits << 16, ch_bits & 0xffff0000u)).xzyw");
-    } else {
-        emit(p, "ch_acc[r] += dot(ch_input, ");
-        metal_vector_load(p, weight, "ch_w[j]");
-    }
-    emit(p, ");\n}\n}\n");
+    metal_tile_weight(p, sum->left->right, "ch_w[j]");
+    emit(p, "ch_acc[r] += dot(ch_input, w);\n}\n}\n");
     emit(p, "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
             "v%d = tile * 4 + r;\nfloat ch_sum = simd_sum(ch_acc[r]);\n", row);
     if (dot == store) {
@@ -189,9 +192,9 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
                 width, cols->id, xs->type == U16 ? "ushort4" : "float4", xs->id,
                 ws->type == U16 ? "ushort4" : "float4", ws->id, width, width, width);
         metal_vector_load(p, x, "ch_x[t * ch_cols + k]");
-        emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\nfloat4 w = ");
-        metal_vector_load(p, w, "ch_w[r * ch_cols + k]");
-        emit(p, ";\n#pragma unroll\nfor (uint t = 0; t < %d; t++) ch_acc[r][t] += dot(x[t], w);\n"
+        emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n");
+        metal_tile_weight(p, w, "ch_w[r * ch_cols + k]");
+        emit(p, "#pragma unroll\nfor (uint t = 0; t < %d; t++) ch_acc[r][t] += dot(x[t], w);\n"
                 "}\n}\n#pragma unroll\nfor (uint t = 0; t < %d; t++) {\n"
                 "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
                 "float value = simd_sum(ch_acc[r][t]);\n", width, width);
