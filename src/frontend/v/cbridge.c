@@ -473,6 +473,14 @@ static void index_include(VDeclarationIndex *index, CfStr header, const char *di
     /* Project headers take precedence over the standard definitions. */
     for (size_t d = dir ? 0 : 1; d <= g_cf.inc_dir_count; d++)
         if (include_candidate(path, dir, d, header) && index_file(index, path, depth)) return;
+    /* Match the -I paths passed to the C compiler by V #flag directives. */
+    size_t count;
+    char *const *flags = v_source_cflags(&count);
+    for (size_t i = 0; i < count; i++) {
+        if (strncmp(flags[i], "-I", 2)) continue;
+        int n = snprintf(path, sizeof(path), "%s/%.*s", flags[i] + 2, CF_STR_FMT(header));
+        if (n >= 0 && n < PATH_MAX && index_file(index, path, depth)) return;
+    }
     uint32_t known = cf_names_find(&index->headers, 0, header);
     if (known != UINT32_MAX) {
         index->included[known] = true;

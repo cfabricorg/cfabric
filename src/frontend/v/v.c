@@ -1243,12 +1243,19 @@ static VValue load_field(VParser *p, VValue base, const VField *field);
 static VType scalar_pointer_target(VType type);
 static VValue convert_array_elements(VParser *p, VType type, VValue source, int at);
 
-static bool compatible_callback_types(VType left, VType right, unsigned depth, bool translated) {
+/* V int follows the target word size. C int stays 32 bits. */
+static VType c_scalar_type(VType type) {
+    type = underlying(type);
+    return type == VT_INT ? VT_I32 : type;
+}
+
+static bool compatible_callback_types(VType left, VType right, unsigned depth, bool translated, bool foreign) {
     if (underlying(left) == underlying(right)) return true;
     if (depth == V_MAX_DEPTH || !callback_type(left) || !callback_type(right)) return false;
     const VCallback *a = callback_of(left), *b = callback_of(right);
     if (a->count != b->count || a->variadic != b->variadic ||
-        underlying(a->result) != underlying(b->result)) return false;
+        (foreign ? c_scalar_type(a->result) != c_scalar_type(b->result)
+                 : underlying(a->result) != underlying(b->result))) return false;
     for (uint8_t i = 0; i < a->count; i++) {
         VType x = underlying(a->params[i]), y = underlying(b->params[i]);
         bool mut = parameter_bit(a->mutable_params, i);
@@ -1263,13 +1270,13 @@ static bool compatible_callback_types(VType left, VType right, unsigned depth, b
         if (xt && yt && underlying(xt) == underlying(yt)) continue;
         if (translated && ((xt == VT_POINTER && callback_type(yt)) ||
                            (yt == VT_POINTER && callback_type(xt)))) continue;
-        if (!compatible_callback_types(x, y, depth + 1, translated)) return false;
+        if (!compatible_callback_types(x, y, depth + 1, translated, foreign)) return false;
     }
     return true;
 }
 
 static bool compatible_callback(VType left, VType right, unsigned depth) {
-    return compatible_callback_types(left, right, depth, false);
+    return compatible_callback_types(left, right, depth, false, false);
 }
 
 static VValue none_error(VParser *p);
@@ -1544,7 +1551,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return pack_interface(p, type, value, at, borrow);
     }
     if (callback_type(type) &&
-        (compatible_callback_types(type, value.type, 0, translated_file(p)) || value.type == VT_NIL ||
+        (compatible_callback_types(type, value.type, 0, translated_file(p), false) || value.type == VT_NIL ||
          (explicit && underlying(value.type) == VT_POINTER))) {
         value.type = type;
         return value;
@@ -1716,9 +1723,8 @@ static CType abi_type(VType type) {
     return (CType){.base = type, .ptr_depth = type == VT_STRING};
 }
 
-/* V int follows the target word size. C int stays 32 bits. */
 static CType c_scalar_abi_type(VType type) {
-    return abi_type(underlying(type) == VT_INT ? VT_I32 : type);
+    return abi_type(c_scalar_type(type));
 }
 
 static CType c_callback_abi_type(VType type) {
@@ -8671,7 +8677,10 @@ static VValue foreign_argument(VParser *p, VType type, int at) {
     }
     if (single_pointer_target(type) == VT_POINTER && callback_type(single_pointer_target(arg.type)))
         arg.type = type;
-    if ((callback_type(type) || type == VT_POINTER) && callback_type(arg.type)) arg = foreign_callback_value(p, arg);
+    if ((callback_type(type) || type == VT_POINTER) && callback_type(arg.type)) {
+        arg = foreign_callback_value(p, arg);
+        if (compatible_callback_types(type, arg.type, 0, translated_file(p), true)) arg.type = type;
+    }
     if (c_pointer(type) && is_int_zero(arg)) arg.type = VT_NIL;
     if (foreign_byte_pointer(type) && foreign_byte_pointer(arg.type)) arg.type = type;
     if (single_pointer_target(type) == VT_INT && single_pointer_target(arg.type) == VT_I32) arg.type = type;

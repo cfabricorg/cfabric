@@ -7772,7 +7772,8 @@ fn C.caught_signal() i32
 fn C.signal_number() i32
 fn C.raise(i32) i32
 
-#include "@DIR/callbacks.h"
+#flag -I @DIR
+#include <callbacks.h>
 #define SET_HANDLER(sig, handler) signal((sig), (void (*)(int))(handler))
 
 fn C.SET_HANDLER(sig i32, handler SignalHandler) voidptr
@@ -7780,7 +7781,7 @@ fn C.blend(Blend) f64
 fn C.get_blend() Blend
 fn C.default_blend(f32, i32) f64
 fn C.transform(fn (&u8) &u8) u8
-fn C.call_count(fn (uint) i32) i32
+fn C.call_count(fn (uint) int) i32
 fn C.count_native(uint) i32
 """)
         (root / "callbacks.h").write_text("""
