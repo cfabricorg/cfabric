@@ -821,6 +821,49 @@ python3 bench/chapel_cuda_resident.py --cols 128 --rows 128 512 --repeats 8 \
     --graph-uses 1 32 --packages-in deploy
 ```
 
+#### Running a package from C
+
+The [C example](../examples/chapel/run_package.c) runs the same `pair.json`
+as the Python example above. Build the static library and link it into a
+64-bit Linux application with a C99 compiler. The deployed executable
+needs the package and the CUDA driver. It runs without Python, CFabric,
+the CUDA SDK or the tuning cache.
+
+```sh
+make cuda-package
+cc -std=c99 -O2 -Iinclude examples/chapel/run_package.c \
+    build/libcf_cuda_package.a -ldl -o build/run_package
+build/run_package pair.json
+# 7 8
+```
+
+The [public header](../include/cf_cuda_package.h) also works from C++.
+`cf_cuda_package_load` verifies the checksum, PTX digests and recorded
+schedule without opening the driver. Inspect the layer count and each
+plan with `cf_cuda_package_count` and `cf_cuda_package_plan`. Plan pointers
+remain valid until `cf_cuda_package_free`.
+
+Pass one `CfCudaBinding` per plan to `cf_cuda_package_bind`. It checks the
+target GPU and driver, uploads row-major weights and any FP32 biases, and
+packs weights once when the selected layout requires it. Use raw
+`uint16_t` bits for FP16 and BF16 data. A successful bind owns its device
+buffers and kernels, so the caller can release the package and host weights.
+
+For layers with residuals, set `skip_from` to an earlier zero-based layer
+index, `CF_CUDA_SKIP_INPUT` for the chain input, or `CF_CUDA_SKIP_EXTERNAL`
+for a new FP32 array on each call. Supply external arrays in layer order.
+The connections must match any recorded graph profile.
+
+The `uses` argument estimates how many calls will share the binding.
+Zero requests direct launches. When the estimate reaches a profitable
+graph threshold the runtime attempts capture, falling back to direct
+launches if capture fails. Check `cf_cuda_run_graph` for the actual mode.
+Pass the recorded `cf_cuda_package_passes` to `cf_cuda_run`, or any positive
+count if the package returns zero. Each pass repeats the entire chain on
+the same input. Input lengths are in bytes and the output length is in
+FP32 elements. Each call waits for the result. Reuse the run from one
+thread at a time and finish with `cf_cuda_run_free`.
+
 #### Two-layer timings on Thor
 
 The [chain benchmark](../bench/chapel_cuda_resident.py) compares two
