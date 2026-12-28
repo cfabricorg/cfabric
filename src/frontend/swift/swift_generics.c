@@ -1319,6 +1319,10 @@ void sw_declare_generic_method(SwiftParser *p, SwFunc *m,
     g->owner_index = owner_index;
     g->method_index = method_index;
     g->is_mutating = is_mutating;
+    if (owner_kind == 1 && name[0] == '$') {
+        g->owner_kind = 0;
+        g->static_owner = p->structs[owner_index].type_id;
+    }
     sw_parse_type_param_list(p, g, name, line);
     p->generic_decl = gi;
     int allowed = p->inout_allowed;
@@ -1512,6 +1516,12 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             gt->nmethods++;
             gm->line = line;
             sw_next(&p->lex);
+            if (function && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                char name[48];
+                cf_str_copy(name, sizeof(name), gm->name);
+                sw_parse_gen_method(p, gm, name, 0, line);
+                continue;
+            }
             if (function) {
                 sw_template_signature(p, gm, line);
             } else {
@@ -2646,8 +2656,8 @@ void sw_emit_generic_instance(SwiftParser *p, int idx) {
     for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
         saved_tpl_types[k] = p->type_gen_active_types[k];
     p->type_gen_active = -1;
-    if (g->owner_kind == 1) {
-        SwStruct *owner = &p->structs[g->owner_index];
+    if (g->owner_kind == 1 || (g->static_owner && sw_is_struct(p, g->static_owner))) {
+        SwStruct *owner = &p->structs[g->static_owner ? p->types[g->static_owner].ref : g->owner_index];
         p->type_scope = owner->type_id;
         if (owner->from_generic) {
             p->type_gen_active = owner->gen_tpl;

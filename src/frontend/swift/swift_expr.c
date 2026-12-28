@@ -3715,6 +3715,7 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
 
 static SwVal sw_generic_static_call(SwiftParser *p, SwStruct *sd, int i, int line) {
     SwFunc *m = &sd->methods[i];
+    if (m->is_generic) return sw_generic_call(p, &p->generics[m->gen_index], line);
     if (m->is_getter) return sw_call(p, m, NULL, 0, line);
     SwVal args[16];
     char labels[16][48];
