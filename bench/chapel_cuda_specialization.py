@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'tests/backends/gpu'), str(ROOT/'examples/chapel')]
 from cfabric_cuda import Device
-from project_cuda import LANES, TRIALS, auto_schedule, compile_projection, measure_projections
+from project_cuda import LANES, THREADS, TRIALS, auto_schedule, compile_projection, measure_projections, vector_sources
 from test_cuda_tiles import compile_ptx
 
 SOURCE = ROOT/'examples/chapel/project.chpl'
@@ -57,14 +57,50 @@ def compare_policies(gpu, plan, kernels, profile, run):
     return row
 
 
+def compare_specializations(gpu, plan, cache, profile, run):
+    """Retime the selected block size and mapping for every available bound."""
+    snapshot = json.loads(profile.read_bytes())
+    samples, key = snapshot['samples_ns'], snapshot['key']
+    choice = plan.comparison
+    sources = vector_sources(plan.cols)
+    flags = ['--gpu-auto-loop', '--gpu-cache='+str(cache/'ptx'),
+             '-sinputFormat='+plan.features, '-sweightFormat='+plan.weights]
+    cases = []
+    for kind, name in choice.candidates.items():
+        kernel, size = name.rsplit('-', 1)
+        ptx = compile_ptx(profile.with_suffix('.ptx'), SOURCE, *flags, *sources[kernel])
+        if sha256(ptx.encode()).hexdigest() != key['ptx'][kernel]:
+            raise RuntimeError(f'{kernel} PTX differs from the tuning profile')
+        cases.append((kernel, ptx, int(size), LANES[kernel.rsplit('-', 1)[-1]]))
+    fresh = measure_projections(gpu, cases, plan.rows, plan.cols, plan.features, plan.weights, key['repeats'])
+    row = dict(run=run, rows=plan.rows, cols=plan.cols, weights=plan.weights, repeats=key['repeats'],
+               specialization=plan.specialization, schedule=plan.schedule, threads=plan.threads)
+    for kind in ('dynamic', 'fixed', 'unrolled'):
+        name = choice.candidates.get(kind)
+        row[kind] = name
+        if kind != 'dynamic':
+            row[kind+'_wins'] = choice.specialization_wins.get(kind)
+        row['fresh_'+kind+'_us'] = statistics.median(fresh[name])/key['repeats']/1000 if name else None
+        for i in range(TRIALS):
+            row[f'fresh_{kind}_ns{i}'] = fresh[name][i] if name else None
+    # Keep one CSV schema across the unrolling cutoff.
+    for kernel in vector_sources(1):
+        for size in THREADS:
+            times = samples.get(f'{kernel}-{size}')
+            for i in range(TRIALS):
+                row[f'{kernel.replace("-", "_")}_{size}_ns{i}'] = times[i] if times else None
+    return row
+
+
 def policy_report(gpu, args, tmp):
     """Keep the original tuning trials for each shape across fresh sweeps."""
     cache = args.cache_dir or tmp/'tuning'
     kernels = {}
-    for fmt in args.weights:
-        flags = ['--gpu-auto-loop', '-sweightFormat=' + fmt, '--gpu-cache=' + str(cache/'ptx')]
-        kernels[fmt] = {s: compile_ptx(tmp/f'{fmt}-{s}.ptx', SOURCE, *flags, '--gpu-schedule=' + s)
-                        for s in ('warp', 'thread', 'auto')}
+    if args.compare_policies:
+        for fmt in args.weights:
+            flags = ['--gpu-auto-loop', '-sweightFormat=' + fmt, '--gpu-cache=' + str(cache/'ptx')]
+            kernels[fmt] = {s: compile_ptx(tmp/f'{fmt}-{s}.ptx', SOURCE, *flags, '--gpu-schedule=' + s)
+                            for s in ('warp', 'thread', 'auto')}
     writer = None
     for run in range(1, args.runs+1):
         for fmt in args.weights:
@@ -72,9 +108,13 @@ def policy_report(gpu, args, tmp):
                 # Another process can retune the shared cache between sweeps.
                 profile = tmp/f'{fmt}-{cols}.json'
                 plan = compile_projection(args.rows, cols, weights=fmt, repeats=args.repeats,
-                                          cache_dir=cache, specialize=False, profile_out=profile if run == 1 else None,
+                                          cache_dir=cache, specialize=args.compare_specializations,
+                                          profile_out=profile if run == 1 else None,
                                           profile_in=profile if run > 1 else None)
-                row = compare_policies(gpu, plan, kernels[fmt], profile, run)
+                if args.compare_specializations:
+                    row = compare_specializations(gpu, plan, cache, profile, run)
+                else:
+                    row = compare_policies(gpu, plan, kernels[fmt], profile, run)
                 if writer is None:
                     writer = csv.DictWriter(sys.stdout, fieldnames=list(row), lineterminator='\n')
                     writer.writeheader()
@@ -96,16 +136,19 @@ def main():
                        help='compare a measured schedule to auto using fresh timing samples')
     modes.add_argument('--compare-policies', action='store_true',
                        help='retime auto, median-only and paired choices and report raw batch times')
-    parser.add_argument('--runs', type=int, default=1, help='fresh sweeps for --compare-policies')
+    modes.add_argument('--compare-specializations', action='store_true',
+                       help='retime tuned dynamic, fixed and unrolled vectors on fresh trials')
+    parser.add_argument('--runs', type=int, default=1, help='fresh sweeps for either comparison mode')
     parser.add_argument('--cache-dir', type=Path, help='reuse compiled PTX and tuning profiles across runs')
     args = parser.parse_args()
     if not 0 < args.rows < 2**31 or any(c < 1 or c > 4096 for c in args.cols) or args.repeats < 1:
         parser.error('expected positive int32 rows, widths in 1..4096 and positive repeats')
-    if args.runs < 1 or (args.runs != 1 and not args.compare_policies):
-        parser.error('expected a positive --runs count with --compare-policies')
+    comparison = args.compare_policies or args.compare_specializations
+    if args.runs < 1 or (args.runs != 1 and not comparison):
+        parser.error('expected a positive --runs count with a comparison mode')
     gpu = Device()
     with tempfile.TemporaryDirectory() as d:
-        if args.compare_policies:
+        if comparison:
             return policy_report(gpu, args, Path(d))
         print('rows,cols,weights,kernel,threads,lanes_per_row,ptx_bytes,repeats,median_us,' +
               ','.join(f'us{i}' for i in range(TRIALS)))

@@ -924,6 +924,26 @@ def chapel_vector_cli(tmp):
             if row['median'] == row['paired']:
                 assert row[f'fresh_median_ns{i}'] == row[f'fresh_paired_ns{i}']
 
+    cmd = [sys.executable, ROOT/'bench/chapel_cuda_specialization.py', '--compare-specializations',
+           '--rows', '131', '--cols', '32', '33', '--weights', 'BF16', '--repeats', '2',
+           '--runs', '2', '--cache-dir', tmp/'policies']
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    assert not result.returncode, result.stderr[-500:]
+    rows = list(csv.DictReader(result.stdout.splitlines()))
+    assert [(r['run'], r['cols']) for r in rows] == [('1', '32'), ('1', '33'), ('2', '32'), ('2', '33')]
+    for row in rows:
+        plan = compile_projection(131, int(row['cols']), weights='BF16', repeats=2, cache_dir=tmp/'policies')
+        assert plan.cached and row['specialization'] == plan.specialization
+        assert bool(row['unrolled']) == (row['cols'] == '32')
+        for kind, name in plan.comparison.candidates.items():
+            assert row[kind] == name
+            ns = sorted(int(row[f'fresh_{kind}_ns{i}']) for i in range(7))
+            assert ns[0] > 0 and ns[3]/2/1000 == float(row[f'fresh_{kind}_us'])
+            if kind != 'dynamic':
+                assert int(row[kind+'_wins']) == plan.comparison.specialization_wins[kind]
+        if not row['unrolled']:
+            assert not row['unrolled_thread_64_ns0'] and not row['fresh_unrolled_us']
+
 
 def chapel_tuning(tmp, gpu):
     if not gpu:
