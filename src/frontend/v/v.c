@@ -2167,17 +2167,18 @@ static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, 
 typedef enum {
     V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_SHARE, V_RECORD_EQUAL,
     V_RECORD_DISPLAY, V_RECORD_STR, V_SCALAR_STR, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX,
-    V_INTERFACE_CAST, V_ERROR_CAST, V_ERROR_MSG, V_ERROR_CODE, V_SPAWN_DROP,
+    V_INTERFACE_CAST, V_ERROR_CAST, V_ERROR_MSG, V_ERROR_CODE, V_SPAWN_DROP, V_FLOAT_RECEIVER,
 } VRecordOperation;
 
 static uint16_t record_helper(VType type, VRecordOperation operation, int at);
+static uint16_t method_helper(VType type, VRecordOperation operation, uint16_t target, int at);
 
 static int implementation_method(VParser *p, VType receiver, uint16_t module, const VField *method,
                                  uint32_t *offset, bool mutable_borrow) {
     /* Builtin scalar methods can have extra native arguments. Use the
      * interface adapter even when a direct call registered one earlier. */
     bool scalar = !enum_type(receiver) && vlib_scalar_receiver(underlying(receiver));
-    bool direct_alias = alias_type(receiver) && !floating(underlying(receiver));
+    bool direct_alias = alias_type(receiver);
     int id = scalar && !direct_alias ? -1 : find_function(p, module, method->name, receiver);
     if (id < 0 && alias_type(receiver) && record_type(receiver)) {
         receiver = underlying(receiver);
@@ -2335,13 +2336,20 @@ static VValue bind_interface(VParser *p, VType type, VValue payload, int at, boo
         if (id >= 0 && (enum_type(tag) || (scalar && alias_type(tag))) &&
             (functions[id].borrow_receiver || parameter_bit(functions[id].mutable_params, 0)))
             displacement = UINT32_MAX;
+        /* An interface passes a pointer-sized receiver in a general register.
+         * A by-value float method expects a floating-point register instead. */
+        int code = id;
+        if (id >= 0 && floating(underlying(tag)) && displacement != UINT32_MAX) {
+            displacement = UINT32_MAX;
+            code = method_helper(tag, V_FLOAT_RECEIVER, (uint16_t)id, at);
+        }
         VField offset = interface_receiver_offset(method);
         store_field(p, value, &offset, constant(p, VT_U32, displacement));
         if (id < 0)
             cf_die(at, "V: '%s' does not implement %s.%.*s", type_name(payload.type), interface->name,
                    CF_STR_FMT(method->name));
         VValue callable = {.type = method->type,
-            .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id)};
+            .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, code)};
         store_field(p, value, method, callable);
         VField indirect = interface_receiver_indirect(method);
         bool embedded_callback = record_type(tag) && callback_type(functions[id].params[0]) &&
@@ -4729,6 +4737,7 @@ typedef struct {
     VType type;
     uint16_t id;
     VRecordOperation operation;
+    uint16_t target;
 } VRecordHelper;
 
 static CF_VEC(VRecordHelper) record_helpers;
@@ -4738,20 +4747,34 @@ static CF_VEC(VRecordHelper) record_helpers;
  * live elements at run time, instead of expanding the type indefinitely. */
 static uint16_t record_helper(VType type, VRecordOperation operation, int at) {
     if (operation != V_SCALAR_STR && operation != V_SPAWN_DROP) type = underlying(type);
+    return method_helper(type, operation, 0, at);
+}
+
+static uint16_t method_helper(VType type, VRecordOperation operation, uint16_t target, int at) {
     for (size_t i = 0; i < record_helpers.count; i++) {
         VRecordHelper helper = record_helpers.data[i];
-        if (helper.type == type && helper.operation == operation) return helper.id;
+        if (helper.type == type && helper.operation == operation && helper.target == target) return helper.id;
     }
     if (g_cf.core_count == MAX_CORES) cf_die(at, "V: too many record helpers");
     uint16_t id = (uint16_t)g_cf.core_count++;
     V_RESERVE(record_helpers, record_helpers.count + 1, at, "V: cannot collect record helpers");
-    record_helpers.data[record_helpers.count++] = (VRecordHelper){type, id, operation};
+    record_helpers.data[record_helpers.count++] = (VRecordHelper){type, id, operation, target};
     functions[id] = (VFunction){0};
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
     snprintf(core->name, sizeof(core->name), ".Lcf_v_record_%u", id);
     core->is_static = true;
     core->no_inline = true;
+    if (operation == V_FLOAT_RECEIVER) {
+        const IPCore *method = &g_cf.cores[target];
+        core->ret_type = method->ret_type;
+        core->num_params = method->num_params;
+        core->param_offset = cf_reserve_param_types(core->num_params);
+        for (unsigned i = 0; i < core->num_params; i++)
+            g_cf.param_types[core->param_offset + i] = g_cf.param_types[method->param_offset + i];
+        g_cf.param_types[core->param_offset + indirect_result(functions[target].result)] = abi_type(VT_POINTER);
+        return id;
+    }
     bool predicate = operation == V_RECORD_EQUAL || operation == V_INTERFACE_CAST || operation == V_ERROR_CAST;
     core->ret_type = abi_type(predicate ? VT_BOOL : operation == V_MAP_INDEX ? VT_INT : VT_VOID);
     core->num_params = predicate || operation == V_MAP_INDEX ? 2 : 3;
@@ -12723,6 +12746,28 @@ static void lower_record_helper(VParser *p, VRecordHelper helper) {
     p->local = -1;
     p->bindings = 0;
     p->file = record_type(helper.type) ? record_of(helper.type)->file : 0;
+    if (helper.operation == V_FLOAT_RECEIVER) {
+        const VFunction *method = &functions[helper.target];
+        VValue args[MAX_CALL_ARGS];
+        unsigned count = 0;
+        bool hidden = indirect_result(method->result);
+        if (hidden) args[count++] = read_slot(p, VT_POINTER, typed_slot(p, VT_POINTER));
+        VValue address = read_slot(p, VT_POINTER, typed_slot(p, VT_POINTER));
+        args[count++] = load_field(p, address, &(VField){.type = helper.type});
+        for (unsigned i = 1; i < method->param_count; i++) {
+            VType type = method->params[i];
+            if (parameter_bit(method->mutable_params, i) && uses_mutable_cell(type)) type = VT_POINTER;
+            args[count++] = read_slot(p, type, typed_slot(p, type));
+        }
+        if (owns_array_result(method->result))
+            args[count++] = read_slot(p, VT_POINTER, typed_slot(p, VT_POINTER));
+        VType result = hidden ? VT_VOID : method->result;
+        VValue returned = call(p, OP_CORE_CALL, helper.target, result, args, count, count);
+        emit(p, OP_RET, 0, 0, result ? returned.wire : WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        p->core->end_node = g_cf.node_count;
+        p->core->is_defined = true;
+        return;
+    }
     VValue a = read_slot(p, helper.type, typed_slot(p, VT_POINTER));
     if (helper.operation == V_SPAWN_DROP) {
         lower_spawn_drop(p, a);
