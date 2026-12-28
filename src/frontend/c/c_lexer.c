@@ -4039,7 +4039,7 @@ static void prune_asm_strings(void) {
         spans[uniq++] = spans[i];
     }
     nspans = uniq;
-    unsigned char *newpool = malloc((size_t)g_cf.str_used + nspans + 16);
+    unsigned char *newpool = calloc(1, (size_t)g_cf.str_used + nspans + 16);
     if (!newpool) { free(spans); free(drop); return; }
     uint32_t newlen = 0;
     int overflow = 0;
