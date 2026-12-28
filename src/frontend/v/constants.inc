@@ -886,7 +886,11 @@ static VStaticValue static_enum_member(VParser *p, VType type, VToken member) {
         return (VStaticValue){.type = type};
     }
     const VEnumMember *entry = lookup_enum_member(type, member.text);
-    if (entry && entry->pending) resolve_enum_member(p, enum_identity(type), entry - enum_members.data);
+    if (entry) {
+        size_t index = entry - enum_members.data;
+        if (entry->pending) resolve_enum_member(p, enum_identity(type), index);
+        if (p->initializing_enum && enum_members.data[index].symbolic) p->symbolic_enum = true;
+    }
     return (VStaticValue){.type = type, .value.integer = find_enum_member(type, member)};
 }
 
@@ -1079,7 +1083,9 @@ static VStaticValue parse_static_branch(VParser *p, CfStr name) {
             VLexer condition = p->lex;
             VToken names[V_MAX_TUPLE_ITEMS];
             bool mutable[V_MAX_TUPLE_ITEMS], scanning = p->scanning_static;
-            p->scanning_static = true;
+            /* Enum members must fold now, including C symbols and calls
+             * that were intentionally deferred during declaration scanning. */
+            if (!p->initializing_enum) p->scanning_static = true;
             VStaticValue tested = read_guard_bindings(p, names, mutable)
                 ? (VStaticValue){.runtime = true} : parse_static_value(p, name);
             p->scanning_static = scanning;
@@ -1113,7 +1119,7 @@ static VStaticValue parse_static_branch(VParser *p, CfStr name) {
 
 static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
     if (kind(p) == V_CT_EVAL || (kind(p) == '$' && token(p).text.len > 1) ||
-        (kind(p) == V_NAME && peek(p) == '(' && comptime_value_function(p, token(p))))
+        (kind(p) == V_NAME && comptime_value_function(p, p->lex)))
         return parse_comptime_value(p);
     if (take(p, '!')) {
         int at = line(p);
@@ -1288,6 +1294,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
     } else if (c_constant_reference(p->lex)) {
         v_advance(&p->lex);
         expect(p, '.', "'.' before C symbol");
+        if (p->initializing_enum) p->symbolic_enum = true;
         entry = c_numeric_constant(p, expect(p, V_NAME, "a C numeric constant"));
         if (negative && floating(entry.type)) entry.value.real = -entry.value.real;
         else if (negative) entry = integer_bits(entry.type, 0 - (uint64_t)entry.value.integer);
@@ -1350,7 +1357,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
         if (!value.type) return value;
         if (enum_type(alias_cast) && enum_identity(alias_cast) != enum_identity(value.type))
             cf_die(literal_token.line, "V: expected a member of %s", type_name(alias_cast));
-        if (p->comptime_frame && integer_width(value.type) && integer_width(type))
+        if ((p->comptime_frame || p->initializing_enum) && integer_width(value.type) && integer_width(type))
             value = integer_bits(type, (uint64_t)value.value.integer);
         else value = cast_static_value(value, type, literal_token.line);
         if (alias_cast) value.type = alias_cast;
@@ -1479,7 +1486,13 @@ static VStaticValue parse_constant_expression(VParser *p, CfStr name, int min_pr
         } else if (op.kind == '+' && value.type == VT_STRING && right.type == VT_STRING)
             value = concat_static_strings(p, value, right);
         else if (floating(value.type) || floating(right.type)) value = fold_float(value, right, op);
-        else value = fold_integer(value, right, op);
+        else if (p->symbolic_enum && (op.kind == V_SHL || op.kind == V_SHR || op.kind == V_USHR) &&
+                 integer_width(value.type) && integer_width(right.type) &&
+                 (uint64_t)right.value.integer >= integer_width(value.type)) {
+            /* Symbolic enum shifts use the width of the left operand.
+             * Invalid counts, including negative values, yield zero. */
+            value = integer_bits(op.kind == V_USHR ? unsigned_integer_type(value.type) : value.type, 0);
+        } else value = fold_integer(value, right, op);
     }
     /* Resolve all dependencies first so the normal expression inference
      * sees the types of forward references, including on the right. */
@@ -1791,10 +1804,8 @@ static void resolve_constant(VParser *p, VConstant *value) {
         g_cf.diagnostic_file = p->program->files[p->file].path;
         VLexer initializer = value->expression, cast = initializer;
         bool static_value = constant_alias_cast(p, &cast) || enum_constant_initializer(p, initializer);
-        if (!static_value && initializer.token.kind == V_NAME && comptime_value_function(p, initializer.token)) {
-            v_advance(&initializer);
-            static_value = initializer.token.kind == '(';
-        }
+        if (!static_value && initializer.token.kind == V_NAME)
+            static_value = comptime_value_function(p, initializer);
         value = &constants.data[index];
         if (static_value) {
             value->static_initializer = value->expression;

@@ -370,10 +370,20 @@ static VType comptime_function_block(VParser *p) {
             VToken name = expect(p, V_NAME, "a local declaration or return in a compile-time function");
             if (!mutable && take(p, '.')) {
                 add_comptime_field(p, name);
-            } else if (!mutable && take(p, '=')) {
+            } else if (!mutable && (kind(p) == '=' || (kind(p) >= V_ADD_ASSIGN && kind(p) <= V_XOR_ASSIGN))) {
+                VToken op = token(p);
+                v_advance(&p->lex);
                 VComptimeLocal *local = find_comptime_local(p->comptime_frame, name.text);
                 if (!local || !local->mutable) cf_die(name.line, "V: expected a mutable compile-time local");
                 VStaticValue value = parse_static_value(p, name.text);
+                if (op.kind != '=') {
+                    op.kind = op.text.ptr[0];
+                    VStaticValue left = local->value;
+                    if (left.type == VT_STRING && value.type == VT_STRING && op.kind == '+')
+                        value = concat_static_strings(p, left, value);
+                    else if (floating(left.type) || floating(value.type)) value = fold_float(left, value, op);
+                    else value = fold_integer(left, value, op);
+                }
                 local->value = coerce_static_element(value, local->value.type, name.line);
             } else {
                 expect(p, V_DECLARE, "':=' in compile-time local declaration");
@@ -400,6 +410,11 @@ static VType comptime_function_block(VParser *p) {
 static VStaticValue comptime_argument(VStaticValue value, VType type, int at) {
     if (value.type == type) return value;
     VType expected = underlying(type);
+    if (integer_width(expected) && underlying(value.type) == expected &&
+        !enum_type(type) && !enum_type(value.type)) {
+        value.type = type;
+        return value;
+    }
     if (array_type(expected) && array_type(value.type)) {
         VArrayType source = array_of(value.type), target = array_of(expected);
         if (source.element == target.element && source.length == target.length) {
@@ -547,10 +562,35 @@ static VType comptime_type_expression(VParser *p) {
     return parse_type(p);
 }
 
-static bool comptime_value_function(VParser *p, VToken name) {
-    const VComptimeFunction *fn = find_comptime_function(current_module(p), name.text);
-    if (fn) return !fn->returns_type;
-    return p->comptime_frame && find_function(p, current_module(p), name.text, VT_VOID) >= 0;
+static const VComptimeFunction *comptime_callee(VParser *p, VLexer *call) {
+    const VFile *scope = &p->program->files[p->file];
+    VToken name = call->token;
+    v_advance(call);
+    int module = current_module(p);
+    if (call->token.kind == '.') {
+        module = v_find_import(scope, name.text, false);
+        if (module < 0) return NULL;
+        v_advance(call);
+        name = call->token;
+        if (name.kind != V_NAME) return NULL;
+        v_advance(call);
+    } else if (!find_comptime_function(module, name.text)) {
+        module = v_find_import(scope, name.text, true);
+    }
+    const VComptimeFunction *fn = module < 0 ? NULL : find_comptime_function(module, name.text);
+    if (fn && module != current_module(p) && !fn->public)
+        cf_die(name.line, "V: compile-time function '%.*s' is private", CF_STR_FMT(name.text));
+    return fn;
+}
+
+static bool comptime_value_function(VParser *p, VLexer call) {
+    VToken name = call.token;
+    VLexer next = call;
+    v_advance(&next);
+    if (next.token.kind != '(' && next.token.kind != '.') return false;
+    const VComptimeFunction *fn = comptime_callee(p, &call);
+    if (fn) return !fn->returns_type && call.token.kind == '(';
+    return next.token.kind == '(' && p->comptime_frame && find_function(p, current_module(p), name.text, VT_VOID) >= 0;
 }
 
 static VStaticValue comptime_local_path(VParser *p, VStaticValue value) {
@@ -610,7 +650,10 @@ static VStaticValue parse_comptime_value(VParser *p) {
     VToken request = token(p);
     bool wrapped = take(p, V_CT_EVAL);
     if (p->scanning_static) {
-        if (!wrapped) v_advance(&p->lex);
+        if (!wrapped) {
+            v_advance(&p->lex);
+            if (take(p, '.')) expect(p, V_NAME, "a compile-time function");
+        }
         if (wrapped && kind(p) == '{') skip_block(&p->lex);
         else {
             if (kind(p) == '[' && !v_skip_group(&p->lex, '[')) cf_die(request.line, "V: invalid type arguments");
@@ -639,8 +682,9 @@ static VStaticValue parse_comptime_value(VParser *p) {
         expect(p, ')', "')' after compile-time expression");
     } else {
         if (request.kind == '$') expand_comptime_call(p, request);
-        VToken name = expect(p, V_NAME, "a compile-time function");
-        const VComptimeFunction *fn = find_comptime_function(current_module(p), name.text);
+        VToken name = token(p);
+        if (name.kind != V_NAME) cf_die(name.line, "V: expected a compile-time function");
+        const VComptimeFunction *fn = comptime_callee(p, &p->lex);
         VComptimeFunction source = {0};
         if (!fn) {
             int id = find_function(p, current_module(p), name.text, VT_VOID);

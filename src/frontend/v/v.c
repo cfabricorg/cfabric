@@ -213,6 +213,7 @@ typedef struct {
     int string_alloc_core, literal_size_core;
     uint32_t arguments_offset, allocations_offset, strings_offset, exit_callbacks_offset;
     uint32_t workers_offset, sentinel_offset, none_error_offset;
+    bool symbolic_enum;
     VType result_type, expected_enum, expected_integer, expected_record_reference, expected_branch, initializing_enum;
     bool in_defer, in_constant, in_if_condition, unsafe, tests, has_named_sums, declaring_records, direct_array_access, noreturn;
     bool scanning_static, saving_static, array_scope_used, load_builtin_declarations, short_record_argument;
@@ -393,7 +394,7 @@ typedef struct {
     uint16_t module, file, generic, bindings;
     size_t enum_first, enum_count, enum_values;
     VMemberAttributes attributes;
-    bool public, resolving, flag_enum, allow_multiple;
+    bool public, resolving, flag_enum, allow_multiple, implicit_backing;
 } VNamedType;
 
 typedef struct {
@@ -402,7 +403,7 @@ typedef struct {
     VMemberAttributes attributes;
     VLexer initializer;
     int line;
-    bool pending, resolving;
+    bool pending, resolving, symbolic, probed, probe_unsigned;
 } VEnumMember;
 
 typedef struct {
@@ -3039,7 +3040,7 @@ static size_t c_header_scope(const VProgram *program, uint16_t module, uint16_t 
     return file_count;
 }
 
-static VStaticValue c_numeric_constant(VParser *p, VToken name) {
+static VStaticValue builtin_c_number(VToken name) {
 #define V_C_INT(symbol) {CF_STR_INIT(#symbol), (int64_t)(symbol)}
     static const struct { CfStr name; int64_t value; } entries[] = {
         V_C_INT(EOF), V_C_INT(CHAR_BIT), V_C_INT(UCHAR_MAX),
@@ -3099,24 +3100,34 @@ static VStaticValue c_numeric_constant(VParser *p, VToken name) {
         V_C_INT(TCIFLUSH), V_C_INT(TCOFLUSH), V_C_INT(TIOCGWINSZ), V_C_INT(TIOCSWINSZ), V_C_INT(TIOCSCTTY),
     };
 #undef V_C_INT
-    if (g_cf.target_arch == HOST_ARCH && !strcmp(v_target_platform(), v_host_platform())) {
-        /* C signal handler sentinels are function pointers, not integer macros. */
-        if (cf_str_eq(name.text, CF_STR_LIT("SIG_ERR")))
-            return (VStaticValue){.type = VT_POINTER, .value.integer = (intptr_t)SIG_ERR};
-        if (cf_str_eq(name.text, CF_STR_LIT("SIG_DFL")))
-            return (VStaticValue){.type = VT_POINTER, .value.integer = (intptr_t)SIG_DFL};
-        if (cf_str_eq(name.text, CF_STR_LIT("SIG_IGN")))
-            return (VStaticValue){.type = VT_POINTER, .value.integer = (intptr_t)SIG_IGN};
-        if (cf_str_eq(name.text, CF_STR_LIT("FLT_EPSILON")))
-            return (VStaticValue){.type = VT_F32, .value.real = FLT_EPSILON};
-        if (cf_str_eq(name.text, CF_STR_LIT("DBL_EPSILON")))
-            return (VStaticValue){.type = VT_F64, .value.real = DBL_EPSILON};
-        for (size_t i = 0; i < sizeof(entries) / sizeof(*entries); i++) {
-            if (!cf_str_eq(name.text, entries[i].name)) continue;
-            int64_t value = entries[i].value;
-            VType type = value < INT32_MIN || value > INT32_MAX ? VT_USIZE : VT_INT;
-            return (VStaticValue){.type = type, .value.integer = value};
-        }
+    /* C signal handler sentinels are function pointers, not integer macros. */
+    if (cf_str_eq(name.text, CF_STR_LIT("SIG_ERR")))
+        return (VStaticValue){.type = VT_POINTER, .value.integer = (intptr_t)SIG_ERR};
+    if (cf_str_eq(name.text, CF_STR_LIT("SIG_DFL")))
+        return (VStaticValue){.type = VT_POINTER, .value.integer = (intptr_t)SIG_DFL};
+    if (cf_str_eq(name.text, CF_STR_LIT("SIG_IGN")))
+        return (VStaticValue){.type = VT_POINTER, .value.integer = (intptr_t)SIG_IGN};
+    if (cf_str_eq(name.text, CF_STR_LIT("FLT_EPSILON")))
+        return (VStaticValue){.type = VT_F32, .value.real = FLT_EPSILON};
+    if (cf_str_eq(name.text, CF_STR_LIT("DBL_EPSILON")))
+        return (VStaticValue){.type = VT_F64, .value.real = DBL_EPSILON};
+    for (size_t i = 0; i < sizeof(entries) / sizeof(*entries); i++) {
+        if (!cf_str_eq(name.text, entries[i].name)) continue;
+        int64_t value = entries[i].value;
+        VType type = value < INT32_MIN || value > INT32_MAX ? VT_USIZE : VT_INT;
+        return (VStaticValue){.type = type, .value.integer = value};
+    }
+    return (VStaticValue){0};
+}
+
+static bool native_c_target(void) {
+    return g_cf.target_arch == HOST_ARCH && !strcmp(v_target_platform(), v_host_platform());
+}
+
+static VStaticValue c_numeric_constant(VParser *p, VToken name) {
+    if (native_c_target()) {
+        VStaticValue builtin = builtin_c_number(name);
+        if (builtin.type) return builtin;
         if (p->scanning_static) return (VStaticValue){0};
         uint16_t module = current_module(p);
         for (size_t i = 0; i < c_integer_constants.count; i++) {
@@ -3956,7 +3967,7 @@ static VValue comptime_field_value(VParser *p, VToken name);
 static VValue comptime_variant_value(VParser *p, VToken name);
 static VStaticValue comptime_local_value(const VParser *p, CfStr name);
 static VStaticValue parse_comptime_value(VParser *p);
-static bool comptime_value_function(VParser *p, VToken name);
+static bool comptime_value_function(VParser *p, VLexer call);
 static VStaticValue comptime_local_path(VParser *p, VStaticValue value);
 static VValue raw_string_literal(VParser *p, int at);
 static VToken reflected_method_selector(const VParser *p, VToken token);
@@ -19908,11 +19919,16 @@ static void resolve_enum_member(VParser *p, VType owner, size_t index) {
     int64_t min = uns ? 0 : -(int64_t)max - 1;
     uint64_t next = 0;
     bool overflow = false;
-    if (member->initializer.token.kind) {
+    if (member->probed) {
+        next = (uint64_t)member->value;
+        overflow = member->probe_unsigned || member->value >= 0 ? next > max : member->value < min;
+    } else if (member->initializer.token.kind) {
         VLexer saved = p->lex;
         uint16_t file = p->file;
         VType expected = p->expected_enum, integer = p->expected_integer;
         VType initializing = p->initializing_enum;
+        bool symbolic = p->symbolic_enum;
+        p->symbolic_enum = false;
         VComptimeFrame *frame = p->comptime_frame;
         const char *path = g_cf.diagnostic_file;
         p->lex = member->initializer;
@@ -19923,9 +19939,11 @@ static void resolve_enum_member(VParser *p, VType owner, size_t index) {
         g_cf.diagnostic_file = p->program->files[p->file].path;
         VStaticValue initial = enum_initializer(p, member->name);
         member = &enum_members.data[index];
-        if (!integer_width(initial.type)) cf_die(member->line, "V: an enum value must be an integer");
+        member->symbolic = p->symbolic_enum;
+        p->symbolic_enum = symbolic;
+        if (!integer_width(underlying(initial.type))) cf_die(member->line, "V: an enum value must be an integer");
         next = (uint64_t)initial.value.integer;
-        bool nonnegative = unsigned_integer(initial.type) || initial.value.integer >= 0;
+        bool nonnegative = unsigned_integer(underlying(initial.type)) || initial.value.integer >= 0;
         overflow = nonnegative ? next > max : initial.value.integer < min;
         p->lex = saved;
         p->file = file;
@@ -19936,12 +19954,21 @@ static void resolve_enum_member(VParser *p, VType owner, size_t index) {
         g_cf.diagnostic_file = path;
     } else if (index != type->enum_first) {
         resolve_enum_member(p, owner, index - 1);
+        enum_members.data[index].symbolic = enum_members.data[index - 1].symbolic;
         uint64_t previous = (uint64_t)enum_members.data[index - 1].value;
         if (flag) previous = (unsigned)__builtin_ctzll(previous);
         overflow = previous == max;
         next = previous + 1;
     }
     member = &enum_members.data[index];
+    /* C can widen an enum to represent a large symbolic constant. An
+     * explicit backing type instead converts to its declared width. */
+    if (!flag && member->symbolic && overflow) {
+        VNamedType *resolved = &named_types.data[owner - VT_ALIAS_BASE];
+        if (resolved->implicit_backing && base == VT_I32 && integer_width(VT_INT) > width)
+            resolved->base = base = VT_INT;
+        overflow = resolved->implicit_backing && base == VT_I32;
+    }
     if (overflow || (flag && next >= width))
         cf_die(member->line, "V: enum value overflows %s", type_name(base));
     member->value = integer_bits(base, flag ? UINT64_C(1) << next : next).value.integer;
@@ -19949,10 +19976,51 @@ static void resolve_enum_member(VParser *p, VType owner, size_t index) {
     p->depth--;
 }
 
+/* A direct C enum binding needs only the target value and signedness.
+ * Probe the whole list once, leaving compound expressions and failures
+ * to the usual member resolver and its source diagnostics. */
+static void probe_enum_bindings(VParser *p, const VNamedType *type) {
+    if (type->enum_count < 2 || !native_c_target() || (g_cf.cli_flags & CLI_BARE_METAL)) return;
+    VEnumMember *members = enum_members.data + type->enum_first;
+    VCInteger *values = NULL;
+    size_t count = 0;
+    for (size_t i = 0; i < type->enum_count; i++) {
+        VLexer lex = members[i].initializer;
+        if (!members[i].pending || lex.token.kind != V_NAME || !cf_str_eq(lex.token.text, CF_STR_LIT("C"))) continue;
+        v_advance(&lex);
+        if (lex.token.kind != '.') continue;
+        v_advance(&lex);
+        if (lex.token.kind != V_NAME || builtin_c_number(lex.token).type) continue;
+        CfStr name = lex.token.text;
+        v_advance(&lex);
+        if (!lex.newline_before && lex.token.kind != ',' && lex.token.kind != '}') continue;
+        if (precedence(lex.token.kind)) continue;
+        if (!values) {
+            values = calloc(type->enum_count, sizeof(*values));
+            if (!values) return;
+        }
+        values[count++].name = name;
+        members[i].probed = true;
+    }
+    if (!values) return;
+    uint16_t files[V_MAX_FILES];
+    size_t file_count = c_header_scope(p->program, type->module, files, true);
+    bool ok = count > 1 && v_probe_c_integers(files, file_count, values, count);
+    size_t slot = 0;
+    for (size_t i = 0; i < type->enum_count; i++) {
+        if (!members[i].probed) continue;
+        members[i].symbolic = members[i].probed = ok;
+        members[i].value = (int64_t)values[slot].bits;
+        members[i].probe_unsigned = values[slot++].is_unsigned;
+    }
+    free(values);
+}
+
 static void resolve_enum(VParser *p, VType owner) {
     const VNamedType *type = alias_of(owner);
     size_t first = type->enum_first, count = type->enum_count;
     if (!count || type->enum_values) return;
+    probe_enum_bindings(p, type);
     for (size_t i = first; i < first + count; i++) {
         resolve_enum_member(p, owner, i);
         VEnumMember *member = &enum_members.data[i];
@@ -19961,11 +20029,10 @@ static void resolve_enum(VParser *p, VType owner) {
             if (member->value == enum_members.data[j].value) duplicate = true;
         VNamedType *resolved = &named_types.data[owner - VT_ALIAS_BASE];
         /* C headers may give several symbolic constants the same value. */
-        VLexer source = member->initializer;
-        bool from_c = source.token.kind == V_NAME && cf_str_eq(source.token.text, CF_STR_LIT("C"));
-        if (from_c) v_advance(&source);
-        if (duplicate && !resolved->allow_multiple && !(from_c && source.token.kind == '.'))
+        if (duplicate && !resolved->allow_multiple && !member->symbolic) {
+            g_cf.diagnostic_file = p->program->files[resolved->file].path;
             cf_die(member->line, "V: duplicate enum value");
+        }
         resolved->enum_values += !duplicate;
     }
 }
@@ -19973,7 +20040,8 @@ static void resolve_enum(VParser *p, VType owner) {
 static void register_enum(VParser *p, bool public, bool flag, bool allow_multiple, VLexer attributes) {
     VToken name = expect(p, V_NAME, "an enum name");
     VType base = flag ? VT_U32 : VT_I32;
-    if (take(p, V_AS)) {
+    bool implicit_backing = !take(p, V_AS);
+    if (!implicit_backing) {
         VToken backing = expect(p, V_NAME, "an enum backing type");
         base = builtin_type(backing);
         if (!integer_width(base)) cf_die(backing.line, "V: an enum backing type must be an integer type");
@@ -19990,6 +20058,7 @@ static void register_enum(VParser *p, bool public, bool flag, bool allow_multipl
     p->lex = body;
     type->base = base;
     type->flag_enum = flag;
+    type->implicit_backing = implicit_backing;
     type->enum_first = enum_members.count;
     v_advance(&p->lex);
     type->allow_multiple = allow_multiple;
