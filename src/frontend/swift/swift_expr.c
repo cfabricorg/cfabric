@@ -8080,6 +8080,21 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
             continue;
         }
+        if (mi < 0 && sd->option_set && !strcmp(field, "insert")) {
+            if (!v.lv_mem && (!v.lv_var || !v.lv_var->is_var))
+                sw_die(line, "OptionSet.insert requires mutable storage");
+            sw_expect_sym(p, "(");
+            SwVal member = sw_convert(p, sw_typed_expr(p, v.type), v.type, line);
+            sw_expect_sym(p, ")");
+            uint16_t bits = sw_node(OP_OR, FLAG_PURE, 0, v.w[0], member.w[0], WIRE_NONE, 0);
+            uint16_t inserted = sw_compare(CC_NE, bits, v.w[0]);
+            sw_store_binding(p, v, sw_option_value(p, v.type, bits, line), line);
+            int types[] = {SW_TYPE_BOOL, v.type};
+            char labels[][48] = {"inserted", "memberAfterInsert"};
+            int tuple = sw_tuple_type(p, types, labels, 2, line);
+            v = (SwVal){.type = tuple, .n = 2, .w = {inserted, member.w[0]}};
+            continue;
+        }
         int subset = !strcmp(field, "isSubset"), superset = !strcmp(field, "isSuperset");
         if (mi < 0 && sd->option_set && (subset || superset || !strcmp(field, "contains") ||
             !strcmp(field, "union") || !strcmp(field, "intersection") || !strcmp(field, "subtracting"))) {
