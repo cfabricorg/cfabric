@@ -133,6 +133,93 @@ static bool sql_start(VParser *p) {
     return kind(p) == V_NAME && peek(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("sql"));
 }
 
+static const VField *sql_field(VParser *p, const VRecord *record) {
+    VToken key = expect(p, V_NAME, "a column");
+    int k = field_index(record, key.text);
+    if (k < 0) cf_die(key.line, "V: unknown SQL column '%.*s'", CF_STR_FMT(key.text));
+    return &record->fields[k];
+}
+
+static void sql_column(VSqlQuery *query, const VField *field) {
+    sql_identifier(query, field->name, field->attributes, CF_STR_LIT("sql"));
+}
+
+/* A bulk update binds one row of parameters per source element, in
+ * placeholder order. Scalar operands are evaluated once for the batch. */
+typedef struct {
+    VValue value;
+    const VField *field;
+} VSqlOperand;
+
+static VSqlOperand sql_operand(VParser *p, VType type, int *source, int at) {
+    if (kind(p) == V_NAME && peek(p) == '.') {
+        int id = find_local(p, token(p).text);
+        if (id >= 0 && array_type(p->locals[id].type)) {
+            VType element = array_of(p->locals[id].type).element;
+            if (comptime_struct_type(element)) {
+                if (*source >= 0 && *source != id) cf_die(at, "V: bulk update requires a single source array");
+                *source = id;
+                v_advance(&p->lex);
+                v_advance(&p->lex);
+                return (VSqlOperand){.field = sql_field(p, record_of(element))};
+            }
+        }
+    }
+    return (VSqlOperand){.value = sql_text(p, typed_expression(p, 1, type), at)};
+}
+
+static VValue sql_update(VParser *p, VSqlQuery *q, const VRecord *record) {
+    if (!sql_take(p, CF_STR_LIT("set"))) cf_die(q->at, "V: expected set after SQL table");
+    VSqlOperand args[MAX_CALL_ARGS];
+    unsigned count = 0;
+    int source = -1;
+    sql_append(q, " SET ");
+    do {
+        if (count == MAX_CALL_ARGS) cf_die(q->at, "V: too many SQL update columns");
+        const VField *field = sql_field(p, record);
+        if (count) sql_append(q, ", ");
+        sql_column(q, field);
+        expect(p, '=', "'=' in SQL update");
+        sql_append(q, " = ?");
+        args[count++] = sql_operand(p, sql_column_type(field->type), &source, q->at);
+    } while (take(p, ','));
+    if (sql_take(p, CF_STR_LIT("where"))) {
+        if (count == MAX_CALL_ARGS) cf_die(q->at, "V: too many SQL parameters");
+        const VField *field = sql_field(p, record);
+        expect(p, V_EQ, "'==' in SQL filter");
+        sql_append(q, " WHERE ");
+        sql_column(q, field);
+        sql_append(q, " = ?");
+        args[count++] = sql_operand(p, sql_column_type(field->type), &source, q->at);
+    }
+    VType strings = array_tag(VT_STRING, 0, q->at);
+    if (source < 0) {
+        VValue params = reserve_array_literal(p, strings, count);
+        for (unsigned i = 0; i < count; i++) store_array_literal_element(p, params, i, args[i].value);
+        return params;
+    }
+    VValue input = local_value(p, source), n = array_length(p, input);
+    p->array_scope_used = true;
+    VValue batch = allocate_array(p, array_tag(strings, 0, q->at), n, n, p->array_scope);
+    uint16_t index = slot(p);
+    write_slot(p, index, constant(p, VT_INT, 0));
+    uint32_t loop = label(p), done = label(p);
+    mark(p, loop);
+    VValue i = read_slot(p, VT_INT, index);
+    branch(p, OP_BRZ, compare(p, CC_LT, i, n).wire, done);
+    VValue row = load_element(p, input, i), size = constant(p, VT_INT, count);
+    VValue params = allocate_array(p, strings, size, size, p->array_scope);
+    for (unsigned k = 0; k < count; k++) {
+        VValue item = args[k].field ? sql_text(p, load_field(p, row, args[k].field), q->at) : args[k].value;
+        store_array_literal_element(p, params, k, item);
+    }
+    store_field(p, element_address(p, batch, i), &(VField){.type = strings}, params);
+    write_slot(p, index, int_op(p, OP_ADD, i, constant(p, VT_INT, 1)));
+    jump(p, loop);
+    mark(p, done);
+    return batch;
+}
+
 static VValue sql_expression(VParser *p) {
     int at = line(p);
     v_advance(&p->lex);
@@ -140,6 +227,11 @@ static VValue sql_expression(VParser *p) {
     int local = find_local(p, database.text);
     if (local < 0) cf_die(at, "V: expected local SQLite connection");
     VValue db = local_value(p, local);
+    while (take(p, '.')) {
+        VType owner = method_receiver_type(db.type);
+        if (!record_type(owner)) cf_die(at, "V: expected a database field");
+        db = load_field(p, db, sql_field(p, record_of(owner)));
+    }
     if (!record_type(db.type) || record_of(db.type)->module >= p->program->module_count ||
         !cf_str_eq(p->program->modules[record_of(db.type)->module].name, CF_STR_LIT("sqlite")))
         cf_die(at, "V: SQL requires a SQLite connection");
@@ -180,9 +272,6 @@ static VValue sql_expression(VParser *p) {
         uint32_t columns = 0;
         for (uint32_t i = 0; !drop && !update && i < record->field_count; i++) {
             const VField *f = &record->fields[i];
-            const VFieldAttribute *sql = sql_attribute(f->attributes, CF_STR_LIT("sql"));
-            bool serial = sql && cf_str_eq(sql->argument.text, CF_STR_LIT("serial"));
-            if (insert && serial) continue;
             if (create && array_type(f->type) && sql_attribute(f->attributes, CF_STR_LIT("fkey"))) continue;
             VType scalar = underlying(sql_column_type(f->type));
             bool text = scalar == VT_STRING;
@@ -205,24 +294,10 @@ static VValue sql_expression(VParser *p) {
                 if (sql_attribute(f->attributes, CF_STR_LIT("primary"))) sql_append(&query, " PRIMARY KEY");
             }
         }
-        if (select || update) {
-            if (select) {
-                sql_append(&query, " FROM ");
-                sql_identifier(&query, cf_str_cstr(record->name), record->attributes, CF_STR_LIT("table"));
-            } else {
-                if (!sql_take(p, CF_STR_LIT("set"))) cf_die(at, "V: expected set after SQL table");
-                VToken key = expect(p, V_NAME, "a column");
-                int k = field_index(record, key.text);
-                if (k < 0) cf_die(key.line, "V: unknown SQL column");
-                expect(p, '=', "'=' in SQL update");
-                sql_append(&query, " SET ");
-                sql_identifier(&query, key.text, record->fields[k].attributes, CF_STR_LIT("sql"));
-                sql_append(&query, " = ?");
-                VValue rhs = typed_expression(p, 1, sql_column_type(record->fields[k].type));
-                bool filtered = cf_str_eq(token(p).text, CF_STR_LIT("where"));
-                params = reserve_array_literal(p, array_tag(VT_STRING, 0, at), filtered ? 2 : 1);
-                store_array_literal_element(p, params, 0, sql_text(p, rhs, at));
-            }
+        if (update) params = sql_update(p, &query, record);
+        else if (select) {
+            sql_append(&query, " FROM ");
+            sql_identifier(&query, cf_str_cstr(record->name), record->attributes, CF_STR_LIT("table"));
             if (sql_take(p, CF_STR_LIT("where"))) {
                 VToken key = expect(p, V_NAME, "a column");
                 int k = field_index(record, key.text);
@@ -231,11 +306,22 @@ static VValue sql_expression(VParser *p) {
                 sql_append(&query, " WHERE ");
                 sql_identifier(&query, key.text, record->fields[k].attributes, CF_STR_LIT("sql"));
                 sql_append(&query, " = ?");
-                if (!update) params = reserve_array_literal(p, array_tag(VT_STRING, 0, at), 1);
+                params = reserve_array_literal(p, array_tag(VT_STRING, 0, at), 1);
                 VValue rhs = typed_expression(p, 1, sql_column_type(record->fields[k].type));
-                store_array_literal_element(p, params, update ? 1 : 0, sql_text(p, rhs, at));
+                store_array_literal_element(p, params, 0, sql_text(p, rhs, at));
             }
-            if (select && sql_take(p, CF_STR_LIT("limit"))) {
+            if (sql_take(p, CF_STR_LIT("order"))) {
+                if (!sql_take(p, CF_STR_LIT("by"))) cf_die(at, "V: expected by after order");
+                sql_append(&query, " ORDER BY ");
+                do {
+                    sql_column(&query, sql_field(p, record));
+                    if (sql_take(p, CF_STR_LIT("desc"))) sql_append(&query, " DESC");
+                    else sql_take(p, CF_STR_LIT("asc"));
+                    if (!take(p, ',')) break;
+                    sql_append(&query, ", ");
+                } while (true);
+            }
+            if (sql_take(p, CF_STR_LIT("limit"))) {
                 VValue limit = typed_expression(p, 1, VT_INT);
                 if (!integer_width(underlying(limit.type))) cf_die(at, "V: expected integer SQL limit");
                 sql_append(&query, " LIMIT ?");
@@ -271,7 +357,7 @@ static VValue sql_expression(VParser *p) {
             for (uint32_t i = 0; i < record->field_count; i++) {
                 const VField *f = &record->fields[i];
                 const VFieldAttribute *sql = sql_attribute(f->attributes, CF_STR_LIT("sql"));
-                if (sql && cf_str_eq(sql->argument.text, CF_STR_LIT("serial"))) continue;
+                bool serial = sql && cf_str_eq(sql->argument.text, CF_STR_LIT("serial"));
                 if (k) sql_append(&query, ", ");
                 VValue item = load_field(p, object, f);
                 if (option_type(f->type)) {
@@ -286,7 +372,7 @@ static VValue sql_expression(VParser *p) {
                     store_array_literal_element(p, params, k++, string_constant(p, ""));
                     mark(p, finish);
                 } else {
-                    sql_append(&query, "?");
+                    sql_append(&query, serial ? "NULLIF(?, '0')" : "?");
                     store_array_literal_element(p, params, k++, sql_text(p, item, at));
                 }
             }
