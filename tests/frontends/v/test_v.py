@@ -1310,18 +1310,42 @@ import db.sqlite
 struct Item {
     id int @[primary; sql: serial]
     name string
+    labels []Label @[fkey: 'item_id']
+}
+struct Label {
+    id int @[primary; sql: serial]
+    item_id int
+    text string @[sql: 'display text']
+}
+struct Search {
+    name ?string
+    id ?int
 }
 fn main() {
     mut db := sqlite.connect(':memory:')!
     defer { db.close() or { panic(err) } }
-    sql db { create table Item }!
+    sql db { create table Item create table Label }!
     name := "O'Brien"
-    item := Item{name: name}
-    sql db { insert item into Item }!
+    item := Item{name: name, labels: [Label{text: name}, Label{text: 'second'}]}
+    changed := sql db { insert item into Item }!
+    assert changed == 1
     rows := sql db { select from Item where name == name }!
     assert rows.len == 1
     assert rows[0].name == name
     assert rows[0].id == 1
+    assert rows[0].labels.len == 2
+    assert rows[0].labels[0].item_id == rows[0].id
+    assert rows[0].labels[0].text == name
+    request := Search{name: name}
+    filters := {
+        if n := request.name { name == n },
+        if i := request.id { id == i }
+    }
+    filtered := sql db { dynamic select from Item where filters limit 1 }!
+    assert filtered.len == 1
+    assert filtered[0].labels[1].text == 'second'
+    labels := sql db { select count from Label where item_id == 1 }!
+    assert labels == 2
     sql db { drop table Item }!
     empty := sql db { select from Item } or { []Item{} }
     assert empty.len == 0
