@@ -706,6 +706,11 @@ static int sw_infers_parameter(SwiftParser *p, int type, int k) {
     return sw_is_param(p, pat) && p->types[pat].ref == k;
 }
 
+static int sw_generic_result_parameter(SwiftParser *p, int type) {
+    if (type >= 0 && p->types[type].kind == SW_T_EFFECT_RESULT) type = p->types[type].inner;
+    return sw_is_param(p, type) ? p->types[type].ref : -1;
+}
+
 void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args,
                                    unsigned nargs, int line, int *types) {
     if ((int)nargs != g->nparams)
@@ -741,6 +746,16 @@ void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args,
                    "conflicting inferred types for generic parameter '%s' of '%s'",
                    g->tnames[k], g->name);
         }
+    }
+    /* An explicit result context can bind T in a factory returning T.
+     * Argument inference takes precedence over contextual conversions. */
+    int result = sw_generic_result_parameter(p, g->ret_type);
+    int expected = p->expression_type;
+    if (result >= 0 && result < g->ntypes && !bound[result] && expected >= 0 &&
+        !sw_type_has_param(p, expected)) {
+        if (p->types[expected].kind == SW_T_EFFECT_RESULT) expected = p->types[expected].inner;
+        types[result] = expected;
+        bound[result] = 1;
     }
     for (int k = 0; k < g->ntypes; k++)
         if (!bound[k])
@@ -2190,7 +2205,7 @@ void sw_declare_generic_function(SwiftParser *p, SwToken name, int line) {
     g->has_result = p->sig_has_result;
     g->inout_mask = p->sig_inout_mask;
     for (int k = 0; k < g->ntypes; k++) {
-        int used = 0;
+        int used = sw_generic_result_parameter(p, ret_type) == k;
         for (int i = 0; i < g->nparams; i++) {
             if (sw_infers_parameter(p, g->ptypes[i], k)) used = 1;
         }
