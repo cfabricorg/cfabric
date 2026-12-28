@@ -4950,6 +4950,23 @@ SwVal sw_primary(SwiftParser *p) {
             if (cf_target_darwin() && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "base64Encoded"))
                 return sw_base64_data(p, line);
             int data = sw_type_intern(p, SW_T_DATA, 0, 0);
+            SwLexer label = p->lex;
+            if (label.t.kind == SW_ID && !strcmp(label.t.text, "bytes")) sw_next(&label);
+            if (label.t.kind == SW_SYM && !strcmp(label.t.text, ":")) {
+                sw_foundation_label(p, "bytes");
+                SwVal ptr = sw_expr(p, 1);
+                if (ptr.type < 0 || (p->types[ptr.type].kind != SW_T_RAW_POINTER &&
+                                     p->types[ptr.type].kind != SW_T_C_POINTER))
+                    sw_die(line, "Data(bytes:count:) requires a pointer");
+                sw_expect_sym(p, ",");
+                sw_foundation_label(p, "count");
+                SwVal count = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+                sw_expect_sym(p, ")");
+                /* Native callback storage may be reused immediately on return. */
+                uint16_t dst = sw_byte_storage(p, count.w[0], line);
+                sw_unpack_bytes(p, dst, ptr.w[0], count.w[0], line);
+                return (SwVal){.type = data, .n = 2, .w = {dst, count.w[0]}};
+            }
             if (sw_accept_sym(p, ")"))
                 return (SwVal){.type = data, .n = 2, .w = {sw_const(0), sw_const(0)}};
             SwVal bytes = sw_expr(p, 1);
