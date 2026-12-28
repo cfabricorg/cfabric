@@ -587,7 +587,7 @@ typedef struct {
         SwSave body;
         int type, owner, count, local_function;
         unsigned core;
-        struct { char name[48]; int type, mutable; } captures[16];
+        struct { char name[48]; int type, mutable, weak; } captures[16];
     } default_closures[SW_MAX_FUNCS];
     struct { SwSave body; IPCore *core; unsigned scope; } lazy[SW_MAX_FUNCS];
     int lazy_count;
@@ -690,12 +690,12 @@ typedef struct {
     int in_continuation;
     SwTransformScope *in_locked_body;
     int awaiting, try_mode, expression_type;
-    int track_uniqueness;
+    int track_uniqueness, weak_captures, readability_used;
     struct SwCatch *handler;
     int *task_failure;
     unsigned task_status;
     unsigned task_key_core, task_key_offset;
-    unsigned authorization_core, object_completion_core, directory_error_core, data_completion_core;
+    unsigned authorization_core, object_completion_core, directory_error_core, readability_core, data_completion_core;
     struct { IPCore *core; SwCaptureUpdates updates; } directory_handlers[SW_MAX_FUNCS];
     unsigned directory_handler_count;
     int loop_depth;
@@ -1160,6 +1160,8 @@ void sw_formatter_set(SwiftParser *p, SwVal formatter, const char *name, SwVal v
 SwVal sw_components_set(SwiftParser *p, SwVal receiver, const char *name, SwVal value, int line);
 void sw_session_config_set(SwiftParser *p, SwVal config, const char *field, int line);
 void sw_task_delegate_set(SwiftParser *p, SwVal task, SwVal value, int line);
+SwVal sw_load_weak(SwiftParser *p, int type, uint16_t obj, int line);
+void sw_readability_set(SwiftParser *p, SwVal handle, int line);
 void sw_process_set(SwiftParser *p, SwVal process, const char *name, SwVal value, int line);
 SwVal sw_cocoa_error_code(SwiftParser *p, int line);
 SwVal sw_url_error_code(SwiftParser *p, int line);
@@ -1173,7 +1175,7 @@ SwVal sw_make_uuid(SwiftParser *p, int line);
 SwVal sw_uuid_string(SwiftParser *p, SwVal uuid, int line);
 SwVal sw_primary(SwiftParser *p);
 SwVal sw_optional_payload(SwiftParser *p, SwVal v, int line);
-SwVal sw_postfix(SwiftParser *p);
+SwVal sw_postfix(SwiftParser *p, int stop_kind);
 enum { SW_ASYNC = 1, SW_THROWS = 2 };
 typedef struct SwCatch {
     int label;

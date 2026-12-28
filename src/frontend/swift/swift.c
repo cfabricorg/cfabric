@@ -224,11 +224,14 @@ void swift_compile_pipeline(const char *source, const char *path) {
      * Enable their cleanup scopes before the first body is emitted. */
     p.json_formatting = p.imports_foundation && strstr(source, "outputFormatting");
     p.json_date_strategy = p.imports_foundation && strstr(source, "dateEncodingStrategy");
-    if (p.imports_foundation && (strstr(source, "Locale") || strstr(source, "DateFormatter") || strstr(source, "Calendar") || strstr(source, "NSRegularExpression") || strstr(source, "NSMutableString") || strstr(source, "enumerator") || strstr(source, "URLComponents") || strstr(source, "URLSession") || strstr(source, "URLRequest") || strstr(source, "URLResponse") || strstr(source, "Process") || strstr(source, "Pipe") || strstr(source, "Dispatch"))) p.has_deinit = 1;
+    if (p.imports_foundation && (strstr(source, "Locale") || strstr(source, "DateFormatter") || strstr(source, "Calendar") || strstr(source, "NSRegularExpression") || strstr(source, "NSMutableString") || strstr(source, "enumerator") || strstr(source, "URLComponents") || strstr(source, "URLSession") || strstr(source, "URLRequest") || strstr(source, "URLResponse") || strstr(source, "FileHandle") || strstr(source, "Process") || strstr(source, "Pipe") || strstr(source, "Dispatch"))) p.has_deinit = 1;
     /* Uniqueness queries need counts even for classes without deinitializers. */
     if (p.imports_notifications) p.has_deinit = 1;
+    p.readability_used = p.imports_foundation && cf_target_darwin() && strstr(source, "readabilityHandler");
+    p.weak_captures = p.readability_used && strstr(source, "weak");
     if (p.track_uniqueness && !sw_func(&p, "isKnownUniquelyReferenced")) p.has_deinit = 1;
     else p.track_uniqueness = 0;
+    if (p.weak_captures) p.has_deinit = p.track_uniqueness = 1;
     sw_trace_phase("fields");
     sw_resolve_reference_fields(&p);
     for (int i = 0; i < p.protocol_count; i++) {

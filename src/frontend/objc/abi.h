@@ -239,6 +239,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"currentDirectoryURL", NULL, '@', "", false},
         {"executableURL", NULL, '@', "", false},
         {"stringByReplacingOccurrencesOfString:withString:options:range:", NULL, '@', "@@QQQ", false},
+        {"setReadabilityHandler:", NULL, 'v', "@", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},

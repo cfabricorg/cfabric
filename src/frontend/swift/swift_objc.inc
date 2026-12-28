@@ -2638,6 +2638,18 @@ static SwVal sw_file_handle(SwiftParser *p, int line) {
     return sw_effect_result(p, result, p->try_mode, line);
 }
 
+void sw_readability_set(SwiftParser *p, SwVal handle, int line) {
+    uint16_t block = sw_const(0);
+    if (!strcmp(p->lex.t.text, "nil")) sw_next(&p->lex);
+    else {
+        int unit = sw_type_intern(p, SW_T_UNIT, 0, 0);
+        int type = sw_type_intern(p, SW_T_CALLBACK, handle.type + 1, unit);
+        SwVal callback = sw_closure_value(p, type, line);
+        block = sw_native_block(p, &p->readability_core, callback.w[0], line);
+    }
+    sw_objc_send(p, NULL, "setReadabilityHandler:", handle.w[0], &block, 1);
+}
+
 static SwVal sw_pipe_member(SwiftParser *p, SwVal v, const char *field, int line) {
     if (p->types[v.type].kind == SW_T_PIPE) {
         if (strcmp(field, "fileHandleForReading") && strcmp(field, "fileHandleForWriting"))

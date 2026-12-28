@@ -2,6 +2,27 @@
 
 
 
+/* Arena objects keep their address after deinit. Serialize weak promotion
+ * with the last release and drop the lock before running user code. */
+static void sw_ref_lock(SwiftParser *p, uint16_t obj, int off, int lock, int line) {
+    uint16_t address = sw_node(OP_ADD, FLAG_PURE, 0, obj, sw_const(off + 8), WIRE_NONE, 0);
+    CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+    sw_extern_call(p, lock ? "os_unfair_lock_lock" : "os_unfair_lock_unlock",
+                   (CType){.base = TY_VOID}, &address, 1, &ptr, line);
+}
+
+SwVal sw_load_weak(SwiftParser *p, int type, uint16_t obj, int line) {
+    int off = p->classes[p->types[type].ref].total_nvals * 8;
+    sw_ref_lock(p, obj, off, 1, line);
+    uint16_t refs = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, off);
+    uint16_t live = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, refs, sw_const(0), WIRE_NONE, 0);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, refs, live, WIRE_NONE, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, next, off);
+    sw_ref_lock(p, obj, off, 0, line);
+    uint16_t value = sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), live, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {live, value}};
+}
+
 /* Borrow parameters and self. Bindings and returned values each own one
  * reference per managed field, including copies of the enclosing struct. */
 static void sw_ref_change(SwiftParser *p, SwClass *cd, uint16_t obj, int retain, int line) {
@@ -13,9 +34,11 @@ static void sw_ref_change(SwiftParser *p, SwClass *cd, uint16_t obj, int retain,
     uint32_t done = cf_new_label(line);
     sw_node(OP_BRZ, 0, 0, obj, WIRE_NONE, WIRE_NONE, done);
     int off = cd->total_nvals * 8;
+    if (p->weak_captures && !cd->nsobject) sw_ref_lock(p, obj, off, 1, line);
     uint16_t n = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, off);
     n = sw_node(retain ? OP_ADD : OP_SUB, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0);
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, n, off);
+    if (p->weak_captures && !cd->nsobject) sw_ref_lock(p, obj, off, 0, line);
     if (!retain) {
         sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, done);
         sw_call_raw(p, cd->deinit.core, &obj, 1, line);
@@ -2795,6 +2818,26 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 (void)sw_accept_sym(p, ";");
                 return;
             }
+        }
+    }
+    if (tok.kind == SW_ID && p->readability_used) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        while (!strcmp(look.t.text, ".")) {
+            sw_next(&look);
+            if (look.t.kind != SW_ID) break;
+            int handler = !strcmp(look.t.text, "readabilityHandler");
+            sw_next(&look);
+            if (!handler || strcmp(look.t.text, "=")) continue;
+            SwVal handle = sw_postfix(p, SW_T_FILE_HANDLE);
+            if (handle.type < 0 || p->types[handle.type].kind != SW_T_FILE_HANDLE)
+                sw_die(tok.line, "expected a FileHandle");
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "readabilityHandler");
+            sw_expect_sym(p, "=");
+            sw_readability_set(p, handle, tok.line);
+            (void)sw_accept_sym(p, ";");
+            return;
         }
     }
     int typed_array = receiver && receiver->type >= 0 && p->types[receiver->type].kind == SW_T_VALUE_ARRAY;

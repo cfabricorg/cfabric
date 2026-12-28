@@ -370,6 +370,11 @@ static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
     } else if (arg >= 0) {
         SwToken open = p->lex.t;
         sw_expect_sym(p, "{");
+        if (sw_accept_sym(p, "[")) {
+            sw_expect_word(p, "weak");
+            sw_expect_word(p, "self");
+            sw_expect_sym(p, "]");
+        }
         for (;;) {
             if (count == 16 || p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= sizeof(params[0]))
                 sw_die(line, "expected named closure parameters");
@@ -2422,6 +2427,17 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
     SwVar *vars[16], *shadowed[16];
     int nparams = 0;
     sw_next(&scan);
+    SwVar *weak = NULL;
+    if (!local && p->weak_captures && !strcmp(scan.t.text, "[")) {
+        const char *tokens[] = {"[", "weak", "self", "]"};
+        for (int j = 0; j < 4; j++) {
+            if (strcmp(scan.t.text, tokens[j])) sw_die(line, "expected [weak self]");
+            sw_next(&scan);
+        }
+        weak = sw_find_var(p, "self");
+        if (!weak || !sw_is_class(p, weak->type) || p->classes[p->types[weak->type].ref].nsobject ||
+            !sw_managed_type(p, weak->type)) sw_die(line, "weak self requires a managed Swift class");
+    }
     if (local) {
         for (int i = 0; i < local->nparams; i++) shadowed[nparams++] = sw_find_var(p, local->pnames[i]);
     } else if (p->types[type].ref) {
@@ -2458,8 +2474,8 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
                 if (count == 16) sw_die(line, "too many closure captures");
                 int scalar = v->n == 1 && (v->type == SW_TYPE_INT || v->type == SW_TYPE_BOOL ||
                                           v->type == SW_TYPE_DOUBLE);
-                if ((v->is_var && !returning && !(updates && scalar)) || v->is_inout ||
-                    (!borrowed && sw_managed_type(p, v->type)))
+                if (v != weak && ((v->is_var && !returning && !(updates && scalar)) || v->is_inout ||
+                    (!borrowed && sw_managed_type(p, v->type))))
                     sw_die(line, "unsupported mutable or managed capture '%s'", v->name);
                 vars[count++] = v;
                 words += v->n;
@@ -2481,7 +2497,8 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
         SwVar *v = vars[k];
         strcpy(p->default_closures[index].captures[k].name, v->name);
         p->default_closures[index].captures[k].type = v->type;
-        if (updates && v->is_var) {
+        p->default_closures[index].captures[k].weak = v == weak;
+        if (updates && v->is_var && v != weak) {
             unsigned j = updates->count++;
             updates->base = base;
             updates->slots[j] = v->slots[0];
@@ -2489,7 +2506,7 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
             p->default_closures[index].captures[k].mutable = 1;
         }
         SwVal field = sw_copy_aggregate_field(p, sw_read_var(p, v), v->type, line);
-        if (borrowed && sw_managed_type(p, field.type)) {
+        if (borrowed && v != weak && sw_managed_type(p, field.type)) {
             sw_retain_value(p, field, line);
             sw_owned_result(p, field, line);
         }
@@ -6183,7 +6200,10 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                 SwVal field = {.type = type, .n = sw_type_nvals(p, type)};
                 for (int j = 0; j < field.n; j++)
                     field.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, offset++ * 8);
-                sw_add_local(p, p->default_closures[i].captures[k].name, type, field, line);
+                int weak = p->default_closures[i].captures[k].weak;
+                if (weak) field = sw_load_weak(p, type, field.w[0], line);
+                sw_add_local(p, p->default_closures[i].captures[k].name, field.type, field, line);
+                if (weak) sw_release_value(p, field, line);
                 SwVar *local = &p->vars[p->var_count - 1];
                 local->is_var = p->default_closures[i].captures[k].mutable;
                 if (local->is_var) {

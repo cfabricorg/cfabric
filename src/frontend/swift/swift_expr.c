@@ -6168,11 +6168,12 @@ static SwVal sw_delegate_method(SwiftParser *p, SwVal receiver, const char *name
                    .w = {found, sw_node(OP_MUX, FLAG_PURE, 0, callback, sw_const(0), found, 0)}};
 }
 
-SwVal sw_postfix(SwiftParser *p) {
+SwVal sw_postfix(SwiftParser *p, int stop_kind) {
     int chain_line = 0;
     uint32_t missing = 0;
     SwVal v = sw_primary(p);
     for (;;) {
+        if (stop_kind >= 0 && v.type >= 0 && (int)p->types[v.type].kind == stop_kind) break;
         if (v.type >= 0 && p->lex.t.kind == SW_SYM) {
             int optional = sw_is_optional(p, v.type);
             int type = optional ? p->types[v.type].inner : v.type;
@@ -8097,7 +8098,7 @@ SwVal sw_unary(SwiftParser *p) {
         sw_nest_leave(p);
         return r;
     }
-    r = sw_postfix(p);
+    r = sw_postfix(p, -1);
     sw_nest_leave(p);
     return r;
 }

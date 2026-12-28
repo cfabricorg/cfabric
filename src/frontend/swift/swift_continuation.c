@@ -251,26 +251,29 @@ static void emit_completion(SwiftParser *p, unsigned id, int object) {
     p->core = saved;
 }
 
-static void emit_directory_error(SwiftParser *p) {
-    if (!p->directory_error_core) return;
+static void emit_file_callback(SwiftParser *p, unsigned id, int directory) {
+    if (!id) return;
     IPCore *saved = p->core;
-    IPCore *core = &g_cf.cores[p->directory_error_core];
+    IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
-    strcpy(core->name, "__swift_directory_error");
+    strcpy(core->name, directory ? "__swift_directory_error" : "__swift_readability");
     core->is_static = core->is_defined = true;
-    core->ret_type = (CType){.base = TY_U8};
-    core->num_params = 3;
-    core->param_offset = cf_reserve_param_types(3);
-    for (int j = 0; j < 3; j++) {
+    core->ret_type = directory ? (CType){.base = TY_U8} : unit;
+    int n = directory ? 3 : 2;
+    core->num_params = n;
+    core->param_offset = cf_reserve_param_types(n);
+    for (int j = 0; j < n; j++) {
         g_cf.param_types[core->param_offset + j] = ptr;
         (void)sw_new_slot(core);
     }
     p->core = core;
     core->start_node = g_cf.node_count;
     uint16_t callback = load_word(sw_read_slot(0), 32);
-    SwVal args = {.n = 2, .w = {sw_read_slot(1), sw_read_slot(2)}};
-    SwVal result = sw_call_callback_raw(p, callback, args, SW_TYPE_BOOL, 1, 1);
-    sw_node(OP_RET, 0, 0, result.w[0], WIRE_NONE, WIRE_NONE, 0);
+    SwVal args = {.n = n - 1, .w = {sw_read_slot(1)}};
+    if (directory) args.w[1] = sw_read_slot(2);
+    int ret = directory ? SW_TYPE_BOOL : sw_type_intern(p, SW_T_UNIT, 0, 0);
+    SwVal result = sw_call_callback_raw(p, callback, args, ret, 1, 1);
+    sw_node(OP_RET, 0, 0, directory ? result.w[0] : WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
     sw_batch_boundary();
     p->core = saved;
@@ -335,7 +338,8 @@ static void emit_main_callbacks(SwiftParser *p) {
 
 void sw_emit_completion_callbacks(SwiftParser *p) {
     emit_main_callbacks(p);
-    emit_directory_error(p);
+    emit_file_callback(p, p->directory_error_core, 1);
+    emit_file_callback(p, p->readability_core, 0);
     emit_completion(p, p->authorization_core, 0);
     emit_completion(p, p->object_completion_core, 1);
     emit_completion(p, p->data_completion_core, 2);
