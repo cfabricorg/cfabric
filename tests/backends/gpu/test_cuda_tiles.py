@@ -1,6 +1,7 @@
 """Compile offline everywhere, then exercise the available CUDA device via dlopen."""
 import ctypes as C
 from dataclasses import replace
+import json
 import math
 from pathlib import Path
 import shutil
@@ -380,6 +381,78 @@ def graph_selection(tmp):
         cu.cuStreamBeginCapture_v2.assert_not_called()
 
 
+def graph_profiles(tmp):
+    test = TestCase()
+    gpu = mock_device()
+    gpu.identity = lambda: dict(uuid='offline', driver=gpu.version)
+    cu = gpu.cu
+    plan = Projection(gpu, 2, 2, 'FP32', 'FP32', 'thread', 128, 'ptx', {}, False, tmp/'p', tmp)
+    layer = Layer(plan, (C.c_float*4)(1, 2, 3, 4))
+    x = (C.c_float*2)(2, 3)
+    profile = tmp/'offline.json'
+    for opts in (dict(retune=True), dict(profile_out=profile)):
+        with test.assertRaisesRegex(ValueError, 'profile_in'):
+            AutoGraph(2, profile_in=profile, **opts)
+
+    times = dict(direct=[10000]*7, graph=[7000]*7, first=[9000]*7, capture=[7000]*7)
+    with patch('project_cuda._measure_graph', return_value=times) as probe:
+        for cached in (False, True):
+            with resident_chain(layer, layer, graph=AutoGraph(3, profile_out=profile)) as run:
+                run.upload(x)
+                run.launch(2)
+                assert run.comparison.cached == cached and run.comparison.profile_path == profile
+                assert not run.graph
+        probe.assert_called_once()
+    original = profile.read_bytes()
+    fresh = replace(layer, plan=replace(plan, cache_dir=tmp/'unused'), weights=(C.c_float*4)())
+    with patch('project_cuda._measure_graph', side_effect=AssertionError('unexpected probe')):
+        for uses, replay in ((3, False), (4, True)):
+            with resident_chain(fresh, fresh, graph=AutoGraph(uses, profile_in=profile)) as run:
+                assert run.graph == replay and run.comparison.cached
+                assert run.comparison.count == 2 and run.comparison.min_graph_uses == 4
+                cu.reset_mock()
+                run.upload(x)
+                with test.assertRaisesRegex(ValueError, 'requires count=2'):
+                    run.launch()
+                run.launch(2)
+                run.read()
+                cu.cuStreamBeginCapture_v2.assert_not_called()
+                assert cu.cuGraphLaunch.call_count == (2 if replay else 0)
+                assert cu.cuLaunchKernel.call_count == (0 if replay else 4)
+                assert cu.cuCtxSynchronize.call_count == 1
+                assert cu.cuMemcpyDtoH_v2.call_count == cu.cuMemcpyHtoD_v2.call_count == 1
+        assert not (tmp/'unused').exists() and original == profile.read_bytes()
+
+        def reject(reason, first=layer):
+            with test.assertRaisesRegex(ValueError, reason):
+                with resident_chain(first, layer, graph=AutoGraph(4, profile_in=profile)):
+                    raise AssertionError('profile accepted during setup')
+
+        reject('ptx', replace(layer, plan=replace(plan, ptx='changed')))
+        reject('steps', replace(layer, plan=replace(plan, threads=64)))
+        gpu.version += 1
+        reject('gpu')
+        gpu.version -= 1
+        record = json.loads(original)
+        record['samples_ns']['graph'][0] += 1
+        profile.write_text(json.dumps(record))
+        reject('checksum')
+        profile.unlink()
+        reject('cannot read')
+
+    # A failed export must leave a previously published file intact.
+    profile.write_bytes(original)
+    cu.cuStreamBeginCapture_v2.return_value = 42
+    with plan.resident(layer.weights, graph=AutoGraph(4, retune=True, profile_out=profile)) as run:
+        with test.assertRaisesRegex(RuntimeError, 'cannot export'):
+            run(x)
+    assert profile.read_bytes() == original
+    with resident_chain(layer, layer, graph=AutoGraph(4, profile_in=profile)) as run:
+        assert not run.graph and 'driver error 42' in run.graph_fallback
+        run.upload(x)
+        run.launch(2)
+
+
 def launch_sequence(tmp, gpu):
     add = compile_ptx(tmp/'add.ptx', """#include "cf_cuda.h"
         void add(int *x, int *tmp, int n) {
@@ -671,8 +744,10 @@ def chapel_chain(tmp, gpu):
             for x, expected in cases:
                 assert bytes(run(x, x, up(x, prepared, bias))) == expected
     if gpu.supports_graphs:
+        profile = tmp/'chain.json'
         for uses, cached in ((1, False), (100, True)):
-            with resident_chain(*layers, graph=AutoGraph(uses)) as run:
+            policy = AutoGraph(uses, profile_out=profile if cached else None)
+            with resident_chain(*layers, graph=policy) as run:
                 for x, expected in cases:
                     run.upload(x)
                     run.launch(3)
@@ -680,7 +755,18 @@ def chapel_chain(tmp, gpu):
                     cost = run.comparison
                     assert cost.cached == cached and cost.count == 3
                     assert run.graph == (cost.min_graph_uses is not None and uses >= cost.min_graph_uses)
-                assert cost.profile_path.parent == tmp/'chain'/'graphs'
+                if cached:
+                    assert cost.profile_path == profile
+                else:
+                    assert cost.profile_path.parent == tmp/'chain'/'graphs'
+        with patch('project_cuda._measure_graph', side_effect=AssertionError('unexpected probe')):
+            with resident_chain(*layers, graph=AutoGraph(10, profile_in=profile)) as run:
+                assert run.comparison.count == 3 and run.comparison.cached
+                for x, expected in cases:
+                    run.upload(x)
+                    run.launch(3)
+                    assert bytes(run.read()) == expected
+        print('Chapel imported CUDA Graph profile matched the original chain')
         print('Chapel automatic CUDA Graph selection and cached launch costs passed')
         print('Chapel CUDA Graph replay matched separate calls with changing inputs and residuals')
     print('Chapel resident chains, input and intermediate residuals, and repeated launches passed')
@@ -918,6 +1004,7 @@ def test_cuda_tiles():
         assert len(gpu.identity()['uuid']) == 32
     with tempfile.TemporaryDirectory() as d:
         graph_selection(Path(d))
+        graph_profiles(Path(d))
         launch_sequence(Path(d), gpu)
         candidate_projection(Path(d), gpu)
         verification(Path(d), gpu)

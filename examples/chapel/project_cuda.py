@@ -70,12 +70,15 @@ class AutoGraph:
     """Choose replay for this many calls to run or run.launch within a resident block."""
     uses: int
     retune: bool = False
+    profile_in: Optional[Path] = None
+    profile_out: Optional[Path] = None
 
     def __post_init__(self):
         if type(self.uses) is not int or self.uses < 1:
             raise ValueError('uses must be a positive integer')
         if type(self.retune) is not bool:
             raise TypeError('retune must be a boolean')
+        _profile_options(self.profile_in, self.profile_out, self.retune)
 
 
 @dataclass(frozen=True)
@@ -93,12 +96,24 @@ class GraphComparison:
 class ResidentProjection:
     """One or more projections bound to device storage for a resident block."""
 
-    def __init__(self, launch, x, y, skips=(), tune=None):
+    def __init__(self, launch, x, y, skips=(), tune=None, comparison=None):
         self._launch = launch
         self._x, self._y, self._skips = x, y, skips
         self._ready = self._result = False
         self._tune = tune
         self.comparison = self.graph_fallback = None
+        self._profile_count = comparison.count if comparison is not None else None
+        if comparison is not None:
+            self._select_graph(comparison)
+
+    def _select_graph(self, comparison):
+        self.comparison = comparison
+        threshold = comparison.min_graph_uses
+        if threshold is not None and comparison.uses >= threshold:
+            try:
+                self._launch.set_graph(True)
+            except GraphCaptureError as error:
+                self.graph_fallback = str(error)
 
     @property
     def graph(self):
@@ -120,11 +135,13 @@ class ResidentProjection:
         if not self._ready:
             raise RuntimeError('upload inputs before launching the projection')
         self._result = False
+        if self._profile_count is not None and count != self._profile_count:
+            raise ValueError(f'CUDA graph profile requires count={self._profile_count}')
         if self._tune is not None:
             if type(count) is not int or count < 1:
                 raise ValueError('expected a positive CUDA launch count')
             try:
-                self.comparison = self._tune(count)
+                self._select_graph(self._tune(count))
             except GraphCaptureError as error:
                 self.graph_fallback = str(error)
             self._tune = None
@@ -657,9 +674,7 @@ def _choose_graph(medians, uses, count, cached, path):
                            estimates, cached, path)
 
 
-def _tune_graph(plan, stages, launch, y, options, count):
-    if not plan.gpu.supports_graphs:
-        raise GraphCaptureError('CUDA driver lacks graph capture or replay support')
+def _graph_key(plan, stages, count):
     # Encode buffer sharing (including residuals) with stable indices. Never
     # include device addresses or the contents of weights and inputs in a profile.
     kernels, buffers, steps = {}, {}, []
@@ -674,13 +689,36 @@ def _tune_graph(plan, stages, launch, y, options, count):
             kernels[str(len(steps))] = ptx
             steps.append([blocks, threads, args])
     key = dict(version=1, gpu=plan.gpu.identity(), steps=steps, count=count, trials=TRIALS)
-    medians, cached, path = _measurements(
-        _cache_root(plan.cache_dir)/'graphs', key, kernels, GRAPH_SAMPLES,
-        lambda: _measure_graph(launch, y, count), options.retune, None)
-    comparison = _choose_graph(medians, options.uses, count, cached, path)
-    threshold = comparison.min_graph_uses
-    launch.set_graph(threshold is not None and options.uses >= threshold)
-    return comparison
+    return key, kernels
+
+
+def _restore_graph(plan, stages, options):
+    """Resolve the launch mode during setup without touching the tuning cache."""
+    path = Path(options.profile_in)
+    stored, samples = _read_profile(path, GRAPH_SAMPLES)
+    count = stored.get('count')
+    if type(count) is not int or count < 1:
+        raise ValueError(f'invalid CUDA graph launch count in {path}')
+    key, kernels = _graph_key(plan, stages, count)
+    key['ptx'] = _ptx_hashes(kernels)
+    _check_profile_key(path, stored, key)
+    medians = {k: statistics.median(v) for k, v in samples.items()}
+    return _choose_graph(medians, options.uses, count, True, path)
+
+
+def _tune_graph(plan, stages, launch, y, options, count):
+    try:
+        if not plan.gpu.supports_graphs:
+            raise GraphCaptureError('CUDA driver lacks graph capture or replay support')
+        key, kernels = _graph_key(plan, stages, count)
+        medians, cached, path = _measurements(
+            _cache_root(plan.cache_dir)/'graphs', key, kernels, GRAPH_SAMPLES,
+            lambda: _measure_graph(launch, y, count), options.retune, options.profile_out)
+    except GraphCaptureError as error:
+        if options.profile_out is None:
+            raise
+        raise RuntimeError(f'cannot export CUDA graph profile {options.profile_out}: {error}') from error
+    return _choose_graph(medians, options.uses, count, cached, path)
 
 
 @contextmanager
@@ -720,11 +758,14 @@ def resident_chain(*layers, graph=False):
             else:
                 buffers = [source, weights, y]
             stages.append((plan.steps, buffers))
+        tune = comparison = None
+        auto = isinstance(graph, AutoGraph)
+        if auto and graph.profile_in is not None:
+            comparison = _restore_graph(first, stages, graph)
         launch = session.prepare_chain(stages, graph=graph is True)
-        tune = None
-        if isinstance(graph, AutoGraph):
+        if auto and graph.profile_in is None:
             tune = partial(_tune_graph, first, stages, launch, outputs[-1], graph)
-        yield ResidentProjection(launch, x, outputs[-1], skips, tune)
+        yield ResidentProjection(launch, x, outputs[-1], skips, tune, comparison)
 
 
 def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False, weight_uses=None,

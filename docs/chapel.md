@@ -696,6 +696,49 @@ argument layout, buffer sharing and passes per call. Changing `uses` only
 recalculates the choice. Use `AutoGraph(uses=N, retune=True)` to refresh
 the timings under representative load.
 
+#### Profiling a chain ahead of time
+
+Export both the individual schedules and the chain timings on the target
+GPU. This example uses the vector weights `a`, `b` and input `x` from
+the chaining example. The first launch writes the graph profile, including
+on a cache hit. Use `retune=True` to collect fresh measurements.
+
+```python
+from pathlib import Path
+from examples.chapel.project_cuda import AutoGraph, Layer, compile_projection, resident_chain
+
+profiles = Path("projection-profiles")
+profiles.mkdir(exist_ok=True)
+up = compile_projection(3, 2, profile_out=profiles/"up.json")
+down = compile_projection(2, 3, profile_out=profiles/"down.json")
+policy = AutoGraph(uses=32, profile_out=profiles/"chain.json")
+with resident_chain(Layer(up, a), Layer(down, b), graph=policy) as run:
+    assert list(run(x)) == [7, 8]
+```
+
+In a fresh process, pass the saved files as inputs. The block chooses
+the mode and captures the graph if needed before accepting the first
+input. You can change `uses` without benchmarking again.
+
+```python
+up = compile_projection(3, 2, profile_in=profiles/"up.json")
+down = compile_projection(2, 3, profile_in=profiles/"down.json")
+policy = AutoGraph(uses=100, profile_in=profiles/"chain.json")
+with resident_chain(Layer(up, a), Layer(down, b), graph=policy) as run:
+    print(run.graph, run.comparison.min_graph_uses)
+    assert list(run(x)) == [7, 8]
+```
+
+The JSON files contain timings and compatibility information. Supply the
+weights and inputs separately. Loading still requires the matching CUDA
+device, driver, kernels and buffer connections. Each call must use the
+recorded pass count. For a profile made with `run.launch(count=8)`, use
+`run.upload(x)`, `run.launch(count=8)` and `run.read()` in production.
+Missing or mismatched files raise an error without triggering timing
+probes. If graph capture fails during import, the block falls back to
+direct execution. If profiling fails during export, the error is reported
+and any previous graph profile is preserved.
+
 #### Two-layer timings on Thor
 
 The [chain benchmark](../bench/chapel_cuda_resident.py) compares two
