@@ -703,8 +703,8 @@ typedef struct {
     uint32_t actor_loop_label;
     uint32_t actor_done_label;
     int c_constant_count, c_module_count, c_function_count, c_handle_count;
-    SwCFunction c_functions[128];
-    char c_handles[32][64];
+    SwCFunction c_functions[4096];
+    char c_handles[512][64];
     struct { char name[64]; int value; } c_constants[SW_MAX_C_CONSTANTS];
     char c_modules[SW_MAX_C_MODULES][64];
     int imports_dispatch, imports_foundation, imports_darwin;

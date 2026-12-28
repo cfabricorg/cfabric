@@ -21,12 +21,16 @@ static int sw_c_take(const char **cursor, const char *token) {
 
 static void sw_c_alias(SwiftParser *p, const char *name, size_t len, int type, int line) {
     int index = p->module_alias_count;
+    for (int i = 0; i < index; i++) {
+        const char *alias = p->module_alias_names[i];
+        if (strlen(alias) != len || memcmp(alias, name, len)) continue;
+        if (p->module_alias_types[i] == type) return;
+        sw_die(line, "conflicting typealias '%s'", alias);
+    }
     if (index == SW_MAX_MODULE_ALIASES) sw_die(line, "too many typealiases");
     char *alias = p->module_alias_names[index];
     memcpy(alias, name, len);
     alias[len] = 0;
-    for (int i = 0; i < index; i++)
-        if (!strcmp(alias, p->module_alias_names[i])) sw_die(line, "duplicate typealias '%s'", alias);
     p->module_alias_types[p->module_alias_count++] = type;
 }
 
@@ -100,7 +104,7 @@ static void sw_c_prototype(SwiftParser *p, const char *s, int line) {
             sw_die(line, "conflicting C prototypes for '%s'", f.name);
         return;
     }
-    if (p->c_function_count == 128) sw_die(line, "too many C functions");
+    if (p->c_function_count == sizeof(p->c_functions) / sizeof(p->c_functions[0])) sw_die(line, "too many C functions");
     p->c_functions[p->c_function_count++] = f;
 }
 
@@ -110,7 +114,9 @@ static void sw_c_typedef(SwiftParser *p, const char *s, int line) {
         char tag[64], alias[64];
         if (sw_c_identifier(&s, tag, sizeof(tag)) && sw_c_identifier(&s, alias, sizeof(alias)) &&
             sw_c_take(&s, ";")) {
-            if (p->c_handle_count == 32) sw_die(line, "too many opaque C types");
+            for (int i = 0; i < p->c_handle_count; i++)
+                if (!strcmp(p->c_handles[i], alias)) return;
+            if (p->c_handle_count == sizeof(p->c_handles) / sizeof(p->c_handles[0])) sw_die(line, "too many opaque C types");
             strcpy(p->c_handles[p->c_handle_count++], alias);
         }
         return;
@@ -163,32 +169,7 @@ static void sw_c_typedef(SwiftParser *p, const char *s, int line) {
     sw_c_alias(p, name, len, sw_type_intern(p, SW_T_C_CALLBACK, params, unit), line);
 }
 
-static void sw_c_header(SwiftParser *p, const char *path, int line) {
-    FILE *file = cf_safe_fopen(path);
-    if (!file) sw_die(line, "cannot read C header '%s'", path);
-    char text[65536];
-    size_t n = fread(text, 1, sizeof(text), file);
-    int failed = ferror(file);
-    fclose(file);
-    if (failed || n == sizeof(text)) sw_die(line, "invalid or oversized C header '%s'", path);
-    text[n] = 0;
-    /* Remove comments before inspecting line-oriented directives. */
-    for (char *s = text; *s;) {
-        if (*s == '"' || *s == '\'') {
-            char quote = *s++;
-            while (*s && *s != quote) {
-                if (*s == '\\' && s[1]) s++;
-                s++;
-            }
-            if (*s) s++;
-        } else if (s[0] == '/' && s[1] == '/') {
-            while (*s && *s != '\n') *s++ = ' ';
-        } else if (s[0] == '/' && s[1] == '*') {
-            char *end = strstr(s + 2, "*/");
-            if (!end) sw_die(line, "unterminated comment in C header '%s'", path);
-            while (s < end + 2) *s++ = ' ';
-        } else s++;
-    }
+static void sw_c_declarations(SwiftParser *p, const char *text, const char *path, int line) {
     const char *s = sw_c_space(text);
     int depth = 0, guard = 0, windows = -1, posix = 0;
     while (*s) {
@@ -234,21 +215,93 @@ static void sw_c_header(SwiftParser *p, const char *path, int line) {
                     s = sw_c_space(end);
                 }
                 if (*s != ',' && *s != '}') sw_die(line, "unsupported C enum expression in '%s'", path);
-                if (value < INT32_MIN || value > INT32_MAX || len >= sizeof(p->c_constants[0].name) ||
-                    p->c_constant_count >= SW_MAX_C_CONSTANTS)
+                if (value < INT32_MIN || value > INT32_MAX || len >= sizeof(p->c_constants[0].name))
                     sw_die(line, "C enum exceeds Swift import limits");
-                int i = p->c_constant_count++;
-                snprintf(p->c_constants[i].name, sizeof(p->c_constants[i].name), "%.*s", (int)len, name);
-                for (int j = 0; j < i; j++)
-                    if (!strcmp(p->c_constants[j].name, p->c_constants[i].name))
-                        sw_die(line, "duplicate imported C enumerator '%s'", p->c_constants[i].name);
-                p->c_constants[i].value = (int)value++;
+                int i = 0;
+                for (; i < p->c_constant_count; i++) {
+                    const char *prior = p->c_constants[i].name;
+                    if (strlen(prior) == len && !memcmp(prior, name, len)) break;
+                }
+                if (i == p->c_constant_count) {
+                    if (i == SW_MAX_C_CONSTANTS) sw_die(line, "too many C enumerators");
+                    snprintf(p->c_constants[i].name, sizeof(p->c_constants[i].name), "%.*s", (int)len, name);
+                    p->c_constants[i].value = (int)value;
+                    p->c_constant_count++;
+                } else if (p->c_constants[i].value != value)
+                    sw_die(line, "conflicting imported C enumerator '%s'", p->c_constants[i].name);
+                value++;
                 if (*s == ',') s = sw_c_space(s + 1);
             }
         } else if (depth == guard + posix && cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG))
             sw_c_prototype(p, s, line);
         s = sw_c_space(s + strcspn(s, "\n"));
     }
+}
+
+static void sw_c_header(SwiftParser *p, const char *path, int line) {
+    FILE *file = cf_safe_fopen(path);
+    if (!file) sw_die(line, "cannot read C header '%s'", path);
+    char text[65536];
+    size_t n = fread(text, 1, sizeof(text), file);
+    int failed = ferror(file);
+    fclose(file);
+    if (failed || n == sizeof(text)) sw_die(line, "invalid or oversized C header '%s'", path);
+    text[n] = 0;
+    /* Remove comments before inspecting line-oriented directives. */
+    for (char *s = text; *s;) {
+        if (*s == '"' || *s == '\'') {
+            char quote = *s++;
+            while (*s && *s != quote) {
+                if (*s == '\\' && s[1]) s++;
+                s++;
+            }
+            if (*s) s++;
+        } else if (s[0] == '/' && s[1] == '/') {
+            while (*s && *s != '\n') *s++ = ' ';
+        } else if (s[0] == '/' && s[1] == '*') {
+            char *end = strstr(s + 2, "*/");
+            if (!end) sw_die(line, "unterminated comment in C header '%s'", path);
+            while (s < end + 2) *s++ = ' ';
+        } else s++;
+    }
+    sw_c_declarations(p, text, path, line);
+}
+
+/* SwiftPM can export one umbrella header from a directory of private
+ * headers. Accept only the simple single-header module map form, and let
+ * the C frontend expand includes, conditionals and symbol prefixes. */
+static int sw_c_mapped_module(SwiftParser *p, const char *module, const char *dir, int line) {
+    char path[4096], map[4096], name[96];
+    if (snprintf(path, sizeof(path), "%s/module.modulemap", dir) >= (int)sizeof(path) ||
+        !cf_safe_read_allowed(path)) return 0;
+    FILE *file = cf_safe_fopen(path);
+    if (!file) return 0;
+    size_t n = fread(map, 1, sizeof(map), file);
+    int failed = ferror(file);
+    fclose(file);
+    if (failed || n == sizeof(map)) return 0;
+    map[n] = 0;
+    const char *s = map;
+    if (!sw_c_take(&s, "module") || !sw_c_identifier(&s, name, sizeof(name)) || strcmp(name, module) ||
+        !sw_c_take(&s, "{") || !sw_c_take(&s, "header") || !sw_c_take(&s, "\"")) return 0;
+    const char *header = s;
+    while (sw_is_id(*s) || *s == '.' || *s == '-') s++;
+    size_t len = (size_t)(s - header);
+    if (len < 3 || memcmp(s - 2, ".h", 2) || *s++ != '"') return 0;
+    if (sw_c_take(&s, "export") && !sw_c_take(&s, "*")) return 0;
+    if (!sw_c_take(&s, "}") || *sw_c_space(s)) return 0;
+    char include[4096];
+    if (snprintf(include, sizeof(include), "#include <%s/include/%.*s>\n", module, (int)len, header) >= (int)sizeof(include))
+        sw_die(line, "C module header path too long");
+    const char *saved_file = g_cf.diagnostic_file;
+    g_cf.diagnostic_file = path;
+    bool saved = g_cf.pp_only_no_tokens;
+    g_cf.pp_only_no_tokens = true;
+    cf_lex_and_preprocess(include, true);
+    g_cf.pp_only_no_tokens = saved;
+    g_cf.diagnostic_file = saved_file;
+    sw_c_declarations(p, g_cf.pp_buf, path, line);
+    return 1;
 }
 
 static int sw_import_c_module(SwiftParser *p, const char *module, int line) {
@@ -259,24 +312,26 @@ static int sw_import_c_module(SwiftParser *p, const char *module, int line) {
         char dir[4096];
         if (snprintf(dir, sizeof(dir), "%s/%s/include", g_cf.inc_dirs[i], module) >= (int)sizeof(dir) ||
             !cf_safe_read_allowed(dir)) continue;
-        DIR *folder = opendir(dir);
-        if (!folder) continue;
-        char header[4096] = {0};
-        struct dirent *entry;
-        while ((entry = readdir(folder))) {
-            const char *ext = strrchr(entry->d_name, '.');
-            if (!ext || strcmp(ext, ".h")) continue;
-            if (*header || snprintf(header, sizeof(header), "%s/%s", dir, entry->d_name) >= (int)sizeof(header)) {
-                closedir(folder);
-                sw_die(line, "C module '%s' requires one public header", module);
-            }
-        }
-        closedir(folder);
-        struct stat st;
-        if (!*header || !cf_safe_read_allowed(header) || stat(header, &st) || !S_ISREG(st.st_mode)) continue;
         int before = p->c_constant_count, aliases = p->module_alias_count;
         int functions = p->c_function_count;
-        sw_c_header(p, header, line);
+        if (!sw_c_mapped_module(p, module, dir, line)) {
+            DIR *folder = opendir(dir);
+            if (!folder) continue;
+            char header[4096] = {0};
+            struct dirent *entry;
+            while ((entry = readdir(folder))) {
+                const char *ext = strrchr(entry->d_name, '.');
+                if (!ext || strcmp(ext, ".h")) continue;
+                if (*header || snprintf(header, sizeof(header), "%s/%s", dir, entry->d_name) >= (int)sizeof(header)) {
+                    closedir(folder);
+                    sw_die(line, "C module '%s' requires one public header", module);
+                }
+            }
+            closedir(folder);
+            struct stat st;
+            if (!*header || !cf_safe_read_allowed(header) || stat(header, &st) || !S_ISREG(st.st_mode)) continue;
+            sw_c_header(p, header, line);
+        }
         if (before == p->c_constant_count && aliases == p->module_alias_count && functions == p->c_function_count) return 0;
         if (p->c_module_count == SW_MAX_C_MODULES) sw_die(line, "too many C modules");
         strcpy(p->c_modules[p->c_module_count++], module);
