@@ -9108,9 +9108,10 @@ static VValue operand(VParser *p) {
                     check_literal_fields(p, record_of(item), SIZE_MAX, tok.line);
                 v_advance(&p->lex);
                 v_advance(&p->lex);
-                /* ?T{} initializes a present generic payload. Concrete
-                 * ?Type{} initializes an absent option. */
-                if (payload_type.token.kind == V_NAME && bound_type(p, payload_type.token.text) == item && item)
+                /* Generic non-struct defaults carry a present zero value.
+                 * Struct and concrete option literals default to none. */
+                if (item && payload_type.token.kind == V_NAME && bound_type(p, payload_type.token.text) == item &&
+                    !comptime_struct_type(item))
                     return pack_option(p, type, default_value(p, item), tok.line);
                 return default_value(p, type);
             }
@@ -16984,7 +16985,7 @@ static bool guarded_comptime_condition(VParser *p, int min_prec, VSchemaGuard *g
         value = take(p, V_TRUE);
         if (!value) take(p, V_FALSE);
     } else if (kind(p) == V_NAME && peek(p) == '(' && cf_str_eq(token(p).text, CF_STR_LIT("sizeof"))) {
-        VStaticValue size = parse_static_expression(p, CF_STR_LIT("sizeof condition"), precedence(V_AND) + 1);
+        VStaticValue size = parse_static_expression(p, CF_STR_LIT("sizeof condition"), precedence(V_EQ) + 1);
         value = comptime_integer_comparison(p, size);
     } else if (comptime_string_token(kind(p)) || kind(p) == V_CT_DEFINE ||
                kind(p) == V_INTEGER || kind(p) == V_STRING ||

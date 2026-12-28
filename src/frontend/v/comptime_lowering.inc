@@ -716,7 +716,7 @@ static bool comptime_integer_comparison(VParser *p, VStaticValue lhs) {
         relation.kind != V_LE && relation.kind != V_GE)
         cf_die(relation.line, "V: expected a compile-time comparison");
     v_advance(&p->lex);
-    VStaticValue rhs = parse_static_expression(p, CF_STR_LIT("compile-time comparison"), precedence(V_AND) + 1);
+    VStaticValue rhs = parse_static_expression(p, CF_STR_LIT("compile-time comparison"), precedence(V_EQ) + 1);
     if (!integer_width(underlying(lhs.type)) || !integer_width(underlying(rhs.type)))
         cf_die(relation.line, "V: expected integer comparison operands");
     bool lhs_negative = !unsigned_integer(underlying(lhs.type)) && lhs.value.integer < 0;
