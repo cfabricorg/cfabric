@@ -86,13 +86,12 @@ static Value evaluate(Parser *p, Expr *e) {
     return convert(p, e, v, type, type);
 }
 
-Expr *ch_eval(Parser *p, Expr *e, Type type) {
-    Value v = convert(p, e, evaluate(p, e), e->type, type);
+static Expr *literal(Parser *p, Lexeme token, Type type, Value v) {
     Expr *result = ch_alloc(p, sizeof(*result));
     result->kind = LITERAL;
     result->type = type;
     result->depth = 1;
-    result->token = e->token;
+    result->token = token;
     char *text = ch_alloc(p, 40);
     result->token.text = text;
     if (type == BOOL) result->token.text = v.i ? "true" : "false";
@@ -100,4 +99,13 @@ Expr *ch_eval(Parser *p, Expr *e, Type type) {
     else snprintf(text, 40, "%lld", v.i);
     result->token.kind = type == BOOL ? IDENT : type >= F32 ? REAL : INTEGER;
     return result;
+}
+
+Expr *ch_eval(Parser *p, Expr *e, Type type) {
+    Value v = convert(p, e, evaluate(p, e), e->type, type);
+    return literal(p, e->token, type, v);
+}
+
+Expr *ch_index_param(Parser *p, Lexeme name, long long value) {
+    return literal(p, name, I64, (Value){.i = value});
 }

@@ -39,7 +39,7 @@ select the same frontend. The legacy translator has been removed.
 | Scalar expressions | Decimal literals, arithmetic, comparisons, logical operators, casts, matching numeric `min` and `max`. Types include `bool`, signed `int` and `real` at 32 or 64 bits. |
 | Declarations | Scoped `var`, `const` and scalar `param`. Module-level `config param` accepts compile-time overrides. |
 | Procedures | Define before use. Typed scalar arguments, scalar or void returns and scalar C exports. Use module statements or a zero-argument `proc main()`. |
-| Control flow | Blocks, `if`, `while`, `for` and `forall` with braces or single statements. Unit ranges use `..` or `..<`. |
+| Control flow | Blocks, `if`, `while`, `for` and `forall` with braces or single statements. Unit ranges use `..` or `..<`. Compile-time `for param` also accepts `by`. |
 | Domains | Constant rectangular domains with one or two dimensions. Nonzero origins, empty ranges and tuple iteration are supported. Each extent must fit a signed 32-bit integer. |
 | Arrays | Zero-initialized local dense storage, indexed reads and writes, `.size`, scalar fills and same-domain whole-array arithmetic. One queried rank-one domain per internal procedure. Exports can borrow rank-one and rank-two strided input views. |
 | Reductions | Direct scalar results such as `return + reduce (x * y);` over one shared domain. Elements are visited in flat storage order before optimization. |
@@ -147,6 +147,27 @@ A procedure returning `param` takes only compile-time arguments and must
 reduce to one constant return expression. Use positional arguments.
 Trailing parameter defaults are supported. Keep `main` and exported entry
 points concrete, and use inline helpers within GPU expressions.
+
+### Compile-time loops
+
+A `for param` loop expands before lowering. Each iteration has its own scope
+and its index can select a branch or a procedure specialization.
+
+```chapel
+config param width = 4;
+proc weighted(param n: int, x: int) {
+    var total = 0;
+    for param i in 0..<n do total += (i+1)*x;
+    return total;
+}
+writeln(weighted(width, 3));
+```
+
+Bounds and strides must be integer parameter expressions. A negative stride
+starts at the high end, so `0..<8 by -2` visits 7, 5, 3 and 1. Empty ranges
+generate no statements. CFabric limits expansion to 4,096 iterations per
+loop and 16,384 across the compilation, including nested loops. Use an
+ordinary `for` or a reduction for large or runtime-dependent bounds.
 
 ### Inline helpers
 

@@ -96,7 +96,7 @@ typedef struct {
     Expr *packed_weight; /* matched weight load in the CUDA scalar fallback */
     struct Page *pages;
     Stmt *functions, *last_function, *main;
-    unsigned specializations;
+    unsigned specializations, unrolled_iterations;
     char *code;
     size_t used, capacity;
 } Parser;
@@ -113,6 +113,7 @@ static inline Scanner ch_position(Parser *p) {
 Scanner ch_switch_source(Parser *p, const char *source);
 void ch_restore_source(Parser *p, Scanner saved);
 Expr *ch_eval(Parser *p, Expr *e, Type type);
+Expr *ch_index_param(Parser *p, Lexeme name, long long value);
 void ch_parse(Parser *p);
 void ch_lower(Parser *p);
 

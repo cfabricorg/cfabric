@@ -158,6 +158,65 @@ class Chapel(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(marker, result.stdout)
 
+    def test_for_param(self):
+        src = """
+            config param width = 4;
+            proc step(param i: int, x: int) {
+                if i == 0 then return x;
+                else return (i+1)*x;
+            }
+            proc sum(param n, x: int) {
+                var total = 0;
+                for param i in 0..<n {
+                    const value = step(i, x);
+                    total += value;
+                }
+                return total;
+            }
+            writeln(sum(width, 3));
+            writeln(sum(0, 3));
+        """
+        result = self.check(src, "30\n0", "--netlist")
+        self.assertNotIn("BRANCH", result.stderr)
+        self.check(src, "45\n0", "-swidth=5")
+        self.check("""
+            param j = 100;
+            for param j in 1..3 {
+                var a: [0..<3] int;
+                for param k in 0..<3 {
+                    param idx = k;
+                    if j == k+1 then a[idx] = j*10+k;
+                }
+                writeln(+ reduce a);
+            }
+            writeln(j);
+            for param x in 3..<3 do writeln(undefined);
+            for param x in 3..2 do writeln(undefined);
+        """, "10\n21\n32\n100")
+        self.check("""
+            param step = 2;
+            for param j in -2..2 by step do writeln(j);
+            for param j in 0..<8 by -step do writeln(j);
+            for param j in 9223372036854775806..9223372036854775807 do writeln(j);
+            param low = -9223372036854775807 - 1;
+            for param j in low..low+1 by -1 do writeln(j);
+            for param j in low..0 by low do writeln(j);
+        """, "-2\n0\n2\n7\n5\n3\n1\n9223372036854775806\n9223372036854775807"
+             "\n-9223372036854775807\n-9223372036854775808\n0\n-9223372036854775808")
+
+    def test_for_param_diagnostics(self):
+        for code, message in [
+            ("var n = 4; for param i in 0..<n do writeln(i);", "integer parameter"),
+            ("for param i in 1.5..3 do writeln(i);", "integer parameter"),
+            ("for param i in 0..1 by 0 do writeln(i);", "stride cannot be zero"),
+            ("for param i in 1..1 { i = 3; }", "cannot modify"),
+            ("for param i in 1..2 {} writeln(i);", "unknown"),
+            ("forall param i in 1..2 {}", "serial for param"),
+            ("for param i in -1..9223372036854775807 {}", "expansion limit"),
+            ("for param i in 0..<5 do for param j in 1..4096 {}", "expansion limit"),
+        ]:
+            self.reject(code, message)
+
     def test_param_branches(self):
         src = """
             config param width = 8;

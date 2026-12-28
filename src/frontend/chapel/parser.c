@@ -664,6 +664,74 @@ static void declaration(Parser *p, Stmt *s, bool config) {
     }
 }
 
+/* A selected branch or unrolled iteration can expose its statements to
+ * grid matching. Retain the block when arrays need scope-exit cleanup. */
+static Stmt *scoped_statements(Parser *p, Stmt *head) {
+    for (Stmt *d = head; d; d = d->next) {
+        if (d->kind == DECL && d->symbol->domain) {
+            Stmt *block = ch_alloc(p, sizeof(*block));
+            block->kind = BLOCK;
+            block->body = head;
+            block->token = d->token;
+            return block;
+        }
+    }
+    return head;
+}
+
+static long long param_integer(Parser *p) {
+    Expr *e = expression(p, 1);
+    if (!constant(e) || (e->type != I32 && e->type != I64))
+        ch_error(p, e->token, "for param requires integer parameter bounds and stride");
+    return strtoll(ch_eval(p, e, I64)->token.text, NULL, 10);
+}
+
+static Stmt *param_loop(Parser *p) {
+    Lexeme name = identifier(p);
+    expect(p, "in");
+    long long lo = param_integer(p);
+    bool inclusive = take(p, "..");
+    if (!inclusive) expect(p, "..<");
+    long long hi = param_integer(p);
+    long long step = take(p, "by") ? param_integer(p) : 1;
+    if (!step) ch_error(p, name, "for param stride cannot be zero");
+    bool single = take(p, "do");
+    if (!single && !at(p, "{")) ch_error(p, p->token, "expected 'do' or '{'");
+    if (lo > hi || (!inclusive && lo == hi)) {
+        skip_statement(p);
+        return NULL;
+    }
+
+    /* Use the distance to the final iteration, even for ranges that span
+     * the entire signed type. Never advance the index past the last one. */
+    if (!inclusive) hi--;
+    unsigned long long span = (unsigned long long)hi - (unsigned long long)lo;
+    unsigned long long stride = step < 0 ? 0ULL - (unsigned long long)step : (unsigned long long)step;
+    unsigned long long last = span / stride;
+    if (last >= 4096 || p->unrolled_iterations + last >= 16384)
+        ch_error(p, name, "for param expansion limit exceeded");
+    p->unrolled_iterations += (unsigned)last + 1;
+
+    Scanner start = ch_position(p);
+    Symbol *saved = p->symbols;
+    int scope = p->scope;
+    Stmt *head = NULL, **tail = &head;
+    long long index = step < 0 ? hi : lo;
+    for (unsigned i = 0; ; i++) {
+        ch_restore_source(p, start);
+        p->scope = p->next_id;
+        Symbol *iv = bind(p, name, I64, true);
+        iv->param = ch_index_param(p, name, index);
+        *tail = scoped_statements(p, body(p, single));
+        while (*tail) tail = &(*tail)->next;
+        p->symbols = saved;
+        p->scope = scope;
+        if (i == last) break;
+        index += step;
+    }
+    return head;
+}
+
 static void loop(Parser *p, Stmt *s) {
     s->kind = FOR_STMT;
     bool tuple = take(p, "(");
@@ -717,6 +785,12 @@ static Stmt *statement(Parser *p) {
         s->kind = BLOCK;
         s->body = body(p, false);
     } else if (take(p, "for") || take(p, "forall") || take(p, "foreach")) {
+        if (take(p, "param")) {
+            if (strcmp(s->token.text, "for")) ch_error(p, s->token, "expected serial for param");
+            Stmt *expanded = param_loop(p);
+            p->depth--;
+            return expanded;
+        }
         loop(p, s);
     } else if (take(p, "if") || take(p, "while")) {
         s->kind = !strcmp(s->token.text, "if") ? IF_STMT : WHILE_STMT;
@@ -732,17 +806,8 @@ static Stmt *statement(Parser *p) {
                 if (test) skip_statement(p);
                 else s->body = body(p, true);
             }
-            /* Expose the selected statements directly to grid matching.
-             * Keep a lexical block when an array needs scope-exit cleanup. */
             p->depth--;
-            for (Stmt *d = s->body; d; d = d->next) {
-                if (d->kind == DECL && d->symbol->domain) {
-                    s->kind = BLOCK;
-                    s->value = NULL;
-                    return s;
-                }
-            }
-            return s->body;
+            return scoped_statements(p, s->body);
         }
         s->body = body(p, single);
         if (s->kind == IF_STMT && take(p, "else")) s->other = body(p, true);
