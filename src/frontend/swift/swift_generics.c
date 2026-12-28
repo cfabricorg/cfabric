@@ -445,6 +445,7 @@ void sw_resolve_generic_fields(SwiftParser *p, SwGenericType *gt) {
         for (int i = 0; i < index; i++) {
             SwGenMethod *other = &gt->methods[i];
             if (strcmp(other->name, mname)) continue;
+            if (mname[0] == '$' && gm->is_generic != other->is_generic) continue;
             if (gt->kind == 1 && !gm->is_generic && !other->is_generic) {
                 if (gm->nparams != other->nparams) continue;
                 int j = 0;
@@ -1486,6 +1487,15 @@ void sw_declare_generic_init_template(SwiftParser *p, SwGenericType *gt,
 
 
 
+static void sw_defer_template_method(SwiftParser *p, SwGenMethod *gm, int line) {
+    gm->pending_signature = 1;
+    gm->line = line;
+    gm->sig_pos = p->lex.pos;
+    gm->sig_line = p->lex.line;
+    gm->sig_tok = p->lex.t;
+    sw_parse_generic_skip(p);
+}
+
 void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
@@ -1511,19 +1521,14 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                 snprintf(gm->name, sizeof(gm->name), "$%s", p->lex.t.text) >= (int)sizeof(gm->name))
                 sw_die(line, "expected a static member name");
             for (int j = 0; j < gt->nmethods; j++)
-                if (!strcmp(gt->methods[j].name, gm->name))
+                if (!strcmp(gt->methods[j].name, gm->name) && (!function || gt->methods[j].is_getter))
                     sw_die(line, "duplicate static member '%s'", p->lex.t.text);
             gt->nmethods++;
             gm->line = line;
             sw_next(&p->lex);
-            if (function && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-                char name[48];
-                cf_str_copy(name, sizeof(name), gm->name);
-                sw_parse_gen_method(p, gm, name, 0, line);
-                continue;
-            }
             if (function) {
-                sw_template_signature(p, gm, line);
+                sw_defer_template_method(p, gm, line);
+                continue;
             } else {
                 gm->is_getter = 1;
                 sw_expect_sym(p, ":");
@@ -1690,21 +1695,9 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             if (gt->nmethods == (gt->kind == 1 ? SW_MAX_STRUCT_METHODS : SW_MAX_METHODS))
                 sw_die(mline, "too many methods in generic type '%s'", gt->name);
             SwGenMethod *gm = &gt->methods[gt->nmethods++];
-            memset(gm, 0, sizeof(*gm));
-            gm->pending_signature = 1;
-            gm->line = mline;
-            gm->is_mutating = is_mutating;
             cf_str_copy(gm->name, sizeof(gm->name), mname);
-            gm->sig_pos = p->lex.pos;
-            gm->sig_line = p->lex.line;
-            gm->sig_tok = p->lex.t;
-            while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{"))) {
-                if (p->lex.t.kind == SW_EOF)
-                    sw_die(mline, "unterminated method '%s'", mname);
-                sw_next(&p->lex);
-            }
-            sw_skip_block(p);
-            (void)sw_accept_sym(p, ";");
+            gm->is_mutating = is_mutating;
+            sw_defer_template_method(p, gm, mline);
             continue;
         }
         if (p->lex.t.kind == SW_ID &&

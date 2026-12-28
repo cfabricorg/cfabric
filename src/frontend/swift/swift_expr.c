@@ -3715,6 +3715,28 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
 
 static SwVal sw_generic_static_call(SwiftParser *p, SwStruct *sd, int i, int line) {
     SwFunc *m = &sd->methods[i];
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        SwLexer arguments = p->lex;
+        sw_next(&arguments);
+        int match = -1;
+        for (int j = i; j < sd->nmethods; j++) {
+            SwFunc *other = &sd->methods[j];
+            if (other->is_generic || strcmp(other->name, m->name)) continue;
+            if (!sw_call_matches(arguments, other->nparams, sd->method_labels[j], NULL, NULL)) continue;
+            if (match >= 0) sw_die(line, "ambiguous static call '%s'", m->name + 1);
+            match = j;
+        }
+        if (match < 0)
+            for (int j = i; j < sd->nmethods; j++)
+                if (sd->methods[j].is_generic && !strcmp(m->name, sd->methods[j].name)) {
+                    match = j;
+                    break;
+                }
+        if (match >= 0) {
+            i = match;
+            m = &sd->methods[i];
+        }
+    }
     if (m->is_generic) return sw_generic_call(p, &p->generics[m->gen_index], line);
     if (m->is_getter) return sw_call(p, m, NULL, 0, line);
     SwVal args[16];
