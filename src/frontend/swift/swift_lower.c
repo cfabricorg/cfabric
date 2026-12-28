@@ -1855,13 +1855,28 @@ static SwVal sw_direct_handler(SwiftParser *p, SwActor *ac, SwActorInstance *ins
 SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     SwVal args[16];
     unsigned n = 0;
+    if (!strcmp(p->lex.t.text, "(")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        SwToken first = look.t;
+        sw_next(&look);
+        const char *label = first.kind == SW_ID && !strcmp(look.t.text, ":") ? first.text : "_";
+        int match = -1;
+        for (int i = 0; i < ac->nmethods; i++) {
+            if (ac->template_id[i] || strcmp(ac->methods[i].name, ac->methods[mi].name) ||
+                !ac->methods[i].nparams || strcmp(ac->method_labels[i][0], label)) continue;
+            if (match >= 0) { match = -1; break; }
+            match = i;
+        }
+        if (match >= 0) mi = match;
+    }
     SwFunc *method = &ac->methods[mi], specialized;
     SwActorBlock block = {0};
     int bindings[SW_MAX_GEN_PARAMS] = {0};
     if (method->is_generic) {
         SwGeneric *g = &p->generics[method->gen_index];
         char labels[16][48];
-        if (!strcmp(p->lex.t.text, "(")) sw_labeled_args(p, args, &n, line, labels);
+        if (!strcmp(p->lex.t.text, "(")) sw_isolated_args(p, method, labels, args, &n, line);
         if (n + 1 == (unsigned)g->nparams && !strcmp(p->lex.t.text, "{")) {
             int cb = g->ptypes[n], hint = p->expression_type;
             if (hint < 0 && p->cur_ret_type >= 0) {

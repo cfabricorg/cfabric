@@ -1062,7 +1062,7 @@ uint16_t sw_actor_roundtrip(SwiftParser *p, uint32_t mbox_off, int method_id, co
 void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id, uint16_t handle, const uint16_t *flat, unsigned nargs, uint16_t token, int line);
 SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line);
 SwVal sw_actor_block_call(SwiftParser *p, SwActorBlock *block, int line);
-void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line, char labels[16][48]);
+void sw_isolated_args(SwiftParser *p, SwFunc *m, char labels[16][48], SwVal *args, unsigned *n, int line);
 SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line);
 SwVal sw_isolated_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned n, int line);
 SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, int mi, SwVal receiver, int line);

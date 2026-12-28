@@ -47,7 +47,7 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
     int type = -1;
     for (int i = 0; i < count; i++) {
         SwFunc *m = &methods[i];
-        if (m->is_getter || m->is_generic || strcmp(first->name, m->name)) continue;
+        if (m->is_getter || (m->is_generic && first != m) || strcmp(first->name, m->name)) continue;
         unsigned used = 0;
         for (int j = 0; j < m->nparams; j++) {
             if (strcmp(names[i][j], labels[used])) {
@@ -181,6 +181,11 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                 SwVar *bv = sw_find_var(p, vname.text);
                 const char *field = NULL;
                 int explicit_field = 0;
+                if (!bv && p->in_actor_method && sw_is_actor(p, p->vars[0].type)) {
+                    SwActor *ac = &p->actors[p->types[p->vars[0].type].ref];
+                    int fi = sw_actor_field_index(ac, vname.text);
+                    if (fi >= 0 && !ac->nonisolated[fi]) bv = &ac->inst[p->actor_self_id].state[fi];
+                }
                 if (!bv && p->in_mutating_method) {
                     bv = sw_find_var(p, "self");
                     field = vname.text;
@@ -275,7 +280,12 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
 
 
 
-void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
+void sw_isolated_args(SwiftParser *p, SwFunc *m, char labels[16][48], SwVal *args, unsigned *n, int line) {
+    SwGeneric *g = &p->generics[m->gen_index];
+    sw_contextual_args(p, args, n, line, labels, m, m, &g->param_labels, 1, g, NULL);
+}
+
+static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                             int line, char labels[16][48]) {
     sw_contextual_args(p, args, out_n, line, labels, NULL, NULL, NULL, 0, NULL, NULL);
 }
