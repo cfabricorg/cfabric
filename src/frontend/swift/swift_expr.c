@@ -61,7 +61,7 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
     }
     if (path) return type;
     if (closure) return type >= 0 && p->types[type].kind == SW_T_CALLBACK ? type : -1;
-    if (array) return type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY ? type : -1;
+    if (array) return type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET) ? type : -1;
     if (sw_is_enum(p, type) || (type >= 0 && (p->types[type].kind == SW_T_FILE_MANAGER ||
         p->types[type].kind == SW_T_COCOA_CODE || p->types[type].kind == SW_T_URL_ERROR_CODE))) return type;
     return sw_is_struct(p, type) ? type : -1;
@@ -2512,7 +2512,7 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
             sw_die(line, "array literal exceeds the %d-element limit",
                    SW_MAX_ARRAY);
         SwVal item = context >= 0 && p->types[context].kind == SW_T_ANY ? sw_typed_expr(p, context) :
-                     context >= 0 && p->types[context].kind == SW_T_VALUE_ARRAY &&
+                     context >= 0 && (p->types[context].kind == SW_T_VALUE_ARRAY || p->types[context].kind == SW_T_SET) &&
                      (p->types[p->types[context].inner].kind == SW_T_VALUE_ARRAY ||
                       sw_is_struct(p, p->types[context].inner) || sw_is_enum(p, p->types[context].inner))
             ? sw_typed_expr(p, p->types[context].inner) : sw_expr(p, 1);
