@@ -1994,7 +1994,7 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     return out;
 }
 
-static SwVal sw_project_member(SwiftParser *p, SwVal item, int line) {
+static SwVal sw_project_component(SwiftParser *p, SwVal item, int line) {
     int elem = item.type;
     SwVal value;
     sw_expect_sym(p, ".");
@@ -2024,6 +2024,13 @@ static SwVal sw_project_member(SwiftParser *p, SwVal item, int line) {
         else sw_die(line, "unknown collection key path");
     }
     return value;
+}
+
+static SwVal sw_project_member(SwiftParser *p, SwVal item, int line) {
+    do {
+        item = sw_project_component(p, item, line);
+    } while (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."));
+    return item;
 }
 
 static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int line,
