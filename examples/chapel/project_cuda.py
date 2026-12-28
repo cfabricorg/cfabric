@@ -2,7 +2,7 @@
 """Tune a Chapel vector or residual projection for a CUDA device and an exact shape."""
 import argparse
 import ctypes as C
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 import json
 import math
@@ -481,8 +481,9 @@ def _fusion_summary(plan, paths):
     launches = [kernel(name, ptx, blocks, threads)
                 for name, (ptx, _, blocks, threads) in zip(('project_residual', 'apply'), plan.steps)]
     result = dict(batch=plan.batch, activation=plan.activation, use_bias=plan.use_bias,
-                  use_residual=plan.use_residual, layout='packed' if plan.packed else 'row_major',
-                  launches=launches)
+                  use_residual=plan.use_residual, layout=plan.layout, launches=launches)
+    if plan.comparison is not None:
+        result['comparison'] = asdict(plan.comparison)
     if plan.packed:
         words = _weight_count(plan.rows, plan.cols, True)
         result['prepare'] = kernel('pack_mma', plan.pack_ptx, *_pack_grid(words))
@@ -504,11 +505,15 @@ def main():
     fusion = parser.add_argument_group('batched residual projection')
     fusion.add_argument('--activation', choices=('RELU', 'SILU'), help='tune fused and separate launches')
     fusion.add_argument('--batch', type=int, help='inputs per projection (default 8)')
-    fusion.add_argument('--packed', action='store_true', help='use packed Tensor Core weights')
+    layouts = fusion.add_mutually_exclusive_group()
+    layouts.add_argument('--packed', action='store_true', help='use packed Tensor Core weights')
+    layouts.add_argument('--weight-uses', type=int, metavar='N',
+                         help='compare layouts for N projections per weight matrix, including the first')
     fusion.add_argument('--no-bias', action='store_true')
     fusion.add_argument('--no-residual', action='store_true')
     args = parser.parse_args()
-    if not args.activation and (args.batch is not None or args.packed or args.no_bias or args.no_residual):
+    if not args.activation and (args.batch is not None or args.packed or args.weight_uses is not None
+                                or args.no_bias or args.no_residual):
         parser.error('batched projection options require --activation')
     if args.activation and args.features != 'FP32':
         parser.error('batched projections require FP32 features')
@@ -517,7 +522,7 @@ def main():
         paths['project_residual' if args.activation else 'project'] = args.o
         if args.activation:
             paths['apply'] = args.o.with_suffix('.activate.ptx')
-            if args.packed:
+            if args.packed or args.weight_uses is not None:
                 paths['pack_mma'] = args.o.with_suffix('.pack.ptx')
     outputs = [p.resolve() for p in paths.values()]
     if len(set(outputs)) != len(outputs) or (args.profile_out and args.profile_out.resolve() in outputs):
@@ -528,7 +533,7 @@ def main():
         if args.activation:
             plan = compile_residual(**options, batch=8 if args.batch is None else args.batch,
                                     activation=args.activation, weights=args.weights or 'BF16',
-                                    packed=args.packed, use_bias=not args.no_bias,
+                                    packed=args.packed, weight_uses=args.weight_uses, use_bias=not args.no_bias,
                                     use_residual=not args.no_residual)
             extra = _fusion_summary(plan, paths)
         else:

@@ -915,6 +915,26 @@ class Chapel(unittest.TestCase):
                 invoke("--packed", "--profile-out", split["prepare"]["ptx"])
             self.assertIn(".entry cf_k_0", Path(split["prepare"]["ptx"]).read_text())
 
+            measure.return_value = {"row_major-fused": [640000]*7, "row_major-separate": [768000]*7,
+                                    "packed-fused": [512000]*7, "packed-separate": [384000]*7,
+                                    "pack": [512000]*7}
+            auto = str(Path(d)/"auto.ptx")
+            once = invoke("-o", auto, "--weight-uses", "1")
+            self.assertEqual(once["layout"], "row_major")
+            self.assertEqual(once["comparison"], dict(weight_uses=1, min_packed_uses=3, pack_us=8,
+                                                      estimated_us={"row_major": 10, "packed": 14}))
+            self.assertNotIn("prepare", once)
+            self.assertFalse(Path(d, "auto.pack.ptx").exists())
+            many = invoke("-o", auto, "--weight-uses", "4")
+            self.assertTrue(many["cached"])
+            self.assertEqual((many["layout"], many["schedule"]), ("packed", "separate"))
+            self.assertEqual(many["comparison"]["estimated_us"]["packed"], 8)
+            self.assertEqual(len(many["launches"]), 2)
+            self.assertIn(".entry cf_k_0", Path(many["prepare"]["ptx"]).read_text())
+            self.assertIn("ld.global.b64", Path(auto).read_text())
+            with mock.patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                invoke("--packed", "--weight-uses", "4")
+
     def test_cuda_fusion_rejects_bad_results(self):
         with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
             import project_cuda as tuner

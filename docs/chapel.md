@@ -424,25 +424,47 @@ are outside the timer. The GPU was shared and the benchmark left clock
 settings unchanged. Each output is checked against a CPU reference and
 must match across both paths.
 
-### Tuning activation fusion for a CUDA device
+### Tuning activation fusion and weight layout on CUDA
 
 Use the [CUDA adapter](../examples/chapel/project_cuda.py) to select the
-faster path for one shape and weight layout on an SM 80 or newer device.
+activation strategy and weight layout for one shape on an SM 80 or newer
+device. If a matrix will serve 32 projections before it changes, run
 
 ```sh
 python3 examples/chapel/project_cuda.py --rows 2048 --cols 2048 --batch 8 \
-  --weights BF16 --packed --activation SILU -o /tmp/projection.ptx
+  --weights BF16 --weight-uses 32 --activation SILU -o /tmp/projection.ptx
 ```
 
 `--activation RELU` or `--activation SILU` enables batched tuning. The
 defaults are eight FP32 inputs, row-major BF16 weights and both additions
-enabled. Use `--weights FP16`, `--packed`, `--no-bias` and `--no-residual`
-independently. The tuner compares fusion and a separate in-place activation
-for the requested layout. Packing is outside the timer. The Tensor Core
-alignment and size rules above still apply, including the scalar fallback.
+enabled. Use `--weights FP16`, `--no-bias` and `--no-residual` independently.
+Omit `--weight-uses` to keep row-major weights or pass `--packed` to force
+packing. The Tensor Core alignment and size rules above still apply,
+including the scalar fallback.
 
-The JSON result gives both median times in microseconds, the selected
-`schedule` and an ordered `launches` list with grid dimensions. With
+`--weight-uses N` counts all projections that share a matrix, including
+the first. A batch of eight inputs counts as one projection. The tuner
+times fused and separate activation launches for each layout. It compares
+the fastest row-major time with the fastest packed time plus the cost of
+one packing launch divided by N. A tie keeps row-major weights. The model
+assumes device-resident buffers and excludes host transfers, allocation
+and compilation. Use `--repeats` to change the number of calls per timing
+sample independently of N.
+
+The JSON `comparison` object gives the measured `pack_us`, the estimated
+per-projection times in `estimated_us` and the first call count where
+packing is predicted to win in `min_packed_uses`. That count is `null`
+if the packed projection itself was no faster. Changing only N reuses
+the same cached measurements and recomputes the choice. Close timings
+can shift the crossover between runs. To inspect all five timings, run
+
+```sh
+python3 bench/chapel_cuda_fusion.py --compare-layouts --rows 2048 --cols 2048
+```
+
+The JSON result gives the selected `layout`, both activation medians for
+that layout in microseconds, the selected `schedule` and an ordered
+`launches` list with grid dimensions. With
 `-o /tmp/projection.ptx`, use the files listed in the current result.
 
 | Step | File | Argument slots |
@@ -461,7 +483,7 @@ Python callers can reuse the returned plan and prepared weights.
 import ctypes as C
 from examples.chapel.project_cuda import compile_residual
 
-project = compile_residual(2, 16, 1, activation="RELU", packed=True)
+project = compile_residual(2, 16, 1, activation="RELU", weight_uses=32)
 x = (C.c_float * 16)(*([1.0] * 16))
 w = project.prepare_weights((C.c_uint16 * 32)(*([0x3f80] * 32)))  # BF16 ones
 bias = (C.c_float * 2)(1, -20)
@@ -469,16 +491,18 @@ skip = (C.c_float * 2)(2, 1)
 assert list(project(x, w, bias, skip)) == [19, 0]
 ```
 
-Supply flat FP32 arrays for `x`, `bias` and `skip`. Pass `None` for disabled
-additions. `prepare_weights` accepts raw row-major 16-bit words and returns
-the original array for a row-major plan. Each call transfers the inputs
-and returns a flat FP32 array in batch-major order.
+Inspect `project.layout` and `project.comparison` to see the choice and its
+cost estimates. Supply flat FP32 arrays for `x`, `bias` and `skip`. Pass
+`None` for disabled additions. Call `prepare_weights` once per matrix with
+raw row-major 16-bit words. It returns the original array for a row-major
+plan. Reuse its result only with the same layout. Each Python projection
+call transfers the inputs and returns a flat FP32 array in batch-major order.
 
-The tuner alternates the two paths over seven trials and verifies their
+The tuner rotates the launch order over seven trials and verifies all
 outputs before saving measurements under `fusion/` in the CUDA adapter
-cache. A tie selects fusion. The key covers the GPU and driver, shape,
-batch, layout, format, activation, enabled additions, timing settings
-and each kernel's PTX digest. A hit skips device probes. Use `--retune`
+cache. A tie within a layout selects fusion. The key covers the GPU and
+driver, shape, batch, layout, format, activation, enabled additions, timing
+settings and each kernel's PTX digest. A hit skips timing probes. Use `--retune`
 to refresh the timings under representative load. `--profile-out` copies
 the measurements for inspection. The compiler's offline `--gpu-profile`
 accepts vector profiles only. Use `-o` to export the batched kernels.
