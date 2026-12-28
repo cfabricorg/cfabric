@@ -29,8 +29,8 @@ Version 1.17.13 also ran interactively. The linker warned about duplicate
 ## CFabric-only status
 
 CFabric cannot yet compile all REPL sources. Apple Swift 6.4.2 previously
-compiled all 147 MaiCore sources into a library object. The source probe
-used a changing local checkout of pmai, at `78f3a802`.
+compiled all 147 MaiCore sources into a library object. The CFabric source
+probe below used the local pmai checkout at `489c7da9`.
 
 ## Reproduce the build probes
 
@@ -48,17 +48,40 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentRuntime+AutoEffort.swift:35` needs an actor method with an `inout RunState` parameter. |
+| MaiCore | 147 | `MaiProviderStatus.swift:168` reports a type mismatch in the loop over sorted limit names. |
 | MaiCLI | 120 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
-Across all 15 local Swift targets, 0 compiled as complete units. Eleven stopped
-at an unsupported module import. The 396 Swift files alone occupy 4.92 MB.
-The driver accepts this many inputs in a single compilation unit with
-`--grow-buffers`. Combining inputs does not resolve Swift module boundaries.
-The count excludes the C targets and external packages.
+Of 15 local Swift targets, only MaiPluginSDK emitted an object. Eleven stopped
+at an unsupported module import. MaiDocuments and MaiMarkdown stopped at
+`DOCXImporter.swift:207` and `MarkdownInline.swift:118`, respectively.
+The count excludes the C targets and external packages. With `--grow-buffers`
+the driver accepts all 396 Swift files (4,928,295 bytes) together in probe
+order. This combined build reaches `import MaiCore` in `CLIOptions.swift:2`.
+Combining source files does not resolve module boundaries.
 
-Six MaiCore files compiled in isolation. The comparison suite runs
+The standalone MaiPluginSDK object exports only `_main`. It cannot yet serve
+as an importable Swift library. To exercise the SDK, compile a caller and
+the unchanged source together. This native round trip prints
+`req provider.models models 9` on macOS.
+
+```sh
+sources=../pmai/MaiCore/Sources
+mkdir -p build/sdk-probe
+cat > build/sdk-probe/main.swift <<'EOF'
+let request = NativePluginRequest(id: "req", operation: NativePluginOperation.providerModels,
+                                  kind: "models", payload: .integer(9))
+let encoded = try PluginWireCodec.value(request)
+let incoming = try PluginWireCodec.decode(NativePluginRequest.self, from: encoded)
+print(incoming.id, incoming.operation, incoming.kind, incoming.payload?.intValue ?? 42)
+EOF
+./cfabric -I "$sources" -o build/sdk-probe/run "$sources"/MaiPluginSDK/*.swift build/sdk-probe/main.swift
+build/sdk-probe/run
+```
+
+In isolation, 18 of 147 MaiCore files compiled. This probe omits declarations
+from sibling files, so missing types such as `AgentMessage` and `JSONValue`
+also count as failures. The comparison suite runs
 `MessagePinning.swift` unchanged with two conforming structs. It checks
 String and Int identifiers, missing messages, filtered order and copies
 made before mutation. On macOS, the suite also
