@@ -26,9 +26,9 @@
  * helpers the kernel image pipeline used to shell out to.  The internal
  * linker handles all of the kernel's linker-script and shared-object
  * links (vdso, realmode, compressed, setup and the final vmlinux from
- * built-in.a).  The only remaining external tool in a cfpkg kernel
- * build is gcc for the 16-bit setup C objects.  relocs tables are
- * generated internally (elf_relocs_generate). */
+ * built-in.a); C and assembly TUs (including the -m16 setup code) are
+ * compiled and assembled by cfabric, and relocs tables are generated
+ * internally (elf_relocs_generate). */
 #include "kernel.h"
 #include "util.h"
 
@@ -12327,10 +12327,10 @@ static int kernel_gen_images(const char *srcdir) {
         fprintf(stderr, "cfpkg kernel: generating piggy.o failed\n");
         return -1;
     }
-    /* 4. compressed objects: C via cfabric, .S via gcc for now.  The
-     * earlier blocker (absolute R_X86_64_64 against __sl_ static locals,
-     * rejected by the -pie link) is fixed by not folding &sym+/-const
-     * to absolute materializations under -fPIE (CLI_PIC). */
+    /* 4. compressed objects: C and .S via cfabric.  The earlier blocker
+     * (absolute R_X86_64_64 against __sl_ static locals, rejected by the
+     * -pie link) is fixed by not folding &sym+/-const to absolute
+     * materializations under -fPIE (CLI_PIC). */
     {
         static const char *const comp_cflags[] = {
             "-nostdinc", "-I./arch/x86/include", "-I./arch/x86/include/generated",
@@ -12615,12 +12615,16 @@ static int kernel_gen_images(const char *srcdir) {
                 remove(tmps);
                 continue;
             }
-            /* Setup C objects are 16-bit code16gcc code.  cfabric's IA-32
-             * backend can emit them (-m16: see docs/linux-kernel-boot.md),
-             * but CF's code is much larger than gcc's and a full setup image
-             * exceeds the 32 KiB real-mode limit asserted by setup.ld, so
-             * gcc remains the compiler for these objects. */
-            argv[argc++] = "gcc";
+            /* Setup C objects are 16-bit code16gcc code, compiled with the
+             * IA-32 -m16 backend (see docs/linux-kernel-boot.md). */
+            char *cfabric_path = kernel_find_cfabric_path();
+            if (!cfabric_path) {
+                fprintf(stderr, "cfpkg kernel: cannot locate cfabric for setup compile\n");
+                return -1;
+            }
+            argv[argc++] = cfabric_path;
+            argv[argc++] = "--arch=i386";
+            argv[argc++] = "--grow-buffers";
             for (size_t i = 0; i < sizeof(setup_cflags) / sizeof(setup_cflags[0]); i++)
                 argv[argc++] = (char *)setup_cflags[i];
             char *san = sanitize_stem(setup_objs[v]);
@@ -12642,8 +12646,10 @@ static int kernel_gen_images(const char *srcdir) {
             argv[argc] = NULL;
             if (run_in_dir(argv, srcdir) != 0) {
                 fprintf(stderr, "cfpkg kernel: compiling %s failed\n", src);
+                free(cfabric_path);
                 return -1;
             }
+            free(cfabric_path);
         }
         /* setup.elf link */
         {

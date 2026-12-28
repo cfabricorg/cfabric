@@ -264,50 +264,57 @@ Bugs fixed on the way from a working exec to a printing `/init`:
   memory form (`DD /7`, not `DF /7`), `lgdtl`/`lidtl` prefixes and
   memory operands, `lcall` through memory, and `[ebp]`-style base
   displacements.
-* **IA-32 `-m16` (code16gcc) code generation**: the IA-32 backend now
-  emits the 16-bit real-mode encodings with 32-bit operand/address
-  defaults (`0x66` for 32-bit operands, `0x67` for 32-bit addressing,
-  `66 E8`/`66 C3` call/ret, `66 E9`/`66 0F 8x` near branches, used
-  callee-saved save/restore), plus `OP_REG_READ`/`OP_REG_WRITE` for
-  register-`asm()` variables. `synth_x86_asm` uses `.code16` encoding
-  under `-m16`. All 21 setup C files compile with `cfabric --arch=i386
-  -m16`; mixed builds replacing 8 setup C files (including `pm`,
-  `cpuflags`, `memory`, `tty`, `video`, `video-vga`, `video-vesa`)
-  with CF-compiled objects boot to `/init` (6/6). Subsequent density
-  work shrank the full-CF setup image substantially:
-  - inline asm template, constraint and clobber text moved to a
-    non-emitted metadata pool (`TOK_META_STR`, `g_cf.meta_pool`), so
-    setup `.rodata` shrank from 12.5 KB to 2.0 KB (`main.o` 726 → 206
-    bytes);
-  - `-Os` now selects an IA-32 size mode in PnR that keeps the
-    callee-saved GPRs free for combinational temporaries instead of
-    pinning flop slots (71.4 → 55.5 KB of C code);
-  - `load_int_op()` reuses a constant's register home instead of
-    re-materializing `mov $imm` at every use (→ 51.9 KB);
-  - spilled `CONST` nodes no longer emit a dead store (their uses
-    rematerialize) and ALU/CMP with a constant operand use immediate
-    forms (→ 51.1 KB);
-  - the shared ELF32 globals writer no longer appends NOBITS `.bss`
-    zeros to `.data` (the setup `.data` shrank from 5,440 to 464 bytes);
-  - the IA-32 prologue/epilogue only save the callee-saved registers
-    actually used (all three when the function has inline asm) and use
-    4-byte stack alignment under `-m16`.
-  Linked results: the full-CF setup has `_end = 0xeb40` (60,224 bytes;
-  `.text` 51,086 + `.inittext` 707) vs the 32 KiB `setup.ld` ASSERT,
-  down from 96,032 bytes. A mixed setup with 12 of the 21 C files
-  compiled by CF (`-m16 -Os`: `main`, `video`, `video-vga`,
-  `video-vesa`, `pm`, `cpuflags`, `tty`, `memory`, `cpu`, `cmdline`,
-  `regs`, `version`, `edd`) has `_end = 0x7660` (30,304 bytes) and
-  boots 5/5. **Remaining blocker**: the full-CF image is still 1.84×
-  the 32 KiB limit (needs ≤ ~24 KB of code; currently 51 KB). Even CF's
-  mature x86-64 backend produces 33.1 KB of code for the same setup C,
-  and limiting its register pool to 3 regs grows that to 46.5 KB
-  (+40%), so a 6-register IA-32 allocation is estimated at 45–50 KB.
-  `tools/cfpkg/kernel.c` therefore still compiles the setup C objects
-  with `gcc -m16`; finishing this requires a larger IR/emitter size
-  campaign that also improves x86-64 (register allocation over
-  eax/ecx/edx, memory-operand and RMW folding, compare+branch fusion,
-  and reducing the emitted IR node count).
+* **IA-32 `-m16` (code16gcc) code generation**: the IA-32 backend emits
+  16-bit real-mode code with a 32-bit register model and operand/address
+  prefixes only where needed (`66` for 32-bit operands, `67` for 32-bit
+  addressing, native `[bp+disp8/16]` frame accesses without `0x67`,
+  `66 E8`/`66 C3` call/ret, rel16/rel8 intra-function branches, 4-byte
+  stack alignment, only-used callee saves), plus `OP_REG_READ`/
+  `OP_REG_WRITE` for register-`asm()` variables and `.code16` encoding
+  in `synth_x86_asm`. All 21 setup C files compile with `cfabric
+  --arch=i386 --grow-buffers -m16 -Os` and link through the internal
+  `cfpkg kernel tool ld`; the setup `.S` files use the standalone
+  assembler. The resulting full-CF setup image fits the real-mode
+  limit:
+  - inline asm template, constraint and clobber text lives in a
+    non-emitted metadata pool (`TOK_META_STR`, `g_cf.meta_pool`),
+    shrinking setup `.rodata` from 12.5 KB to 1,942 bytes;
+  - `-Os` skips size-unprofitable IR passes (`inline`, `if_convert`,
+    `loop_peel`, `loop_unroll`), avoids expanding repeated non-trivial
+    static-inline helpers, and uses clobber-aware caller-saved register
+    allocation (`eax`/`edx` plus one pinned callee-saved flop, with
+    `ecx` left as scratch); scalar `-mregparm` parameters can stay in
+    their incoming registers when no call/clobber overlaps them;
+  - constants fold into ALU/CMP/branches, memory stores (including
+    `and [mem], 0` zeroing), `RET`, `ARG` and `FFLOP_WR`; zeroing and
+    `setcc` results use short `and`/`movzx` forms; ALU/CMP/branch
+    operands fold single-use memory loads and constant indexes; RMW
+    slot updates and self-copy slot writes are folded; late branch
+    fusion turns compare+setcc/test+branch sequences into direct
+    flag-consuming branches; single-write flop forwarding removes
+    redundant slot traffic; inline asm operands are staged directly
+    with clobber masks;
+  - frame-relative memory uses 16-bit `[bp+disp]`; stack arguments push
+    spilled/folded values directly from memory; absolute indirect calls
+    use `66 FF 15 disp32`; a post-emission pass relaxes forward rel16
+    branches to rel8 and rewrites existing short/shared-epilogue branch
+    displacements after layout;
+  - spilled `CONST` nodes no longer emit dead stores, ALU/CMP with a
+    constant uses immediate forms, `load_int_op()` reuses constant home
+    registers, and the shared ELF32 globals writer keeps NOBITS `.bss`
+    out of `.data` (setup `.data` shrank from 5,440 to 464 bytes).
+  Linked all-CF setup result: `_end = 0x7f90` (32,656 bytes; `.text`
+  0x5d48 = 23,880, `.inittext` 0x1b6 = 438, `.rodata` 0x796 = 1,942,
+  `.data` 0x1d0 = 464, `.bss` 0x1380 = 4,992), 112 bytes below
+  `setup.ld`'s `ASSERT(_end <= 0x8000)` and down from 96,032 bytes.
+  A clean full build with a poisoned `PATH` (fake failing `gcc`, `cc`,
+  `ld`, `as`, `objcopy`, `awk`, `sh`, `make`, etc. shadowing the host
+  tools) succeeds in ~29 s; the bzImage boots 5/5 normally and 3/3
+  under QEMU `-icount shift=8,sleep=off`; two clean builds are
+  byte-identical (760 objects, `built-in.a`, the intermediate
+  `vmlinux` images, `System.map`, `setup.bin`, `bzImage`). The setup C
+  objects are compiled by `cfabric`; no external gcc/binutils/awk/shell
+  invocation remains in `cfpkg kernel linux build`.
 
 Regression coverage lives in `tests/core/test_correctness_fixes.py`
 (257 checks), including object-level checks for the `%c[func]` direct
@@ -488,8 +495,9 @@ exactly like the Kbuild+shim build):
    records: TU set matches (678 C TUs) and effective flag sets
    match for 678/678.
 4. TU compilation in-tree: C via cfabric (fork pool, `-jN`,
-   mtime freshness), main-kernel `.S` via gcc (vDSO and realmode
-   `.S` via cfabric); composites via `ld -r`;
+   mtime freshness), main-kernel/vDSO/realmode/compressed/setup `.S`
+   via cfabric's standalone x86 assembler; composites via the internal
+   `ld -r`;
    `init/version-timestamp.o` by its special rule. 700 TUs built
    with 0 failures in ~5 s wall at `-j32`; 778 of the oracle
    tree's 792 objects are byte-identical after a cfpkg build
@@ -507,10 +515,10 @@ exactly like the Kbuild+shim build):
    appended when `CONFIG_X86_NEED_RELOCS=y`), DEFLATE-gzip
    compression (the kernel decompressor accepts it; the image is
    ~4.8 MB), `piggy.S` via mkpiggy, compressed
-   C objects via cfabric (`head_64.S` still via GNU as),
-   compressed `vmlinux` link, `zoffset.h`, setup objects and
-   `setup.elf` link, and the `tools/build` concatenation/CRC logic
-   reimplemented in C.
+   and assembly objects via cfabric (including `head_64.S`, setup and
+   `-m16` setup C), compressed `vmlinux` link, `zoffset.h`, setup
+   `setup.elf` link via the internal linker, and the `tools/build`
+   concatenation/CRC logic reimplemented in C.
 
 Internalized since the hybrid phase (all verified against the system
 tools on the v6.12 allnoconfig tree, whose bzImage boots to `/init`):
@@ -522,32 +530,25 @@ probe object read back through its symtab (no gcc `-S`); `awk` for
 `inat-tables.c`, `sh` for `capflags.c`, and the `gen_crc32table` /
 `mkcpustr` hostprogs, all reimplemented in C in `kernel.c`.
 
-Remaining external tools in this flow (documented hybrid-phase
-exceptions, same boundaries as the Kbuild+shim build): GNU `ld` for
-the linker-script and shared-object links (vdso64.so, realmode.elf,
-compressed vmlinux, setup.elf, kallsyms/final vmlinux), and gcc for
-`.S` assembly and the setup C objects. The compressed C objects are
-now compiled with cfabric (the `&sym±const` absolute fold is gated
-off under `-fPIE`, whose ABS64 relocs the `-pie` compressed link
-rejects), `piggy.o`/`kernel_info.o`/`idt_handlers_64.o` and the
-kallsyms tables are generated directly as ELF objects by cfpkg, and
-the `conmakehash` hostprog is built with cfabric itself. `-mregparm`
-is implemented in the IA-32 backend; `-m16` (code16gcc) is parsed
-but refused by the emitter until operand/address-size prefix
-emission lands, which also blocks the setup C objects. Remaining
-`.S` files (compressed `head_64.S`, setup and main-kernel entry
-code) still go through GNU as: cfabric's assembler frontend now
-encodes standalone x86/x64 assembly through the same encoders as
-inline asm (two-pass labels, relocation descriptors, extern
-patching at link finalize, PLT32/PC32/ABS32/64 relocs in objects,
-per-section buffers with `.pushsection`/`.popsection`, `.macro`/
-`.rept` expansion, conditional assembly, SSE registers, and
-`.code16` with native 16-bit addressing, rel16 branches and
-ABS16 relocs). The vDSO and realmode (`rm/*.S`, mixed
-`.code16`/`.code32`/`.code64` in one ELF32 object) images already
-assemble with cfabric and boot; GOT forms (`@GOTPCREL`) are not
-yet supported. (The `relocs` hostprog is also reimplemented
-internally.) `CONFIG_SMP` kernels do not yet work: with
+No external tools remain in a `cfpkg kernel linux build`: all C and
+`.S` TUs (main kernel, vDSO, realmode, compressed decompressor and
+`-m16` setup code) are compiled/assembled by cfabric, all links use
+the internal linker, and `objcopy`/`ar`/`relocs`/hostprogs are
+reimplemented in C. cfabric's assembler frontend encodes standalone
+x86/x64 assembly through the same encoders as inline asm (two-pass
+labels, relocation descriptors, extern patching at link finalize,
+PLT32/PC32/ABS32/64 relocs in objects, per-section buffers with
+`.pushsection`/`.popsection`, `.macro`/`.rept` expansion, conditional
+assembly, SSE registers, and `.code16` with native 16-bit addressing,
+rel16/rel8 branches and ABS16 relocs); the kernel tree's assembly
+avoids GOT forms (`@GOTPCREL` is still not supported for arbitrary
+GAS input). The compressed C objects are compiled with cfabric (the
+`&sym±const` absolute fold is gated off under `-fPIE`, whose ABS64
+relocs the `-pie` compressed link rejects), `piggy.o`/`kernel_info.o`/
+`idt_handlers_64.o` and the kallsyms tables are generated directly as
+ELF objects by cfpkg, and the `conmakehash` hostprog is built with
+cfabric itself. `-mregparm` and `-m16` (code16gcc) are implemented in
+the IA-32 backend. `CONFIG_SMP` kernels do not yet work: with
 `CONFIG_CC_HAS_NAMED_AS` the percpu headers emit `__seg_gs`
 named-address-space types, which cfabric parses but whose
 segment-displaced codegen is not implemented (percpu accesses
@@ -590,7 +591,7 @@ run at all — see Open issues). Per-phase breakdown
 | images (compressed+setup+bzImage) | 2.09 | 2.12 |
 
 TU compilation dominates serial time (~89%); at `-j32` the
-fixed costs (headers ~1.9 s — bounds/asm-offsets gcc compiles,
+fixed costs (headers ~1.9 s — bounds/asm-offsets probe compiles,
 hostprog builds, shipped-file copies — and images 2.2 s —
 compressed/setup object compiles plus the DEFLATE-gzip write)
 are ~45% of wall. The cfpkg-built bzImage used to intermittently
@@ -787,16 +788,14 @@ for `record_param_consts` and the empty-body func-body lookup
   QEMU; booting on a CPU with CET IBT enforcement would need the endbr
   seal pass. The sorttable pass is also skipped.
 * **`cfpkg kernel linux build` gaps**: objtool is not yet run (see the
-  objtool/IBT item above), the sorttable pass
-  is skipped, kallsyms uses identity tokens instead of compressed
-  tokens (larger image, same semantics; deferred -- the
-  kallsyms-passes phase is 0.4 s), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), only the gcc invocation for the
-  16-bit setup C objects (`-m16`, code16gcc) remains external -- cfabric
-  can emit them (`-m16` works and mixed builds boot) but the resulting
-  setup image is ~60 KB, over the 32 KiB real-mode limit asserted by
-  `setup.ld` -- only x86_64 configs are supported, and a
-  non-empty `CONFIG_INITRAMFS_SOURCE` is rejected. See "Building
-  without Kbuild" above.
+  objtool/IBT item above), the sorttable pass is skipped, kallsyms
+  uses identity tokens instead of compressed tokens (larger image,
+  same semantics; deferred -- the kallsyms-passes phase is 0.4 s),
+  gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), only x86_64
+  configs are supported, and a non-empty `CONFIG_INITRAMFS_SOURCE` is
+  rejected. The setup C objects are now built by cfabric with `-m16`
+  and fit the real-mode limit (`_end = 0x7f90`), so the build has no
+  external gcc/ld dependency; see "Building without Kbuild" above.
 
 ## Licensing note
 
