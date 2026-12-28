@@ -5171,6 +5171,9 @@ SwVal sw_primary(SwiftParser *p) {
             !sw_find_var(p, tok.text)) {
             if (!strcmp(tok.text, "Self") && p->static_owner && sw_scope_name(p))
                 snprintf(tok.text, sizeof(tok.text), "%s", sw_scope_name(p));
+            int nominal = sw_named_type(p, tok.text);
+            if (sw_is_enum(p, nominal) || sw_is_struct(p, nominal) || sw_is_class(p, nominal))
+                sw_type_display(p, nominal, tok.text, sizeof(tok.text));
             SwEnum *en = sw_enum_find(p, tok.text);
             SwStruct *sd = sw_struct_find(p, tok.text);
             SwClass *cd = sw_class_find(p, tok.text);
