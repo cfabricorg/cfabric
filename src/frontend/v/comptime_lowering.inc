@@ -289,6 +289,13 @@ static VValue binding_record(VParser *p, const VComptimeField *binding, int at) 
     return value;
 }
 
+/* Reflection keeps the full spelling of .member in one entry. Replay
+ * its two tokens when checking the argument against the schema type. */
+static VLexer schema_argument(VToken arg) {
+    if (arg.kind == '.') arg.text.len = 1;
+    return (VLexer){.token = arg, .next = arg.text.ptr + arg.text.len};
+}
+
 /* A narrowed selector reads the schema. Passing the attribute itself
  * still produces the original VAttribute metadata. */
 static VValue schema_value(VParser *p, const VComptimeField *binding) {
@@ -304,7 +311,7 @@ static VValue schema_value(VParser *p, const VComptimeField *binding) {
             cf_die(argument.line, "V: invalid argument for attribute '%s'", schema->name);
         const VField *field = &schema->fields[index];
         VLexer resume = p->lex;
-        p->lex = (VLexer){.token = argument, .next = argument.text.ptr + argument.text.len};
+        p->lex = schema_argument(argument);
         VValue item = typed_expression(p, 1, field->type);
         p->lex = resume;
         store_field(p, value, field, coerce(p, field->type, item, argument.line, false));
@@ -818,7 +825,7 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
                 if (!part.argument.kind || (part.key.len ? !cf_str_eq(part.key, member.token.text) : i != (uint32_t)index))
                     continue;
                 VToken arg = part.argument;
-                p->lex = (VLexer){.token = arg, .next = arg.text.ptr + arg.text.len};
+                p->lex = schema_argument(arg);
                 VStaticValue value = comptime_scalar(p);
                 p->lex = member;
                 v_advance(&p->lex);

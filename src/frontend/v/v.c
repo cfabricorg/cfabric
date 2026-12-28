@@ -20058,7 +20058,11 @@ static void add_metadata(VParser *p, VMemberAttributes *attributes, VToken attr,
             v_advance(&p->lex);
             v_advance(&p->lex);
         }
-        VToken item = metadata_argument(p);
+        VToken item = token(p);
+        if (take(p, '.')) {
+            VToken member = expect(p, V_NAME, "an enum member in an attribute");
+            item.text = cf_str_between(item.text.ptr, member.text.ptr + member.text.len);
+        } else item = metadata_argument(p);
         if (!position && (!key.len || (cf_str_eq(attr.text, CF_STR_LIT("deprecated")) &&
                                        cf_str_eq(key, CF_STR_LIT("msg"))))) {
             field_attributes.data[start].argument = item;
