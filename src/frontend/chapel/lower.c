@@ -37,6 +37,53 @@ static void proc_name(Parser *p, Symbol *s) {
     else emit(p, "ch_proc%d", s->id);
 }
 
+static void expr(Parser *p, Expr *e);
+
+/* A coordinate from the same axis already has a zero-based storage offset.
+ * For other subscripts check against the snapshotted logical domain. */
+static void offset(Parser *p, Domain *d, int axis, Expr *index) {
+    Symbol *iv = index->symbol;
+    if (index->kind == VARIABLE && iv->iteration == d && iv->axis == axis) {
+        emit(p, "v%d", iv->id);
+        return;
+    }
+    emit(p, "ch_index(");
+    expr(p, index);
+    emit(p, ", lo%d_%d, n%d_%d)", d->id, axis, d->id, axis);
+}
+
+static void domain(Parser *p, Domain *d) {
+    int id = d->id;
+    for (int i = 0; i < d->rank; i++) {
+        emit(p, "long long lo%d_%d = ", id, i);
+        expr(p, d->lo[i]);
+        emit(p, ";\nint n%d_%d = ch_extent(lo%d_%d, ", id, i, id, i);
+        expr(p, d->hi[i]);
+        emit(p, ", %d);\n", d->inclusive[i]);
+    }
+    emit(p, "long long size%d = (long long)n%d_0", id, id);
+    if (d->rank == 2) emit(p, " * n%d_1", id);
+    emit(p, ";\n");
+}
+
+static void array_decl(Parser *p, Symbol *sym) {
+    const char *type = ctype(sym->type);
+    emit(p, "%s *v%d = (%s*)ch_alloc(size%d, sizeof(%s));\n",
+         type, sym->id, type, sym->domain->id, type);
+}
+
+/* Both statements and loops can introduce a reduction initializer. */
+static void reduction(Parser *p, Expr *e, int id) {
+    emit(p, "%s v%d = 0;\n", ctype(e->type), id);
+    emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
+         id, id, e->symbol->domain->id, id);
+    emit(p, "v%d += ", id);
+    p->reduce_id = id;
+    expr(p, e->left);
+    p->reduce_id = 0;
+    emit(p, ";\n}\n");
+}
+
 static void expr(Parser *p, Expr *e) {
     const char *text = e->token.text;
     switch (e->kind) {
@@ -45,7 +92,34 @@ static void expr(Parser *p, Expr *e) {
         else if (e->type == I64) emit(p, "%lldLL", strtoll(text, NULL, 10));
         else emit(p, "%s", text);
         break;
-    case VARIABLE: emit(p, "v%d", e->symbol->id); break;
+    case VARIABLE: {
+        Symbol *v = e->symbol;
+        if (v->iteration) emit(p, "(v%d + lo%d_%d)", v->id, v->iteration->id, v->axis);
+        else if (v->domain) emit(p, "v%d[r%d]", v->id, p->reduce_id);
+        else emit(p, "v%d", v->id);
+        break;
+    }
+    case INDEX: {
+        Domain *d = e->symbol->domain;
+        emit(p, "v%d[", e->symbol->id);
+        offset(p, d, 0, e->left);
+        if (d->rank == 2) {
+            emit(p, " * n%d_1 + ", d->id);
+            offset(p, d, 1, e->right);
+        }
+        emit(p, "]");
+        break;
+    }
+    case REDUCE:
+        ch_error(p, e->token, "reduction requires a direct initializer or writeln");
+    case MAXIMUM:
+    case MINIMUM:
+        emit(p, "ch_%s%d(", text, e->type);
+        expr(p, e->left);
+        emit(p, ", ");
+        expr(p, e->right);
+        emit(p, ")");
+        break;
     case UNARY:
     case CAST:
         if (e->kind == CAST) emit(p, "((%s)(", ctype(e->type));
@@ -81,6 +155,16 @@ static void block(Parser *p, Stmt *s) {
 }
 
 static void range_loop(Parser *p, Stmt *s) {
+    if (s->domain) {
+        for (int i = 0; i < s->domain->rank; i++) {
+            int v = s->indices[i]->id;
+            emit(p, "for (long long v%d = 0; v%d < n%d_%d; v%d++) {\n",
+                 v, v, s->domain->id, i, v);
+        }
+        statements(p, s->body);
+        for (int i = 0; i < s->domain->rank; i++) emit(p, "}\n");
+        return;
+    }
     int id = s->symbol->id;
     emit(p, "{ long long lo%d = ", id);
     expr(p, s->value);
@@ -95,21 +179,42 @@ static void range_loop(Parser *p, Stmt *s) {
 }
 
 static void statements(Parser *p, Stmt *s) {
+    Stmt *first = s;
     for (; s; s = s->next) {
         Symbol *sym = s->symbol;
         switch (s->kind) {
         case DECL:
+            if (s->domain) domain(p, s->domain);
+            if (sym->domain) {
+                if (sym->type)
+                    for (Symbol *a = sym; a; a = a->next_array) array_decl(p, a);
+                break;
+            }
+            if (s->value && s->value->kind == REDUCE) {
+                if (sym->type != s->value->type)
+                    ch_error(p, s->token, "unsupported reduction conversion");
+                reduction(p, s->value, sym->id);
+                break;
+            }
             emit(p, "%s v%d = ", ctype(sym->type), sym->id);
             if (s->value) expr(p, s->value);
             else emit(p, "0");
             emit(p, ";\n");
             break;
         case ASSIGN:
-            emit(p, "v%d %s ", sym->id, s->token.text);
+            expr(p, s->target);
+            emit(p, " %s ", s->token.text);
             expr(p, s->value);
             emit(p, ";\n");
             break;
         case OUTPUT:
+            if (s->value->kind == REDUCE) {
+                int id = ++p->next_id;
+                reduction(p, s->value, id);
+                if (s->value->type >= F32) emit(p, "printf(\"%%g\\n\", (double)v%d);\n", id);
+                else emit(p, "printf(\"%%lld\\n\", (long long)v%d);\n", id);
+                break;
+            }
             if (s->value->type == BOOL) {
                 emit(p, "printf(\"%%s\\n\", ");
                 expr(p, s->value);
@@ -135,18 +240,61 @@ static void statements(Parser *p, Stmt *s) {
         case FOR_STMT: range_loop(p, s); break;
         case BLOCK: block(p, s->body); break;
         case RETURN_STMT:
+            emit(p, "{\n");
+            if (s->value) {
+                emit(p, "%s result = ", ctype(s->value->type));
+                expr(p, s->value);
+                emit(p, ";\n");
+            }
+            for (Symbol *a = sym; a && !a->procedure; a = a->previous)
+                if (a->domain && a->type) emit(p, "free(v%d);\n", a->id);
+            emit(p, "return%s; }\n", s->value ? " result" : "");
+            break;
         case CALL_STMT:
-            if (s->kind == RETURN_STMT) emit(p, "return ");
-            if (s->value) expr(p, s->value);
+            expr(p, s->value);
             emit(p, ";\n");
             break;
         case PROCEDURE: ch_error(p, s->token, "nested procedure");
         }
     }
+    for (Stmt *d = first; d; d = d->next) {
+        if (d->kind == DECL && d->symbol->type && d->symbol->domain)
+            for (Symbol *a = d->symbol; a; a = a->next_array) emit(p, "free(v%d);\n", a->id);
+    }
 }
+
+/* Extents fit the current i32 affine proof domain. Do the subtraction
+ * unsigned so empty ranges and extreme signed endpoints cannot overflow. */
+static const char array_runtime[] =
+    "extern void *calloc(unsigned long long, unsigned long long);\n"
+    "extern void free(void *); extern void exit(int);\n"
+    "static int ch_extent(long long lo, long long hi, int inclusive) {\n"
+    "  if (hi < lo) return 0;\n"
+    "  unsigned long long n = (unsigned long long)hi - (unsigned long long)lo;\n"
+    "  if (n > 2147483647ULL - inclusive) { printf(\"Chapel domain too large\\n\"); exit(1); }\n"
+    "  return (int)n + inclusive;\n"
+    "}\n"
+    "static long long ch_index(long long i, long long lo, int n) {\n"
+    "  unsigned long long j = (unsigned long long)i - (unsigned long long)lo;\n"
+    "  if (j >= (unsigned long long)n) { printf(\"Chapel index out of bounds\\n\"); exit(1); }\n"
+    "  return j;\n"
+    "}\n"
+    "static void *ch_alloc(long long n, unsigned long long width) {\n"
+    "  if (n == 0) return 0;\n"
+    "  if ((unsigned long long)n > 9223372036854775807ULL / width) exit(1);\n"
+    "  void *a = calloc(n, width);\n"
+    "  if (!a) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
+    "  return a;\n"
+    "}\n";
 
 void ch_lower(Parser *p) {
     emit(p, "extern int printf(const char *, ...);\n");
+    if (p->arrays) emit(p, "%s", array_runtime);
+    for (Type t = I32; t <= F64; t++) {
+        const char *ty = ctype(t);
+        if (p->max_used[t]) emit(p, "static inline %s ch_max%d(%s a, %s b) { return a > b ? a : b; }\n", ty, t, ty, ty);
+        if (p->min_used[t]) emit(p, "static inline %s ch_min%d(%s a, %s b) { return a < b ? a : b; }\n", ty, t, ty, ty);
+    }
     Symbol *entry = NULL;
     bool library = false;
     for (Stmt *fn = p->functions; fn; fn = fn->next) {

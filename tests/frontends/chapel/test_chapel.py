@@ -57,6 +57,49 @@ class Chapel(unittest.TestCase):
         self.reject("var x: int = 1.5;", "narrowing")
         self.reject("var x = " + "(" * 200 + "1" + ")" * 200 + ";", "nesting limit")
 
+    def test_domain_relu(self):
+        src = ROOT / "examples/chapel/relu.chpl"
+        for flags in ([], ["--parallel=4", "--explain-parallel"]):
+            result = run(*flags, src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "0")
+            if flags:
+                self.assertIn("arrays=2", result.stderr)
+                self.assertGreaterEqual(result.stderr.count("[dispatch] chunks=32"), 2)
+
+    def test_rectangles(self):
+        self.check("""
+            const D = {-1..1, 2..<6};
+            var x: [D] int;
+            forall (i,j) in D do x[i,j] = i*10+j;
+            writeln(x[-1,2]); writeln(x[1,5]); writeln(+ reduce x);
+        """, "-8\n15\n42")
+        self.check("var a: [4..<4] int; writeln(+ reduce a);", "0")
+        self.check("""
+            proc dot(n: int): int {
+                const D = {1..n};
+                var x, y: [D] int;
+                forall i in D { x[i] = i; y[i] = 2*i; }
+                const z = + reduce (x * y);
+                return z;
+            }
+            writeln(dot(0)); writeln(dot(1)); writeln(dot(17));
+        """, "0\n2\n3570")
+
+    def test_array_checks(self):
+        self.reject("var a: [0..<3] int; writeln(a);", "indices")
+        self.reject("const D = {1..2,1..2}; forall i in D do writeln(i);", "rank")
+        self.reject("var a = 0; forall i in 1..5 do a += i;", "capture")
+        self.reject("proc f(): int { var x = 1; }", "without returning")
+        for source, msg in [
+            ("var a: [1..3] int; writeln(a[0]);", "out of bounds"),
+            ("var a: [1..3] int; a[4] = 1;", "out of bounds"),
+            ("var a: [0..2147483647] int;", "domain too large"),
+        ]:
+            result = run("--lang=chapel", "-e", source)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(msg, result.stdout + result.stderr)
+
     def test_export(self):
         with tempfile.TemporaryDirectory() as directory:
             src = Path(directory) / "kernel.chpl"

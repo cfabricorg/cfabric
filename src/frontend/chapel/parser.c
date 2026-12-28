@@ -100,6 +100,30 @@ static Expr *call(Parser *p, Symbol *s) {
     return e;
 }
 
+static Expr *reference(Parser *p, Symbol *s, Lexeme t) {
+    if (s->type == UNKNOWN) ch_error(p, t, "expected scalar or array");
+    Expr *e = node(p, VARIABLE, t, s->type, NULL, NULL);
+    e->symbol = s;
+    if (!s->domain) return e;
+    if (!take(p, "[")) {
+        if (!p->reducing) ch_error(p, t, "expected array indices");
+        if (!p->reduction) p->reduction = s;
+        if (s->domain != p->reduction->domain)
+            ch_error(p, t, "unsupported reduction across different domains");
+        return e;
+    }
+    e->kind = INDEX;
+    e->left = expression(p, 1);
+    check_value(p, I64, e->left);
+    if (s->domain->rank == 2) {
+        expect(p, ",");
+        e->right = expression(p, 1);
+        check_value(p, I64, e->right);
+    }
+    expect(p, "]");
+    return e;
+}
+
 static Expr *primary(Parser *p) {
     Lexeme t = p->token;
     if (take(p, "(")) {
@@ -108,6 +132,18 @@ static Expr *primary(Parser *p) {
         return e;
     }
     if (take(p, "-") || take(p, "+") || take(p, "!")) {
+        if (*t.text == '+' && take(p, "reduce")) {
+            if (p->reducing) ch_error(p, t, "nested reduction is unsupported");
+            p->reducing = true;
+            Expr *arg = expression(p, 7);
+            p->reducing = false;
+            if (!p->reduction || arg->type < I32)
+                ch_error(p, t, "expected numeric array reduction");
+            Expr *r = node(p, REDUCE, t, arg->type, arg, NULL);
+            r->symbol = p->reduction;
+            p->reduction = NULL;
+            return r;
+        }
         Expr *arg = expression(p, 7);
         if (arg->type <= VOID_TYPE || (arg->type == BOOL) != (*t.text == '!'))
             ch_error(p, t, "invalid unary operand");
@@ -123,11 +159,21 @@ static Expr *primary(Parser *p) {
         }
         return node(p, LITERAL, t, t.kind == INTEGER ? I64 : F64, NULL, NULL);
     }
+    if (take(p, "max") || take(p, "min")) {
+        expect(p, "(");
+        Expr *a = expression(p, 1);
+        expect(p, ",");
+        Expr *b = expression(p, 1);
+        expect(p, ")");
+        if (a->type < I32 || a->type != b->type)
+            ch_error(p, t, "expected matching numeric operands");
+        bool maximum = !strcmp(t.text, "max");
+        (maximum ? p->max_used : p->min_used)[a->type] = true;
+        return node(p, maximum ? MAXIMUM : MINIMUM, t, a->type, a, b);
+    }
     Symbol *s = lookup(p, identifier(p));
     if (s->procedure) return call(p, s);
-    Expr *e = node(p, VARIABLE, t, s->type, NULL, NULL);
-    e->symbol = s;
-    return e;
+    return reference(p, s, t);
 }
 
 static int precedence(Parser *p) {
@@ -180,37 +226,117 @@ static Stmt *body(Parser *p, bool single) {
     return head;
 }
 
+static Domain *domain_literal(Parser *p) {
+    Domain *d = ch_alloc(p, sizeof(*d));
+    d->id = ++p->next_id;
+    do {
+        int axis = d->rank++;
+        if (axis >= MAX_RANK) ch_error(p, p->token, "unsupported domain rank");
+        d->lo[axis] = expression(p, 1);
+        d->inclusive[axis] = take(p, "..");
+        if (!d->inclusive[axis]) expect(p, "..<");
+        d->hi[axis] = expression(p, 1);
+        check_value(p, I64, d->lo[axis]);
+        check_value(p, I64, d->hi[axis]);
+    } while (take(p, ","));
+    p->arrays = true;
+    return d;
+}
+
+static Domain *named_domain(Parser *p) {
+    if (p->token.kind != IDENT) return NULL;
+    for (Symbol *s = p->symbols; s; s = s->previous) {
+        if (!at(p, s->name.text)) continue;
+        if (s->type != UNKNOWN || !s->domain) return NULL;
+        pop(p);
+        return s->domain;
+    }
+    return NULL;
+}
+
 static void declaration(Parser *p, Stmt *s) {
     bool immutable = !at(p, "var");
     pop(p);
     Lexeme name = identifier(p);
-    Type type = take(p, ":") ? parse_type(p) : UNKNOWN;
+    typedef struct Name { Lexeme token; struct Name *next; } Name;
+    Name *first = NULL, **next = &first;
+    while (take(p, ",")) {
+        *next = ch_alloc(p, sizeof(Name));
+        (*next)->token = identifier(p);
+        next = &(*next)->next;
+    }
+    Type type = UNKNOWN;
+    Domain *shape = NULL;
+    if (take(p, ":")) {
+        if (take(p, "[")) {
+            shape = named_domain(p);
+            if (!shape) shape = s->domain = domain_literal(p);
+            expect(p, "]");
+        }
+        type = parse_type(p);
+    }
     if (take(p, "=")) {
-        s->value = expression(p, 1);
-        if (!type) type = s->value->type;
-        check_value(p, type, s->value);
+        if (shape) ch_error(p, name, "unsupported array initializer");
+        if (!type && take(p, "{")) {
+            if (!immutable || first) ch_error(p, name, "only single constant domains are supported");
+            shape = s->domain = domain_literal(p);
+            expect(p, "}");
+        } else {
+            s->value = expression(p, 1);
+            if (!type) type = s->value->type;
+            check_value(p, type, s->value);
+        }
     } else if (!type || immutable) ch_error(p, name, "expected initializer");
+    if (first && !shape) ch_error(p, name, "multiple declarations require an array type");
     s->symbol = bind(p, name, type, immutable);
+    s->symbol->domain = shape;
     s->kind = DECL;
+    Symbol *last = s->symbol;
+    for (Name *a = first; a; a = a->next) {
+        last->next_array = bind(p, a->token, type, immutable);
+        last = last->next_array;
+        last->domain = shape;
+    }
 }
 
 static void loop(Parser *p, Stmt *s) {
     s->kind = FOR_STMT;
-    Lexeme index = identifier(p);
+    bool tuple = take(p, "(");
+    Lexeme names[MAX_RANK];
+    names[0] = identifier(p);
+    if (tuple) {
+        expect(p, ",");
+        names[1] = identifier(p);
+        expect(p, ")");
+    }
     expect(p, "in");
-    s->value = expression(p, 1);
-    s->inclusive = take(p, "..");
-    if (!s->inclusive) expect(p, "..<");
-    s->high = expression(p, 1);
-    check_value(p, I64, s->value);
-    check_value(p, I64, s->high);
-    int scope = p->scope;
+    s->domain = named_domain(p);
+    if (s->domain) {
+        if (s->domain->rank != 1 + tuple) ch_error(p, names[0], "domain rank mismatch");
+    } else {
+        if (tuple) ch_error(p, names[0], "expected rectangular domain");
+        s->value = expression(p, 1);
+        s->inclusive = take(p, "..");
+        if (!s->inclusive) expect(p, "..<");
+        s->high = expression(p, 1);
+        check_value(p, I64, s->value);
+        check_value(p, I64, s->high);
+    }
+    int scope = p->scope, capture = p->forall_scope;
     Symbol *saved = p->symbols;
     p->scope = p->next_id;
-    s->symbol = bind(p, index, I64, true);
+    if (!strcmp(s->token.text, "forall")) p->forall_scope = p->next_id + 1;
+    for (int i = 0; i <= tuple; i++) {
+        Symbol *iv = bind(p, names[i], I64, true);
+        iv->iteration = s->domain;
+        iv->axis = i;
+        s->indices[i] = iv;
+    }
+    s->symbol = s->indices[0];
     s->body = body(p, take(p, "do"));
     p->symbols = saved;
     p->scope = scope;
+    p->forall_scope = capture;
 }
 
 static Stmt *statement(Parser *p) {
@@ -238,7 +364,9 @@ static Stmt *statement(Parser *p) {
             expect(p, ")");
         } else if (take(p, "return")) {
             if (!p->function) ch_error(p, s->token, "return outside procedure");
+            if (p->forall_scope) ch_error(p, s->token, "cannot return from forall");
             s->kind = RETURN_STMT;
+            s->symbol = p->symbols; /* Live arrays to release after evaluating the result. */
             if (!at(p, ";")) s->value = expression(p, 1);
             Type type = s->value ? s->value->type : VOID_TYPE;
             if (!p->function->type) p->function->type = type;
@@ -254,6 +382,9 @@ static Stmt *statement(Parser *p) {
                 s->value = call(p, sym);
             } else {
                 if (sym->immutable) ch_error(p, s->token, "cannot modify '%s'", sym->name.text);
+                if (sym->id <= p->forall_scope && !sym->domain)
+                    ch_error(p, s->token, "cannot modify default scalar forall capture");
+                s->target = reference(p, sym, s->token);
                 s->kind = ASSIGN;
                 s->symbol = sym;
                 s->token = p->token;
@@ -267,6 +398,15 @@ static Stmt *statement(Parser *p) {
     }
     p->depth--;
     return s;
+}
+
+static bool returns(Stmt *s) {
+    for (; s; s = s->next) {
+        if (s->kind == RETURN_STMT) return true;
+        if (s->kind == BLOCK && returns(s->body)) return true;
+        if (s->kind == IF_STMT && returns(s->body) && returns(s->other)) return true;
+    }
+    return false;
 }
 
 static Stmt *procedure(Parser *p, bool exported) {
@@ -294,6 +434,8 @@ static Stmt *procedure(Parser *p, bool exported) {
     if (take(p, ":")) fn->type = parse_type(p);
     s->body = body(p, false);
     if (!fn->type) fn->type = VOID_TYPE;
+    if (fn->type != VOID_TYPE && !returns(s->body))
+        ch_error(p, name, "procedure may finish without returning a value");
     p->symbols = fn;
     p->function = NULL;
     p->scope = 0;
