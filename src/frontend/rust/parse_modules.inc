@@ -200,6 +200,7 @@ static const RsMgVarAlias *mg_find_var_alias(int module_id, const char *name, si
 }
 
 static void mg_reset(void) {
+    s_mg_variant_count = 0;
     s_mg_var_alias_count = 0;
     s_mg_mod_alias_count = 0;
     memset(&s_mg, 0, sizeof(s_mg));
@@ -332,7 +333,6 @@ static void mg_add_decl(RsModule *mod, int module, const char *name, size_t len,
             /* Rust type, value and macro namespaces are separate. */
             /* A module and a type may share a name (2015-era rustc
              * accepted `mod Foo {}` alongside `struct Foo;`). */
-    s_mg_variant_count = 0;
             if ((kind == RS_MG_ITEM_MODULE ||
 
                  item->kind == RS_MG_ITEM_MODULE) &&
@@ -2279,8 +2279,10 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
     item->col = use->col;
 }
 
-static void mg_resolve_imports(RsModule *mod) {
-    int remaining = s_mg.use_count;
+static void mg_resolve_imports_pass(RsModule *mod, bool allow_unresolved) {
+    int remaining = 0;
+    for (int i = 0; i < s_mg.use_count; i++)
+        if (!s_mg.uses[i].resolved) remaining++;
     while (remaining > 0) {
         int progress = 0;
         RsMgUse *pass_bad = NULL;
@@ -2507,6 +2509,7 @@ static void mg_resolve_imports(RsModule *mod) {
             remaining--;
         }
         if (remaining > 0 && progress == 0) {
+            if (allow_unresolved) break;
             if (pass_bad) {
                 char pb2[160];
                 size_t used2 = 0;
@@ -2603,11 +2606,19 @@ static int mg_topo_crates(void) {
     return 1;
 }
 
+static void mg_resolve_imports(RsModule *mod) {
+    mg_resolve_imports_pass(mod, false);
+}
+
 static void mg_finish_graph_scan(RsModule *mod) {
     if (cf_safe_getenv("CF_RUST_TRACE")) { fprintf(stderr, "TRACE finish-topo\n"); fflush(stderr); }
     int ok = mg_topo_crates();
     if (!ok)
         cf_micro_diag_error_at(1, 1, "dependency cycle between crates");
+    /* Best-effort import resolution before macro expansion so imported
+     * macro aliases (e.g. `use defs::value as get;`) expand in round 0,
+     * while imports of macro-generated items wait for the final pass. */
+    mg_resolve_imports_pass(mod, true);
     if (cf_safe_getenv("CF_RUST_TRACE")) { fprintf(stderr, "TRACE finish-rescan\n"); fflush(stderr); }
     /* Second expansion pass with the full exported-macro registry:
      * cross-module macro invocations whose definitions were loaded
