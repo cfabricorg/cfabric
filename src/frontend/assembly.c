@@ -3866,6 +3866,42 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         for (unsigned i = 0; i < nargs; i++)
             if ((args[i].size == 3 && !args[i].cr && !args[i].dr) || args[i].xmm) return false;
     }
+    if (mode != 1) {
+        /* No extended (r8-r15) registers outside 64-bit mode; GAS rejects
+         * them ("bad register name") rather than encoding %rax as %eax. */
+        for (unsigned i = 0; i < nargs; i++) {
+            const X86AsmArg *a = &args[i];
+            if (a->xmm) continue;
+            if (a->kind == X86A_REG && !a->cr && !a->dr) {
+                if (a->reg >= 8 && a->reg < 16) return false;
+                if (mode == 0 && a->size == 3) return false;
+            }
+            if (a->kind == X86A_MEM) {
+                if (a->reg >= 8 && a->reg < 16) return false;
+                if (a->has_index && a->idx >= 8 && a->idx < 16) return false;
+                if (mode == 0 && (a->base_size == 3 || a->idx_size == 3)) return false;
+            }
+        }
+    }
+    if (mode64) {
+        /* Mixing a high-byte register (%ah..%bh, which forbids any REX)
+         * with an operand that requires REX is an error in GAS. */
+        bool has_high = false, needs_rex = false;
+        for (unsigned i = 0; i < nargs; i++) {
+            const X86AsmArg *a = &args[i];
+            if (a->kind == X86A_REG && !a->cr && !a->dr) {
+                if (a->high_byte) has_high = true;
+                if ((a->reg >= 8 && a->reg < 16) || a->size == 3 ||
+                    (a->size == 1 && !a->high_byte && a->reg >= 4 && a->reg <= 7))
+                    needs_rex = true;
+            }
+            if (a->kind == X86A_MEM &&
+                ((a->reg >= 8 && a->reg < 16) ||
+                 (a->has_index && a->idx >= 8 && a->idx < 16)))
+                needs_rex = true;
+        }
+        if (has_high && needs_rex) return false;
+    }
     out->reloc_kind = X86_RELOC_NONE;
     out->reloc_off = 0;
     out->reloc_irlabel = 0;
@@ -4145,6 +4181,28 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         return true;
     }
 
+    /* xlatb: 'b' is not a size suffix (implicit operand). */
+    if (x86_asm_is(m, "xlatb") || x86_asm_is(m, "xlat")) {
+        if (a0 && a0->kind == X86A_MEM) {
+            if (a0->seg) x86_emit(out, a0->seg);
+        } else if (a0) return false;
+        x86_emit(out, 0xD7);
+        return true;
+    }
+
+    /* arpl ends in 'l' but carry no size suffix; handle before stripping
+     * (not supported in 64-bit mode, like GAS). */
+    if (x86_asm_is(m, "arpl")) {
+        if (mode64) return false;
+        if (!a0 || !a1 || a1->kind != X86A_REG ||
+            (a0->kind != X86A_MEM && a0->kind != X86A_REG)) return false;
+        x86_prefix(out, mode64, 2, a0->kind == X86A_MEM ? a0->seg : 0, a0, a1);
+        x86_emit(out, 0x63);
+        if (a0->kind == X86A_MEM) x86_emit_mem(out, a0->reg, a1);
+        else x86_emit_modrm(out, a0->reg, a1->reg);
+        return true;
+    }
+
     /* lsl/lar end in 'l' but carry no size suffix; handle before stripping.
      * LSL/LAR r16, r/m16: 0F 03 /r and 0F 02 /r (dest is the reg operand). */
     if (x86_asm_is(m, "lsl") || x86_asm_is(m, "lar")) {
@@ -4161,7 +4219,8 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     /* Optional size suffix. */
     uint8_t size = 0;
     bool had_suffix = false;
-    if (m.len > 1 && !x86_asm_is(m, "sbb") && !x86_asm_is(m, "sub") && !x86_asm_is(m, "cmovl") &&
+    if (m.len > 1 && !x86_asm_is(m, "sbb") && !x86_asm_is(m, "sub") && !x86_asm_is(m, "mul") &&
+        !(m.len >= 5 && !memcmp(m.ptr, "cmov", 4)) &&
         !x86_asm_is(m, "syscall") && !x86_asm_is(m, "vmcall") && !x86_asm_is(m, "vmmcall") &&
         !x86_asm_is(m, "imul") && !x86_asm_is(m, "shl") && !x86_asm_is(m, "sal") &&
         !x86_asm_is(m, "rol") && !x86_asm_is(m, "rcl") && !x86_asm_is(m, "cbw") &&
@@ -4172,11 +4231,19 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         else if (last == 'l') { size = 0; m.len--; had_suffix = true; }
         else if (last == 'q' && mode64) { size = 3; m.len--; had_suffix = true; }
     }
-    /* No suffix: GAS infers operand size from register operand widths
-     * (byte/word regs select 8/16-bit forms, e.g. cmp %dil, %sil). */
+    /* No suffix: GAS infers operand size from the destination register
+     * operand (last by AT&T convention), falling back to earlier
+     * register operands (byte/word regs select 8/16-bit forms, e.g.
+     * cmp %dil, %sil; shift counts in %cl do not size the operation). */
     if (!had_suffix && size == 0) {
-        if (a0 && a0->kind == X86A_REG && a0->size) size = a0->size;
-        else if (a1 && a1->kind == X86A_REG && a1->size) size = a1->size;
+        const X86AsmArg *ops[3] = {a2, a1, a0};
+        for (int oi = 0; oi < 3; oi++) {
+            const X86AsmArg *op = ops[oi];
+            if (op && op->kind == X86A_REG && !op->cr && !op->dr) {
+                size = op->size;
+                break;
+            }
+        }
     }
 
     /* --- No-operand instructions --- */
@@ -4227,12 +4294,21 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     if (x86_asm_is(m, "popf") || x86_asm_is(m, "popfq"))   { if ((mode16 && had_suffix && size == 0) || (!mode16 && had_suffix && size == 2)) x86_emit(out, 0x66); x86_emit(out, 0x9D); return true; }
     if (x86_asm_is(m, "lret"))   { if (mode64 && size == 3) x86_emit(out, 0x48); else if ((mode16 && had_suffix && size == 0) || (!mode16 && size == 2)) x86_emit(out, 0x66); x86_emit(out, 0xCB); return true; }
     if (x86_asm_is(m, "leave"))  { x86_emit(out, 0xC9); return true; }
+    if (x86_asm_is(m, "lahf"))   { x86_emit(out, 0x9F); return true; }
+    if (x86_asm_is(m, "sahf"))   { x86_emit(out, 0x9E); return true; }
+    if (x86_asm_is(m, "enter")) {
+        if (!a0 || !a1 || a0->kind != X86A_IMM || a1->kind != X86A_IMM) return false;
+        x86_emit(out, 0xC8);
+        x86_emit16(out, (uint16_t)a0->imm64);
+        x86_emit(out, (uint8_t)a1->imm64);
+        return true;
+    }
     if (x86_asm_is(m, "ret") && nargs == 0) { if ((mode16 && had_suffix && size == 0) || (!mode16 && size == 2)) x86_emit(out, 0x66); x86_emit(out, 0xC3); return true; }
     if (x86_asm_is(m, "ret") && nargs == 1 && a0 && a0->kind == X86A_IMM) {
         if ((mode16 && had_suffix && size == 0) || (!mode16 && size == 2)) x86_emit(out, 0x66);
         x86_emit(out, 0xC2); x86_emit16(out, (uint16_t)a0->imm64); return true;
     }
-    if (x86_asm_is(m, "iret"))   { if (size == 3 || (mode64 && size == 0)) x86_emit(out, 0x48); x86_emit(out, 0xCF); return true; }
+    if (x86_asm_is(m, "iret"))   { if (size == 3) x86_emit(out, 0x48); x86_emit(out, 0xCF); return true; }
     if (x86_asm_is(m, "syscall")){ x86_emit(out, 0x0F); x86_emit(out, 0x05); return true; }
     if (x86_asm_is(m, "sysret")) { if (size == 3) x86_emit(out, 0x48); x86_emit(out, 0x0F); x86_emit(out, 0x07); return true; }
     if (x86_asm_is(m, "sysenter")){ x86_emit(out, 0x0F); x86_emit(out, 0x34); return true; }
@@ -4257,10 +4333,10 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         if (size == 2) x86_emit(out, 0x66);
         if (port->kind == X86A_IMM) {
             if (port->imm64 < 0 || port->imm64 > 255) return false;
-            x86_emit(out, (uint8_t)(in ? 0xE4 : 0xE6));
+            x86_emit(out, (uint8_t)(in ? (size == 1 ? 0xE4 : 0xE5) : (size == 1 ? 0xE6 : 0xE7)));
             x86_emit(out, (uint8_t)port->imm64);
         } else {
-            x86_emit(out, (uint8_t)(in ? 0xEC : 0xEE));
+            x86_emit(out, (uint8_t)(in ? (size == 1 ? 0xEC : 0xED) : (size == 1 ? 0xEE : 0xEF)));
         }
         return true;
     }
@@ -4298,10 +4374,15 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             if (size == 2) {
                 if (a0->imm64 < -32768 || a0->imm64 > 65535) return false;
                 x86_prefix(out, mode64, size, 0, NULL, NULL);
-                x86_emit(out, 0x68); x86_emit16(out, (uint16_t)a0->imm64);
+                if (!a0->force_disp32 && a0->imm64 >= -128 && a0->imm64 <= 127) {
+                    x86_emit(out, 0x6A); x86_emit(out, (uint8_t)a0->imm64);
+                } else {
+                    x86_emit(out, 0x68); x86_emit16(out, (uint16_t)a0->imm64);
+                }
                 return true;
             }
             if (!a0->force_disp32 && a0->imm64 >= -128 && a0->imm64 <= 127) {
+                if (mode16 && had_suffix && size == 0) x86_emit(out, 0x66);
                 x86_emit(out, 0x6A); x86_emit(out, (uint8_t)a0->imm64);
             } else if (mode16 && a0->imm64 >= -32768 && a0->imm64 <= 65535) {
                 x86_emit(out, 0x68); x86_emit16(out, (uint16_t)a0->imm64);
@@ -4334,7 +4415,9 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         }
         if (a0->cr || a0->dr) return false;
         if (a0->kind == X86A_REG) {
-            x86_prefix(out, mode64, size, a0->seg, NULL, a0);
+            /* push/pop default to 64-bit operands in 64-bit mode: no REX.W
+             * (x86_prefix still adds REX.B for r8-r15 and 66 for word). */
+            x86_prefix(out, mode64, a0->size == 2 ? 2 : 0, a0->seg, NULL, a0);
             x86_emit(out, (uint8_t)((push ? 0x50 : 0x58) + (a0->reg & 7)));
             return true;
         }
@@ -4354,6 +4437,13 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         uint8_t isz = m.len == 5 ? (m.ptr[4] == 'b' ? 1 : m.ptr[4] == 'w' ? 2
                                   : m.ptr[4] == 'q' ? 3 : 0) : size;
         if (m.len == 5 && m.ptr[4] == 'q' && !mode64) return false;
+        if (nargs == 1 && a0 && (a0->kind == X86A_REG || a0->kind == X86A_MEM)) {
+            x86_prefix(out, mode64, isz, a0->kind == X86A_MEM ? a0->seg : 0, NULL, a0);
+            x86_emit(out, isz == 1 ? 0xF6 : 0xF7);
+            if (a0->kind == X86A_MEM) x86_emit_mem(out, 5, a0);
+            else x86_emit_modrm(out, 5, a0->reg);
+            return true;
+        }
         if (nargs == 2 && a0 && a1 && a0->kind == X86A_REG && a1->kind == X86A_REG) {
             x86_prefix(out, mode64, isz, 0, a1, a0);
             x86_emit(out, 0x0F); x86_emit(out, 0xAF);
@@ -4480,6 +4570,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             return true;
         }
         if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
+            if (a0->size != a1->size) return false;
             x86_prefix(out, mode64, size, 0, a0, a1);
             x86_emit(out, (uint8_t)(size == 1 ? 0x88 : 0x89));
             x86_emit_modrm(out, a0->reg, a1->reg);
@@ -4616,6 +4707,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             if (!a0 || !a1) return false;
             uint8_t sub = alu[i].base;
             if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
+                if (a0->size != a1->size) return false;
                 x86_prefix(out, mode64, size, 0, a0, a1);
                 x86_emit(out, (uint8_t)((size == 1 ? 0x00 : 0x01) | (sub << 3)));
                 x86_emit_modrm(out, a0->reg, a1->reg);
@@ -4624,15 +4716,38 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             if ((a0->kind == X86A_IMM || a0->kind == X86A_LABEL || a0->kind == X86A_IRLABEL) && a1->kind == X86A_REG) {
                 x86_prefix(out, mode64, size, 0, NULL, a1);
                 if (a0->kind != X86A_IMM) {
-                    x86_emit(out, 0x81); x86_emit_modrm(out, sub, a1->reg);
-                    if (size == 2) {
+                    if (size == 1) {
+                        x86_emit(out, 0x80); x86_emit_modrm(out, sub, a1->reg);
+                        x86_emit(out, 0);
+                        x86_note_reloc(out, X86_RELOC_ABS8, a0, (uint8_t)(out->len - 1));
+                        out->reloc_width = 1;
+                    } else if (size == 2) {
+                        x86_emit(out, 0x81); x86_emit_modrm(out, sub, a1->reg);
                         x86_emit16(out, 0);
                         x86_note_reloc(out, X86_RELOC_ABS16, a0, (uint8_t)(out->len - 2));
                         out->reloc_width = 2;
                     } else {
+                        x86_emit(out, 0x81); x86_emit_modrm(out, sub, a1->reg);
                         x86_emit32(out, 0);
                         x86_note_reloc(out, a0->pc_disp ? X86_RELOC_PC32 : X86_RELOC_ABS32, a0, (uint8_t)(out->len - 4));
                     }
+                } else if (size == 1) {
+                    if (a0->imm64 < -128 || a0->imm64 > 255) return false;
+                    if (a1->reg == 0) {
+                        x86_emit(out, (uint8_t)((sub << 3) | 4));
+                    } else {
+                        x86_emit(out, 0x80); x86_emit_modrm(out, sub, a1->reg);
+                    }
+                    x86_emit(out, (uint8_t)a0->imm64);
+                } else if (a1->reg == 0 && !a0->force_disp32 &&
+                           !(a0->imm64 >= -128 && a0->imm64 <= 127)) {
+                    /* accumulator form with imm16/imm32 (GAS choice) */
+                    if (size == 2) {
+                        if (a0->imm64 < -32768 || a0->imm64 > 65535) return false;
+                    } else if (!x86_imm32_fits(a0->imm64)) return false;
+                    x86_emit(out, (uint8_t)((sub << 3) | 5));
+                    if (size == 2) x86_emit16(out, (uint16_t)a0->imm64);
+                    else x86_emit32(out, (uint32_t)a0->imm64);
                 } else if (!a0->force_disp32 && a0->imm64 >= -128 && a0->imm64 <= 127) {
                     x86_emit(out, 0x83); x86_emit_modrm(out, sub, a1->reg); x86_emit(out, (uint8_t)a0->imm64);
                 } else if (mode16 && size == 2 && (a0->imm64 < -32768 || a0->imm64 > 65535)) {
@@ -4658,6 +4773,13 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             }
             if ((a0->kind == X86A_IMM || a0->kind == X86A_LABEL || a0->kind == X86A_IRLABEL) && a1->kind == X86A_MEM) {
                 x86_prefix(out, mode64, size, a1->seg, NULL, a1);
+                if (a0->kind != X86A_IMM && size == 1) {
+                    x86_emit(out, 0x80); x86_emit_mem(out, sub, a1);
+                    x86_emit(out, 0);
+                    x86_note_reloc(out, X86_RELOC_ABS8, a0, (uint8_t)(out->len - 1));
+                    out->reloc_width = 1;
+                    return true;
+                }
                 if (a0->kind != X86A_IMM) {
                     x86_emit(out, 0x81); x86_emit_mem(out, sub, a1);
                     if (size == 2) {
@@ -4668,6 +4790,9 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
                         x86_emit32(out, 0);
                         x86_note_reloc(out, a0->pc_disp ? X86_RELOC_PC32 : X86_RELOC_ABS32, a0, (uint8_t)(out->len - 4));
                     }
+                } else if (size == 1) {
+                    if (a0->imm64 < -128 || a0->imm64 > 255) return false;
+                    x86_emit(out, 0x80); x86_emit_mem(out, sub, a1); x86_emit(out, (uint8_t)a0->imm64);
                 } else if (!a0->force_disp32 && a0->imm64 >= -128 && a0->imm64 <= 127) {
                     x86_emit(out, 0x83); x86_emit_mem(out, sub, a1); x86_emit(out, (uint8_t)a0->imm64);
                 } else if (mode16 && size == 2 && (a0->imm64 < -32768 || a0->imm64 > 65535)) {
@@ -4686,6 +4811,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     /* --- test --- */
     if (x86_asm_is(m, "test")) {
         if (!a0 || !a1) return false;
+        if (a0->kind == X86A_REG && a1->kind == X86A_REG && a0->size != a1->size) return false;
         if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
             x86_prefix(out, mode64, size, 0, a0, a1);
             x86_emit(out, size == 1 ? 0x84 : 0x85);
@@ -4706,18 +4832,28 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         }
         if (a0->kind == X86A_IMM && a1->kind == X86A_REG) {
             if (size == 1) { if (a0->imm64 < -128 || a0->imm64 > 255) return false; }
+            else if (size == 2) { if (a0->imm64 < -32768 || a0->imm64 > 65535) return false; }
             else if (a0->imm64 < -2147483648LL || a0->imm64 > 2147483647LL) return false;
             x86_prefix(out, mode64, size, 0, NULL, a1);
-            x86_emit(out, size == 1 ? 0xF6 : 0xF7); x86_emit_modrm(out, 0, a1->reg);
-            if (size == 1) x86_emit(out, (uint8_t)a0->imm64); else x86_emit32(out, (uint32_t)a0->imm64);
+            if (a1->reg == 0) {
+                x86_emit(out, size == 1 ? 0xA8 : 0xA9);
+            } else {
+                x86_emit(out, size == 1 ? 0xF6 : 0xF7); x86_emit_modrm(out, 0, a1->reg);
+            }
+            if (size == 1) x86_emit(out, (uint8_t)a0->imm64);
+            else if (size == 2) x86_emit16(out, (uint16_t)a0->imm64);
+            else x86_emit32(out, (uint32_t)a0->imm64);
             return true;
         }
         if (a0->kind == X86A_IMM && a1->kind == X86A_MEM) {
             if (size == 1) { if (a0->imm64 < -128 || a0->imm64 > 255) return false; }
+            else if (size == 2) { if (a0->imm64 < -32768 || a0->imm64 > 65535) return false; }
             else if (a0->imm64 < -2147483648LL || a0->imm64 > 2147483647LL) return false;
             x86_prefix(out, mode64, size, a1->seg, NULL, a1);
             x86_emit(out, size == 1 ? 0xF6 : 0xF7); x86_emit_mem(out, 0, a1);
-            if (size == 1) x86_emit(out, (uint8_t)a0->imm64); else x86_emit32(out, (uint32_t)a0->imm64);
+            if (size == 1) x86_emit(out, (uint8_t)a0->imm64);
+            else if (size == 2) x86_emit16(out, (uint16_t)a0->imm64);
+            else x86_emit32(out, (uint32_t)a0->imm64);
             return true;
         }
         return false;
@@ -4727,6 +4863,14 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     if (x86_asm_is(m, "xchg")) {
         if (!a0 || !a1) return false;
         if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
+            if (a0->size != a1->size) return false;
+            if (size != 1 && (a0->reg == 0 || a1->reg == 0)) {
+                /* accumulator short form (GAS): 90+rd with 66/REX.W as needed */
+                const X86AsmArg *other = a0->reg == 0 ? a1 : a0;
+                x86_prefix(out, mode64, size, 0, NULL, other);
+                x86_emit(out, (uint8_t)(0x90 + (other->reg & 7)));
+                return true;
+            }
             x86_prefix(out, mode64, size, 0, a0, a1);
             x86_emit(out, size == 1 ? 0x86 : 0x87);
             x86_emit_modrm(out, a0->reg, a1->reg);
@@ -4773,6 +4917,15 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             if (!a0) return false;
             uint8_t sub = x86_asm_is(m, "inc") ? 0 : 1;
             if (a0->kind == X86A_REG) {
+                if (mode16 && a0->size == 2) {
+                    x86_emit(out, (uint8_t)((sub ? 0x48 : 0x40) + (a0->reg & 7)));
+                    return true;
+                }
+                if (mode16 && a0->size == 0) {
+                    x86_emit(out, 0x66);
+                    x86_emit(out, (uint8_t)((sub ? 0x48 : 0x40) + (a0->reg & 7)));
+                    return true;
+                }
                 x86_prefix(out, mode64, size, 0, NULL, a0);
                 x86_emit(out, size == 1 ? 0xFE : 0xFF);
                 x86_emit_modrm(out, sub, a0->reg);
@@ -4806,7 +4959,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         }
         if (a0->kind == X86A_REG && a0->reg == 1 && a0->size == 1) {   /* %cl form */
             x86_prefix(out, mode64, size, dst->kind == X86A_MEM ? dst->seg : 0, a1, dst);
-            x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(op + 8));
+            x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(op + 1));
             if (dst->kind == X86A_MEM) x86_emit_mem(out, a1->reg, dst);
             else if (dst->kind == X86A_REG) x86_emit_modrm(out, a1->reg, dst->reg);
             else return false;
@@ -4854,13 +5007,13 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             if (a0->kind == X86A_REG && a0->reg == 1 && a0->size == 1) {   /* %cl form */
                 if (dst->kind == X86A_REG) {
                     x86_prefix(out, mode64, size, 0, NULL, dst);
-                    x86_emit(out, size == 1 ? 0xD0 : 0xD1);
+                    x86_emit(out, size == 1 ? 0xD2 : 0xD3);
                     x86_emit_modrm(out, sh[i].sub, dst->reg);
                     return true;
                 }
                 if (dst->kind == X86A_MEM) {
                     x86_prefix(out, mode64, size, dst->seg, NULL, dst);
-                    x86_emit(out, size == 1 ? 0xD0 : 0xD1);
+                    x86_emit(out, size == 1 ? 0xD2 : 0xD3);
                     x86_emit_mem(out, sh[i].sub, dst);
                     return true;
                 }
@@ -4945,20 +5098,52 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         return true;
     }
 
+    /* --- crc32: F2 [66] [REX] 0F 38 F0/F1 (dest-sized, source-sized) --- */
+    if (x86_asm_is(m, "crc32")) {
+        if (!a0 || !a1 || a1->kind != X86A_REG || a1->cr || a1->dr) return false;
+        uint8_t dsz = a1->size;
+        if (dsz == 1 || dsz == 2) return false;
+        uint8_t ssz;
+        if (had_suffix) ssz = size;
+        else if (a0->kind == X86A_REG) ssz = a0->size;
+        else ssz = dsz == 3 ? 3 : 0;
+        if (ssz == 2) x86_emit(out, 0x66);
+        x86_emit(out, 0xF2);
+        x86_prefix(out, mode64, dsz, a0->kind == X86A_MEM ? a0->seg : 0, a1, a0);
+        x86_emit(out, 0x0F); x86_emit(out, 0x38);
+        x86_emit(out, ssz == 1 ? 0xF0 : 0xF1);
+        if (a0->kind == X86A_MEM) x86_emit_mem(out, a1->reg, a0);
+        else if (a0->kind == X86A_REG) x86_emit_modrm(out, a1->reg, a0->reg);
+        else return false;
+        return true;
+    }
+
     /* --- cmovcc --- */
     if (m.len >= 5 && !memcmp(m.ptr, "cmov", 4)) {
-        int ci = x86_cc_index(cf_str(m.ptr + 4, m.len - 4));
+        CfStr cc = cf_str(m.ptr + 4, m.len - 4);
+        int ci = x86_cc_index(cc);
+        uint8_t csz = size;
+        if (ci < 0 && cc.len >= 2) {
+            char last = cc.ptr[cc.len - 1];
+            if (last == 'b' || last == 'w' || last == 'l' || last == 'q') {
+                int ci2 = x86_cc_index(cf_str(cc.ptr, cc.len - 1));
+                if (ci2 >= 0) {
+                    ci = ci2;
+                    csz = last == 'b' ? 1 : last == 'w' ? 2 : last == 'q' ? 3 : 0;
+                }
+            }
+        }
         if (ci >= 0) {
             unsigned i = (unsigned)ci;
                 if (!a0 || !a1) return false;
                 if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
-                    x86_prefix(out, mode64, size, 0, a1, a0);
+                    x86_prefix(out, mode64, csz, 0, a1, a0);
                     x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x40 + i));
                     x86_emit_modrm(out, a1->reg, a0->reg);
                     return true;
                 }
                 if (a0->kind == X86A_MEM && a1->kind == X86A_REG) {
-                    x86_prefix(out, mode64, size, a0->seg, a1, a0);
+                    x86_prefix(out, mode64, csz, a0->seg, a1, a0);
                     x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x40 + i));
                     x86_emit_mem(out, a1->reg, a0);
                     return true;

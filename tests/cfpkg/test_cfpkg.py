@@ -492,6 +492,69 @@ def _elf_rela_types(path):
     return types
 
 
+def test_asm_suffix_prefix_audit():
+    # Byte-exact encodings vs GAS for the suffix/prefix classes found by
+    # the assembler audit (see src/frontend/assembly.c encoder):
+    # unsuffixed destination-based size inference, byte-immediate forms,
+    # shift-by-%cl opcodes, shld/shrd CL forms, accumulator forms,
+    # crc32 source sizing, in/out widths, push/pop and iret defaults,
+    # and rejection of high-byte/REX conflicts and r8+ in 32-bit mode.
+    cases = [
+        ("\tcmpb $0xff, %al\n", "3c ff", "x64"),
+        ("\taddb $1, (%rax)\n", "80 00 01", "x64"),
+        ("\tcmpb $1, %bl\n", "80 fb 01", "x64"),
+        ("\ttestw $1, %ax\n", "66 a9 01 00", "x64"),
+        ("\ttestl $1, %ebx\n", "f7 c3 01 00 00 00", "x64"),
+        ("\tcmpl $0x12345678, %eax\n", "3d 78 56 34 12", "x64"),
+        ("\tshl %cl, %rax\n", "48 d3 e0", "x64"),
+        ("\tshl %cl, %eax\n", "d3 e0", "x64"),
+        ("\tshlb %cl, %al\n", "d2 e0", "x64"),
+        ("\tshld %cl, %eax, %ebx\n", "0f a5 c3", "x64"),
+        ("\tshrd %cl, %eax, %ebx\n", "0f ad c3", "x64"),
+        ("\tmul %eax\n", "f7 e0", "x64"),
+        ("\tmul %al\n", "f6 e0", "x64"),
+        ("\tcmovnb %eax, %ebx\n", "0f 43 d8", "x64"),
+        ("\tcmovnl %eax, %ebx\n", "0f 4d d8", "x64"),
+        ("\tcmovoq %rax, %rbx\n", "48 0f 40 d8", "x64"),
+        ("\tcrc32 %al, %eax\n", "f2 0f 38 f0 c0", "x64"),
+        ("\tcrc32 %ax, %eax\n", "66 f2 0f 38 f1 c0", "x64"),
+        ("\tcrc32 %rax, %rax\n", "f2 48 0f 38 f1 c0", "x64"),
+        ("\tinw $0x80, %ax\n", "66 e5 80", "x64"),
+        ("\tinl $0x80, %eax\n", "e5 80", "x64"),
+        ("\tinb $0x80, %al\n", "e4 80", "x64"),
+        ("\tpush %rax\n", "50", "x64"),
+        ("\tpush %r8\n", "41 50", "x64"),
+        ("\tpop %rax\n", "58", "x64"),
+        ("\tiret\n", "cf", "x64"),
+        ("\tiretq\n", "48 cf", "x64"),
+        ("\txlatb\n", "d7", "x64"),
+        ("\tlahf\n", "9f", "x64"),
+        ("\tsahf\n", "9e", "x64"),
+        ("\tenter $16, $0\n", "c8 10 00 00", "x64"),
+        ("\txchg %eax, %ebx\n", "93", "x64"),
+        ("\txchg %rax, %rbx\n", "48 93", "x64"),
+        ("\tcmp %dil, %sil\n", "40 38 fe", "x64"),
+        ("\tmov %r8b, %al\n", None, "i386"),   # extended regs invalid in 32-bit
+        ("\tcmp %ah, %sil\n", None, "x64"),    # high-byte + REX conflict
+    ]
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        for idx, (src_text, expect, arch) in enumerate(cases):
+            src = td / f"audit{idx}.s"
+            obj = td / f"audit{idx}.o"
+            src.write_text("\t.text\n" + src_text)
+            res = subprocess.run([str(CFABRIC), f"--arch={arch}", "-c", str(src),
+                                  "-o", str(obj)], capture_output=True, text=True)
+            if expect is None:
+                assert res.returncode != 0, (src_text, "expected rejection")
+                continue
+            assert res.returncode == 0, (src_text, res.stderr)
+            secs, _syms = _elf64_sections(obj) if arch == "x64" else ({}, {})
+            data = secs.get(".text", b"") if arch == "x64" else obj.read_bytes()
+            want = bytes(int(x, 16) for x in expect.split())
+            assert want in data, (src_text, expect, data.hex(" "))
+
+
 def test_repro_date_macros():
     # __DATE__/__TIME__ are deterministic: SOURCE_DATE_EPOCH formatted
     # in UTC when set (invalid values fall back to the epoch).
@@ -5731,6 +5794,7 @@ def main():
         test_code16_assembler,
         test_asm_altinstr_and_encodings,
         test_repro_date_macros,
+        test_asm_suffix_prefix_audit,
         test_watch_providers,
         test_build_watch,
         test_watch_build_script_input,
