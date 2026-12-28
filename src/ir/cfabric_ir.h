@@ -359,6 +359,8 @@ enum TokKind {
     TOK_IDENT,        /* val = offset into g_cf.pp_buf, len = ident len */
     TOK_WSTR,         /* L"", u"" or U"": val = str_pool offset | element base type << 32,
                          len = code units (excl the terminating one) */
+    TOK_META_STR = 7, /* compiler metadata (inline asm templates/constraints):
+                         val = offset into g_cf.meta_pool, never emitted */
 
     /* Keywords */
     TOK_KW_VOID = 10,
@@ -1191,6 +1193,8 @@ typedef struct {
     uint32_t const_count;
     char     *str_pool;
     uint32_t str_used;
+    char     *meta_pool;      /* non-emitted metadata text (inline asm) */
+    uint32_t meta_used;
     uint32_t label_count;
 #define MAX_SWITCH_TABLES  128
 #define MAX_SWITCH_ENTRIES 4096

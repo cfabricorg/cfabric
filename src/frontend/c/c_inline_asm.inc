@@ -140,7 +140,7 @@ static void synth_arm64_asm_registers(CfStr text, bool is_volatile) {
             expect_tok(TOK_RPAREN, "')' after assembly operand");
             if (peek_kind() != TOK_COMMA) break;
             cf_token_pos++;
-            if (peek_kind() != TOK_STR && peek_kind() != TOK_LBRACK)
+            if (peek_kind() != TOK_STR && peek_kind() != TOK_META_STR && peek_kind() != TOK_LBRACK)
                 cf_die((int)cur_line(), "expected an assembly operand after ','");
         }
     }
@@ -195,7 +195,7 @@ static void synth_fixed_asm(CfStr text) {
     if (peek_kind() == TOK_COLON) {
         cf_token_pos++;
         expect_tok(TOK_COLON, "':' after empty assembly outputs");
-        if (empty && peek_kind() == TOK_STR) {
+        if (empty && (peek_kind() == TOK_STR || peek_kind() == TOK_META_STR)) {
             for (;;) {
                 if (!cf_str_eq(asm_string(), CF_STR_LIT("r")))
                     cf_die((int)cur_line(), "only register inputs are supported in an assembly barrier");
@@ -1094,7 +1094,7 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
         bool output = group == 0;
         if (peek_kind() == TOK_COLON) cf_token_pos++;
         else break;
-        while (peek_kind() == TOK_STR || peek_kind() == TOK_LBRACK) {
+        while (peek_kind() == TOK_STR || peek_kind() == TOK_META_STR || peek_kind() == TOK_LBRACK) {
             if (count == X86_ASM_MAX_OPERANDS)
                 x86_asm_fail("too many inline assembly operands");
             CfStr name = {0};
@@ -1220,19 +1220,19 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
             count++;
             if (peek_kind() != TOK_COMMA) break;
             cf_token_pos++;
-            if (peek_kind() != TOK_STR && peek_kind() != TOK_LBRACK)
+            if (peek_kind() != TOK_STR && peek_kind() != TOK_META_STR && peek_kind() != TOK_LBRACK)
                 x86_asm_fail("expected an assembly operand constraint after ','");
         }
     }
     if (peek_kind() == TOK_COLON) {
         cf_token_pos++;
-        if (peek_kind() == TOK_STR) {
+        if (peek_kind() == TOK_STR || peek_kind() == TOK_META_STR) {
             for (;;) {
                 CfStr clobber = asm_string();
                 if (cf_str_eq(clobber, CF_STR_LIT("memory"))) memory_clobber = true;
                 if (peek_kind() != TOK_COMMA) break;
                 cf_token_pos++;
-                if (peek_kind() != TOK_STR) break;
+                if (peek_kind() != TOK_STR && peek_kind() != TOK_META_STR) break;
             }
         }
     }
@@ -1261,6 +1261,14 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
     /* Assign physical registers: fixed first, then ties, then the pool. */
     bool used[8] = { false };
     used[4] = used[5] = true;   /* esp, ebp */
+    /* An operand bound to a register variable (`register int v asm("eax")`)
+     * must use that register: the writeback restores the asm register into
+     * the variable, so allocating a pool register instead loses the binding. */
+    for (unsigned i = 0; i < count; i++)
+        if (ops[i].target.kind == LV_REGASM) {
+            ops[i].reg = (uint8_t)ops[i].target.slot;
+            ops[i].fixed_reg = true;
+        }
     for (unsigned i = 0; i < count; i++)
         if (ops[i].fixed_reg) used[ops[i].reg] = true;
     static const uint8_t order[6] = { 0, 1, 2, 3, 6, 7 };
@@ -2169,7 +2177,7 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
         bool output = group == 0;
         if (peek_kind() == TOK_COLON) cf_token_pos++;
         else break;
-        while (peek_kind() == TOK_STR || peek_kind() == TOK_LBRACK) {
+        while (peek_kind() == TOK_STR || peek_kind() == TOK_META_STR || peek_kind() == TOK_LBRACK) {
             if (count == X86_ASM_MAX_OPERANDS)
                 cf_die((int)cur_line(), "too many inline assembly operands");
             CfStr name = {0};
@@ -2301,14 +2309,14 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
     }
     if (peek_kind() == TOK_COLON) {
         cf_token_pos++;
-        if (peek_kind() == TOK_STR) {
+        if (peek_kind() == TOK_STR || peek_kind() == TOK_META_STR) {
             for (;;) {
                 CfStr clobber = asm_string();
                 if (cf_str_eq(clobber, CF_STR_LIT("memory"))) memory_clobber = true;
                 /* Register clobbers need nothing: staging is a full barrier. */
                 if (peek_kind() != TOK_COMMA) break;
                 cf_token_pos++;
-                if (peek_kind() != TOK_STR) break;
+                if (peek_kind() != TOK_STR && peek_kind() != TOK_META_STR) break;
             }
         }
     }

@@ -2308,16 +2308,19 @@ static void prescan_asm_memory_operands(const FuncBodyInfo *body) {
         }
         if (q >= end || g_cf.tokens[q].kind != TOK_LPAREN) { p++; continue; }
         q++;
-        while (q < end && g_cf.tokens[q].kind == TOK_STR) q++;
+        while (q < end && (g_cf.tokens[q].kind == TOK_STR ||
+                            g_cf.tokens[q].kind == TOK_META_STR)) q++;
         while (q < end && g_cf.tokens[q].kind == TOK_COLON) {
             q++;
             while (q < end && (g_cf.tokens[q].kind == TOK_STR ||
+                                g_cf.tokens[q].kind == TOK_META_STR ||
                                 g_cf.tokens[q].kind == TOK_LBRACK)) {
                 if (g_cf.tokens[q].kind == TOK_LBRACK) {
                     while (q < end && g_cf.tokens[q].kind != TOK_RBRACK) q++;
                     if (q < end) q++;
                 }
-                if (q >= end || g_cf.tokens[q].kind != TOK_STR) break;
+                if (q >= end || (g_cf.tokens[q].kind != TOK_STR &&
+                                  g_cf.tokens[q].kind != TOK_META_STR)) break;
                 CfStr cons = cf_c_metadata_text(&g_cf.tokens[q]);
                 q++;
                 if (q >= end || g_cf.tokens[q].kind != TOK_LPAREN) break;

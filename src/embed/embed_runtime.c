@@ -111,6 +111,7 @@ void cf_embed_release_state(void) {
     free(g_cf.tokens);
     free(g_cf.consts);
     free(g_cf.str_pool);
+    free(g_cf.meta_pool);
     free(g_cf.fn_sigs);
     free(g_cf.param_types);
     free(g_cf.body_params);

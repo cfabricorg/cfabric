@@ -150,7 +150,8 @@ static uint32_t parse_label_address(void) {
 }
 
 static CfStr asm_string(void) {
-    if (peek_kind() != TOK_STR) cf_die((int)cur_line(), "expected assembly string");
+    if (peek_kind() != TOK_STR && peek_kind() != TOK_META_STR)
+        cf_die((int)cur_line(), "expected assembly string");
     const Token *t = cur_tok();
     cf_token_pos++;
     return cf_c_metadata_text(t);

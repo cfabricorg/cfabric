@@ -2768,6 +2768,8 @@ uint32_t cf_c_store_text(const char *text, size_t length) {
  * Decode a separate copy because an identical runtime literal can share
  * the original pool slot, and assembler labels retain their pool offset. */
 CfStr cf_c_metadata_text(const Token *token) {
+    if (token->kind == TOK_META_STR)
+        return cf_str(g_cf.meta_pool + (uint32_t)token->val, token->len);
     uint32_t src = (uint32_t)token->val;
     if (g_cf.target_os != CF_OS_ZOS) return cf_str(g_cf.str_pool + src, token->len);
     uint8_t ascii[256] = {0};
@@ -3116,6 +3118,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
     cf_pp_reset_virtual_headers();
     g_cf.tok_count = 0;
     g_cf.str_used  = 0;
+    g_cf.meta_used = 0;
     memset(s_literal_dedup, 0, sizeof(s_literal_dedup));
 
     if (g_cf.objc_mode) {
@@ -3868,6 +3871,229 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
  * lexing, but predefined identifiers (__DATE__, __FILE__, ...) and macro
  * expansions arrive as separate TOK_STR tokens, so `"built " __DATE__` used
  * to be a syntax error. */
+/* Inline assembly template, constraint and clobber strings live in the
+ * string pool because the lexer stores every string literal there, but only
+ * the encoded instruction bytes are ever emitted.  Move them to the
+ * non-emitted metadata pool (TOK_META_STR) and compact the emitted string
+ * pool, so .rodata holds only runtime string literals. */
+static uint32_t s_meta_cap;
+
+static uint32_t meta_str_store(const char *src, uint32_t len) {
+    uint32_t need = g_cf.meta_used + len + 1u;
+    if (!g_cf.meta_pool) s_meta_cap = 0;
+    if (need > s_meta_cap) {
+        uint32_t nc = s_meta_cap ? s_meta_cap * 2u : 1024u;
+        while (nc < need) nc *= 2u;
+        char *np = realloc(g_cf.meta_pool, nc);
+        if (!np) cf_die(0, "out of memory for asm metadata");
+        g_cf.meta_pool = np;
+        s_meta_cap = nc;
+    }
+    uint32_t off = g_cf.meta_used;
+    memcpy(g_cf.meta_pool + off, src, len);
+    g_cf.meta_pool[off + len] = '\0';
+    g_cf.meta_used = need;
+    return off;
+}
+
+static bool lex_tok_named(const Token *t, const char *name) {
+    return t->kind == TOK_IDENT && t->len == strlen(name) &&
+           memcmp(g_cf.pp_buf + t->val, name, t->len) == 0;
+}
+
+static bool lex_tok_is_asm(const Token *t) {
+    return lex_tok_named(t, "asm") || lex_tok_named(t, "__asm") ||
+           lex_tok_named(t, "__asm__");
+}
+
+typedef struct { uint32_t old_off, len, new_off; } LexPoolSpan;
+
+static int lex_pool_span_cmp(const void *a, const void *b) {
+    const LexPoolSpan *x = a, *y = b;
+    if (x->old_off != y->old_off) return x->old_off < y->old_off ? -1 : 1;
+    if (x->len != y->len) return x->len < y->len ? -1 : 1;
+    return 0;
+}
+
+static void prune_asm_strings(void) {
+    uint32_t count = g_cf.tok_count;
+    if (!count || !g_cf.str_used) return;
+    uint8_t *drop = calloc(count, 1);
+    if (!drop) return;
+    uint32_t ndropped = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        Token *t = &g_cf.tokens[i];
+        if (!lex_tok_is_asm(t)) continue;
+        /* `register ... asm("reg")` and symbol asm labels follow an
+         * identifier; only asm statements start with the keyword. */
+        if (i > 0 && g_cf.tokens[i - 1].kind == TOK_IDENT) continue;
+        uint32_t q = i + 1;
+        while (q < count) {
+            Token *mt = &g_cf.tokens[q];
+            if (mt->kind == TOK_KW_VOLATILE || mt->kind == TOK_KW_GOTO ||
+                mt->kind == TOK_KW_INLINE) { q++; continue; }
+            if (lex_tok_named(mt, "volatile") || lex_tok_named(mt, "__volatile__") ||
+                lex_tok_named(mt, "__volatile") || lex_tok_named(mt, "goto") ||
+                lex_tok_named(mt, "inline") || lex_tok_named(mt, "__inline__") ||
+                lex_tok_named(mt, "__inline")) { q++; continue; }
+            break;
+        }
+        if (q >= count || g_cf.tokens[q].kind != TOK_LPAREN) continue;
+        q++;
+        /* template string(s) */
+        while (q < count && g_cf.tokens[q].kind == TOK_STR) {
+            drop[q] = 1;
+            ndropped++;
+            q++;
+        }
+        int colons = 0;
+        while (q < count && g_cf.tokens[q].kind == TOK_COLON) {
+            colons++;
+            q++;
+            if (colons <= 2) {
+                /* output / input operand list: [[name]] "constraint" (expr) */
+                for (;;) {
+                    if (q < count && g_cf.tokens[q].kind == TOK_LBRACK) {
+                        while (q < count && g_cf.tokens[q].kind != TOK_RBRACK) q++;
+                        if (q < count) q++;
+                        continue;
+                    }
+                    if (q >= count || g_cf.tokens[q].kind != TOK_STR) break;
+                    drop[q] = 1;
+                    ndropped++;
+                    q++;
+                    if (q >= count || g_cf.tokens[q].kind != TOK_LPAREN) break;
+                    int depth = 0;
+                    while (q < count) {
+                        uint16_t kk = g_cf.tokens[q].kind;
+                        if (kk == TOK_LPAREN) depth++;
+                        else if (kk == TOK_RPAREN) {
+                            depth--;
+                            if (depth == 0) { q++; break; }
+                        }
+                        q++;
+                    }
+                    if (q < count && g_cf.tokens[q].kind == TOK_COMMA) { q++; continue; }
+                    break;
+                }
+            } else {
+                /* clobber list */
+                while (q < count && g_cf.tokens[q].kind == TOK_STR) {
+                    drop[q] = 1;
+                    ndropped++;
+                    q++;
+                    if (q < count && g_cf.tokens[q].kind == TOK_COMMA) q++;
+                    else break;
+                }
+                break;
+            }
+        }
+    }
+    if (ndropped == 0) { free(drop); return; }
+    /* Move the dropped asm metadata text to the non-emitted pool. */
+    for (uint32_t i = 0; i < count; i++) {
+        if (!drop[i]) continue;
+        Token *t = &g_cf.tokens[i];
+        uint32_t old = (uint32_t)t->val;
+        if (old + t->len <= g_cf.str_used) {
+            uint32_t moff = meta_str_store(g_cf.str_pool + old, t->len);
+            t->kind = TOK_META_STR;
+            t->val = (int64_t)moff;
+        }
+    }
+    LexPoolSpan *spans = NULL;
+    uint32_t nspans = 0, cap_spans = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        Token *t = &g_cf.tokens[i];
+        if (t->kind == TOK_STR) {
+            if (nspans == cap_spans) {
+                cap_spans = cap_spans ? cap_spans * 2 : 1024;
+                spans = realloc(spans, (size_t)cap_spans * sizeof(*spans));
+                if (!spans) { free(drop); return; }
+            }
+            spans[nspans++] = (LexPoolSpan){ (uint32_t)t->val, t->len ? (uint32_t)t->len : 1u, 0 };
+        } else if (t->kind == TOK_WSTR) {
+            uint32_t base = (uint32_t)((uint64_t)t->val >> 32);
+            uint32_t usz = (base == TY_U16 || base == TY_I16) ? 2u : 4u;
+            if (nspans == cap_spans) {
+                cap_spans = cap_spans ? cap_spans * 2 : 1024;
+                spans = realloc(spans, (size_t)cap_spans * sizeof(*spans));
+                if (!spans) { free(drop); return; }
+            }
+            spans[nspans++] = (LexPoolSpan){ (uint32_t)t->val, (t->len + 1u) * usz, 0 };
+        } else if ((t->kind == TOK_FLOAT || t->kind == TOK_IMAG) && t->len == TOKEN_FLOAT128) {
+            if (nspans == cap_spans) {
+                cap_spans = cap_spans ? cap_spans * 2 : 1024;
+                spans = realloc(spans, (size_t)cap_spans * sizeof(*spans));
+                if (!spans) { free(drop); return; }
+            }
+            spans[nspans++] = (LexPoolSpan){ (uint32_t)t->val, 16u, 0 };
+        }
+    }
+    qsort(spans, nspans, sizeof(*spans), lex_pool_span_cmp);
+    /* deduplicate identical spans */
+    uint32_t uniq = 0;
+    for (uint32_t i = 0; i < nspans; i++) {
+        if (uniq && spans[uniq - 1].old_off == spans[i].old_off &&
+            spans[uniq - 1].len == spans[i].len) continue;
+        spans[uniq++] = spans[i];
+    }
+    nspans = uniq;
+    unsigned char *newpool = malloc((size_t)g_cf.str_used + nspans + 16);
+    if (!newpool) { free(spans); free(drop); return; }
+    uint32_t newlen = 0;
+    int overflow = 0;
+    for (uint32_t i = 0; i < nspans; i++) {
+        uint32_t old = spans[i].old_off;
+        uint32_t len = spans[i].len;
+        if (old + len > g_cf.str_used) { spans[i].len = 0; spans[i].new_off = 0; continue; }
+        uint32_t align = 1;
+        if (old != 0)
+            while (align < 16 && (old % (align * 2)) == 0) align *= 2;
+        newlen = (newlen + align - 1) & ~(align - 1);
+        if (newlen + len + 1 > g_cf.str_used + nspans + 16) { overflow = 1; break; }
+        spans[i].new_off = newlen;
+        memcpy(newpool + newlen, g_cf.str_pool + old, len);
+        newlen += len;
+        newpool[newlen++] = 0;
+    }
+    if (overflow || newlen > g_cf.str_used) {
+        free(newpool);
+        free(spans);
+        free(drop);
+        return;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        Token *t = &g_cf.tokens[i];
+        uint32_t old = 0;
+        if (t->kind == TOK_STR) old = (uint32_t)t->val;
+        else if (t->kind == TOK_WSTR) old = (uint32_t)t->val;
+        else if ((t->kind == TOK_FLOAT || t->kind == TOK_IMAG) && t->len == TOKEN_FLOAT128)
+            old = (uint32_t)t->val;
+        else continue;
+        uint32_t lo = 0, hi = nspans;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            if (spans[mid].old_off < old) lo = mid + 1;
+            else hi = mid;
+        }
+        while (lo < nspans && spans[lo].old_off == old && spans[lo].len == 0) lo++;
+        if (lo >= nspans || spans[lo].old_off != old) continue;
+        if (t->kind == TOK_STR || t->kind == TOK_FLOAT || t->kind == TOK_IMAG) {
+            t->val = (int64_t)spans[lo].new_off;
+        } else if (t->kind == TOK_WSTR) {
+            t->val = (int64_t)((((uint64_t)t->val) & 0xffffffff00000000ULL) |
+                                (uint64_t)spans[lo].new_off);
+        }
+    }
+    memcpy(g_cf.str_pool, newpool, newlen);
+    g_cf.str_used = newlen;
+    memset(s_literal_dedup, 0, sizeof(s_literal_dedup));
+    free(newpool);
+    free(spans);
+    free(drop);
+}
+
 static void concat_string_tokens(void) {
     uint32_t out = 0;
     for (uint32_t i = 0; i < g_cf.tok_count; ) {
@@ -3958,6 +4184,7 @@ void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
     }
     cursor = tokenize_text(base, base + start, base + s_pp_output.len, cursor);
     concat_string_tokens();
+    prune_asm_strings();
     if (g_cf.objc_mode) {
         objc_prepare_types();
         if (find_macro(CF_STR_LIT("__CF_OBJC_ARC__")) >= 0) objc_expand_arc();

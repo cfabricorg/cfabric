@@ -416,6 +416,7 @@ static uint32_t s_local_object_count;
 static size_t   s_local_object_capacity;
 
 void cf_reset_ir(void) {
+    g_cf.meta_used = 0;
     g_cf.console_only = false;
     g_cf.console_code_len = 0;
     g_cf.node_count = 0;
