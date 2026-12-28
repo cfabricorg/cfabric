@@ -176,6 +176,19 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,542 of 2,598 executed files (97.84%)** on macOS ARM64.
+The full run used eight workers and a 180-second timeout. There were
+56 failures, no timeouts and 114 unchanged skips. Including skips,
+2,542 of 2,712 discovered files passed (93.73%).
+
+Comparing `build/v-repair12.jsonl` with `build/v-repair11-complete.jsonl`
+by path confirmed all 2,537 earlier passes. The three named variant tests
+now pass, along with the field attribute and heap lifetime tests. There
+are no remaining failures in `sumtypes/`. The largest remaining groups
+are `comptime/` and `concurrency/`, with four failures each.
+
+#### Earlier run after reflection and floating-point receiver fixes
+
 CFabric passed **2,537 of 2,598 executed files (97.65%)** on macOS ARM64.
 All 2,532 earlier passes held. Both reflection tests now pass, along with
 the backtrace, floating-point alias method and scoped defer tests. There
