@@ -2213,6 +2213,22 @@ static void register_global(VParser *p, bool cinit, bool c_extern) {
                 skip_initializer_suffix(p, name.line);
             } else if (kind(p) == '[' || (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) && peek(p) == '[')) {
                 register_global_collection_initializer(p, &global);
+            } else if (take(p, V_MATCH)) {
+                global.expression = initializer;
+                skip_branch_condition(p);
+                skip_block(&p->lex);
+                skip_initializer_suffix(p, name.line);
+            } else if (kind(p) == '&' && peek(p) == '[') {
+                global.expression = initializer;
+                v_advance(&p->lex);
+                if (peek(p) == ']' || fixed_array_type_followed_by(p->lex, '{')) {
+                    skip_alias_target(p);
+                    skip_block(&p->lex);
+                } else {
+                    if (!v_skip_group(&p->lex, '[')) cf_die(name.line, "V: unterminated global array literal");
+                    take(p, '!');
+                }
+                skip_initializer_suffix(p, name.line);
             } else if (kind(p) == '&' && peek(p) == '(') {
                 global.expression = p->lex;
                 v_advance(&p->lex);
