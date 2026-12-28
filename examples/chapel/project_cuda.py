@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import ctypes as C
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from hashlib import sha256
 import json
 import math
@@ -20,7 +21,7 @@ from typing import Optional, Union
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT/'runtime/python'))
-from cfabric_cuda import Device
+from cfabric_cuda import Device, GraphCaptureError
 
 TYPES = {'FP32': C.c_float, 'FP16': C.c_uint16, 'BF16': C.c_uint16}
 LANES = {'thread': 1, 'warp': 32}
@@ -29,6 +30,7 @@ TRIALS = 7
 MATRIX_THREADS = 128
 LAYOUTS = ('row_major', 'packed')
 ACTIVATION_PATHS = ('fused', 'separate')
+GRAPH_SAMPLES = {'direct', 'capture', 'first', 'graph'}
 
 
 def _encode(values, fmt):
@@ -63,13 +65,44 @@ def _check_array(name, value, dtype, count):
         raise TypeError(f'expected {name} to be a ctypes array of {count} {dtype.__name__} elements')
 
 
+@dataclass(frozen=True)
+class AutoGraph:
+    """Choose replay for this many calls to run or run.launch within a resident block."""
+    uses: int
+    retune: bool = False
+
+    def __post_init__(self):
+        if type(self.uses) is not int or self.uses < 1:
+            raise ValueError('uses must be a positive integer')
+        if type(self.retune) is not bool:
+            raise TypeError('retune must be a boolean')
+
+
+@dataclass(frozen=True)
+class GraphComparison:
+    uses: int
+    count: int
+    capture_us: float
+    first_launch_extra_us: float
+    min_graph_uses: Optional[int]
+    estimated_us: dict
+    cached: bool
+    profile_path: Path
+
+
 class ResidentProjection:
     """One or more projections bound to device storage for a resident block."""
 
-    def __init__(self, launch, x, y, skips=()):
+    def __init__(self, launch, x, y, skips=(), tune=None):
         self._launch = launch
         self._x, self._y, self._skips = x, y, skips
         self._ready = self._result = False
+        self._tune = tune
+        self.comparison = self.graph_fallback = None
+
+    @property
+    def graph(self):
+        return self._launch.graph
 
     def upload(self, x, skip=None, *more_skips):
         """Replace the input and any external residuals in layer order."""
@@ -87,6 +120,14 @@ class ResidentProjection:
         if not self._ready:
             raise RuntimeError('upload inputs before launching the projection')
         self._result = False
+        if self._tune is not None:
+            if type(count) is not int or count < 1:
+                raise ValueError('expected a positive CUDA launch count')
+            try:
+                self.comparison = self._tune(count)
+            except GraphCaptureError as error:
+                self.graph_fallback = str(error)
+            self._tune = None
         self._launch(count)
         self._result = True
 
@@ -115,6 +156,7 @@ class Projection:
     median_us: dict
     cached: bool
     profile_path: Path
+    cache_dir: Optional[Path] = field(default=None, repr=False)
     batch = 1
 
     @property
@@ -382,7 +424,7 @@ def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
     best, times = _winner(medians, repeats)
     schedule, threads = best.split('-')
     return Projection(gpu, rows, cols, features, weights, schedule, int(threads),
-                      kernels[schedule], times, cached, path)
+                      kernels[schedule], times, cached, path, root)
 
 
 @dataclass(frozen=True)
@@ -424,6 +466,7 @@ class ResidualProjection:
     cached: bool
     profile_path: Path
     comparison: Optional[LayoutComparison] = None
+    cache_dir: Optional[Path] = field(default=None, repr=False)
     features = 'FP32'
 
     @property
@@ -540,11 +583,81 @@ def _chain_outputs(session, layers):
     return outputs
 
 
+def _measure_graph(launch, y, count):
+    """Time direct launches, capture and cold and warm replays on the same buffers."""
+    samples = {name: [] for name in GRAPH_SAMPLES}
+    launch()
+    out = y.dtype()
+    expected = bytes(y.read(out))
+    # Detect a replay that leaves the preceding direct result untouched.
+    poison = y.dtype.from_buffer_copy(expected)
+    C.c_ubyte.from_buffer(poison).value ^= 255
+    for trial in range(TRIALS):
+        for mode in ('graph', 'direct') if trial % 2 else ('direct', 'graph'):
+            y.write(poison)
+            if mode == 'graph':
+                start = time.perf_counter_ns()
+                launch.set_graph(True)
+                samples['capture'].append(time.perf_counter_ns()-start)
+            try:
+                if mode == 'graph':
+                    samples['first'].append(_time_batch(launch, count))
+                else:
+                    launch()
+                if bytes(y.read(out)) != expected:
+                    raise RuntimeError(f'incorrect first {mode} result during graph tuning')
+                samples[mode].append(_time_batch(launch, count))
+                if bytes(y.read(out)) != expected:
+                    raise RuntimeError(f'incorrect {mode} projection during graph tuning')
+            finally:
+                launch.set_graph(False)
+    return samples
+
+
+def _choose_graph(medians, uses, count, cached, path):
+    # The first replay can include driver setup. Charge only its excess over a warm launch.
+    extra = max(0, medians['first'] - medians['graph'])
+    setup = medians['capture'] + extra
+    saving = medians['direct'] - medians['graph']
+    threshold = setup//saving + 1 if saving > 0 else None
+    estimates = {'direct': medians['direct']/1000, 'graph': (medians['graph'] + setup/uses)/1000}
+    return GraphComparison(uses, count, medians['capture']/1000, extra/1000, threshold,
+                           estimates, cached, path)
+
+
+def _tune_graph(plan, stages, launch, y, options, count):
+    if not plan.gpu.supports_graphs:
+        raise GraphCaptureError('CUDA driver lacks graph capture or replay support')
+    # Encode buffer sharing (including residuals) with stable indices. Never
+    # include device addresses or the contents of weights and inputs in a profile.
+    kernels, buffers, steps = {}, {}, []
+    for sequence, data in stages:
+        for ptx, slots, blocks, threads in sequence:
+            args = []
+            for slot in slots:
+                if isinstance(slot, tuple):
+                    index, offset = slot
+                    slot = [buffers.setdefault(data[index], len(buffers)), offset]
+                args.append(slot)
+            kernels[str(len(steps))] = ptx
+            steps.append([blocks, threads, args])
+    key = dict(version=1, gpu=plan.gpu.identity(), steps=steps, count=count, trials=TRIALS)
+    medians, cached, path = _measurements(
+        _cache_root(plan.cache_dir)/'graphs', key, kernels, GRAPH_SAMPLES,
+        lambda: _measure_graph(launch, y, count), options.retune, None)
+    comparison = _choose_graph(medians, options.uses, count, cached, path)
+    threshold = comparison.min_graph_uses
+    launch.set_graph(threshold is not None and options.uses >= threshold)
+    return comparison
+
+
 @contextmanager
 def resident_chain(*layers, graph=False):
-    """Keep intermediate outputs on the GPU. Use graph=True to capture one full pass."""
+    """Keep outputs on the GPU. Pass graph=True for replay or AutoGraph(uses) to tune."""
     if not layers:
         raise ValueError('expected at least one layer')
+    if not isinstance(graph, (bool, AutoGraph)):
+        raise TypeError('graph must be a boolean or AutoGraph')
     for i, layer in enumerate(layers):
         if not isinstance(layer, Layer):
             raise TypeError('expected Layer objects')
@@ -575,8 +688,11 @@ def resident_chain(*layers, graph=False):
             else:
                 buffers = [source, weights, y]
             stages.append((plan.steps, buffers))
-        launch = session.prepare_chain(stages, graph=graph)
-        yield ResidentProjection(launch, x, outputs[-1], skips)
+        launch = session.prepare_chain(stages, graph=graph is True)
+        tune = None
+        if isinstance(graph, AutoGraph):
+            tune = partial(_tune_graph, first, stages, launch, outputs[-1], graph)
+        yield ResidentProjection(launch, x, outputs[-1], skips, tune)
 
 
 def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False, weight_uses=None,
@@ -635,7 +751,7 @@ def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=Fa
                               kernels[prefix+('projection' if separate else 'fused')],
                               kernels['apply'] if separate else None,
                               kernels['pack'] if layout == 'packed' else None,
-                              times, cached, path, comparison)
+                              times, cached, path, comparison, root)
 
 
 def _fusion_summary(plan, paths):

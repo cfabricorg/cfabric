@@ -648,6 +648,46 @@ use replay only when the driver exports the required
 pass `graph=up.gpu.supports_graphs`. Explicit `graph=True` reports missing
 functions or capture failures as a `RuntimeError`.
 
+#### Choosing replay by expected reuse
+
+Use `graph=AutoGraph(uses=N)` to compare direct launches with graph replay
+for a resident block. A use means one call to `run(...)` or `run.launch(...)`.
+The first launch sets the number of passes per use for timing. The example
+below requests 32 calls of eight passes each. The same option works on
+either plan's `resident` method.
+
+```python
+from examples.chapel.project_cuda import AutoGraph
+
+with resident_chain(Layer(up, a), Layer(down, b), graph=AutoGraph(uses=32)) as run:
+    run.upload(x)
+    for _ in range(32):
+        run.launch(count=8)
+    assert list(run.read()) == [7, 8]
+    if run.comparison is not None:
+        print(run.graph, run.comparison.min_graph_uses, run.comparison.estimated_us)
+```
+
+On a cache miss the first launch runs extra probes on the uploaded inputs.
+Seven trials alternate the two modes on the same buffers and check results
+against direct execution. The tuner times capture, the first replay and
+warmed launches. It spreads capture and any extra first-replay time over
+the expected calls. Replay must have a strictly lower estimated cost.
+`estimated_us` gives microseconds per call, including synchronization.
+Host transfers and the one-time tuning probes are excluded.
+
+`run.graph` reports the selected mode inside the block. The choice holds
+until the block closes, even if a later call changes `count`. When replay
+never pays off, `min_graph_uses` is `None`. If capture is unavailable or
+fails, automatic mode uses direct launches and sets `run.graph_fallback`.
+Replay errors and incorrect results raise an exception.
+
+Measurements are saved under `graphs/` in the first plan's cache. The key
+covers the GPU and driver, kernel code and order, launch dimensions,
+argument layout, buffer sharing and passes per call. Changing `uses` only
+recalculates the choice. Use `AutoGraph(uses=N, retune=True)` to refresh
+the timings under representative load.
+
 #### Two-layer timings on Thor
 
 The [chain benchmark](../bench/chapel_cuda_resident.py) compares two

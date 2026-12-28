@@ -9,13 +9,13 @@ import subprocess
 import sys
 import tempfile
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / 'cfabric'
 sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'examples/chapel')]
 from cfabric_cuda import Device, GraphCaptureError, check
-from project_cuda import (Layer, Projection, ResidualProjection, compile_projection,
+from project_cuda import (AutoGraph, Layer, Projection, ResidualProjection, compile_projection,
                           compile_residual, resident_chain)
 
 
@@ -283,6 +283,101 @@ def chain_transfers():
             sizes = [call.args[1].value for call in cu.cuMemAlloc_v2.call_args_list]
             assert sizes.count(C.sizeof(C.c_float*4)) == 1 + outputs  # Keep x for replays.
         assert cu.cuMemFree_v2.call_count == len(sizes)
+
+
+def graph_selection(tmp):
+    test = TestCase()
+    gpu = mock_device()
+    gpu.identity = lambda: dict(uuid='test', driver=gpu.version)
+    cu = gpu.cu
+    up = Projection(gpu, 2, 2, 'FP32', 'FP32', 'thread', 128, 'up', {}, False, tmp/'up', tmp)
+    down = ResidualProjection(gpu, 2, 2, 1, 'BF16', 'SILU', False, True,
+                              'down', 'apply', None, {}, False, tmp/'down')
+    a = Layer(up, (C.c_float*4)())
+    b = Layer(down, (C.c_uint16*4)(), skip_from='input')
+    x = (C.c_float*2)(1, 2)
+    for bad in (True, 0, -1, 1.5):
+        with test.assertRaises(ValueError):
+            AutoGraph(bad)
+    with test.assertRaises(TypeError):
+        AutoGraph(2, retune=1)
+
+    def select(uses, count=3, *, first=a, second=b, retune=False):
+        with resident_chain(first, second, graph=AutoGraph(uses, retune)) as run:
+            assert run.comparison is None
+            run.upload(x)
+            run.launch(count)
+            return run.graph, run.comparison
+
+    # Each launch saves 3 us. Setup costs 9 us including 2 us of first-launch overhead.
+    times = dict(direct=[10000]*7, graph=[7000]*7, first=[9000]*7, capture=[7000]*6+[1000000])
+    with patch('project_cuda._measure_graph', return_value=times) as probe:
+        with test.assertRaisesRegex(ValueError, 'positive'):
+            select(1, count=0)
+        probe.assert_not_called()
+        graph, cost = select(3)
+        assert not graph and not cost.cached and cost.min_graph_uses == 4
+        assert cost.capture_us == 7 and cost.first_launch_extra_us == 2
+        assert cost.estimated_us == {'direct': 10, 'graph': 10}
+        cu.cuStreamBeginCapture_v2.assert_not_called()
+        graph, reused = select(4, first=replace(a, weights=(C.c_float*4)(1, 2, 3, 4)))
+        assert graph and reused.cached and reused.profile_path == cost.profile_path
+        assert reused.estimated_us['graph'] == 9.25
+        probe.assert_called_once()
+        assert cu.cuGraphLaunch.call_count == 3
+        assert not select(4, count=1)[1].cached
+        assert not select(4, second=replace(b, skip_from=0))[1].cached
+        assert not select(4, first=replace(a, plan=replace(up, ptx='changed')))[1].cached
+        assert not select(4, first=replace(a, plan=replace(up, threads=64)))[1].cached
+        gpu.version += 1
+        assert not select(4)[1].cached
+        gpu.version -= 1
+        before = cost.profile_path.read_bytes()
+        probe.return_value = dict(times, first=[])
+        with test.assertRaisesRegex(RuntimeError, 'incomplete'):
+            select(4, retune=True)
+        assert cost.profile_path.read_bytes() == before
+        probe.return_value = dict(times, first=[8000]*7, graph=[10000]*7)
+        graph, cost = select(10000, retune=True)
+        assert not graph and cost.min_graph_uses is None and cost.first_launch_extra_us == 0
+        assert select(10000)[1].cached
+        cost.profile_path.write_text('broken')
+        assert not select(10000)[1].cached
+
+    # A rejected capture falls back once. A failed replay must still be reported.
+    cu.reset_mock()
+    cu.cuStreamBeginCapture_v2.return_value = 42
+    with up.resident(a.weights, graph=AutoGraph(10)) as run:
+        run(x)
+        run(x)
+        assert 'driver error 42' in run.graph_fallback and not run.graph
+        cu.cuStreamBeginCapture_v2.assert_called_once()
+    cu.cuStreamBeginCapture_v2.return_value = 0
+    cu.cuGraphLaunch.return_value = 43
+    with up.resident(a.weights, graph=AutoGraph(10)) as run:
+        with test.assertRaisesRegex(RuntimeError, 'driver error 43'):
+            run(x)
+        assert not run.graph and run.comparison is None
+    cu.reset_mock()
+    cu.cuGraphLaunch.return_value = 0
+
+    def corrupt_replay(out, ptr, size):
+        out[0] = 1 if cu.cuGraphLaunch.called else 0
+        return 0
+
+    cu.cuMemcpyDtoH_v2.side_effect = corrupt_replay
+    with up.resident(a.weights, graph=AutoGraph(10)) as run:
+        with test.assertRaisesRegex(RuntimeError, 'incorrect first graph'):
+            run(x)
+        assert not run.graph and run.comparison is None
+    cu.cuMemcpyDtoH_v2.side_effect = None
+    del cu.cuGraphLaunch
+    cu.reset_mock()
+    with up.resident(a.weights, graph=AutoGraph(10)) as run:
+        run(x)
+        assert 'lacks graph' in run.graph_fallback and not run.graph
+        cu.cuLaunchKernel.assert_called_once()
+        cu.cuStreamBeginCapture_v2.assert_not_called()
 
 
 def launch_sequence(tmp, gpu):
@@ -576,6 +671,17 @@ def chapel_chain(tmp, gpu):
             for x, expected in cases:
                 assert bytes(run(x, x, up(x, prepared, bias))) == expected
     if gpu.supports_graphs:
+        for uses, cached in ((1, False), (100, True)):
+            with resident_chain(*layers, graph=AutoGraph(uses)) as run:
+                for x, expected in cases:
+                    run.upload(x)
+                    run.launch(3)
+                    assert bytes(run.read()) == expected
+                    cost = run.comparison
+                    assert cost.cached == cached and cost.count == 3
+                    assert run.graph == (cost.min_graph_uses is not None and uses >= cost.min_graph_uses)
+                assert cost.profile_path.parent == tmp/'chain'/'graphs'
+        print('Chapel automatic CUDA Graph selection and cached launch costs passed')
         print('Chapel CUDA Graph replay matched separate calls with changing inputs and residuals')
     print('Chapel resident chains, input and intermediate residuals, and repeated launches passed')
 
@@ -811,6 +917,7 @@ def test_cuda_tiles():
         check(cu.cuCtxGetCurrent(C.byref(before)))
         assert len(gpu.identity()['uuid']) == 32
     with tempfile.TemporaryDirectory() as d:
+        graph_selection(Path(d))
         launch_sequence(Path(d), gpu)
         candidate_projection(Path(d), gpu)
         verification(Path(d), gpu)
