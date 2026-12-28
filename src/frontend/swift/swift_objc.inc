@@ -630,6 +630,8 @@ void sw_formatter_set(SwiftParser *p, SwVal formatter, const char *name, SwVal v
         selector = "setTimeZone:";
     if (!strcmp(name, "locale") && value.type >= 0 && p->types[value.type].kind == SW_T_LOCALE)
         selector = "setLocale:";
+    if (p->types[formatter.type].ref && strcmp(name, "timeZone"))
+        selector = !strcmp(name, "formatOptions") ? "setFormatOptions:" : NULL;
     if (!selector) sw_die(line, "unsupported DateFormatter assignment to '%s'", name);
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t arg = string ? sw_nsstring_object(p, value, line) : value.w[0];
@@ -658,16 +660,33 @@ static SwVal sw_localized_date(SwiftParser *p, SwVal value, int line) {
     return text;
 }
 
+static SwVal sw_formatter_apply(SwiftParser *p, uint16_t fmt, SwVal input, int parse, int throws, int line) {
+    SwVal result;
+    if (parse) {
+        uint16_t text = sw_nsstring_object(p, sw_convert(p, input, SW_TYPE_STRING, line), line);
+        uint16_t date = sw_objc_send(p, NULL, "dateFromString:", fmt, &text, 1);
+        sw_objc_reference(p, text, 0);
+        int type = sw_type_intern(p, SW_T_DATE, 0, 0);
+        result = (SwVal){.type = sw_type_intern(p, throws ? SW_T_EFFECT_RESULT : SW_T_OPTIONAL, throws ? SW_THROWS : 0, type), .n = 2,
+                         .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, date, sw_const(0), WIRE_NONE, 0),
+                               sw_date_seconds(p, date)}};
+    } else {
+        uint16_t date = sw_nsdate(p, input, line);
+        uint16_t text = sw_objc_send(p, NULL, "stringFromDate:", fmt, &date, 1);
+        result = sw_nsstring_copy(p, text, SW_TYPE_STRING, line);
+    }
+    return result;
+}
+
 static SwVal sw_format_date(SwiftParser *p, SwVal formatter, const char *field, int line) {
-    if (strcmp(field, "string")) sw_die(line, "unsupported DateFormatter member '%s'", field);
+    int parse = !strcmp(field, "date");
+    if (!parse && strcmp(field, "string")) sw_die(line, "unsupported DateFormatter member '%s'", field);
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "from");
     SwVal value = sw_expr(p, 1);
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t date = sw_nsdate(p, value, line);
-    uint16_t text = sw_objc_send(p, NULL, "stringFromDate:", formatter.w[0], &date, 1);
-    SwVal result = sw_nsstring_copy(p, text, SW_TYPE_STRING, line);
+    SwVal result = sw_formatter_apply(p, formatter.w[0], value, parse, 0, line);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     return result;
 }
@@ -1911,20 +1930,7 @@ static SwVal sw_iso_style_member(SwiftParser *p, SwVal style, const char *name, 
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t fmt = sw_objc_new(p, "NSISO8601DateFormatter");
     sw_objc_send(p, NULL, "setFormatOptions:", fmt, style.w, 1);
-    SwVal result;
-    if (parse) {
-        uint16_t text = sw_nsstring_object(p, sw_convert(p, input, SW_TYPE_STRING, line), line);
-        uint16_t date = sw_objc_send(p, NULL, "dateFromString:", fmt, &text, 1);
-        sw_objc_reference(p, text, 0);
-        int type = sw_type_intern(p, SW_T_DATE, 0, 0);
-        result = (SwVal){.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type), .n = 2,
-                         .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, date, sw_const(0), WIRE_NONE, 0),
-                               sw_date_seconds(p, date)}};
-    } else {
-        uint16_t date = sw_nsdate(p, input, line);
-        uint16_t text = sw_objc_send(p, NULL, "stringFromDate:", fmt, &date, 1);
-        result = sw_nsstring_copy(p, text, SW_TYPE_STRING, line);
-    }
+    SwVal result = sw_formatter_apply(p, fmt, input, parse, 1, line);
     sw_objc_reference(p, fmt, 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     return parse ? sw_effect_result(p, result, p->try_mode, line) : result;

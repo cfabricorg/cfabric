@@ -4381,6 +4381,14 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_notifications && !strcmp(tok.text, "UNMutableNotificationContent") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_NOTIFICATION_CONTENT, line);
+        if (p->imports_foundation && cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG) &&
+            !strcmp(tok.text, "ISO8601DateFormatter") && !sw_find_var(p, tok.text)) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            SwVal fmt = {.type = sw_named_type(p, tok.text), .n = 1, .w = {sw_objc_new(p, "NSISO8601DateFormatter")}};
+            sw_owned_result(p, fmt, line);
+            return fmt;
+        }
         if (p->imports_foundation && !strcmp(tok.text, "DateFormatter") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_DATE_FORMATTER, line);
         if (p->imports_notifications && !strcmp(tok.text, "UNCalendarNotificationTrigger") && !sw_find_var(p, tok.text))

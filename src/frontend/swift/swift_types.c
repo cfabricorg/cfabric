@@ -236,6 +236,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && !strcmp(name, "URL"))
         return sw_type_intern(p, SW_T_URL, 0, 0);
     if (p->imports_foundation && !strcmp(name, "DateInterval")) return sw_type_intern(p, SW_T_DATE_INTERVAL, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "ISO8601DateFormatter")) return sw_type_intern(p, SW_T_DATE_FORMATTER, 1, 0);
     if (p->imports_foundation && !strcmp(name, "DateFormatter")) return sw_type_intern(p, SW_T_DATE_FORMATTER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "TimeZone")) return sw_type_intern(p, SW_T_TIME_ZONE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Locale")) return sw_type_intern(p, SW_T_LOCALE, 0, 0);
@@ -1699,7 +1700,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_URL_REQUEST) snprintf(out, cap, "URLRequest");
     else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");
     else if (ty->kind == SW_T_DATE_INTERVAL) snprintf(out, cap, "DateInterval");
-    else if (ty->kind == SW_T_DATE_FORMATTER) snprintf(out, cap, "DateFormatter");
+    else if (ty->kind == SW_T_DATE_FORMATTER) snprintf(out, cap, "%sDateFormatter", ty->ref ? "ISO8601" : "");
     else if (ty->kind == SW_T_TIME_ZONE) snprintf(out, cap, "TimeZone");
     else if (ty->kind == SW_T_LOCALE) snprintf(out, cap, "Locale");
     else if (ty->kind == SW_T_CALENDAR) snprintf(out, cap, "Calendar");
