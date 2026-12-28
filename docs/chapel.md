@@ -1558,3 +1558,22 @@ For several matrices in one dispatch, assign each a contiguous range
 of blocks and call `cf_chapel_grid_at(args, blockIdx.x - first_block)`.
 Cover every row with the initial grid for each matrix, as the stride
 still uses the full dispatch size. All lanes in a block use the same matrix.
+
+### Native Radeon RX 6800 code objects
+
+`./cfabric --gpu=gfx1030 --gpu-auto-loop examples/chapel/project_batch.chpl -o batch.hsaco`
+emits a little-endian HSA v4 ELF directly. This experimental target accepts
+the six-parameter FP32 input, BF16 weights, FP32 output, int32 rows, columns
+and batch signature, with the direct dense dot assignment. Other grids
+fail compilation. The HIP source target remains separate.
+
+Launch `cf_k_0` with 128 threads per block, one dimension, and one 192-byte
+argument by value. Its first 32 bytes are device input and output addresses
+(two uint64), columns, batch, matrix count and reserved zero (four uint32).
+Append ten 16-byte slots, each a uint64 weight address and uint32 row count
+and output offset in floats. Zero unused slots. Provide 1–10 matrices,
+positive dimensions, nonoverlapping outputs, aligned dense spans smaller
+than 4 GiB each and a grid of exactly the sum of ceil(rows/4) blocks.
+Each matrix consumes the same input. A wave shares BF16 weights across
+four tokens, handling leftover tokens individually. No runtime compiler
+or device source library is required. Hardware qualification is pending.

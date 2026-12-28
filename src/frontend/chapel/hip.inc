@@ -22,6 +22,14 @@ static void hip_matrix(Parser *p, Stmt *entry) {
     }
     for (int i = 0; i < 6; i++) if (slots[i] < 0) return;
 
+    if (g_cf.gpu_gfx1030) {
+        if (!packed || slot != 6) return;
+        for (int i = 0; i < 6; i++) if (slots[i] != i) return;
+        /* The native backend consumes this resolved grid shape directly. */
+        emit(p, "bf16_batch");
+        return;
+    }
+
     emit(p, "const float *x = (const float *)args[%d];\n"
             "const %s *w = (const %s *)args[%d];\n"
             "float *y = (float *)args[%d];\n"

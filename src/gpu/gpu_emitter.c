@@ -1859,6 +1859,8 @@ static void emit_metal_global_init(void) {
     gpu_printf("}\n\n");
 }
 
+#include "gpu_gfx1030.inc"
+
 void cf_gpu_emit_source(void) {
     s_gpu_len = 0;
     s_persistent = false;
@@ -1866,6 +1868,12 @@ void cf_gpu_emit_source(void) {
     s_msl = (g_cf.target_arch == ARCH_METAL);
     s_hip = (g_cf.target_arch == ARCH_HIP);
     select_entry_core();
+    if (g_cf.gpu_gfx1030) {
+        if (!g_cf.structured_grid_body || strcmp(g_cf.structured_grid_body, "bf16_batch"))
+            cf_die(0, "gfx1030 requires a dense Chapel (x, bf16 weights, y, rows, cols, batch) projection");
+        gfx1030_emit();
+        return;
+    }
     if (s_ptx) {
         unsigned sm = 70;
         bool alloc = false, release = false;

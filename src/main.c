@@ -394,6 +394,7 @@ static void print_usage(void) {
         "  --arch=s390x            Linux s390x ELF64 image, object (-c) or static link (--link)\n"
         "  --target=s390x-zos     Experimental EBCDIC ELF64 objects and static links (--zos)\n"
         "  --jvm                   Emit one CFProgram.class through the typed stack IR\n"
+        "  --gpu=gfx1030           Emit native wave32 HSA code for Chapel BF16 batches\n"
         "  --gpu=cuda|hip|metal    Emit PTX, HIP C or MSL kernel source (in-process)\n"
         "  --gpu-dump=<path>       Write GPU source to a file (default: stdout or -o)\n"
         "  --gpu-run               Launch the emitted kernel in-process and print args[255]\n"
@@ -4987,6 +4988,11 @@ static int run_cli(int argc, char **argv) {
         if (strcmp(a, "--gpu=cuda") == 0 || strcmp(a, "--arch=cuda") == 0) {
             g_cf.target_arch = ARCH_CUDA; continue;
         }
+        if (!strcmp(a, "--gpu=gfx1030")) {
+            g_cf.target_arch = ARCH_HIP;
+            g_cf.gpu_gfx1030 = true;
+            continue;
+        }
         if (strcmp(a, "--gpu=hip") == 0 || strcmp(a, "--arch=hip") == 0) {
             g_cf.target_arch = ARCH_HIP; continue;
         }
@@ -5163,6 +5169,10 @@ static int run_cli(int argc, char **argv) {
     }
     bool stdin_source = input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) && !strcmp(input_arg, "-");
     if (stdin_source && g_language == CF_LANG_AUTO) g_language = stdin_language;
+    if (g_cf.gpu_gfx1030 && (g_cf.target_arch != ARCH_HIP ||
+        (g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_PERSIST | CLI_OVERFLOW)) ||
+        !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)))
+        cf_die(0, "--gpu=gfx1030 requires standalone --gpu-auto-loop without overflow instrumentation");
     if (g_cf.gpu_sm && g_cf.target_arch != ARCH_CUDA)
         cf_die(0, "--gpu-sm requires --gpu=cuda");
     if (g_cf.gpu_inline_args && (g_cf.target_arch != ARCH_CUDA ||

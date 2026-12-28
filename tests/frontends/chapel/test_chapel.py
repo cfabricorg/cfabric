@@ -250,6 +250,29 @@ class Chapel(unittest.TestCase):
         self.reject("if false { writeln(1);", "inactive branch")
         self.reject("if true { const k = 3; } writeln(k);", "unknown")
 
+    def test_gfx1030_object(self):
+        import struct
+        flags = ["--gpu=gfx1030", "--gpu-auto-loop"]
+        src = EXAMPLES / "project_batch.chpl"
+        with tempfile.TemporaryDirectory() as d:
+            obj = Path(d)/"batch.hsaco"
+            result = run(*flags, src, "-o", obj)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = obj.read_bytes()
+            self.assertEqual(data[:9], b"\x7fELF\x02\x01\x01\x40\x02")
+            self.assertEqual(struct.unpack_from("<HH", data, 16), (3, 224))
+            self.assertEqual(struct.unpack_from("<I", data, 48)[0], 0x36)
+            self.assertIn(b"amdhsa.kernels", data)
+            self.assertIn(b"cf_k_0.kd", data)
+            sh = struct.unpack_from("<Q", data, 40)[0]
+            desc = struct.unpack_from("<Q", data, sh+2*64+24)[0]
+            text, size = struct.unpack_from("<QQ", data, sh+3*64+24)
+            self.assertEqual(struct.unpack_from("<I", data, desc+8)[0], 192)
+            self.assertEqual(desc+struct.unpack_from("<q", data, desc+16)[0], text)
+            self.assertEqual(data[text+size-4:text+size], bytes.fromhex("000081bf"))
+            for opt in ("-sweightFormat=FP32", "--gpu-run"):
+                self.assertNotEqual(run(*flags, opt, src, "-o", obj).returncode, 0)
+
     def test_hip_matrix(self):
         opts = ["--gpu=hip", "--gpu-auto-loop"]
         for fmt in ("BF16", "FP32"):
