@@ -7101,6 +7101,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_iso_style_member(p, v, field, line);
             continue;
         }
+        if (v.type == SW_TYPE_INT && p->imports_foundation && cf_target_darwin() && !strcmp(field, "formatted")) {
+            v = sw_formatted_integer(p, v, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE_FORMATTER) {
             v = sw_format_date(p, v, field, line);
             continue;

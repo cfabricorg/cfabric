@@ -1906,6 +1906,36 @@ static SwVal sw_timer_member(SwiftParser *p, SwVal value, const char *field, int
     return sw_void_value();
 }
 
+static SwVal sw_formatted_integer(SwiftParser *p, SwVal value, int line) {
+    sw_expect_sym(p, "(");
+    int grouping = 1;
+    if (!sw_accept_sym(p, ")")) {
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "number");
+        if (sw_accept_sym(p, ".")) {
+            sw_expect_word(p, "grouping");
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ".");
+            grouping = strcmp(p->lex.t.text, "never") != 0;
+            sw_expect_word(p, grouping ? "automatic" : "never");
+            sw_expect_sym(p, ")");
+        }
+        sw_expect_sym(p, ")");
+    }
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t fmt = sw_objc_new(p, "NSNumberFormatter");
+    uint16_t style = sw_const(1), grouped = sw_const(grouping);
+    sw_objc_send(p, NULL, "setNumberStyle:", fmt, &style, 1);
+    sw_objc_send(p, NULL, "setUsesGroupingSeparator:", fmt, &grouped, 1);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSNumber");
+    uint16_t number = sw_objc_send(p, "NSNumber", "numberWithLong:", cls, value.w, 1);
+    uint16_t text = sw_objc_send(p, NULL, "stringFromNumber:", fmt, &number, 1);
+    SwVal result = sw_nsstring_copy(p, text, SW_TYPE_STRING, line);
+    sw_objc_reference(p, fmt, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return result;
+}
+
 static SwVal sw_iso_style(SwiftParser *p, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "ISO8601FormatStyle requires native macOS");
