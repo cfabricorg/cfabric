@@ -7027,6 +7027,24 @@ fn main() {
 """)
 
 
+def test_constant_array_links():
+    source = """
+struct Link {
+    n int
+    prev &Link = unsafe { nil }
+}
+const nodes = [Link{9, unsafe { nil }}, Link{4, unsafe { &nodes[0] }}, Link{6, unsafe { &nodes[1] }}]!
+fn main() {
+    assert nodes[2].prev.n == 4
+    assert nodes[2].prev.prev.n == 9
+    assert nodes[2].prev == &nodes[1]
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+    failed = run(CFABRIC, "--lang=v", "-e", source.replace("&nodes[0]", "&nodes[3]"), check=False)
+    assert failed.returncode and "constant array index out of bounds" in failed.stderr, failed
+
+
 def test_fixed_matrix_storage():
     run(CFABRIC, "--lang=v", "-e", """
 fn main() {
@@ -8698,6 +8716,7 @@ def main():
     test_inline_fields_and_reference_membership()
     test_union_interface_display()
     test_borrowed_map_result()
+    test_constant_array_links()
     test_fixed_matrix_storage()
     test_pointer_inference_and_comparisons()
     test_instrumentation_attributes()

@@ -422,6 +422,7 @@ typedef struct {
 typedef struct {
     VType type;
     bool untyped_float, untyped_integer, integer_literal, repeated, runtime;
+    bool indexed_address; /* first names a constant, value.integer is its element index. */
     VScalar value;
     uint32_t first, count;
 } VStaticValue;
@@ -436,6 +437,7 @@ typedef struct {
     uint16_t module, file, initializer_id, getter;
     uint32_t value_offset, state_offset;
     uint32_t array_first, array_count, static_storage_plus_one, array_header_plus_one;
+    uint32_t array_symbol; /* One-based global symbol for relocatable array addresses. */
     size_t aliased_constant;
     bool public, process_arguments, resolving, markused, untyped_float, untyped_integer, array_repeated, embedded_file;
 } VConstant;
@@ -4638,7 +4640,27 @@ static void set_local_map_owner(VParser *p, VValue map) {
     p->array_scope_used = true;
 }
 
+static uint32_t constant_array_symbol(const VConstant *value, int at);
+
+static GlobalInit indexed_initializer(VStaticValue value, uint32_t address, int at) {
+    const VConstant *array = &constants.data[value.first];
+    if (!array_type(array->type) || !array_of(array->type).length ||
+        single_pointer_target(value.type) != array_of(array->type).element || runtime_constant(array))
+        cf_die(at, "V: expected a pointer to a fixed constant array element");
+    if ((uint64_t)value.value.integer >= array->array_count)
+        cf_die(at, "V: constant array index out of bounds");
+    uint32_t symbol = constant_array_symbol(array, at);
+    return (GlobalInit){address, field_memory(value.type), INIT_GLOBAL, symbol,
+                        value.value.integer * element_stride(array_of(array->type).element), 0};
+}
+
 static VValue lower_static_value(VParser *p, VStaticValue value) {
+    if (value.indexed_address) {
+        GlobalInit ref = indexed_initializer(value, 0, line(p));
+        VValue base = {.type = VT_POINTER, .wire = emit(p, OP_GLOB_ADDR, FLAG_PURE, 0,
+            WIRE_NONE, WIRE_NONE, WIRE_NONE, g_cf.globals[ref.sym_id].data_off)};
+        return record_at(p, base, value.type, (uint32_t)ref.val);
+    }
     if (int128_type(value.type)) return scalar_value(p, value.type, value.value);
     if (map_type(value.type)) {
         VValue map = new_record(p, value.type);
@@ -18080,7 +18102,9 @@ static void initialize_static_record(VType type, uint32_t offset, VStaticValue i
         uint32_t address = offset + field->offset;
         if (!member.type && field->default_expression)
             cf_die(at, "V: static struct fields require constant defaults");
-        if (field->inline_array) {
+        if (member.indexed_address) {
+            cf_record_global_initializer(indexed_initializer(member, address, at));
+        } else if (field->inline_array) {
             initialize_static_array(array_of(base).element, address, member, at);
         } else if (comptime_struct_type(base)) {
             initialize_static_record(base, address, member, at);
@@ -22566,6 +22590,17 @@ void v_compile_pipeline(const char *source, const char *path) {
         reset_native_batches();
     } else {
         cf_codegen(start, parsed, cf_now_ns());
+    }
+    /* Object files carry relocations. In the native JIT the data base
+     * becomes final during codegen, after scalar initialization. */
+    if (cf_jit_preinit_scalars()) {
+        uint8_t *base = cf_jit_data_ptr();
+        for (uint32_t i = 0; i < g_cf.global_init_count; i++) {
+            const GlobalInit *init = &g_cf.global_inits[i];
+            if (init->sym_kind != INIT_GLOBAL) continue;
+            uint8_t *pointer = base + g_cf.globals[init->sym_id].data_off + init->val;
+            memcpy(base + init->data_off, &pointer, sizeof(pointer));
+        }
     }
     g_cf.diagnostic_file = NULL;
     v_free_program(&program);

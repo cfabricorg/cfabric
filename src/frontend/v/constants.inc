@@ -705,6 +705,28 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
             if (!compatible_callback(field->type, function_reference_type(p, id, name), 0))
                 cf_die(field_at, "V: incompatible callback for field '%.*s'", CF_STR_FMT(field->name));
             value = (VStaticValue){.type = field->type, .value.function = (uint32_t)id + 1};
+        } else if (pointer_type(field->type) && take(p, V_UNSAFE)) {
+            expect(p, '{', "'{' in constant pointer initializer");
+            value = (VStaticValue){.type = field->type};
+            if (take(p, '&')) {
+                VToken target = expect(p, V_NAME, "a constant array name");
+                const VConstant *array = find_constant(current_module(p), target.text);
+                if (!array || !array->resolving || !cf_str_eq(target.text, constant_name) ||
+                    array->static_initializer.token.kind != '[')
+                    cf_die(target.line, "V: expected the enclosing constant array");
+                value.indexed_address = true;
+                value.first = (uint32_t)(array - constants.data);
+                expect(p, '[', "'[' after constant array");
+                VStaticValue index = parse_static_value(p, constant_name);
+                if (!integer_width(index.type) || index.runtime)
+                    cf_die(target.line, "V: expected a constant integer index");
+                value.value.integer = index.value.integer;
+                expect(p, ']', "']' after constant array index");
+            } else {
+                VToken nil = expect(p, V_NAME, "nil");
+                if (!cf_str_eq(nil.text, CF_STR_LIT("nil"))) cf_die(nil.line, "V: expected nil");
+            }
+            expect(p, '}', "'}' after constant pointer initializer");
         } else {
             if (field->inline_array && kind(p) == '[')
                 value = parse_static_array(p, constant_name, array_of(field->type).element, defer);
@@ -1889,21 +1911,24 @@ static void resolve_constant(VParser *p, VConstant *value) {
     p->depth--;
 }
 
-static VValue constant_array_data(VParser *p, const VConstant *value, int at) {
+static uint32_t constant_array_symbol(const VConstant *value, int at) {
     VType element = array_of(value->type).element;
-    uint32_t offset;
-    if (value->static_storage_plus_one) {
-        offset = value->static_storage_plus_one - 1;
-    } else {
+    if (!value->array_symbol) {
         uint32_t stride = element_stride(element);
         if (!stride || value->array_count > DATA_ARENA_SIZE / stride)
             cf_die(at, "V: constant array storage is too large");
         uint32_t size = value->array_count * stride;
-        offset = reserve_global_storage(element, size ? size : stride, at);
+        uint32_t offset = reserve_global_storage(element, size ? size : stride, at);
+        /* Publish the symbol before emitting fields that refer back to it. */
+        constants.data[value - constants.data].array_symbol = g_cf.global_count;
         initialize_static_array(element, offset, (VStaticValue){.first = value->array_first,
                                 .count = value->array_count, .repeated = value->array_repeated}, at);
-        constants.data[value - constants.data].static_storage_plus_one = offset + 1;
     }
+    return value->array_symbol - 1;
+}
+
+static VValue constant_array_data(VParser *p, const VConstant *value, int at) {
+    uint32_t offset = g_cf.globals[constant_array_symbol(value, at)].data_off;
     return (VValue){.type = VT_POINTER,
                     .wire = emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, offset)};
 }
