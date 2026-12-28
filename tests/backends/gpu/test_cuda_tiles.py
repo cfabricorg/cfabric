@@ -143,15 +143,44 @@ def check_nvfp4(gpu, ptx, rows, k):
             assert out[1+t*rows+r] == ref, (r, t, out[1+t*rows+r], ref)
 
 
+def chapel_formats(tmp, gpu):
+    """Run all nine storage combinations with odd extents and exact inputs."""
+    rows, cols, batch = 7, 37, 3
+    x = [(i % 7) - 3 for i in range(cols * batch)]
+    w = [(i % 11) - 5 for i in range(cols * rows)]
+    expected = [sum(x[t*cols+i] * w[r*cols+i] for i in range(cols))
+                for t in range(batch) for r in range(rows)]
+
+    def encode(values, fmt):
+        if fmt == 'FP32':
+            return (C.c_float * len(values))(*values)
+        def bits(v):
+            if fmt == 'BF16':
+                return struct.unpack('<I', struct.pack('<f', v))[0] >> 16
+            return struct.unpack('<H', struct.pack('<e', v))[0]
+        return (C.c_uint16 * len(values))(*map(bits, values))
+
+    for xf in ('FP32', 'FP16', 'BF16'):
+        for wf in ('FP32', 'FP16', 'BF16'):
+            ptx = compile_ptx(tmp/'matrix.ptx', ROOT/'examples/chapel/project_batch.chpl',
+                              '--gpu-auto-loop', '-sinputFormat=' + xf, '-sweightFormat=' + wf)
+            if gpu:
+                y = (C.c_float * len(expected))()
+                gpu.run(ptx, [encode(x, xf), encode(w, wf), y],
+                        [(0, 0), (1, 0), (2, 0), rows, cols, batch], 1, 64)
+                assert list(y) == expected, (xf, wf, list(y), expected)
+    if gpu:
+        print('All nine Chapel input and weight formats passed')
+
+
 def chapel_matrix(tmp, gpu):
     pack = compile_ptx(tmp/'pack.ptx', ROOT/'examples/gpu/pack_mma.c')
     for fmt in ('bf16', 'f16'):
         for residual in (False, True):
             stem = 'project_residual' if residual else 'project_batch'
-            source = (ROOT/f'examples/chapel/{stem}.chpl').read_text()
-            if fmt == 'f16':
-                source = source.replace('_bf16', '_fp16')
-            flags = ['--gpu-auto-loop', '--lang=chapel']
+            source = ROOT/f'examples/chapel/{stem}.chpl'
+            weight = 'FP16' if fmt == 'f16' else 'BF16'
+            flags = ['--gpu-auto-loop', '-sweightFormat=' + weight]
             scalar = compile_ptx(tmp/'scalar.ptx', source, *flags)
             assert 'mma.sync' not in scalar
             ptx = compile_ptx(tmp/'tensor.ptx', source, '--gpu-tensor-cores', *flags)
@@ -342,6 +371,7 @@ def test_cuda_tiles():
         routing(Path(d), gpu)
         blackwell(Path(d), gpu)
         nvfp4_matrix(Path(d), gpu)
+        chapel_formats(Path(d), gpu)
         chapel_matrix(Path(d), gpu)
     if not gpu:
         print('CUDA tile compilation passed, no CUDA device')

@@ -178,6 +178,30 @@ scratch row. Use `__has_builtin(__builtin_cfabric_bf16)` to guard the
 extension. The IEEE half counterpart is `__builtin_cfabric_fp16` on ARM64,
 CUDA and Metal. Chapel exposes both through typed extern declarations.
 
+### Selecting projection variants
+
+The three dense exports share [ProjectionConfig.chpl](../examples/chapel/ProjectionConfig.chpl).
+Set `-sinputFormat=FP32` and `-sweightFormat=FP16` independently. Each
+accepts `FP32`, `FP16` or `BF16` on supported targets. The selected storage
+types change the pointer contract. Accumulation and output stay FP32.
+
+| Source | Default features | Default weights | Additional settings |
+|---|---|---|---|
+| `project.chpl` | FP32 | FP32 | `ColumnCount`, `fixedCols` |
+| `project_batch.chpl` | FP32 | BF16 | |
+| `project_residual.chpl` | FP32 | BF16 | `useBias`, `useResidual` |
+
+```sh
+./cfabric -sweightFormat=FP16 --gpu=cuda --gpu-auto-loop examples/chapel/project.chpl
+./cfabric -sinputFormat=BF16 -sweightFormat=FP32 --gpu=metal --gpu-auto-loop examples/chapel/project_batch.chpl
+./cfabric -suseResidual=false -c -o bias.o examples/chapel/project_residual.chpl
+```
+
+The two fused additions default to enabled. Disabling an addition removes
+its load and arithmetic. The argument list stays fixed, so callers still
+pass the bias and skip buffers. For a plain matrix with two input buffers
+use `project_batch.chpl`.
+
 ## Chapel GPU projection
 
 Select a void export with a single `forall i in 0..<n`, optional immutable
@@ -347,8 +371,12 @@ reduction store at kernel creation.
 from cfabric_mlx import compile_kernel
 
 project = compile_kernel("examples/chapel/project_batch.chpl", "project_batch",
+                         config={"inputFormat": "FP32", "weightFormat": "BF16"},
                          simdgroup_matrix=True)
 ```
+
+The MLX adapter passes each `config` entry to `-s` and accepts a sequence
+of search paths in `module_dirs`. Python booleans map to Chapel booleans.
 
 Standalone Metal callers can define `CFABRIC_SIMDGROUP_MATRIX` before
 compiling the generated source. The argument slots are unchanged. Use
@@ -429,9 +457,8 @@ pointers for all inputs. For raw pointers supply a shape mapping such as
 noncontiguous inputs in this mode. Binary64 and checked arithmetic use
 the general compiler path without generated bindings.
 
-The [FP16](../examples/chapel/project_fp16.chpl) and
-[BF16](../examples/chapel/project_bf16.chpl) examples use packed input
-weights, FP32 features, FP32 accumulation and FP32 output. Each conversion
+The [single projection](../examples/chapel/project.chpl) with
+`-sweightFormat=FP16` or `-sweightFormat=BF16` uses packed input weights, FP32 features, FP32 accumulation and FP32 output. Each conversion
 takes one indexed read-only `uint(16)` element. The binding selects
 `mx.float16` or `mx.bfloat16` from the declared conversion. General
 half arithmetic and packed stores remain open.
@@ -449,11 +476,11 @@ Each column compares schedules within its own runtime.
 
 The native probe takes the median of seven batches of 24 calls on one
 thread. For FP16 use the following commands. Repeat with `--no-simd` on
-the first command for the scalar control. For BF16 replace `fp16` and
-`FP16` with `bf16` and `BF16`. For FP32 use `project.chpl` and omit the define.
+the first command for the scalar control. For BF16 replace both occurrences
+of `FP16` with `BF16`. For FP32 omit the setting and the C define.
 
 ```sh
-./cfabric -c -o /tmp/project.o examples/chapel/project_fp16.chpl
+./cfabric -sweightFormat=FP16 -c -o /tmp/project.o examples/chapel/project.chpl
 cc -O3 -DPROJECT_FP16 bench/chapel_project.c /tmp/project.o -o /tmp/project
 /tmp/project
 ```
@@ -503,13 +530,12 @@ already used warps and is outside this comparison.
 
 Use the CUDA probe built above for variable bounds. For a literal, build
 the probe with the matching width so validation covers the exact row stride.
+A positive `fixedCols` sets the reduction length at compile time. The caller
+must pass the matching `cols` and provide full rows of that width.
 
 ```sh
-sed 's/cols: int(32)/cols: int(64)/' examples/chapel/project.chpl >/tmp/wide.chpl
-sed 's/0..<cols/0..<2048/' examples/chapel/project.chpl >/tmp/fixed.chpl
-for k in wide fixed; do
-    ./cfabric --gpu=cuda --gpu-auto-loop --gpu-kernel=project /tmp/$k.chpl -o /tmp/$k.ptx
-done
+./cfabric --gpu=cuda --gpu-auto-loop '-sColumnCount=int(64)' -o /tmp/wide.ptx examples/chapel/project.chpl
+./cfabric --gpu=cuda --gpu-auto-loop -sfixedCols=2048 -o /tmp/fixed.ptx examples/chapel/project.chpl
 cc -O2 -DPROJECT_CUDA -DPROJECT_FIXED_COLS=2048 -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"$PWD" -ldl -o /tmp/project-fixed
 /tmp/project-cuda /tmp/wide.ptx
 /tmp/project-fixed /tmp/fixed.ptx
@@ -517,7 +543,7 @@ cc -O2 -DPROJECT_CUDA -DPROJECT_FIXED_COLS=2048 -Iinclude bench/chapel_project.c
 
 ### BF16 input weights
 
-The [mixed projection](../examples/chapel/project_bf16.chpl) takes read-only
+The [mixed projection](../examples/chapel/project.chpl) with `-sweightFormat=BF16` takes read-only
 `c_ptrConst(uint(16))` weights, FP32 inputs and FP32 outputs. Its typed
 `extern proc __builtin_cfabric_bf16(bits: uint(16)): real(32);` declaration
 selects the same conversion as C. CUDA loads a 16-bit word and shifts its
@@ -530,7 +556,7 @@ procedures remain unsupported. The device probe offsets the weight pointer by
 one element and checks each row against an integer reference.
 
 ```sh
-./cfabric --gpu=cuda --gpu-auto-loop --gpu-kernel=project examples/chapel/project_bf16.chpl -o /tmp/project-bf16.ptx
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-kernel=project -sweightFormat=BF16 -o /tmp/project-bf16.ptx examples/chapel/project.chpl
 cc -O2 -DPROJECT_CUDA -DPROJECT_BF16 -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"$PWD" -ldl -o /tmp/project-bf16
 /tmp/project-bf16 /tmp/project-bf16.ptx
 ```

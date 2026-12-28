@@ -2,13 +2,17 @@
 from pathlib import Path
 import importlib.util
 import platform
+import re
 import sys
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / "cfabric"
+EXAMPLES = ROOT / "examples/chapel"
+REFERENCE = Path(__file__).parent / "reference"
 
 
 def run(*args):
@@ -445,8 +449,56 @@ class Chapel(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 subprocess.run([binary], check=True, timeout=10)
 
+    def test_mlx_config_arguments(self):
+        # Use the real compiler on non-Apple hosts, stopping at MLX registration.
+        spec = importlib.util.spec_from_file_location("cfabric_mlx", ROOT / "runtime/python/cfabric_mlx.py")
+        adapter = importlib.util.module_from_spec(spec)
+        mlx = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {"mlx": mlx, "mlx.core": mlx.core}):
+            spec.loader.exec_module(adapter)
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "kernel.chpl"
+            src.write_text((EXAMPLES / "project_residual.chpl").read_text())
+            adapter.compile_kernel(src, "project_residual", module_dirs=[EXAMPLES],
+                                   config={"weightFormat": "FP16", "useBias": False},
+                                   shapes={"bias": ("rows",), "skip": ("batch", "rows")})
+            header = mlx.core.fast.metal_kernel.call_args.kwargs["header"]
+            self.assertIn("// cf_arg in w f16", header)
+            self.assertIn("// cf_matrix x w batch cols", header)
+
+    def test_specialized_projections(self):
+        # Declarations change the numbering of Metal temporaries. Compare
+        # their uses consistently, keeping instruction and binding text intact.
+        def normalize(msl):
+            names = {}
+            return re.sub(r"\b(v|count)\d+\b",
+                          lambda m: names.setdefault(m[0], m[1] + str(len(names))), msl)
+
+        for fmt, suffix in [("FP32", ""), ("BF16", "_bf16"), ("FP16", "_fp16")]:
+            for target in ("cuda", "metal"):
+                flags = ["--gpu=" + target, "--gpu-auto-loop"]
+                direct = run(*flags, REFERENCE / f"project{suffix}.chpl")
+                result = run(*flags, "-sweightFormat=" + fmt, EXAMPLES / "project.chpl")
+                self.assertEqual(direct.returncode, 0, direct.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if target == "metal":
+                    self.assertEqual(normalize(result.stdout), normalize(direct.stdout))
+                else:
+                    self.assertEqual(result.stdout, direct.stdout)
+        formats = {"FP32": "f32", "FP16": "f16", "BF16": "bf16"}
+        for x, xd in formats.items():
+            for w, wd in formats.items():
+                result = run("--gpu=metal", "--gpu-auto-loop", "-sinputFormat=" + x,
+                             "-sweightFormat=" + w, EXAMPLES / "project_batch.chpl")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("// cf_arg in x " + xd, result.stdout)
+                self.assertIn("// cf_arg in w " + wd, result.stdout)
+                self.assertIn("// cf_simdgroup_matrix 8 8 8", result.stdout)
+        result = run("-sweightFormat=999", "--gpu=metal", "--gpu-auto-loop", EXAMPLES / "project.chpl")
+        self.assertNotEqual(result.returncode, 0)
+
     def test_cuda_bf16_projection(self):
-        src = ROOT / "examples/chapel/project_bf16.chpl"
+        src = REFERENCE / "project_bf16.chpl"
         result = run("--gpu=cuda", "--gpu-auto-loop", src)
         self.assertEqual(result.returncode, 0, result.stderr)
         for op in ("ld.global.u16", "shl.b32", "fma.rn.f32", "shfl.sync.bfly"):
@@ -462,9 +514,10 @@ class Chapel(unittest.TestCase):
 
     def test_matrix_epilogue(self):
         code = (ROOT / "examples/chapel/project_residual.chpl").read_text()
-        for source in (code, code.replace(" + skip[t*rows + row]", "")):
+        for flags in ([], ["-suseResidual=false"], ["-suseBias=false"],
+                      ["-suseResidual=false", "-suseBias=false"]):
             for target in ("metal", "cuda"):
-                result = run("--gpu=" + target, "--gpu-auto-loop", "--lang=chapel", "-e", source)
+                result = run("--gpu=" + target, "--gpu-auto-loop", *flags, EXAMPLES / "project_residual.chpl")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 if target == "metal":
                     self.assertIn(" = ch_t + t;", result.stdout)
@@ -475,7 +528,7 @@ class Chapel(unittest.TestCase):
                     code.replace("skip[t*rows", "y[t*rows"),
                     code.replace("const sum", "var sum"),
                     code.replace("sum + bias", "sum * bias")):
-            result = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
+            result = run("--gpu=metal", "--gpu-auto-loop", "-M", EXAMPLES, "--lang=chapel", "-e", bad)
             self.assertNotEqual(result.returncode, 0, bad)
 
     def test_batch_projection(self):
@@ -500,8 +553,7 @@ class Chapel(unittest.TestCase):
                        "simdgroup_multiply_accumulate(c10, a1, b0, c10)",
                        "simdgroup_store(c11", "ulong2(0), true", "ch_start = ("):
             self.assertIn(marker, result.stdout)
-        fp16 = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e",
-                   code.replace("bf16", "fp16"))
+        fp16 = run("--gpu=metal", "--gpu-auto-loop", "-sweightFormat=FP16", src)
         self.assertEqual(fp16.returncode, 0, fp16.stderr)
         self.assertNotIn("ch_bits", fp16.stdout)
         self.assertIn("simdgroup_half8x8 b0", fp16.stdout)
@@ -513,7 +565,7 @@ class Chapel(unittest.TestCase):
                     code.replace("foreach", "for"),
                     code.replace("0..<batch", "1..batch"),
                     code.replace("x[t*cols", "y[t*cols")):
-            result = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
+            result = run("--gpu=metal", "--gpu-auto-loop", "-M", EXAMPLES, "--lang=chapel", "-e", bad)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("forall", result.stderr)
 
@@ -556,7 +608,7 @@ class Chapel(unittest.TestCase):
 
     def test_foreach(self):
         self.check("const D = {0..<9}; var x: [D] int; foreach i in D do x[i] = i*i; writeln(+ reduce x);", "204")
-        src = ROOT / "examples/chapel/project_bf16.chpl"
+        src = REFERENCE / "project_bf16.chpl"
         code = src.read_text().replace("forall ", "foreach ")
         self.assertIn("foreach ", code)
         for target, marker in (("metal", "cf_row_tile 4"), ("cuda", "shfl.sync")):
@@ -569,7 +621,7 @@ class Chapel(unittest.TestCase):
 
     def test_metal_vector_dot(self):
         for fmt in ("", "_bf16", "_fp16"):
-            src = ROOT / f"examples/chapel/project{fmt}.chpl"
+            src = REFERENCE / f"project{fmt}.chpl"
             result = run("--gpu=metal", "--gpu-auto-loop", src)
             self.assertEqual(result.returncode, 0, result.stderr)
             for op in ("// cf_row_tile 4 cols", "ch_acc[4]", "packed_float4", "dot(float4(", "& 3) == 0", "+= ch_width", "simd_sum("):
@@ -587,7 +639,7 @@ class Chapel(unittest.TestCase):
 
     def test_shared_packed_vector(self):
         for fmt in ("bf16", "fp16"):
-            src = ROOT / f"examples/chapel/project_{fmt}.chpl"
+            src = REFERENCE / f"project_{fmt}.chpl"
             code = src.read_text().replace("x[i]", "x[base + i]").replace("w[base + i]", "w[i]")
             code = code.replace(f"x[base + i] * __builtin_cfabric_{fmt}(w[i])",
                                 f"__builtin_cfabric_{fmt}(w[i]) * x[base + i]")
@@ -599,7 +651,7 @@ class Chapel(unittest.TestCase):
 
     @unittest.skipUnless(platform.machine() in ("arm64", "aarch64"), "requires ARM64")
     def test_packed_left_native(self):
-        src = ROOT / "examples/chapel/project_bf16.chpl"
+        src = REFERENCE / "project_bf16.chpl"
         code = src.read_text().replace("x[i] * __builtin_cfabric_bf16(w[base + i])",
                                        "__builtin_cfabric_bf16(w[i]) * x[base + i]")
         with tempfile.TemporaryDirectory() as d:
@@ -637,12 +689,13 @@ class Chapel(unittest.TestCase):
 
     def test_packed_rows(self):
         for fmt, convert in (("fp16", "cvt.f32.f16"), ("bf16", "shl.b32")):
-            src = ROOT / f"examples/chapel/project_{fmt}.chpl"
-            ptx = run("--gpu=cuda", "--gpu-auto-loop", src)
+            src = EXAMPLES / "project.chpl"
+            flag = "-sweightFormat=" + fmt.upper()
+            ptx = run(flag, "--gpu=cuda", "--gpu-auto-loop", src)
             self.assertEqual(ptx.returncode, 0, ptx.stderr)
             for op in (convert, "ld.global.u16", "shfl.sync.bfly"):
                 self.assertIn(op, ptx.stdout)
-            msl = run("--gpu=metal", "--gpu-auto-loop", src)
+            msl = run(flag, "--gpu=metal", "--gpu-auto-loop", src)
             self.assertEqual(msl.returncode, 0, msl.stderr)
             self.assertIn("simd_sum(", msl.stdout)
             self.assertIn("as_type<half>" if fmt == "fp16" else "<< 16", msl.stdout)
@@ -651,7 +704,7 @@ class Chapel(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 obj = Path(d) / "project.o"
                 exe = Path(d) / "bench"
-                result = run("--netlist", "-c", "-o", obj, src)
+                result = run(flag, "--netlist", "-c", "-o", obj, src)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("VF16_F32" if fmt == "fp16" else "VBF16_F32", result.stderr)
                 subprocess.run(["cc", "-O2", "-DPROJECT_" + fmt.upper(),
@@ -698,7 +751,7 @@ class Chapel(unittest.TestCase):
             subprocess.run([binary], check=True, timeout=10)
 
     def test_cuda_warp_reduction_bounds(self):
-        src = (ROOT / "examples/chapel/project.chpl").read_text()
+        src = (REFERENCE / "project.chpl").read_text()
         wide = src.replace("cols: int(32)", "cols: int(64)")
         local = wide.replace("y[row] =", "const dot =").replace(
             "]);", "]); y[row] = dot * 0.5:real(32);")
@@ -712,6 +765,10 @@ class Chapel(unittest.TestCase):
                 self.assertEqual(result.stdout.count("fma.rn.f32"), 5)
             self.assertIn("%laneid", result.stdout)
             self.assertIn("%ntid.x", result.stdout)
+        for setting in ("-sColumnCount=int(64)", "-sfixedCols=2048"):
+            result = run("--gpu=cuda", "--gpu-auto-loop", setting, EXAMPLES / "project.chpl")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count("shfl.sync.bfly"), 5)
         # A non-FP32 reduction must retain the serial mapping.
         result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e",
                      wide.replace("real(32)", "real(64)"))
@@ -733,7 +790,7 @@ class Chapel(unittest.TestCase):
         serial = run("--gpu=cuda", "--gpu-kernel=project", src)
         self.assertEqual(serial.returncode, 0, serial.stderr)
         self.assertNotIn("%nctaid.x", serial.stdout)
-        source = src.read_text()
+        source = (REFERENCE / "project.chpl").read_text()
         for bad in (source.replace("forall", "for"),
                     source.replace("y[row]", "y[0]"),
                     source.replace("x[i]", "y[i]"),

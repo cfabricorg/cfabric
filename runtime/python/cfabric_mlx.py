@@ -11,11 +11,18 @@ _TYPES = {"f32": mx.float32, "f16": mx.float16, "bf16": mx.bfloat16,
 
 
 def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True,
-                   simdgroup_matrix=False):
-    """Compile once. View shapes are inferred. Supply named axes for raw inputs."""
+                   simdgroup_matrix=False, config=None, module_dirs=()):
+    """Compile once with Chapel settings and optional module search paths."""
+    flags = []
+    for directory in module_dirs:
+        flags.extend(["-M", directory])
+    for key, value in (config or {}).items():
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        flags.append(f"-s{key}={value}")
     compiler = compiler or Path(__file__).resolve().parents[2] / "cfabric"
     metal = subprocess.check_output(
-        [compiler, "--gpu=metal", "--gpu-auto-loop", "--gpu-kernel=" + name, source],
+        [compiler, "--gpu=metal", "--gpu-auto-loop", "--gpu-kernel=" + name, *flags, source],
         text=True)
     grid = re.search(r"^// cf_grid (\w+) (\d+)( matrix)?$", metal, re.M)
     helper = re.search(r"void (cf_mlx_\d+)\(", metal)
