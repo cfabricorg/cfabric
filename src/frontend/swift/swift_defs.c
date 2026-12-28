@@ -6579,6 +6579,23 @@ int sw_native_decl(SwiftParser *p, int declare) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind != SW_ID) break;
+        /* A universally unavailable extension provides no usable
+         * conformance or members to any caller in this compilation. */
+        if (!strcmp(look.t.text, "available") && !isolated && !dynamic && !observable) {
+            SwLexer saved = p->lex;
+            p->lex = look;
+            sw_next(&p->lex);
+            if (sw_accept_sym(p, "(") && sw_accept_sym(p, "*") && sw_accept_sym(p, ",") &&
+                p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "unavailable")) {
+                sw_next(&p->lex);
+                if (sw_accept_sym(p, ")") && p->lex.t.kind == SW_ID &&
+                    !strcmp(p->lex.t.text, "extension")) {
+                    sw_skip_definition(p);
+                    return 1;
+                }
+            }
+            p->lex = saved;
+        }
         /* All inputs in this compilation share import visibility. Reuse
          * ordinary module resolution and still reject missing imports. */
         if ((!strcmp(look.t.text, "_exported") || !strcmp(look.t.text, "_implementationOnly")) &&
