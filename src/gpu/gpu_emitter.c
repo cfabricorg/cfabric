@@ -1017,6 +1017,10 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
             emit_ptx_printf_call(idx, n->aux);
             return;
         }
+        if (s_msl && !strcmp(ef->name, "cf_metal_from_f16")) {
+            gpu_printf("  r%u = float(as_type<half>(ushort(cf_call_args[8])));\n", idx);
+            return;
+        }
         if (s_c && emit_device_math(idx, n, ef->name)) return;
         if (s_msl && !s_persistent && is_puts_call(n)) {
             gpu_printf("  r%u = (uint64_t)cf_puts(cf_stdout, cf_call_args[8]);\n", idx);

@@ -4413,11 +4413,21 @@ static void emit_one_core_arm64(IPCore *core) {
             store_fp_dst(n, vd);
             break;
         }
+        case OP_F16_F32: {
+            uint32_t rn = load_int_op(n->in0, 8);
+            uint32_t vd = dst_fp_reg(n, 0);
+            emit32(0x1E270000u | (rn << 5) | vd); /* fmov sD, wN */
+            emit32(0x1EE24000u | (vd << 5) | vd); /* fcvt sD, hD */
+            store_fp_dst(n, vd);
+            break;
+        }
+        case OP_VF16_F32:
         case OP_VBF16_F32: {
             uint32_t vn = load_fp_op(n->in0, 0);
             uint32_t vd = dst_fp_reg(n, 0);
-            /* shll/shll2 vd.4s, vn.{4h,8h}, #16 */
-            emit32((n->imm ? 0x6E613800u : 0x2E613800u) | (vn << 5) | vd);
+            /* fcvtl/fcvtl2 for IEEE half, shll/shll2 #16 for BF16. */
+            uint32_t widen = op == OP_VF16_F32 ? 0x0E217800u : 0x2E613800u;
+            emit32(widen | (n->imm ? 1u << 30 : 0) | (vn << 5) | vd);
             store_fp_dst(n, vd);
             break;
         }

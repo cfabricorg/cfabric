@@ -3667,16 +3667,27 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         expect_tok(TOK_RPAREN, "')'");
         return (ExprVal){emit_const_int(0), make_type(TY_VOID)};
     }
-    if (cf_str_eq(name, CF_STR_LIT("__builtin_cfabric_bf16"))) {
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cfabric_bf16")) ||
+        cf_str_eq(name, CF_STR_LIT("__builtin_cfabric_fp16"))) {
+        bool half = cf_str_eq(name, CF_STR_LIT("__builtin_cfabric_fp16"));
         ExprVal a = synth_assign();
         expect_tok(TOK_RPAREN, "')'");
         if (a.type.base != TY_U16 || a.type.ptr_depth || a.type.is_array)
-            cf_die((int)line, "__builtin_cfabric_bf16 requires an unsigned short");
+            cf_die((int)line, "packed conversion requires an unsigned short");
         /* PTX wires already hold raw IEEE bits. Keep the conversion in
          * registers so the kernel needs no per-thread stack slot. */
         if (g_cf.target_arch == ARCH_CUDA) {
             CType fp = make_type(TY_F32);
-            return (ExprVal){typed_libcall("cf_cuda_from_bf16", fp, &a, 1), fp};
+            return (ExprVal){typed_libcall(half ? "cf_cuda_from_f16" : "cf_cuda_from_bf16", fp, &a, 1), fp};
+        }
+        if (half) {
+            CType fp = make_type(TY_F32);
+            if (g_cf.target_arch == ARCH_METAL)
+                return (ExprVal){typed_libcall("cf_metal_from_f16", fp, &a, 1), fp};
+            if (g_cf.target_arch != ARCH_ARM64)
+                cf_die((int)line, "FP16 conversion requires ARM64, Metal or CUDA");
+            return (ExprVal){emit_node(OP_F16_F32, FLAG_PURE | FLAG_FLOAT | FLAG_F32, 0,
+                                       a.wire, WIRE_NONE, WIRE_NONE, 0), fp};
         }
         /* Scalar remainder or non-SIMD target. Preserve all exponent and
          * payload bits by reinterpreting the shifted word as FP32. */

@@ -712,6 +712,7 @@ enum NetOp {
     OP_REG_WRITE,     /* imm = physical register; in0 = value to write there */
     OP_ASM_SECTION_DATA, /* imm = CfAsmSecChunk index (inline-asm .pushsection data) */
     OP_VBF16_F32,     /* widen low (imm=0) or high (imm=1) four BF16 lanes of in0 */
+    OP_F16_F32, OP_VF16_F32, /* ARM64 IEEE half widening, scalar or low/high four lanes */
     OP_COUNT
 };
 
@@ -1133,7 +1134,7 @@ static inline bool cf_wire_is_vec(const IPCore *core, const Node *n) {
     return op == OP_VLOAD || op == OP_VSPLAT || op == OP_VADD || op == OP_VSUB ||
            op == OP_VMUL || op == OP_VFMA || op == OP_VBIT || op == OP_VMIN ||
            op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VPADAL ||
-           op == OP_VPACK2 || op == OP_VFCMP_LE || op == OP_VBF16_F32;
+           op == OP_VPACK2 || op == OP_VFCMP_LE || op == OP_VBF16_F32 || op == OP_VF16_F32;
 }
 
 static inline bool cf_core_has_body(const IPCore *core) {

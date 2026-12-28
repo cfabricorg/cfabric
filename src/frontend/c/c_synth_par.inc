@@ -1215,6 +1215,7 @@ typedef struct {
     SimdArr arr;
     LocalVar *offset;
     int32_t literal_offset;
+    bool fp16;
 } SimdRow;
 
 static uint16_t emit_simd_row_base(const SimdRow *row);
@@ -1470,8 +1471,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     int p0_slot = alloc_temp_int_slot();
                     /* A sum of squares needs just one input stream. Slot numbers
                      * are unique only within the same storage class. */
-                    bool bf16 = is_dot && y.arr.base_ty == TY_U16;
-                    bool square = is_dot && !bf16 && x.arr.is_glob == y.arr.is_glob &&
+                    bool packed_weights = is_dot && y.arr.base_ty == TY_U16;
+                    bool square = is_dot && !packed_weights && x.arr.is_glob == y.arr.is_glob &&
                                   x.arr.on_stack == y.arr.on_stack && x.arr.id == y.arr.id &&
                                   x.offset == y.offset && x.literal_offset == y.literal_offset;
                     int p1_slot = is_dot && !square ? alloc_temp_int_slot() : -1;
@@ -1507,7 +1508,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ab, slm, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, e_slot);
                     if (p1_slot >= 0) {
                         uint16_t bb = emit_simd_row_base(&y);
-                        uint16_t start = bf16 ? emit_simd_scaled_iv(iv0, y.arr.elem_sh) : siv;
+                        uint16_t start = packed_weights ? emit_simd_scaled_iv(iv0, y.arr.elem_sh) : siv;
                         emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, bb, start, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p1_slot);
                     }
                     emit_block_label(lbl_vec);
@@ -1520,11 +1521,12 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         uint16_t a1  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p0, WIRE_NONE, WIRE_NONE, 16);
                         if (is_dot) {
                             uint16_t b0 = a0, b1 = a1;
-                            if (bf16) {
+                            if (packed_weights) {
+                                int widen = y.fp16 ? OP_VF16_F32 : OP_VBF16_F32;
                                 uint8_t flags = FLAG_PURE | FLAG_FLOAT;
                                 uint16_t packed = emit_node(OP_VLOAD, flags, VEC_I8x16, p1, WIRE_NONE, WIRE_NONE, 0);
-                                b0 = emit_node(OP_VBF16_F32, flags, VEC_F32x4, packed, WIRE_NONE, WIRE_NONE, 0);
-                                b1 = emit_node(OP_VBF16_F32, flags, VEC_F32x4, packed, WIRE_NONE, WIRE_NONE, 1);
+                                b0 = emit_node(widen, flags, VEC_F32x4, packed, WIRE_NONE, WIRE_NONE, 0);
+                                b1 = emit_node(widen, flags, VEC_F32x4, packed, WIRE_NONE, WIRE_NONE, 1);
                             } else if (!square) {
                                 b0 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p1, WIRE_NONE, WIRE_NONE, 0);
                                 b1 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p1, WIRE_NONE, WIRE_NONE, 16);
@@ -1551,7 +1553,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         uint16_t np0 = emit_node(OP_ADD, FLAG_PURE, 0, p0, k32, WIRE_NONE, 0);
                         emit_node(OP_FFLOP_WR, 0, 0, np0, WIRE_NONE, WIRE_NONE, p0_slot);
                         if (p1_slot >= 0) {
-                            uint16_t np1 = emit_node(OP_ADD, FLAG_PURE, 0, p1, bf16 ? emit_const_int(16) : k32, WIRE_NONE, 0);
+                            uint16_t np1 = emit_node(OP_ADD, FLAG_PURE, 0, p1, packed_weights ? emit_const_int(16) : k32, WIRE_NONE, 0);
                             emit_node(OP_FFLOP_WR, 0, 0, np1, WIRE_NONE, WIRE_NONE, p1_slot);
                         }
                         uint16_t ep  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
@@ -2302,8 +2304,8 @@ static bool match_scaled_row(uint32_t start, uint32_t end, CfStr iv, CfStr *dst,
 
 /* Recognize p[i], p[base+i] and p[i+base]. A signed 64-bit index or
  * register base prevents narrower arithmetic from wrapping at a row edge. */
-static bool match_simd_row(TokRange r, CfStr iv, LocalVar *iv_loc,
-                           LocalVar *bound_loc, SimdRow *row) {
+static bool match_row_index(TokRange r, CfStr iv, LocalVar *iv_loc,
+                           SimdRow *row) {
     r = tok_strip_parens(r);
     const Token *t = g_cf.tokens;
     if (r.e < r.s + 4 || t[r.s].kind != TOK_IDENT || t[r.s + 1].kind != TOK_LBRACK ||
@@ -2329,26 +2331,34 @@ static bool match_simd_row(TokRange r, CfStr iv, LocalVar *iv_loc,
     } else if (index.e != index.s + 1 || !tok_is_ident_eq(&t[index.s], iv)) {
         return false;
     }
-    return resolve_simd_arr(tok_name(&t[r.s]), iv_loc, bound_loc, &row->arr);
+    return true;
 }
 
-/* Keep packed BF16 inputs out of the ordinary same-width templates.
- * One 16-byte load supplies the two FP32 vectors for a dot iteration. */
-static bool match_bf16_input(TokRange r, CfStr iv, SimdRow *row) {
+static bool match_simd_row(TokRange r, CfStr iv, LocalVar *iv_loc,
+                           LocalVar *bound_loc, SimdRow *row) {
+    r = tok_strip_parens(r);
+    return match_row_index(r, iv, iv_loc, row) &&
+           resolve_simd_arr(tok_name(&g_cf.tokens[r.s]), iv_loc, bound_loc, &row->arr);
+}
+
+/* One packed load supplies two FP32 vectors, including offset rows. */
+static bool match_packed_input(TokRange r, CfStr iv, LocalVar *iv_loc, SimdRow *row) {
     if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) return false;
     r = tok_strip_parens(r);
     const Token *t = &g_cf.tokens[r.s];
-    if (r.e - r.s != 7 || t[0].kind != TOK_IDENT ||
-        !cf_str_eq(tok_name(t), CF_STR_LIT("__builtin_cfabric_bf16")) ||
-        t[1].kind != TOK_LPAREN || t[2].kind != TOK_IDENT || t[3].kind != TOK_LBRACK ||
-        !tok_is_ident_eq(&t[4], iv) || t[5].kind != TOK_RBRACK || t[6].kind != TOK_RPAREN)
-        return false;
+    if (r.e - r.s < 7 || t[0].kind != TOK_IDENT || t[1].kind != TOK_LPAREN ||
+        g_cf.tokens[r.e - 1].kind != TOK_RPAREN) return false;
+    row->fp16 = cf_str_eq(tok_name(t), CF_STR_LIT("__builtin_cfabric_fp16"));
+    if (row->fp16 ? g_cf.target_arch != ARCH_ARM64 :
+        !cf_str_eq(tok_name(t), CF_STR_LIT("__builtin_cfabric_bf16"))) return false;
+    if (t[2].kind != TOK_IDENT ||
+        !match_row_index((TokRange){r.s + 2, r.e - 1}, iv, iv_loc, row)) return false;
     int li = cf_synth_find_local(tok_name(&t[2]));
     if (li < 0) return false;
     LocalVar *v = &s_locals[li];
     if (v->on_stack || v->type.ptr_depth != 1 || v->type.is_array ||
         v->type.base != TY_U16 || v->type.volatile_quals || v->type.atomic_level) return false;
-    *row = (SimdRow){.arr = {.id = v->slot, .base_ty = TY_U16, .elem_sh = 1, .elem_sz = 2}};
+    row->arr = (SimdArr){.id = v->slot, .base_ty = TY_U16, .elem_sh = 1, .elem_sz = 2};
     return true;
 }
 
@@ -2362,7 +2372,7 @@ static bool match_simd_reduction(uint32_t start, uint32_t end, CfStr iv, LocalVa
     *dot = mul != rhs.e;
     if (!match_simd_row((TokRange){rhs.s, mul}, iv, iv_loc, bound, x)) return false;
     if (*dot && x->arr.base_ty == TY_F32 &&
-        match_bf16_input((TokRange){mul + 1, rhs.e}, iv, y))
+        match_packed_input((TokRange){mul + 1, rhs.e}, iv, iv_loc, y))
         return sum_register(iv_loc) && (!bound || sum_register(bound));
     if (*dot && (!match_simd_row((TokRange){mul + 1, rhs.e}, iv, iv_loc, bound, y) ||
                  x->arr.base_ty != y->arr.base_ty)) return false;
