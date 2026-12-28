@@ -1187,6 +1187,13 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
         sw_next(&p->lex);
         return id;
     }
+    if (sw_is_string(p, type) && p->lex.t.kind == SW_STR) {
+        int id = sw_spat_add(sp, SW_SK_STRING, line);
+        SwVal literal = sw_primary(p);
+        sp->nodes[id].string[0] = literal.w[0];
+        sp->nodes[id].string[1] = literal.w[1];
+        return id;
+    }
     if (type == SW_TYPE_INT || (type >= 0 && (p->types[type].kind == SW_T_UINT32 ||
                                              p->types[type].kind == SW_T_UINT8))) {
         int id = sw_spat_add(sp, SW_SK_INT, line);
@@ -1206,8 +1213,8 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
 
 
 
-uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
-                                 int type, SwVal value, SwBindings *binds) {
+static uint16_t sw_match_active(SwiftParser *p, const SwSPat *sp, int idx,
+                                int type, SwVal value, SwBindings *binds, uint16_t active) {
     const SwSPatNode *n = &sp->nodes[idx];
     switch (n->kind) {
     case SW_SK_WILD:
@@ -1231,6 +1238,13 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
         b->val = value;
         b->is_var = n->is_var;
         return match;
+    }
+    case SW_SK_STRING: {
+        /* Inactive enum payloads may contain unrelated pointer bits. */
+        if (active != WIRE_NONE)
+            value.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, value.w[1], sw_const(0), active, 0);
+        SwVal literal = {.type = SW_TYPE_STRING, .n = 2, .w = {n->string[0], n->string[1]}};
+        return sw_string_compare(p, value, literal, "==", n->line).w[0];
     }
     case SW_SK_INT:
         if (type != SW_TYPE_INT && p->types[type].kind != SW_T_UINT32 && p->types[type].kind != SW_T_UINT8)
@@ -1263,7 +1277,8 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
         iv.type = inner;
         iv.n = inner_n;
         for (int i = 0; i < inner_n; i++) iv.w[i] = value.w[1 + i];
-        uint16_t sub = sw_match_pattern(p, sp, n->child[0], inner, iv, binds);
+        if (active != WIRE_NONE) tag = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, active, tag, WIRE_NONE, 0);
+        uint16_t sub = sw_match_active(p, sp, n->child[0], inner, iv, binds, tag);
         return sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, tag, sub, WIRE_NONE, 0);
     }
     case SW_SK_TUPLE: {
@@ -1282,7 +1297,7 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
             fv.n = fn;
             for (int j = 0; j < fn; j++)
                 fv.w[j] = value.w[sd->field_off[i] + j];
-            uint16_t sub = sw_match_pattern(p, sp, n->child[i], ft, fv, binds);
+            uint16_t sub = sw_match_active(p, sp, n->child[i], ft, fv, binds, active);
             cond = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, cond, sub, WIRE_NONE, 0);
         }
         return cond;
@@ -1300,6 +1315,7 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
             sw_die(n->line, "enum payload pattern arity mismatch");
         uint16_t cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
                                 sw_const(ec->value), WIRE_NONE, 0);
+        if (active != WIRE_NONE) cond = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, active, cond, WIRE_NONE, 0);
         /* A bare case pattern tests only the tag. */
         for (int fi = 0; fi < n->child_count; fi++) {
             int ft = ec->field_types[fi];
@@ -1310,7 +1326,7 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
             fv.n = fn;
             for (int j = 0; j < fn; j++)
                 fv.w[j] = value.w[1 + ec->field_off[fi] + j];
-            uint16_t sub = sw_match_pattern(p, sp, n->child[fi], ft, fv, binds);
+            uint16_t sub = sw_match_active(p, sp, n->child[fi], ft, fv, binds, cond);
             cond = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, cond, sub, WIRE_NONE, 0);
         }
         return cond;
@@ -1318,6 +1334,11 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
     }
     sw_die(n->line, "invalid switch pattern node");
     return sw_const(0);
+}
+
+uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
+                          int type, SwVal value, SwBindings *binds) {
+    return sw_match_active(p, sp, idx, type, value, binds, WIRE_NONE);
 }
 
 
