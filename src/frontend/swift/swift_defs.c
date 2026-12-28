@@ -620,6 +620,20 @@ static void sw_static_function(SwiftParser *p, int owner, const char *name, int 
     }
 }
 
+/* An explicit result type lets us postpone closure inference until
+ * the complete initializer is emitted. Leave other postfix tokens alone. */
+static int sw_static_map_suffix(SwiftParser *p) {
+    SwLexer look = p->lex;
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_ID || strcmp(look.t.text, "map")) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "{")) return 0;
+    p->lex = look;
+    sw_skip_block(p);
+    return 1;
+}
+
 static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@"))
         return sw_task_local_decl(p, owner, declare);
@@ -704,11 +718,8 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     if (!minus && annotation >= 0 && literal.kind == SW_SYM && !strcmp(literal.text, "(")) {
         SwLexer start = p->lex;
         sw_skip_parameters(p);
-        if (sw_accept_sym(p, ".") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "map")) {
-            sw_next(&p->lex);
-            sw_skip_block(p);
-            bare = 1;
-        } else p->lex = start;
+        bare = sw_static_map_suffix(p);
+        if (!bare) p->lex = start;
     }
     if (!raw_map && !minus && literal.kind == SW_ID) {
         SwLexer look = p->lex;
@@ -912,6 +923,12 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             }
             if (depth) sw_next(&p->lex);
         }
+    }
+    if (array && literal.kind == SW_STATIC_INIT && (annotation >= 0 || deferred_array) && !bare) {
+        SwLexer end = p->lex;
+        sw_next(&p->lex);
+        bare = sw_static_map_suffix(p);
+        if (!bare) p->lex = end;
     }
     /* Set.union preserves the base type, including a forward reference
      * to another type's static property. Replay arguments in the core. */
