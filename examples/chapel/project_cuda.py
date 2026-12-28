@@ -1036,6 +1036,7 @@ def main():
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument('--profile-in', type=Path, help='require matching timings and skip tuning')
     profiles.add_argument('--profile-out', type=Path, help='export timings (only vector profiles support --gpu-profile)')
+    parser.add_argument('--package-out', type=Path, metavar='FILE', help='save selected PTX and timings for load_package')
     parser.add_argument('--retune', action='store_true', help='replace the timings after verification')
     parser.add_argument('--repeats', type=int, default=64, help='projections per timed sample')
     parser.add_argument('-o', type=Path, metavar='FILE', help='write projection PTX and any .activate.ptx or .pack.ptx companions')
@@ -1062,9 +1063,11 @@ def main():
             if args.packed or args.weight_uses is not None:
                 paths['pack_mma'] = args.o.with_suffix('.pack.ptx')
     outputs = [p.resolve() for p in paths.values()]
+    if args.package_out:
+        outputs.append(args.package_out.resolve())
     profile = args.profile_in or args.profile_out
     if len(set(outputs)) != len(outputs) or (profile and profile.resolve() in outputs):
-        parser.error('PTX outputs and profile must be different files')
+        parser.error('PTX, package and profile must be different files')
     options = dict(rows=args.rows, cols=args.cols, device=args.device, cache_dir=args.cache_dir,
                    repeats=args.repeats, retune=args.retune, profile_out=args.profile_out,
                    profile_in=args.profile_in)
@@ -1080,6 +1083,9 @@ def main():
             if args.o:
                 args.o.write_text(plan.ptx)
             extra = dict(threads=plan.threads, blocks=plan.blocks)
+        if args.package_out:
+            save_package(args.package_out, plan)
+            extra['package'] = str(args.package_out)
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     print(json.dumps(dict(gpu=plan.gpu.identity()['name'], rows=plan.rows, cols=plan.cols,

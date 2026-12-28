@@ -1013,9 +1013,16 @@ class Chapel(unittest.TestCase):
             self.assertNotIn("ex2.approx", projection)
             self.assertIn("ex2.approx", apply)
             measure.reset_mock()
-            imported = invoke("--packed", "--batch", "11", "--no-bias", "--profile-in", split["profile"])
+            package = Path(d)/"packed.json"
+            imported = invoke("--packed", "--batch", "11", "--no-bias", "--profile-in", split["profile"],
+                              "--package-out", str(package))
             self.assertTrue(imported["cached"])
             self.assertEqual(imported["launches"], split["launches"])
+            plan, = tuner.load_package(imported["package"]).plans
+            self.assertEqual((plan.ptx, plan.activation_ptx), (projection, apply))
+            self.assertEqual(plan.pack_ptx, Path(split["prepare"]["ptx"]).read_text())
+            with mock.patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                invoke("--package-out", split["launches"][0]["ptx"])
             with mock.patch.object(sys, "stderr"), self.assertRaises(SystemExit):
                 invoke("--packed", "--profile-in", split["prepare"]["ptx"])
             measure.assert_not_called()

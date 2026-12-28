@@ -835,9 +835,12 @@ def chapel_profile_cli(tmp, gpu):
     files = {path: path.read_bytes() for path in directory.rglob('*.json')}
     assert len(files) == 6
     # Each invocation uses a fresh process and an empty cache.
-    loaded = invoke('--profiles-in', directory)
+    packages = tmp/'packages'
+    loaded = invoke('--profiles-in', directory, '--packages-out', packages)
     assert loaded == [dict(r, cached='True') for r in recorded]
     assert all(path.read_bytes() == content for path, content in files.items())
+    assert sorted(p.name for p in packages.iterdir()) == ['48.json', '64.json']
+    assert invoke('--packages-in', packages) == loaded
     bad = subprocess.run([*cmd, '--profiles-in', directory, '--repeats', '3'],
                          capture_output=True, text=True, timeout=90)
     assert bad.returncode and 'requires count=2' in bad.stderr

@@ -805,6 +805,22 @@ recorded GPU and driver identity. The checksum detects corruption but
 does not authenticate the publisher. The CUDA driver still loads the PTX
 and may compile it for the device during setup.
 
+The command-line tuner exports one projection with `--package-out FILE`.
+The two-layer benchmark accepts `--packages-out DIR` and `--packages-in DIR`
+with `--graph-uses`. It writes one file per hidden width, such as
+`deploy/512.json`. To package existing measurements, add
+`--profiles-in thor-profiles` to the export command using the same options
+as the profiling run.
+
+```sh
+python3 examples/chapel/project_cuda.py --rows 512 --cols 128 --weights BF16 \
+    --package-out vector.json
+python3 bench/chapel_cuda_resident.py --cols 128 --rows 128 512 --repeats 8 \
+    --graph-uses 32 --packages-out deploy
+python3 bench/chapel_cuda_resident.py --cols 128 --rows 128 512 --repeats 8 \
+    --graph-uses 1 32 --packages-in deploy
+```
+
 #### Two-layer timings on Thor
 
 The [chain benchmark](../bench/chapel_cuda_resident.py) compares two

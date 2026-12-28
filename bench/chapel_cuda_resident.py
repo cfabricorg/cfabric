@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Time synchronous Chapel projections with changing inputs and reusable CUDA buffers."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import ctypes as C
 import math
 from pathlib import Path
@@ -12,7 +12,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'examples/chapel'))
-from project_cuda import AutoGraph, Layer, TRIALS, compile_residual, reference_inputs, resident_chain
+from project_cuda import (AutoGraph, Layer, ResidualProjection, TRIALS, compile_residual,
+                          load_package, reference_inputs, resident_chain, save_package)
 
 
 def measure(run, inputs, repeats):
@@ -111,6 +112,7 @@ def report_graph_choices(layers, inputs, out, count, policies):
             print(up.rows, up.cols, up.batch, up.weights, up.layout, up.activation,
                   up.schedule, down.schedule, count, policy.uses, 'graph' if run.graph else 'direct',
                   *fields, sep=',', flush=True)
+    return cost
 
 
 def compare_chain(up, down, repeats, *, graph=False, policies=None):
@@ -175,6 +177,30 @@ def profile_options(args, rows):
         yield {}, {}, policies
 
 
+def load_pair(args, rows):
+    package = load_package(args.packages_in/f'{rows}.json')
+    up, down = package.plans
+    for plan, height, width, residual in ((up, rows, args.cols, False), (down, args.cols, rows, True)):
+        if (not isinstance(plan, ResidualProjection) or not plan.use_bias or plan.use_residual != residual
+                or (plan.rows, plan.cols, plan.batch) != (height, width, args.batch)
+                or (plan.weights, plan.packed, plan.activation) != (args.weights, args.packed, args.activation)):
+            raise ValueError('package does not match the requested two-layer benchmark')
+    if package.graph_count != args.repeats:
+        raise ValueError(f'expected package for {args.repeats} passes per call')
+    return up, down, [package.graph(n) for n in args.graph_uses]
+
+
+@contextmanager
+def chain_plans(args, rows, opts):
+    if args.packages_in:
+        yield load_pair(args, rows)
+    else:
+        with profile_options(args, rows) as (up_opts, down_opts, policies):
+            up = compile_residual(rows, args.cols, args.batch, use_residual=False, **opts, **up_opts)
+            down = compile_residual(args.cols, rows, args.batch, **opts, **down_opts)
+            yield up, down, policies
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rows', type=int, nargs='+', default=[2048, 12288])
@@ -195,10 +221,16 @@ def main():
                           help='export both plan profiles and chain timings per hidden width')
     profiles.add_argument('--profiles-in', type=Path, metavar='DIR',
                           help='load matching plan and chain timings without tuning')
+    profiles.add_argument('--packages-in', type=Path, metavar='DIR',
+                          help='load compiled plans and graph timings without compiling or tuning')
+    parser.add_argument('--packages-out', type=Path, metavar='DIR',
+                        help='save one deployable JSON file per hidden width')
     parser.add_argument('--repeats', type=int, default=16)
     args = parser.parse_args()
-    if (args.profiles_in or args.profiles_out) and args.graph_uses is None:
-        parser.error('profile directories require --graph-uses')
+    if args.packages_in and args.packages_out:
+        parser.error('choose either --packages-in or --packages-out')
+    if args.graph_uses is None and (args.profiles_in or args.profiles_out or args.packages_in or args.packages_out):
+        parser.error('profile and package directories require --graph-uses')
     if args.graph_uses is not None:
         if args.repeats < 1 or min(args.graph_uses) < 1:
             parser.error('expected positive graph use and repeat counts')
@@ -212,18 +244,21 @@ def main():
     else:
         fields = 'mode,repeats,median_us,' + ','.join(f'us{i}' for i in range(TRIALS))
     print(f'rows,cols,batch,weights,layout,activation,{schedules},{fields}')
-    with tempfile.TemporaryDirectory() as d:
+    cache = nullcontext() if args.packages_in else tempfile.TemporaryDirectory()
+    with cache as d:
         opts = dict(weights=args.weights, packed=args.packed, activation=args.activation, cache_dir=d)
         try:
             for rows in args.rows:
-                with profile_options(args, rows) as (up_opts, down_opts, policies):
-                    plan = compile_residual(rows, args.cols, args.batch, use_residual=not chain,
-                                            **opts, **up_opts)
-                    if chain:
-                        down = compile_residual(args.cols, rows, args.batch, **opts, **down_opts)
-                        compare_chain(plan, down, args.repeats, graph=args.graph, policies=policies)
-                    else:
-                        compare(plan, args.repeats)
+                if not chain:
+                    compare(compile_residual(rows, args.cols, args.batch, **opts), args.repeats)
+                    continue
+                with chain_plans(args, rows, opts) as (up, down, policies):
+                    cost = compare_chain(up, down, args.repeats, graph=args.graph, policies=policies)
+                    if args.packages_out:
+                        if cost is None:
+                            raise RuntimeError('cannot package the chain without graph timings')
+                        args.packages_out.mkdir(parents=True, exist_ok=True)
+                        save_package(args.packages_out/f'{rows}.json', up, down, graph=cost)
         except (OSError, RuntimeError, ValueError) as error:
             parser.error(str(error))
 
