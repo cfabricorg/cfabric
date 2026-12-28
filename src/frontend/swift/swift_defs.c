@@ -811,6 +811,15 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         else {
             literal.kind = SW_INT;
             literal.value = sw_static_integer(p, 6);
+            if (annotation >= 0) {
+                SwTKind k = p->types[annotation].kind;
+                if (k == SW_T_UINT8 || k == SW_T_UINT16 || k == SW_T_UINT32) {
+                    uint64_t limit = k == SW_T_UINT8 ? UINT8_MAX : k == SW_T_UINT16 ? UINT16_MAX : UINT32_MAX;
+                    if ((uint64_t)literal.value > limit)
+                        sw_die(literal.line, "static integer overflows unsigned type");
+                    type = annotation;
+                }
+            }
         }
     } else if (!minus && literal.kind == SW_STR) {
         if (literal.interp) {
