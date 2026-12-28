@@ -155,6 +155,15 @@ bool cf_elf32_x86_write(FILE *out) {
     const uint16_t sec_ro    = (uint16_t)(sec_data + 2);
     uint16_t next_sec = (uint16_t)(sec_ro + 1);
 
+    /* Named data sections (__attribute__((section("...")))) get their own
+     * section indices before globals are streamed, so records can name them. */
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        GlobalVar *var = &g_cf.globals[i];
+        if (var->replacement || !var->section) continue;
+        GCustom *c = g_custom_get(g_cf.str_pool + var->section - 1);
+        if (!c->shndx) c->shndx = next_sec++;
+    }
+
     s_sec_data = sec_data;
     s_sec_bss = sec_bss;
     CfObjectGlobals writer = { g_begin, g_zeros, g_bytes, g_pointer, g_end, g_static_bss };
@@ -170,6 +179,9 @@ bool cf_elf32_x86_write(FILE *out) {
     int sec_sym_ro = sym_add(str_intern(&s_strtab, ".rodata"), sec_ro, 0, 0,
                              STB_LOCAL_, STT_SECTION_, 0);
     sym_add(str_intern(&s_strtab, ".data"), sec_data, 0, 0, STB_LOCAL_, STT_SECTION_, 0);
+    for (uint32_t i = 0; i < s_custom_count; i++)
+        sym_add(str_intern(&s_strtab, s_custom[i].name), s_custom[i].shndx, 0, 0,
+                 STB_LOCAL_, STT_SECTION_, 0);
 
     uint32_t first_global = elf32_emit_symbols(fsec, nfunc, sec_func0, "IA-32");
 
@@ -266,10 +278,23 @@ bool cf_elf32_x86_write(FILE *out) {
             cf_die(0, "ELF32 object: invalid symbolic initializer");
         }
         if (sym < 0) cf_die(0, "ELF32 object: unresolved initializer symbol");
-        if (!s_data.p || d->offset + 4u > s_data.len)
-            cf_die(0, "ELF32 object: data relocation at %u outside .data (%u)", d->offset, s_data.len);
-        put_addend(s_data.p + d->offset, addend);
-        rel_add(&s_data_rels, &s_data_rel_count, &s_data_rel_cap, d->offset, (uint32_t)sym, R_386_32_);
+        if (d->custom >= 0) {
+            GCustom *c = &s_custom[d->custom];
+            if (!c->data.p || d->offset + 4u > c->data.len)
+                cf_die(0, "ELF32 object: data relocation at %u outside '%s' (%u)",
+                       d->offset, c->name, c->data.len);
+            put_addend(c->data.p + d->offset, addend);
+            {
+                Elf32Rel *relp = (Elf32Rel *)c->rels;
+                rel_add(&relp, &c->nrel, &c->cap, d->offset, (uint32_t)sym, R_386_32_);
+                c->rels = relp;
+            }
+        } else {
+            if (!s_data.p || d->offset + 4u > s_data.len)
+                cf_die(0, "ELF32 object: data relocation at %u outside .data (%u)", d->offset, s_data.len);
+            put_addend(s_data.p + d->offset, addend);
+            rel_add(&s_data_rels, &s_data_rel_count, &s_data_rel_cap, d->offset, (uint32_t)sym, R_386_32_);
+        }
     }
 
     /* 7. Section headers. */
@@ -281,6 +306,16 @@ bool cf_elf32_x86_write(FILE *out) {
     uint32_t sn_shstr = str_intern(&shstr, ".shstrtab");
     uint32_t sn_note = str_intern(&shstr, ".note.GNU-stack");
     elf32_reloc_sections(fsec, nfunc, &shstr, &next_sec);
+    for (uint32_t i = 0; i < s_custom_count; i++) {
+        if (!s_custom[i].nrel) continue;
+        char nm[CF_IDENT_SIZE + 16];
+        if (s_custom[i].name[0] == '.')
+            snprintf(nm, sizeof(nm), ".rel%s", s_custom[i].name);
+        else
+            snprintf(nm, sizeof(nm), ".rel.%s", s_custom[i].name);
+        s_custom[i].rel_name = str_intern(&shstr, nm);
+        s_custom[i].rel_sec = next_sec++;
+    }
     uint16_t sn_symtab_sec = next_sec++;
     uint16_t sn_strtab_sec = next_sec++;
     uint16_t sn_shstr_sec  = next_sec++;
@@ -289,13 +324,31 @@ bool cf_elf32_x86_write(FILE *out) {
     uint16_t sn_note_sec   = next_sec++;
     uint32_t nsec = next_sec;
 
+    /* Intern custom section names now: the string table length feeds the
+     * file layout below. */
+    uint32_t *custom_sn = calloc(s_custom_count ? s_custom_count : 1, sizeof(uint32_t));
+    if (!custom_sn) cf_die(0, "ELF32 object: out of memory");
+    for (uint32_t i = 0; i < s_custom_count; i++)
+        custom_sn[i] = str_intern(&shstr, s_custom[i].name);
+
     /* 8. Lay out file contents: text blob, per-function rels, data, data
-     * rels, rodata, symtab, strtab, shstrtab, section headers. */
+     * rels, custom sections, rodata, symtab, strtab, shstrtab, section headers. */
     uint32_t off = sizeof(Elf32Ehdr);
     uint32_t o_text = off;    off += (uint32_t)g_cf.jit_len; off = (off + 3) & ~3u;
     off = elf32_reloc_offsets(fsec, nfunc, off);
     uint32_t o_data = off;    off += s_data.len; off = (off + 3) & ~3u;
     uint32_t o_reldata = off; off += s_data_rel_count * (uint32_t)sizeof(Elf32Rel);
+    off = (off + 3) & ~3u;
+    for (uint32_t i = 0; i < s_custom_count; i++) {
+        s_custom[i].data_off = off;
+        off += s_custom[i].data.len;
+        off = (off + 3) & ~3u;
+    }
+    for (uint32_t i = 0; i < s_custom_count; i++) {
+        s_custom[i].rel_off = off;
+        off += s_custom[i].nrel * (uint32_t)sizeof(Elf32Rel);
+        off = (off + 3) & ~3u;
+    }
     uint32_t o_rodata = off;  off += g_cf.str_used;
     uint32_t o_bss = off;
     uint32_t o_symtab = off;  off += s_sym_count * (uint32_t)sizeof(Elf32Sym); off = (off + 3) & ~3u;
@@ -330,6 +383,17 @@ bool cf_elf32_x86_write(FILE *out) {
                                      s_data_rel_count * (uint32_t)sizeof(Elf32Rel),
                                      sn_symtab_sec, sec_data, 4, (uint32_t)sizeof(Elf32Rel) };
     sh[sn_note_sec]   = (Elf32Shdr){ sn_note, SHT_PROGBITS, 0, 0, o_note, 0, 0, 0, 1, 0 };
+    for (uint32_t i = 0; i < s_custom_count; i++) {
+        GCustom *c = &s_custom[i];
+        uint32_t sn = custom_sn[i];
+        sh[c->shndx] = (Elf32Shdr){ sn, SHT_PROGBITS, SHF_ALLOC_W, 0,
+                                     c->data_off, c->data.len, 0, 0, 4, 0 };
+        if (c->nrel)
+            sh[c->rel_sec] = (Elf32Shdr){ c->rel_name, SHT_REL_, 0, 0, c->rel_off,
+                                           c->nrel * (uint32_t)sizeof(Elf32Rel),
+                                           sn_symtab_sec, c->shndx, 4,
+                                           (uint32_t)sizeof(Elf32Rel) };
+    }
 
     Elf32Ehdr eh;
     memset(&eh, 0, sizeof(eh));
@@ -364,6 +428,21 @@ bool cf_elf32_x86_write(FILE *out) {
         if (o_reldata > pos) { cf_write_zeros(out, o_reldata - pos); pos = o_reldata; }
         fwrite(s_data_rels, sizeof(Elf32Rel), s_data_rel_count, out);
         pos += s_data_rel_count * (uint32_t)sizeof(Elf32Rel);
+        for (uint32_t i = 0; i < s_custom_count; i++) {
+            GCustom *c = &s_custom[i];
+            if (c->data_off > pos) { cf_write_zeros(out, c->data_off - pos); pos = c->data_off; }
+            if (c->data.len) {
+                fwrite(c->data.p, 1, c->data.len, out);
+                pos += c->data.len;
+            }
+        }
+        for (uint32_t i = 0; i < s_custom_count; i++) {
+            GCustom *c = &s_custom[i];
+            if (!c->nrel) continue;
+            if (c->rel_off > pos) { cf_write_zeros(out, c->rel_off - pos); pos = c->rel_off; }
+            fwrite(c->rels, sizeof(Elf32Rel), c->nrel, out);
+            pos += c->nrel * (uint32_t)sizeof(Elf32Rel);
+        }
         if (o_rodata > pos) { cf_write_zeros(out, o_rodata - pos); pos = o_rodata; }
         fwrite(g_cf.str_pool, 1, g_cf.str_used, out);
         pos += g_cf.str_used;
@@ -382,6 +461,7 @@ bool cf_elf32_x86_write(FILE *out) {
     fwrite(sh, sizeof(Elf32Shdr), nsec, out);
     ok = !ferror(out);
 done:
+    free(custom_sn);
     elf32_free_sections(fsec, nfunc, &shstr, sh, debug);
     free(text);
     return ok;

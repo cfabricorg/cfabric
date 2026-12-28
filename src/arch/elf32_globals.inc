@@ -10,7 +10,23 @@ typedef struct {
     uint8_t  kind;
     uint32_t id;
     int64_t  addend;
+    int32_t  custom;   /* index into s_custom, or -1 for .data */
 } Drel;
+
+/* Named data sections requested with __attribute__((section("...")))
+ * (e.g. the setup code's .videocards).  Each has its own PROGBITS buffer and
+ * optional REL section. */
+typedef struct {
+    char    *name;
+    Buf      data;
+    void    *rels;      /* Elf32Rel array (layout owned by the writer) */
+    uint32_t nrel, cap, rel_off, data_off, rel_name;
+    uint16_t shndx, rel_sec;
+} GCustom;
+
+static GCustom *s_custom;
+static uint32_t s_custom_count, s_custom_cap;
+static GCustom *s_cur_custom;   /* NULL while streaming .data/.bss */
 
 static Buf  s_data;
 /* Dynamic section indices for .data/.bss, filled in before globals stream. */
@@ -56,10 +72,43 @@ static int extern_sym(uint32_t id) {
 }
 
 /* --- Global data / bss streaming -------------------------------------------- */
+static GCustom *g_custom_find(const char *name) {
+    for (uint32_t i = 0; i < s_custom_count; i++)
+        if (!strcmp(s_custom[i].name, name)) return &s_custom[i];
+    return NULL;
+}
+
+static inline GCustom *g_custom_get(const char *name) {
+    GCustom *c = g_custom_find(name);
+    if (c) return c;
+    if (s_custom_count == s_custom_cap) {
+        uint32_t cap = s_custom_cap ? s_custom_cap * 2 : 8;
+        GCustom *p = realloc(s_custom, (size_t)cap * sizeof(*p));
+        if (!p) cf_die(0, "ELF32 object: out of memory");
+        s_custom = p;
+        s_custom_cap = cap;
+    }
+    c = &s_custom[s_custom_count++];
+    memset(c, 0, sizeof(*c));
+    c->name = malloc(strlen(name) + 1);
+    if (!c->name) cf_die(0, "ELF32 object: out of memory");
+    strcpy(c->name, name);
+    return c;
+}
+
+static Buf *g_data_buf(void) {
+    return s_cur_custom ? &s_cur_custom->data : &s_data;
+}
+
+static GCustom *g_custom_begin(const GlobalVar *var) {
+    return var->section ? g_custom_find(g_cf.str_pool + var->section - 1) : NULL;
+}
+
 static void g_begin(void *ctx, const GlobalVar *var, bool initialized) {
     (void)ctx;
     uint32_t align = var->alignment ? var->alignment : cf_type_align(var->type);
     if (align < 1) align = 1;
+    s_cur_custom = g_custom_begin(var);
     if (s_grec_count == s_grec_cap) {
         uint32_t cap = s_grec_cap ? s_grec_cap * 2 : 128;
         Grec *p = realloc(s_grecs, (size_t)cap * sizeof(*p));
@@ -78,7 +127,13 @@ static void g_begin(void *ctx, const GlobalVar *var, bool initialized) {
         uint32_t previous = s_grecs[s_grec_count - 2].max_end;
         if (previous > rec->max_end) rec->max_end = previous;
     }
-    if (initialized) {
+    if (s_cur_custom) {
+        Buf *b = &s_cur_custom->data;
+        buf_pad(b, align);
+        rec->shndx = s_cur_custom->shndx;
+        rec->value = b->len;
+        (void)initialized;
+    } else if (initialized) {
         buf_pad(&s_data, align);
         rec->shndx = s_sec_data;
         rec->value = s_data.len;
@@ -90,11 +145,11 @@ static void g_begin(void *ctx, const GlobalVar *var, bool initialized) {
     }
 }
 
-static void g_zeros(void *ctx, uint32_t count) { (void)ctx; buf_zeros(&s_data, count); }
+static void g_zeros(void *ctx, uint32_t count) { (void)ctx; buf_zeros(g_data_buf(), count); }
 
 static void g_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
     (void)ctx;
-    buf_bytes(&s_data, bytes, count);
+    buf_bytes(g_data_buf(), bytes, count);
 }
 
 static void g_pointer(void *ctx, const GlobalInit *init) {
@@ -106,8 +161,10 @@ static void g_pointer(void *ctx, const GlobalInit *init) {
         s_drels = p;
         s_drel_cap = cap;
     }
-    s_drels[s_drel_count++] = (Drel){s_data.len, init->sym_kind, init->sym_id, init->val};
-    buf_zeros(&s_data, cf_mem_width(init->mem_kind));
+    Buf *b = g_data_buf();
+    s_drels[s_drel_count++] = (Drel){b->len, init->sym_kind, init->sym_id, init->val,
+                                      s_cur_custom ? (int32_t)(s_cur_custom - s_custom) : -1};
+    buf_zeros(b, cf_mem_width(init->mem_kind));
 }
 
 static void g_end(void *ctx, const GlobalVar *var) { (void)ctx; (void)var; }

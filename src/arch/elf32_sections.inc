@@ -34,7 +34,11 @@ static FSec *elf32_text_sections(Buf *strings, uint32_t *count) {
         s->size = (next < n ? sections[next].offset : g_cf.jit_len) - s->offset;
         core_symbol_name(s->core, s_cur_name, sizeof(s_cur_name));
         char name[CF_IDENT_SIZE + 16];
-        snprintf(name, sizeof(name), ".text.%s", s_cur_name);
+        const IPCore *core = &g_cf.cores[s->core];
+        if (core->section)
+            snprintf(name, sizeof(name), "%s", g_cf.str_pool + core->section - 1);
+        else
+            snprintf(name, sizeof(name), ".text.%s", s_cur_name);
         s->name = str_intern(strings, name);
     }
     *count = n;
@@ -99,6 +103,13 @@ static void elf32_free_sections(FSec *sections, uint32_t n, Buf *strings,
 static void elf32_prepare_writer(void) {
     s_sym_count = s_grec_count = s_drel_count = s_data_rel_count = 0;
     s_strtab.len = s_data.len = s_bss_len = 0;
+    for (uint32_t i = 0; i < s_custom_count; i++) {
+        s_custom[i].data.len = 0;
+        s_custom[i].nrel = 0;
+        s_custom[i].shndx = 0;
+        s_custom[i].rel_sec = 0;
+    }
+    s_cur_custom = NULL;
     free(s_core_sym);
     free(s_global_rec);
     free(s_extern_sym);

@@ -1948,15 +1948,18 @@ static int write_hosted_object(const char *path) {
     /* Standalone asm already wrote its ELF directly to this path. */
     if (g_cf.asm_object_done && g_cf.asm_out_path && !strcmp(path, g_cf.asm_out_path))
         return 0;
-    /* Named sections are emitted only by the x86-64 ELF writer today;
+    /* Named sections are emitted by the x86-64 and IA-32 ELF writers;
      * refuse rather than silently flatten them on other targets. */
-    if (!(g_cf.target_arch == ARCH_X64 && !uses_macho_objects())) {
+    if (!((g_cf.target_arch == ARCH_X64 && !uses_macho_objects()) ||
+          g_cf.target_arch == ARCH_X86)) {
         for (uint32_t i = 0; i < g_cf.core_count; i++)
-            if (g_cf.cores[i].section)
-                cf_die(0, "section attributes require x86-64 ELF object output (not implemented for this target yet)");
+            if (g_cf.cores[i].section && g_cf.cores[i].is_defined)
+                cf_die(0, "section attributes require x86-64 or IA-32 ELF object output (not implemented for this target yet): function '%s' in '%s'",
+                       g_cf.cores[i].name, g_cf.str_pool + g_cf.cores[i].section - 1);
         for (uint32_t i = 0; i < g_cf.global_count; i++)
-            if (g_cf.globals[i].section)
-                cf_die(0, "section attributes require x86-64 ELF object output (not implemented for this target yet)");
+            if (g_cf.globals[i].section && !g_cf.globals[i].replacement)
+                cf_die(0, "section attributes require x86-64 or IA-32 ELF object output (not implemented for this target yet): variable '%s' in '%s'",
+                       g_cf.globals[i].name, g_cf.str_pool + g_cf.globals[i].section - 1);
     }
     int result = g_cf.target_arch == ARCH_ARM64 ? write_arm64_object(path)
                : g_cf.target_arch == ARCH_X64 && uses_macho_objects()
