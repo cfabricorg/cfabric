@@ -2204,7 +2204,10 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
             sw_transform_binding(p, name, offset, line);
             sw_transform_binding(p, second, item, line);
         } else sw_transform_binding(p, name, item, line);
-        if ((op == SW_COMPACT_MAP || all) && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "guard")) {
+        /* Explicit result types allow arbitrary early returns. The short
+         * rejection path only handles an inferred nil or false result. */
+        if (declared < 0 && (op == SW_COMPACT_MAP || all) &&
+            p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "guard")) {
             sw_next(&p->lex);
             rejected = cf_new_label(line);
             sw_condition_clauses(p, rejected);
