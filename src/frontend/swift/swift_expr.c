@@ -893,6 +893,19 @@ static SwVal sw_generic_call(SwiftParser *p, SwGeneric *g, int line) {
     return sw_call(p, inst, args, n, line);
 }
 
+/* A computed property can share a base name with a static method.
+ * Select the right declaration kind before resolving argument labels. */
+static SwFunc *sw_static_overload(SwiftParser *p, const char *name, int getter) {
+    SwFunc *first = NULL;
+    for (unsigned i = 0; i < p->func_count; i++) {
+        SwFunc *f = &p->funcs[i];
+        if (strcmp(f->name, name)) continue;
+        if (f->is_getter == getter) return f;
+        if (!first) first = f;
+    }
+    return first;
+}
+
 static SwFunc *sw_static_callable(SwiftParser *p, const SwToken *member, SwGeneric **generic) {
     if (!p->static_owner) return NULL;
     char owner[48], qualified[SW_FUNCTION_NAME_SIZE];
@@ -900,7 +913,7 @@ static SwFunc *sw_static_callable(SwiftParser *p, const SwToken *member, SwGener
     if (strlen(owner) + strlen(member->text) + 1 >= sizeof(qualified)) return NULL;
     sw_static_name(qualified, sizeof(qualified), owner, member);
     if (generic) *generic = sw_generic(p, qualified);
-    return sw_func(p, qualified);
+    return sw_static_overload(p, qualified, !generic);
 }
 
 static unsigned sw_labeled_defaults(SwiftParser *p, SwFunc *f, char expected[16][48],
@@ -5215,7 +5228,8 @@ SwVal sw_primary(SwiftParser *p) {
                 if (strlen(tok.text) + strlen(member.text) + 1 < SW_FUNCTION_NAME_SIZE) {
                     char qualified[SW_FUNCTION_NAME_SIZE];
                     sw_static_name(qualified, sizeof(qualified), tok.text, &member);
-                    SwFunc *method = sw_func(p, qualified);
+                    int call = p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "{"));
+                    SwFunc *method = sw_static_overload(p, qualified, !call);
                     if (method && !method->is_getter && !method->is_extern && !method->isolated_param &&
                         !method->inout_mask && strcmp(p->lex.t.text, "(") && strcmp(p->lex.t.text, "{"))
                         return sw_function_reference(p, method, member.line);
