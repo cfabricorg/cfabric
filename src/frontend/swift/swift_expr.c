@@ -8004,6 +8004,14 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (sw_is_range(p, v.type) && (!strcmp(field, "count") || !strcmp(field, "isEmpty"))) {
             SwType range = p->types[v.type];
+            if (range.ref == SW_TYPE_DOUBLE || range.ref == SW_TYPE_FLOAT) {
+                if (strcmp(field, "isEmpty")) sw_die(line, "count requires an integer range");
+                SwVal lo = {.type = range.ref, .n = 1, .w = {v.w[0]}};
+                SwVal hi = {.type = range.ref, .n = 1, .w = {v.w[1]}};
+                v = range.inner ? (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(0)}} :
+                                  sw_binary(p, lo, "==", hi, line);
+                continue;
+            }
             sw_index_check(sw_compare(CC_LE, v.w[0], v.w[1]), line);
             if (!strcmp(field, "isEmpty")) {
                 uint16_t empty = range.inner ? sw_const(0) : sw_compare(CC_EQ, v.w[0], v.w[1]);
@@ -8950,8 +8958,10 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     if (!strcmp(op, "~=")) {
         if (!sw_is_range(p, left.type)) return sw_binary(p, left, "==", right, line);
         SwVal v = left, key = right;
-        if (v.literal_range && key.type == SW_TYPE_DOUBLE) {
-            SwVal lo = {.type = SW_TYPE_INT, .n = 1, .integer_literal = 1, .w = {v.w[0]}};
+        int bound = p->types[v.type].ref;
+        if (bound == SW_TYPE_DOUBLE || bound == SW_TYPE_FLOAT || (v.literal_range && key.type == SW_TYPE_DOUBLE)) {
+            if (bound != SW_TYPE_INT) key = sw_convert(p, key, bound, line);
+            SwVal lo = {.type = bound, .n = 1, .integer_literal = v.literal_range, .w = {v.w[0]}};
             SwVal hi = lo;
             hi.w[0] = v.w[1];
             SwVal lower = sw_binary(p, key, ">=", lo, line);
@@ -9075,6 +9085,15 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (!strcmp(op, "..<") || !strcmp(op, "...")) {
         int bound = SW_TYPE_INT;
+        if (left.type == SW_TYPE_DOUBLE || left.type == SW_TYPE_FLOAT ||
+            right.type == SW_TYPE_DOUBLE || right.type == SW_TYPE_FLOAT) {
+            bound = left.type == SW_TYPE_FLOAT || right.type == SW_TYPE_FLOAT ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE;
+            left = sw_convert(p, left, bound, line);
+            right = sw_convert(p, right, bound, line);
+            sw_index_check(sw_binary(p, left, "<=", right, line).w[0], line);
+            return (SwVal){.type = sw_type_intern(p, SW_T_RANGE, bound, !strcmp(op, "...")),
+                           .n = 2, .w = {left.w[0], right.w[0]}};
+        }
         if ((left.type >= 0 && p->types[left.type].kind == SW_T_UINT32) ||
             (right.type >= 0 && p->types[right.type].kind == SW_T_UINT32)) {
             bound = sw_type_intern(p, SW_T_UINT32, 0, 0);

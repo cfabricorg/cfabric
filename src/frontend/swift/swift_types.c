@@ -1533,8 +1533,9 @@ int sw_parse_base_type(SwiftParser *p) {
         if (!resolved && (!strcmp(name, "Range") || !strcmp(name, "ClosedRange"))) {
             sw_expect_sym(p, "<");
             int bound = sw_parse_type(p);
-            if (bound != SW_TYPE_INT && p->types[bound].kind != SW_T_UINT32 && p->types[bound].kind != SW_T_STRING_INDEX)
-                sw_die(line, "range bounds must be Int, UInt32 or String.Index");
+            if (bound != SW_TYPE_INT && bound != SW_TYPE_DOUBLE && bound != SW_TYPE_FLOAT &&
+                p->types[bound].kind != SW_T_UINT32 && p->types[bound].kind != SW_T_STRING_INDEX)
+                sw_die(line, "range bounds must be Int, UInt32, Float, Double or String.Index");
             sw_expect_sym(p, ">");
             t = sw_type_intern(p, SW_T_RANGE, bound, !strcmp(name, "ClosedRange"));
             resolved = 1;
@@ -1766,6 +1767,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_STRING_INDEX) snprintf(out, cap, "String.Index");
     else if (ty->kind == SW_T_SUBSTRING) snprintf(out, cap, "Substring");
     else if (ty->kind == SW_T_RANGE) snprintf(out, cap, "%sRange<%s>", ty->inner ? "Closed" : "",
+                                             ty->ref == SW_TYPE_DOUBLE ? "Double" : ty->ref == SW_TYPE_FLOAT ? "Float" :
                                              ty->ref == SW_TYPE_INT ? "Int" : p->types[ty->ref].kind == SW_T_UINT32 ? "UInt32" : "String.Index");
     else if (ty->kind == SW_T_USER_INFO_KEY) snprintf(out, cap, "CodingUserInfoKey");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");
