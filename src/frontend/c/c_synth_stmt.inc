@@ -1647,7 +1647,7 @@ static void synth_stmt_value(ExprVal *value) {
 
                         uint16_t bw0   = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                         uint16_t k31   = emit_const_int(31);
-                        uint16_t lim32 = emit_node(OP_SUB, FLAG_PURE, 0, bw0, k31, WIRE_NONE, 0);
+                        uint16_t lim32 = chunk_bound_limit(bw0, k31, iv_loc, bound_loc);
                         uint16_t iv0   = read_flop(iv_loc->slot);
                         uint16_t c0    = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv0, lim32, WIRE_NONE, 0);
                         flush_dirty_flops();
@@ -1746,7 +1746,7 @@ static void synth_stmt_value(ExprVal *value) {
                         uint16_t s3w = emit_node(OP_ADD, FLAG_PURE, 0, s2w, sw1, WIRE_NONE, 0);
                         uint16_t s4w = emit_node(OP_ADD, FLAG_PURE, 0, s2w, s2w, WIRE_NONE, 0);
                         uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
-                        uint16_t lim4 = emit_node(OP_SUB, FLAG_PURE, 0, bw0, s3w, WIRE_NONE, 0);
+                        uint16_t lim4 = chunk_bound_limit(bw0, s3w, iv_loc, bound_loc);
                         uint16_t iv0 = read_flop(iv_loc->slot);
                         uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv0, lim4, WIRE_NONE, 0);
                         flush_dirty_flops();
@@ -1859,7 +1859,7 @@ static void synth_stmt_value(ExprVal *value) {
 
                         uint16_t bw0   = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                         uint16_t k31   = emit_const_int(31);
-                        uint16_t lim32 = emit_node(OP_SUB, FLAG_PURE, 0, bw0, k31, WIRE_NONE, 0);
+                        uint16_t lim32 = chunk_bound_limit(bw0, k31, iv_loc, bound_loc);
                         uint16_t iv0   = read_flop(iv_loc->slot);
                         uint16_t c0    = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv0, lim32, WIRE_NONE, 0);
                         flush_dirty_flops();
@@ -1970,12 +1970,12 @@ static void synth_stmt_value(ExprVal *value) {
                               (uint64_t)bound_c >= (uint64_t)(3 * step_c)))
                     goto c3_remainder;
 
-                /* Compute lim4 = bound - 3 * step (in 64-bit reg, overflow-free for 32-bit int) */
+                /* Compute the last safe start for a four-iteration chunk. */
                 uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                 uint16_t lim4_w;
                 if (step_is_const) {
                     uint16_t s3 = emit_const_int(3 * step_c);
-                    lim4_w = emit_node(OP_SUB, FLAG_PURE, 0, bw0, s3, WIRE_NONE, 0);
+                    lim4_w = chunk_bound_limit(bw0, s3, iv_loc, bound_loc);
                 } else {
                     uint16_t sw0 = read_flop(step_loc->slot);
                     uint16_t z0  = emit_const_int(0);
@@ -1986,7 +1986,7 @@ static void synth_stmt_value(ExprVal *value) {
                     uint16_t k3  = emit_const_int(3);
                     uint16_t s3  = emit_node(OP_MUL, FLAG_PURE, 0, sw1, k3, WIRE_NONE, 0);
                     uint16_t bw1 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
-                    lim4_w = emit_node(OP_SUB, FLAG_PURE, 0, bw1, s3, WIRE_NONE, 0);
+                    lim4_w = chunk_bound_limit(bw1, s3, iv_loc, bound_loc);
                 }
                 emit_node(OP_FFLOP_WR, 0, 0, lim4_w, WIRE_NONE, WIRE_NONE, lim4_slot);
 

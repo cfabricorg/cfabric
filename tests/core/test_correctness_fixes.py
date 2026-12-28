@@ -422,6 +422,8 @@ def differential_cases():
             for (int delta = -9; delta <= 9; ++delta) {
                 for (int n = 0; n <= 33; ++n) {
                     for (int i = 0; i < 80; ++i) f[i] = d[i] = i + 1;
+                    /* An empty range must stay empty after subtracting the chunk width. */
+                    update(f, 18 + delta, 1, f, 18, -9223372036854775807L);
                     update(f, 18 + delta, 1, f, 18, n);
                     update64(d + 4, 14 + delta, 1, d, 18, n);
                     for (int i = 0; i < 80; ++i)
