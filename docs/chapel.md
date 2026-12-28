@@ -1249,3 +1249,8 @@ When embedding this source in a HIP translation unit, a wrapper can
 instead call `cf_chapel_grid` with a private array of unsigned long long
 slots in Chapel parameter order, avoiding a separate device argument upload.
 Unsupported shapes and epilogues retain the generic lowering.
+
+For several matrices in one dispatch, assign each a contiguous range
+of blocks and call `cf_chapel_grid_at(args, blockIdx.x - first_block)`.
+Cover every row with the initial grid for each matrix, as the stride
+still uses the full dispatch size. All lanes in a block use the same matrix.

@@ -33,7 +33,7 @@ static void hip_matrix(Parser *p, Stmt *entry) {
     emit(p, "int width = (blockDim.x & 31) ? 1 : 32;\n"
             "int lane = threadIdx.x & (width - 1);\n"
             "long long step = (long long)gridDim.x * blockDim.x / width;\n"
-            "for (long long r = ((long long)blockIdx.x * blockDim.x + threadIdx.x) / width; "
+            "for (long long r = ((long long)cf_block * blockDim.x + threadIdx.x) / width; "
             "r < rows; r += step) {\n"
             "for (long long t = 0; t < batch; t += 4) {\n"
             "float acc[4] = {};\n"

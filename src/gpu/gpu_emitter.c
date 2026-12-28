@@ -1921,7 +1921,9 @@ void cf_gpu_emit_source(void) {
     } else {
         if (g_cf.structured_grid_body) {
             gpu_printf("// CFabric HIP Chapel grid\n"
-                       "static __device__ inline void cf_chapel_grid(const unsigned long long *args) {\n%s}\n"
+                       "static __device__ inline void cf_chapel_grid_at(const unsigned long long *args, unsigned cf_block) {\n%s}\n"
+                       "static __device__ inline void cf_chapel_grid(const unsigned long long *args) {\n"
+                       "  cf_chapel_grid_at(args, blockIdx.x);\n}\n"
                        "extern \"C\" __global__ void cf_k_%u(unsigned long long *args, unsigned char *) {\n"
                        "  cf_chapel_grid(args);\n}\n", g_cf.structured_grid_body, s_entry_core);
             return;
