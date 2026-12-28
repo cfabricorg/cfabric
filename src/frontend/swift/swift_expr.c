@@ -888,6 +888,24 @@ static SwFunc *sw_select_method(SwiftParser *p, SwFunc *methods, char (*names)[1
     return best;
 }
 
+/* Prefer a concrete overload when it accepts the supplied labels. */
+static int sw_prefer_generic(SwiftParser *p, SwFunc *f, SwGeneric *g) {
+    if (!g) return 0;
+    if (!f) return 1;
+    if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "(")) return 0;
+    SwLexer arguments = p->lex;
+    sw_next(&arguments);
+    for (unsigned i = 0; i < p->func_count; i++) {
+        SwFunc *other = &p->funcs[i];
+        if (other->is_getter || strcmp(other->name, f->name)) continue;
+        if (sw_call_matches(arguments, other->nparams, p->function_labels[i], NULL, NULL)) return 0;
+    }
+    for (SwGeneric *other = g; other < p->generics + p->generic_count; other++)
+        if (!other->owner_kind && !strcmp(other->name, g->name) &&
+            sw_call_matches(arguments, other->nparams, other->param_labels, NULL, NULL)) return 1;
+    return 0;
+}
+
 static SwVal sw_generic_call(SwiftParser *p, SwGeneric *g, int line) {
     if (g->static_owner && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
         SwGeneric *match = NULL;
@@ -5475,9 +5493,9 @@ SwVal sw_primary(SwiftParser *p) {
                     if (method && !method->is_getter && !method->is_extern && !method->isolated_param &&
                         !method->inout_mask && strcmp(p->lex.t.text, "(") && strcmp(p->lex.t.text, "{"))
                         return sw_function_reference(p, method, member.line);
-                    if (method) return sw_named_call(p, method, member.line);
                     SwGeneric *generic = sw_generic(p, qualified);
-                    if (generic) return sw_generic_call(p, generic, member.line);
+                    if (sw_prefer_generic(p, method, generic)) return sw_generic_call(p, generic, member.line);
+                    if (method) return sw_named_call(p, method, member.line);
                     method = sw_protocol_static(p, owner, &member);
                     if (method) return sw_named_call(p, method, member.line);
                 }
@@ -5601,7 +5619,7 @@ SwVal sw_primary(SwiftParser *p) {
             if (!f && !g && p->static_owner)
                 f = sw_protocol_static(p, p->static_owner, &tok);
             if (!f && !g) g = sw_generic(p, tok.text);
-            if (g) return sw_generic_call(p, g, tok.line);
+            if (sw_prefer_generic(p, f, g)) return sw_generic_call(p, g, tok.line);
             if (!f) f = sw_func(p, tok.text);
             if (!f && !local && !strcmp(tok.text, "abs")) return sw_absolute_value(p, tok.line);
             if (!f && !local && (!strcmp(tok.text, "min") || !strcmp(tok.text, "max")))
