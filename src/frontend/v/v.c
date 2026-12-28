@@ -3003,7 +3003,7 @@ static VValue scalar_value(VParser *p, VType type, VScalar initial) {
     return constant(p, type, initial.integer);
 }
 
-static size_t c_header_scope(const VProgram *program, uint16_t module, uint16_t files[V_MAX_FILES]) {
+static size_t c_header_scope(const VProgram *program, uint16_t module, uint16_t files[V_MAX_FILES], bool include_entry) {
     bool seen[V_BUILTIN_NAMESPACE + 1] = {0};
     uint16_t modules[V_BUILTIN_NAMESPACE + 1] = {module};
     seen[module] = true;
@@ -3021,9 +3021,12 @@ static size_t c_header_scope(const VProgram *program, uint16_t module, uint16_t 
             }
         }
     }
+    /* C integer expressions can use headers from the entry module even
+     * when the referencing enum is declared in an imported module. */
     for (uint16_t i = 0; i < program->file_count; i++) {
         const VFile *file = &program->files[i];
-        if (seen[file->module] && v_is_test_file(file->path)) files[file_count++] = i;
+        if (seen[file->module] ? v_is_test_file(file->path) : include_entry && !file->module)
+            files[file_count++] = i;
     }
     return file_count;
 }
@@ -3113,7 +3116,7 @@ static VStaticValue c_numeric_constant(VParser *p, VToken name) {
             if (cached->module == module && cf_str_eq(cached->name, name.text)) return cached->value;
         }
         uint16_t files[V_MAX_FILES];
-        size_t count = c_header_scope(p->program, module, files);
+        size_t count = c_header_scope(p->program, module, files, true);
         uint64_t bits;
         bool is_unsigned;
         if (v_probe_c_integer(p->program, files, count, name.text, &bits, &is_unsigned)) {
@@ -3167,7 +3170,8 @@ static const VConstant *find_constant(uint16_t module, CfStr name) {
 static const VConstant *accessible_constant(VParser *p, int module, VToken name) {
     if (module < 0) return NULL;
     const VConstant *value = find_constant((uint16_t)module, name.text);
-    if (value && module != current_module(p) && !value->public)
+    if (value && module != current_module(p) && !value->public &&
+        !v_is_test_file(p->program->files[p->file].path))
         cf_die(name.line, "V: constant '%.*s' is private", CF_STR_FMT(name.text));
     return value;
 }
@@ -6656,7 +6660,7 @@ static VType declared_c_record_type(VParser *p, VToken name) {
     }
     if (!probed && !(g_cf.cli_flags & CLI_BARE_METAL)) {
         uint16_t files[V_MAX_FILES];
-        size_t file_count = c_header_scope(p->program, p->program->files[declaration.file].module, files);
+        size_t file_count = c_header_scope(p->program, p->program->files[declaration.file].module, files, false);
         probed = v_probe_c_record(files, file_count, name.text, declaration.c_typedef, declaration.is_union, fields, count,
                                   &record->size, &alignment) &&
                  alignment >= 1 && alignment <= 16 && (alignment & (alignment - 1)) == 0;
