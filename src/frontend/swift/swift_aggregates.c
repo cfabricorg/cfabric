@@ -284,6 +284,8 @@ static SwVal sw_inserting_value(SwiftParser *p, SwVal v, int insert, int line) {
         sw_expect_sym(p, ":");
         SwVal source = sw_typed_expr(p, v.type);
         sw_expect_sym(p, ")");
+        if (source.type >= 0 && p->types[source.type].kind == SW_T_VALUE_SLICE)
+            source = sw_rebase_slice(p, source, line);
         return sw_binary(p, v, "+", source, line);
     }
     SwVal item = sw_convert(p, sw_typed_expr(p, elem), elem, line);
