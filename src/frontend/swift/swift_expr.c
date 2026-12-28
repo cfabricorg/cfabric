@@ -4385,6 +4385,8 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->imports_foundation && !strcmp(tok.text, "Data") && sw_accept_sym(p, "(")) {
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "contentsOf"))
                 return sw_data_file(p, NULL, 0, line);
+            if (cf_target_darwin() && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "base64Encoded"))
+                return sw_base64_data(p, line);
             int data = sw_type_intern(p, SW_T_DATA, 0, 0);
             if (sw_accept_sym(p, ")"))
                 return (SwVal){.type = data, .n = 2, .w = {sw_const(0), sw_const(0)}};

@@ -730,7 +730,7 @@ static SwVal sw_file_unit(SwiftParser *p, uint16_t raw, uint16_t out, uint16_t p
     return sw_effect_result(p, value, p->try_mode, line);
 }
 
-static SwVal sw_file_bytes_result(SwiftParser *p, uint16_t obj, uint16_t pool, uint16_t error, int text, int line) {
+static SwVal sw_native_bytes_optional(SwiftParser *p, uint16_t obj, int text, int line) {
     uint16_t encoding = sw_const(4);
     uint16_t len = text ? sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", obj, &encoding, 1)
                         : sw_objc_send(p, NULL, "length", obj, NULL, 0);
@@ -738,10 +738,29 @@ static SwVal sw_file_bytes_result(SwiftParser *p, uint16_t obj, uint16_t pool, u
     uint16_t dst = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, len, sw_const(1), len, 0), line);
     sw_unpack_bytes(p, dst, bytes, len, line);
     uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
-    uint16_t valid = sw_file_status(p, ok, error, line);
-    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     int type = text ? SW_TYPE_STRING : sw_type_intern(p, SW_T_DATA, 0, 0);
-    SwVal out = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type), .n = 3, .w = {valid, dst, len}};
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 3, .w = {ok, dst, len}};
+}
+
+static SwVal sw_base64_data(SwiftParser *p, int line) {
+    sw_foundation_label(p, "base64Encoded");
+    SwVal input = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSData");
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    uint16_t args[] = {sw_nsstring_object(p, input, line), sw_const(0)};
+    obj = sw_objc_send(p, NULL, "initWithBase64EncodedString:options:", obj, args, 2);
+    sw_objc_reference(p, args[0], 0);
+    SwVal data = sw_native_bytes_optional(p, obj, 0, line);
+    sw_objc_reference(p, obj, 0);
+    return data;
+}
+
+static SwVal sw_file_bytes_result(SwiftParser *p, uint16_t obj, uint16_t pool, uint16_t error, int text, int line) {
+    SwVal out = sw_native_bytes_optional(p, obj, text, line);
+    out.w[0] = sw_file_status(p, out.w[0], error, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    out.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, p->types[out.type].inner);
     return sw_effect_result(p, out, p->try_mode, line);
 }
 

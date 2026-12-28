@@ -226,6 +226,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"setCurrentDirectoryURL:", NULL, 'v', "@", false},
         {"resourceValuesForKeys:error:", NULL, '@', "@@", false},
         {"setAttributes:ofItemAtPath:error:", NULL, 'B', "@@@", false},
+        {"initWithBase64EncodedString:options:", NULL, '@', "@Q", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},
