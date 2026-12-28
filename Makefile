@@ -1048,6 +1048,23 @@ else
 	$(CC) build/MaiCore-main.o build/mai_winhttp.o -framework Foundation -framework CoreFoundation -lobjc -o build/maicore-main
 endif
 
+# Compile the actual pmai entry point and follow its Swift source imports.
+# Only source trees are read from the dependency checkout directory.
+PMAI_CHECKOUTS ?= $(PMAI_DIR)/MaiCore/.build/checkouts
+PMAI_SWIFT_PACKAGES = swift-crypto swift-nio swift-qrcode-generator swift-asn1
+.PHONY: pmai-cli-object
+pmai-cli-object: $(TARGET)
+	@mkdir -p build
+	@set -e; for bridge in process terminal windows_terminal; do \
+		./$(TARGET) -I "$(MAICORE_SOURCES)/CMaiTerminal/include" -c \
+			-o "build/mai_$$bridge.o" "$(MAICORE_SOURCES)/CMaiTerminal/$$bridge.c"; \
+	done
+	./$(TARGET) -I "$(MAICORE_SOURCES)/CMaiWinHTTP/include" -c -o build/mai_winhttp.o "$(MAICORE_SOURCES)/CMaiWinHTTP/mai_winhttp.c"
+	./$(TARGET) --grow-buffers -I "$(MAICORE_SOURCES)" \
+		$(foreach package,$(PMAI_SWIFT_PACKAGES),-I "$(PMAI_CHECKOUTS)/$(package)/Sources") \
+		-I "$(PMAI_CHECKOUTS)/swift-crypto/Sources/CCryptoBoringSSL/include" \
+		-c -o build/MaiCommand.o "$(MAICORE_SOURCES)/MaiCommand/Main.swift"
+
 test-swift: all
 	python3 tests/frontends/swift/test_swift.py --tier fast
 test-swift-rtl: all
