@@ -1277,6 +1277,17 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
         ((!strcmp(token.text, "Result") || !strcmp(token.text, "KeyPath")) && look.t.kind == SW_SYM && !strcmp(look.t.text, "<")) ||
         !strcmp(token.text, "CheckedContinuation") || !strcmp(token.text, "Task") || !strcmp(token.text, "Set"))
         return sw_parse_type(p);
+    /* The enclosing declaration may be in a later source file. */
+    while (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+        sw_next(&look);
+        if (look.t.kind != SW_ID) return sw_parse_type(p);
+        size_t used = strlen(token.text);
+        if (used + 1 + strlen(look.t.text) >= sizeof(deferred->name))
+            sw_die(token.line, "type name is too long");
+        token.text[used] = '.';
+        strcpy(token.text + used + 1, look.t.text);
+        sw_next(&look);
+    }
     if (strlen(token.text) >= sizeof(deferred->name))
         sw_die(token.line, "type name is too long");
     if (bracketed) {
