@@ -3409,8 +3409,8 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         (p->types[type].inner == SW_TYPE_FLOAT || sw_is_struct(p, p->types[type].inner) ||
          p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type);
-    if (type >= 0 && p->types[type].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&
-        !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type);
+    if (target >= 0 && p->types[target].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&
+        !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, target);
     if (type >= 0 && p->types[type].kind == SW_T_ANY && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[") && !sw_transformed_literal(p->lex))
         return sw_contextual_literal(p, type);
@@ -8774,6 +8774,9 @@ static SwVal sw_ternary_arm(SwiftParser *p, int expected, int line) {
     if (expected < 0) return sw_expr(p, 1);
     SwVal value = sw_typed_expr(p, expected);
     int target = sw_is_optional(p, expected) ? p->types[expected].inner : expected;
+    if (target >= 0 && p->types[target].kind == SW_T_SET &&
+        (value.array_literal || value.type == SW_TYPE_EMPTY_ARRAY))
+        return sw_convert(p, value, target, line);
     if (value.integer_literal && (sw_fixed_integer(p, target) || target == SW_TYPE_DOUBLE))
         return sw_convert(p, value, target, line);
     return value;
