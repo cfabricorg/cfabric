@@ -27,6 +27,7 @@ typedef struct {
 static GCustom *s_custom;
 static uint32_t s_custom_count, s_custom_cap;
 static GCustom *s_cur_custom;   /* NULL while streaming .data/.bss */
+static bool     s_cur_bss;      /* current global was placed in NOBITS .bss */
 
 static Buf  s_data;
 /* Dynamic section indices for .data/.bss, filled in before globals stream. */
@@ -109,6 +110,7 @@ static void g_begin(void *ctx, const GlobalVar *var, bool initialized) {
     uint32_t align = var->alignment ? var->alignment : cf_type_align(var->type);
     if (align < 1) align = 1;
     s_cur_custom = g_custom_begin(var);
+    s_cur_bss = false;
     if (s_grec_count == s_grec_cap) {
         uint32_t cap = s_grec_cap ? s_grec_cap * 2 : 128;
         Grec *p = realloc(s_grecs, (size_t)cap * sizeof(*p));
@@ -142,13 +144,22 @@ static void g_begin(void *ctx, const GlobalVar *var, bool initialized) {
         rec->shndx = s_sec_bss;
         rec->value = s_bss_len;
         s_bss_len += var->byte_size;
+        s_cur_bss = true;
     }
 }
 
-static void g_zeros(void *ctx, uint32_t count) { (void)ctx; buf_zeros(g_data_buf(), count); }
+/* Uninitialized globals live in NOBITS .bss: their zero stream must not be
+ * appended to .data (that left a zero gap the size of every bss global in the
+ * file and in .data).  Custom named sections keep their zeros. */
+static void g_zeros(void *ctx, uint32_t count) {
+    (void)ctx;
+    if (s_cur_bss) return;
+    buf_zeros(g_data_buf(), count);
+}
 
 static void g_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
     (void)ctx;
+    if (s_cur_bss) return;
     buf_bytes(g_data_buf(), bytes, count);
 }
 
