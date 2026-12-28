@@ -29,16 +29,21 @@ int sw_precedence(const char *op) {
  * only when every overload matching the label prefix agrees on it. */
 static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
                                char (*names)[16][48], int count, char labels[16][48], unsigned n) {
-    if (!first || p->lex.t.kind != SW_SYM) return -1;
+    if (!first) return -1;
+    /* An identifier can begin a condition whose two arms both use
+     * shorthand enum cases. Resolve the common parameter type first. */
+    int condition = p->lex.t.kind == SW_ID;
+    if (!condition && p->lex.t.kind != SW_SYM) return -1;
     int array = !strcmp(p->lex.t.text, "[");
     int closure = !strcmp(p->lex.t.text, "{");
     int path = !strcmp(p->lex.t.text, "\\");
-    if (!path && !closure && !array && strcmp(p->lex.t.text, ".")) return -1;
+    if (!condition && !path && !closure && !array && strcmp(p->lex.t.text, ".")) return -1;
     SwLexer look = p->lex;
     sw_next(&look);
+    if (condition && strcmp(look.t.text, "?") && strcmp(p->lex.t.text, "if")) return -1;
     int numeric = array && (look.t.kind == SW_INT || !strcmp(look.t.text, "-"));
     if (array && !numeric && strcmp(look.t.text, ".")) return -1;
-    if (!path && !closure && !array && look.t.kind != SW_ID) return -1;
+    if (!condition && !path && !closure && !array && look.t.kind != SW_ID) return -1;
     int type = -1;
     for (int i = 0; i < count; i++) {
         SwFunc *m = &methods[i];
@@ -60,6 +65,7 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
             break;
         }
     }
+    if (condition) return sw_is_enum(p, type) ? type : -1;
     if (path) return type;
     if (numeric && (type < 0 || p->types[type].kind != SW_T_VALUE_ARRAY || p->types[type].inner != SW_TYPE_FLOAT)) return -1;
     if (closure) return type >= 0 && p->types[type].kind == SW_T_CALLBACK ? type : -1;
