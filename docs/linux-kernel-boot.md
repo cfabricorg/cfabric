@@ -9,8 +9,8 @@ is met (see below for the last bugs that blocked it). The same kernel
 also builds end-to-end without make via `cfpkg kernel linux build`
 (see "Building without Kbuild" below), in less wall time than either
 Kbuild route. The same pipeline runs from a Windows x86-64 host with the
-CFabric-built `cfabric.exe` and `cfpkg.exe` (under Wine or native Windows; see
-"Windows-hosted kernel build" below).
+CFabric-built `cfabric.exe` and `cfpkg.exe` (under Wine, native Windows, or
+from WSL through Windows interop; see "Windows-hosted kernel build" below).
 
 This document records how to build and boot, the bugs found and fixed
 along the way, and the debugging techniques that worked.
@@ -582,8 +582,18 @@ CF_WIN_MSVCRT=1 WINEDEBUG=-all wine build/windows-host/cfpkg.exe \
 ```
 
 On native Windows run `cfpkg.exe kernel linux build C:\work\linux-6.12` with
-`CF_WIN_MSVCRT=1` set. `Z:` is Wine's mapping of the host `/`; `winepath -w`
-prints the Windows form of a path. The tree must already contain `.config`
+`CF_WIN_MSVCRT=1` set. From WSL without Wine, invoke the PE executables
+directly through WSL interop with the environment forwarded and a Windows
+tree path:
+
+```sh
+export WSLENV=CF_WIN_MSVCRT
+export CF_WIN_MSVCRT=1
+build/windows-host/cfpkg.exe kernel linux build 'C:\work\linux-6.12'
+```
+
+`Z:` is Wine's mapping of the host `/`; `winepath -w` / `wslpath -w` print the
+Windows form of a path. The tree must already contain `.config`
 (the driver does not run Kconfig) and be writable because generated headers
 and objects are written in-tree. The config must be x86-64, keep
 `CONFIG_SMP=n`, leave `CONFIG_INITRAMFS_SOURCE` empty, and enable
@@ -593,11 +603,18 @@ for why and for the clean-tree preparation.
 
 Kernel-specific adjustments on the Windows host:
 
-- `cfpkg.exe` resolves `cfabric.exe` beside itself, `$CFABRIC` or `PATH`, and
+- `cfpkg.exe` resolves `cfabric.exe` beside itself (via `GetModuleFileNameA`
+  when the launcher passes only a basename), `$CFABRIC` or `PATH`, and
   spawns it sequentially through a `CreateProcessA` runner with standard
   Windows argument quoting (preserving `-DKBUILD_MODNAME="..."` and paths
   with spaces) and inherited stdio handles. Wine's `_spawnvp` did not quote
   arguments correctly.
+- On Windows x64, `setjmp`/`_setjmp` calls zero `rdx` (the CRT's
+  `_JUMP_BUFFER.Frame` slot) so `longjmp` takes the direct restore path
+  instead of requesting SEH unwinding that a CFabric PE cannot provide. This
+  matters for the compiler's soft-fail path when a dead static inline
+  function contains inline asm the i386 encoder rejects (the real-mode setup
+  headers carry such a function).
 - Every `cfabric.exe` invocation carries an explicit Linux target: `x86_64-linux`
   for main-kernel, vDSO, compressed and kernel linker-script inputs, and
   `i386-linux` with `--arch=i386` for realmode, `-m16` setup and their linker
@@ -639,10 +656,19 @@ the POSIX-hosted build):
   `bzImage`, with the pinned epoch/build stamps.
 - **Tests:** `make test-windows-host` runs the smoke, cross-ELF, `.S`
   preprocessing, self-hosted relink (`self-cfabric.exe`) and cfpkg kernel-tool
-  checks under Wine; setting `CF_WINE_KERNEL_SRC=/path/to/configured/linux`
-  adds this full kernel build. CI's `windows-target` job runs
-  `make test-windows-host` without the optional kernel tree because it needs
-  an external source tree and several minutes.
+  checks under Wine or WSL interop; setting
+  `CF_WIN_KERNEL_SRC=/path/to/configured/linux` (or the older
+  `CF_WINE_KERNEL_SRC`) adds this full kernel build. CI's `windows-target` job
+  runs `make test-windows-host` without the optional kernel tree because it
+  needs an external source tree and several minutes.
+- **Native Windows (no Wine):** on WSL2 (Debian, Windows 10 19045,
+  `WSLInterop`), invoking the Windows-hosted pair directly from WSL with
+  `WSLENV=CF_WIN_MSVCRT CF_WIN_MSVCRT=1` passed `make test-windows-host`,
+  compiled 704 TUs with 0 failures (`bzImage built`, `setup.elf` `_end =
+  0x7fc0`), and booted under QEMU to `Run /init as init process` plus the
+  initramfs marker and `System halted instead`. This check exposed and fixed
+  the `CreateFileA` import classification, `X_OK` executable checks,
+  sibling-cfabric lookup, and x64 `setjmp` frame slot noted above.
 
 The kernel pipeline gaps listed under "Open issues" below apply equally to
 Windows-hosted builds (`CONFIG_SMP` unsupported, non-empty

@@ -1477,6 +1477,14 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
             if (!s_win64) x_mov_ri64(X_RAX, (uint64_t)n_fp);
             /* Use r11 for call target (safe: all args loaded, r11 is caller-saved) */
             x_mov_extern(X_R11, ef);
+            if (s_win64 && (!strcmp(ef->name, "setjmp") ||
+                            !strcmp(ef->name, "_setjmp"))) {
+                /* The x64 CRT setjmp entry saves rdx as _JUMP_BUFFER.Frame;
+                 * longjmp treats a nonzero Frame as an SEH request and calls
+                 * RtlUnwindEx, which requires unwind metadata a CFabric PE
+                 * does not carry.  Pass Frame=0 for the direct restore path. */
+                eb(0x33); eb(0xD2); /* xor edx, edx */
+            }
             rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(2, X_R11); /* call r11 */
         }
     }

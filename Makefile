@@ -1381,8 +1381,10 @@ test-windows: all
 	python3 tests/linker/test_windows_other_targets.py
 
 # Windows-hosted compiler/cfpkg smoke test, including self-hosted relink under
-# Wine.  Set CF_WINE_KERNEL_SRC=/path/to/configured/linux to also run the full
-# kernel build from the Windows-hosted cfpkg.
+# Wine or (when Wine is absent) WSL interop.  Set
+# CF_WIN_KERNEL_SRC=/path/to/configured/linux (or the older
+# CF_WINE_KERNEL_SRC) to also run the full kernel build from the Windows-hosted
+# cfpkg.
 test-windows-host: windows-host
 	python3 tests/windows_host/test_windows_host.py \
 	    --cfabric $(WIN_HOST_CFABRIC) --cfpkg $(WIN_HOST_CFPKG) \

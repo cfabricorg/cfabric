@@ -3,13 +3,13 @@
 CFabric cross-compiles **x86-64 Windows** (`PE32+`), **ARM64 Windows**
 (`PE32+`) and **IA-32 Windows** (`PE32`) from macOS or Linux. The compiler
 itself can also be built as a Windows x86-64 executable: `cfabric.exe` and
-`cfpkg.exe` form a self-hosted C/x86 toolchain that runs under Wine on Linux
-and natively on Windows. It can emit Windows PE/COFF outputs and cross-compile
-Linux x86-64/i386 objects and images, including a complete bootable Linux
-x86-64 kernel, with no external compiler, assembler, linker, make, shell, awk
-or binutils on the Windows side. Windows images and objects are validated
-with `llvm-readobj` and, when a matching runner is available, executed under
-Wine.
+`cfpkg.exe` form a self-hosted C/x86 toolchain that runs under Wine on Linux,
+through WSL interop on WSL, and natively on Windows. It can emit Windows
+PE/COFF outputs and cross-compile Linux x86-64/i386 objects and images,
+including a complete bootable Linux x86-64 kernel, with no external compiler,
+assembler, linker, make, shell, awk or binutils on the Windows side. Windows
+images and objects are validated with `llvm-readobj` and, when a matching
+runner is available (Wine or WSL interop), executed natively.
 
 ```sh
 # Single translation unit -> PE32+ console executable
@@ -81,6 +81,15 @@ on x64). `cfpkg` does not rely on the CRT `snprintf` under Wine; it uses its
 own `cfpkg_win_snprintf` (`tools/cfpkg/util.c`) because those entry points can
 fault without CRT startup in CFabric PE images.
 
+When launching a .exe from WSL through its `WSLInterop` binfmt handler, WSL
+does not forward arbitrary environment variables by default. Add
+`CF_WIN_MSVCRT` to `WSLENV` (plain, without a path-translation suffix):
+`WSLENV=CF_WIN_MSVCRT CF_WIN_MSVCRT=1 ./hello.exe`. Pass Windows paths
+(`wslpath -w`) to Windows programs, not Wine's `Z:` paths. Files created by a
+Windows process on a WSL ext4 path do not carry Unix execute bits; `chmod +x`
+a generated `.exe` before running it directly from WSL (the test suite does
+this automatically).
+
 PE executables receive the real `argc`/`argv`: the entry stub tokenizes
 `GetCommandLineA` into `.data` buffers itself (the UCRT
 `__p___argc`/`__p___argv` accessors fault without CRT startup). Quoting
@@ -106,7 +115,11 @@ headers:
 make windows-host
 CF_WIN_MSVCRT=1 wine build/windows-host/cfabric.exe --version
 CF_WIN_MSVCRT=1 wine build/windows-host/cfpkg.exe --version
-make test-windows-host       # smoke + self-hosted relink under Wine
+make test-windows-host       # smoke + self-hosted relink (Wine or WSL interop)
+
+# WSL without Wine: invoke the PE executables directly
+WSLENV=CF_WIN_MSVCRT CF_WIN_MSVCRT=1 build/windows-host/cfabric.exe --version
+WSLENV=CF_WIN_MSVCRT CF_WIN_MSVCRT=1 build/windows-host/cfpkg.exe --version
 ```
 
 `make windows-host` runs on Linux or macOS: the native cfabric first builds
@@ -127,6 +140,10 @@ frontends (including QASM), checked C/micro, ARM64 Windows output and
 child processes, `watch` mode runs builds in-process instead of fork-isolated,
 and Windows-hosted kernel builds run their TUs serially (`-jN` is accepted for
 CLI compatibility but does not add concurrency).
+
+`make test-windows-host` uses Wine when `wine`/`wine64` (or `$CF_WINE`) is
+available and otherwise runs the same tests natively through WSL interop when
+`/proc/sys/fs/binfmt_misc/WSLInterop` is enabled.
 
 ### Building a Linux kernel from Windows
 
@@ -195,11 +212,19 @@ wine build/windows-host/cfpkg.exe kernel linux build \
     Z:/tmp/opencode/linux-win
 ```
 
-On native Windows, run the pair from `cmd.exe`:
+On native Windows, run the pair from `cmd.exe` (or from WSL through interop,
+forwarding the environment and passing a Windows path):
 
 ```bat
 set CF_WIN_MSVCRT=1
 build\windows-host\cfpkg.exe kernel linux build C:\work\linux-6.12
+```
+
+```sh
+# From WSL, no Wine: stage the tree on the Windows filesystem for speed.
+export WSLENV=CF_WIN_MSVCRT
+export CF_WIN_MSVCRT=1
+build/windows-host/cfpkg.exe kernel linux build 'C:\work\linux-6.12'
 ```
 
 or PowerShell:
@@ -208,6 +233,10 @@ or PowerShell:
 $env:CF_WIN_MSVCRT = "1"
 .\build\windows-host\cfpkg.exe kernel linux build C:\work\linux-6.12
 ```
+
+`cfpkg.exe` resolves the sibling `cfabric.exe` from its own module path, so it
+still works when a launcher (including WSL interop) passes only the basename as
+`argv[0]`.
 
 `--dry-run` enumerates the TUs without writing anything; `-jN` is accepted but
 serial on Windows; `CFPKG_KERNEL_TIMING=1` prints per-phase timing.
@@ -282,10 +311,24 @@ In the reference validation:
   Windows PE compilation and execution, x86-64/i386 Linux ELF object
   generation, `.S` preprocessing, self-hosted relink (`self-cfabric.exe`), and
   cfpkg's gzip tool. Set
-  `CF_WINE_KERNEL_SRC=/path/to/configured/linux` to add the full kernel build
-  to that suite. CI runs `make test-windows-host` without the optional kernel
-  tree; the full build needs an external kernel source tree and about four
-  minutes under Wine.
+  `CF_WIN_KERNEL_SRC=/path/to/configured/linux` (or the older
+  `CF_WINE_KERNEL_SRC`) to add the full kernel build to that suite. CI runs
+  `make test-windows-host` without the optional kernel tree; the full build
+  needs an external kernel source tree and about four minutes under Wine.
+
+Validated without Wine on WSL2 through native Windows interop (Debian WSL,
+Windows 10 19045, `WSLInterop` binfmt handler):
+
+- `make test-windows-host` passes using the WSL runner, including the
+  `setjmp`/`longjmp` executable and the unused-static-inline asm prune check.
+- A clean Windows-hosted `cfpkg.exe kernel linux build C:\work\linux-6.12`
+  (invoked directly from WSL with `WSLENV=CF_WIN_MSVCRT CF_WIN_MSVCRT=1`)
+  compiled 704 TUs with 0 failures and produced `vmlinux`, `setup.elf`,
+  `setup.bin` and `bzImage`; `setup.elf` `_end` was `0x7fc0`.
+- QEMU booted the resulting `bzImage` with the test initramfs through
+  `Linux version 6.12.0 (cfabric@reproducible) (gcc (CFabric 1.6.0) 14.2.0)`,
+  `Run /init as init process`, the `CFABRIC BOOT OK` marker and
+  `System halted instead`.
 
 What makes the Windows host work:
 
@@ -296,15 +339,24 @@ What makes the Windows host work:
   `CF_HOSTED_POSIX` is enabled for `_WIN32`, and serial multi-TU links get the
   larger planned code slab in `runtime.c`.
 - The virtual Windows headers and import classifier cover the host surface
-  (UCRT/msvcrt stdio, kernel32 APIs) without a Windows SDK. The PE64 writer
-  splits large `.data` images into sections whose `VirtualSize` spans
+  (UCRT/msvcrt stdio, kernel32 APIs) without a Windows SDK. `CreateFileA` and
+  `CreateFileW` are classified as kernel32 imports (the real Windows loader
+  rejects them from ucrtbase; Wine tolerated the misclassification). The PE64
+  writer splits large `.data` images into sections whose `VirtualSize` spans
   zero-filled tails, keeping `cfabric.exe` around 21 MB / 43 sections instead
   of hundreds of megabytes for its static tables.
 - `tools/cfpkg/util.c` runs child processes through `CreateProcessA` with
   standard Windows argument quoting and inherited stdio handles; Wine's
   `_spawnvp` did not preserve quoted `-DNAME="string"` arguments. It also
   uses `MoveFileExA` for replacement renames and fixes the first-entry
-  `readdir` shim.
+  `readdir` shim. Windows `_access()` rejects `X_OK`, so executable checks
+  ignore the execute bit there, and sibling `cfabric.exe` lookup falls back to
+  `GetModuleFileNameA` when the launcher passes only a basename in `argv[0]`.
+- On Windows x64, CRT `setjmp` saves `rdx` as `_JUMP_BUFFER.Frame`, and
+  `longjmp` treats a nonzero Frame as an SEH unwinding request. The x64
+  backend zeroes `rdx` at `setjmp`/`_setjmp` call sites so `longjmp` uses the
+  direct register-restore path, which does not require the PE unwind tables
+  that CFabric images do not emit.
 - `tools/cfpkg/kernel.c` passes explicit Linux targets for every main-kernel,
   vDSO, realmode, compressed and setup compile/preprocess/assemble step
   (`x86_64-linux` or `i386-linux`, with matching `--arch`), so the Windows
@@ -422,7 +474,8 @@ not bundled or downloaded by the test suite.
   emit base relocations and are relocatable.
 - No `.pdata`/`.xdata` unwind records are emitted. Normal calls and returns
   work, but SEH and C++ exceptions are not supported. `setjmp`/`longjmp` use
-  the CRT's aligned `jmp_buf` storage.
+  the CRT's aligned `jmp_buf` storage; x64 `setjmp` calls pass a zero SEH
+  frame pointer so `longjmp` takes the non-unwinding restore path.
 - `-c` materializes C99 constant global initializers directly in `.data`
   (scalar values and `ADDR64` relocations for pointers); the PE path also runs
   its initializer cores from the entry stub.
@@ -464,11 +517,14 @@ optional `CF_WIN_ARM64_RUNNER` hook above lets a local QEMU Windows ARM64
 harness execute the same executable without changing the suite.
 
 `make test-windows-host` builds `cfabric.exe` and `cfpkg.exe` and runs
-`tests/windows_host/test_windows_host.py` under `wine`/`wine64` (or `$CF_WINE`).
-It checks compiler/cfpkg startup, Wine execution of a generated PE image,
-x86-64/i386 Linux ELF object creation, `.S` preprocessing, self-hosted
-relinking of `self-cfabric.exe` and use of the self-hosted binary, and the
-cfpkg gzip kernel tool. Set `CF_WINE_KERNEL_SRC=/path/to/configured/linux` to
+`tests/windows_host/test_windows_host.py` under `wine`/`wine64` (or `$CF_WINE`)
+when available, otherwise natively through WSL interop (forwarding
+`CF_WIN_MSVCRT` via `WSLENV`). It checks compiler/cfpkg startup, native
+execution of generated PE images including `setjmp`/`longjmp`, x86-64/i386
+Linux ELF object creation, `.S` preprocessing, unused static inline asm
+pruning, self-hosted relinking of `self-cfabric.exe` and use of the
+self-hosted binary, and the cfpkg gzip kernel tool. Set
+`CF_WIN_KERNEL_SRC=/path/to/configured/linux` (or `CF_WINE_KERNEL_SRC`) to
 run the full `cfpkg.exe kernel linux build` too (see the Windows-hosted
 kernel guide above); CI runs the smoke/self-host suite without the optional
 kernel tree.

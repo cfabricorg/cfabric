@@ -132,7 +132,8 @@ int close(int fd) { return _close(fd); }
 int dup(int fd) { return _dup(fd); }
 int dup2(int oldfd, int newfd) { return _dup2(oldfd, newfd); }
 int isatty(int fd) { return _isatty(fd); }
-int access(const char *path, int mode) { return _access(path, mode); }
+/* Windows has no execute permission bit and _access() rejects X_OK (1). */
+int access(const char *path, int mode) { return _access(path, mode & ~1); }
 int chdir(const char *path) { return _chdir(path); }
 int unlink(const char *path) { return _unlink(path); }
 int rename(const char *from, const char *to) {

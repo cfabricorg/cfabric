@@ -26,7 +26,11 @@ typedef intptr_t pid_t;
 #define unlink _unlink
 #define chdir _chdir
 #define getcwd(buf, size) _getcwd(buf, (int)(size))
-#define access(path, mode) _access(path, mode)
+/* Windows has no execute permission bit and _access() rejects X_OK (1). */
+static int cfpkg_win_access(const char *path, int mode) {
+    return _access(path, mode & ~1);
+}
+#define access(path, mode) cfpkg_win_access(path, mode)
 #ifndef STDIN_FILENO
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
@@ -512,6 +516,7 @@ void globfree(glob_t *pglob) {
     pglob->gl_pathc = 0;
 }
 extern int MoveFileExA(const char *, const char *, unsigned long);
+extern unsigned long GetModuleFileNameA(void *, char *, unsigned long);
 int cfpkg_win_rename(const char *from, const char *to) {
     if (MoveFileExA(from, to, 0x1u)) return 0;
     errno = EEXIST;
@@ -939,6 +944,39 @@ static char *search_path(const char *name) {
     return NULL;
 }
 
+static char *find_cfabric_beside(const char *self_path) {
+    if (!self_path || !self_path[0]) return NULL;
+    const char *slash = strrchr(self_path, '/');
+#ifdef _WIN32
+    {
+        const char *bslash = strrchr(self_path, '\\');
+        if (bslash && (!slash || bslash > slash)) slash = bslash;
+    }
+#endif
+    if (!slash) return NULL;
+    size_t dir_len = slash == self_path ? 1 : (size_t)(slash - self_path);
+    char *dir = (char *)malloc(dir_len + 1);
+    if (!dir) return NULL;
+    memcpy(dir, self_path, dir_len);
+    dir[dir_len] = '\0';
+    char *candidate = path_join(dir, "cfabric");
+    free(dir);
+    if (!candidate) return NULL;
+    if (executable_file(candidate)) return candidate;
+#ifdef _WIN32
+    {
+        size_t cl = strlen(candidate);
+        char *exe_candidate = (char *)realloc(candidate, cl + 5);
+        if (!exe_candidate) { free(candidate); return NULL; }
+        memcpy(exe_candidate + cl, ".exe", 5);
+        candidate = exe_candidate;
+        if (executable_file(candidate)) return candidate;
+    }
+#endif
+    free(candidate);
+    return NULL;
+}
+
 char *cfpkg_find_cfabric(const char *override_path, const char *argv0,
                          char *error, size_t error_size) {
     if (override_path && override_path[0]) {
@@ -962,49 +1000,21 @@ char *cfpkg_find_cfabric(const char *override_path, const char *argv0,
         if (!found) set_error(error, error_size, "out of memory");
         return found;
     }
-    if (argv0 && (strchr(argv0, '/')
+    char *beside = find_cfabric_beside(argv0);
+    if (beside) return beside;
 #ifdef _WIN32
-                  || strchr(argv0, '\\')
-#endif
-                  )) {
-        const char *slash = strrchr(argv0, '/');
-#ifdef _WIN32
-        {
-            const char *bslash = strrchr(argv0, '\\');
-            if (bslash && (!slash || bslash > slash)) slash = bslash;
+    {
+        /* Launchers such as WSL interop may pass only the basename as argv[0];
+         * query the module path so the sibling cfabric.exe is still found. */
+        char self[CFPKG_PATH_MAX];
+        unsigned long n = GetModuleFileNameA((void *)0, self, (unsigned long)sizeof(self));
+        if (n > 0 && n < (unsigned long)sizeof(self)) {
+            self[n] = '\0';
+            beside = find_cfabric_beside(self);
+            if (beside) return beside;
         }
-#endif
-        size_t dir_len = slash == argv0 ? 1 : (size_t)(slash - argv0);
-        char *dir = (char *)malloc(dir_len + 1);
-        if (!dir) {
-            set_error(error, error_size, "out of memory");
-            return NULL;
-        }
-        memcpy(dir, argv0, dir_len);
-        dir[dir_len] = '\0';
-        char *candidate = path_join(dir, "cfabric");
-        free(dir);
-        if (!candidate) {
-            set_error(error, error_size, "out of memory");
-            return NULL;
-        }
-        if (executable_file(candidate)) return candidate;
-#ifdef _WIN32
-        {
-            size_t cl = strlen(candidate);
-            char *exe_candidate = (char *)realloc(candidate, cl + 5);
-            if (!exe_candidate) {
-                free(candidate);
-                set_error(error, error_size, "out of memory");
-                return NULL;
-            }
-            memcpy(exe_candidate + cl, ".exe", 5);
-            candidate = exe_candidate;
-            if (executable_file(candidate)) return candidate;
-        }
-#endif
-        free(candidate);
     }
+#endif
     char *found = search_path("cfabric");
     if (found) return found;
     set_error(error, error_size,

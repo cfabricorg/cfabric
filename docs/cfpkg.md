@@ -52,10 +52,18 @@ CF_WIN_MSVCRT=1 wine build/windows-host/cfpkg.exe kernel linux build \
 ```
 
 On native Windows run `cfpkg.exe kernel linux build C:\path\to\linux-6.12`
-with `CF_WIN_MSVCRT=1` set. The config must already exist (Kconfig is not
-run), have `CONFIG_X86_64=y`, `CONFIG_SMP` off and an empty
-`CONFIG_INITRAMFS_SOURCE`; see the Windows guide for boot-capable options and
-reproducibility details.
+with `CF_WIN_MSVCRT=1` set. From WSL (no Wine), invoke the Windows executable
+through WSL interop, forwarding the environment and passing a Windows path:
+
+```sh
+export WSLENV=CF_WIN_MSVCRT CF_WIN_MSVCRT=1
+build/windows-host/cfpkg.exe kernel linux build \
+    "$(wslpath -w /mnt/c/work/linux-6.12)"
+```
+
+The config must already exist (Kconfig is not run), have `CONFIG_X86_64=y`,
+`CONFIG_SMP` off and an empty `CONFIG_INITRAMFS_SOURCE`; see the Windows guide
+for boot-capable options and reproducibility details.
 
 Kernel config Phase 1 (Kconfig compatibility layer):
 

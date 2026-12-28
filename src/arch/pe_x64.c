@@ -94,6 +94,8 @@ static bool win_kernel32_export(const char *export_name) {
         "GetTempPathA",
         "GetFileAttributesA",
         "GetFileAttributesExA",
+        "CreateFileA",
+        "CreateFileW",
         "CreateDirectoryA",
         "RemoveDirectoryA",
         "DeleteFileA",
@@ -189,6 +191,10 @@ static const char *win_dll_name(const char *export_name) {
             !strcmp(export_name, "mktime") || !strcmp(export_name, "localtime") ||
             !strcmp(export_name, "gmtime") || !strcmp(export_name, "strftime") ||
             !strcmp(export_name, "__iob_func") ||
+            !strcmp(export_name, "setjmp") ||
+            !strcmp(export_name, "_setjmp") ||
+            !strcmp(export_name, "_setjmpex") ||
+            !strcmp(export_name, "longjmp") ||
             !strcmp(export_name, "_get_initial_narrow_environment") ||
             !strcmp(export_name, "_initialize_narrow_environment"))
             return "msvcrt.dll";
