@@ -9,8 +9,12 @@ extern unsigned cf_cuda_block_size(void);
 extern unsigned cf_cuda_grid_size(void);
 extern unsigned cf_cuda_lane(void);
 extern void cf_cuda_barrier(void);
-/* One 16 KiB scratch area per block. All threads must reach each barrier. */
+/* One 16-byte-aligned scratch area per block. All calls alias its base.
+ * The largest constant byte count (1..16384) sets its size. The unsized
+ * form requests 16 KiB. All threads must reach each barrier. */
 extern void *cf_cuda_shared(void);
+#define CF_CUDA_HAS_SHARED_BYTES 1
+extern void *cf_cuda_shared_bytes(unsigned long long bytes);
 /* All 32 lanes must participate in each shuffle or reduction. */
 extern float cf_cuda_shuffle_down(float value, unsigned delta);
 extern float cf_cuda_shuffle_xor(float value, unsigned mask);

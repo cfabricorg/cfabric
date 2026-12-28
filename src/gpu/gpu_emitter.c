@@ -1526,7 +1526,7 @@ static void emit_core(const IPCore *core) {
                        "for (uint cf_i = 0; cf_i < 256u; cf_i++) cf_locals[cf_i] = cf_args[cf_i]; }\n"
                        "    switch (pc) {\n", begin);
     } else if (s_ptx) {
-        if (s_ptx_shared) gpu_printf(".shared .align 16 .b8 cf_scratch[16384];\n");
+        if (s_ptx_shared_bytes) gpu_printf(".shared .align 16 .b8 cf_scratch[%u];\n", s_ptx_shared_bytes);
         for (unsigned c = 0; c < g_cf.core_count; c++) {
             if (!s_emit_core[c] || !s_core_is_callee[c]) continue;
             ptx_signature(c);
@@ -1869,7 +1869,8 @@ void cf_gpu_emit_source(void) {
     if (s_ptx) {
         unsigned sm = 70;
         bool alloc = false, release = false;
-        s_ptx_shared = s_ptx_local = false;
+        s_ptx_shared_bytes = 0;
+        s_ptx_local = false;
         for (unsigned c = 0; c < g_cf.core_count; c++) {
             if (!s_emit_core[c]) continue;
             const IPCore *entry = &g_cf.cores[c];
@@ -1881,7 +1882,8 @@ void cf_gpu_emit_source(void) {
                 if (!strcmp(name, "malloc")) alloc = true;
                 if (!strcmp(name, "free")) release = true;
                 if (!strcmp(name, "tanhf") && sm < 75) sm = 75;
-                if (!strcmp(name, "cf_cuda_shared")) s_ptx_shared = true;
+                if (!strcmp(name, "cf_cuda_shared")) ptx_require_shared(i, false);
+                if (!strcmp(name, "cf_cuda_shared_bytes")) ptx_require_shared(i, true);
                 if (!strncmp(name, "cf_cuda_mma_", 12) || !strcmp(name, "cf_cuda_to_bf16") ||
                     !strcmp(name, "cf_cuda_warp_min_u32") ||
                     !strcmp(name, "cf_cuda_pack_bf16") || !strcmp(name, "cf_cuda_pack_f16")) sm = 80;

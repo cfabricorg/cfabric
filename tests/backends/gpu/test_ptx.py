@@ -29,12 +29,27 @@ cases = {
                  ["shl.b64", "[%cf_args + 0]"]),
     "live": ("""#include "cf_cuda.h"
         int f(void) {
-            float *s = cf_cuda_shared();
+            float *s = cf_cuda_shared_bytes(64 * sizeof(float));
             unsigned i = cf_cuda_thread();
             s[i] = cf_cuda_warp_sum((float)(__cf_tid() + 1));
             cf_cuda_barrier();
             return (int)s[63] + cf_cuda_grid_size();
-        }""", ["%nctaid.x", "bar.sync", "shfl.sync.bfly", "cvt.rzi"]),
+        }""", ["cf_scratch[256]", "%nctaid.x", "bar.sync", "shfl.sync.bfly", "cvt.rzi"]),
+    "shared_max": ("""#include "cf_cuda.h"
+        void f(float *x) {
+            float *a = cf_cuda_shared_bytes(2080);
+            float *b = cf_cuda_shared_bytes(512);
+            unsigned i = cf_cuda_thread();
+            if (i == 0) a[0] = x[0];
+            cf_cuda_barrier();
+            if (i == 0) x[1] = b[0];
+        }""", [".shared .align 16 .b8 cf_scratch[2080]", "cvta.shared.u64"]),
+    "shared_mixed": ("""#include "cf_cuda.h"
+        void f(float *x) {
+            float *a = cf_cuda_shared_bytes(16);
+            float *b = cf_cuda_shared();
+            if (cf_cuda_thread() == 0) { a[0] = x[0]; x[1] = b[0]; }
+        }""", ["cf_scratch[16384]"]),
     "shared": ("""#include "cf_cuda.h"
         void f(float *x) {
             float *s = cf_cuda_shared();
@@ -42,7 +57,7 @@ cases = {
             s[i] = cf_cuda_warp_sum(x[__cf_tid()]);
             cf_cuda_barrier();
             if (i == 0) x[cf_cuda_block()] = s[0];
-        }""", ["cvta.shared.u64", "bar.sync 0", "shfl.sync.bfly", "st.u32", "ld.u32"]),
+        }""", ["cf_scratch[16384]", "cvta.shared.u64", "bar.sync 0", "shfl.sync.bfly", "st.u32", "ld.u32"]),
     "wide_stride": ("""#include "cf_cuda.h"
 int f(void) {
     unsigned long long start = __cf_tid() + 9223372036854775808ULL;
@@ -132,6 +147,13 @@ def test_ptx():
                 assert ".local" not in code, code
             for instruction in expected:
                 assert instruction in code, (name, instruction, code)
+        for size in ("n", "0", "-1", "16385"):
+            source = ('#include "cf_cuda.h"\n'
+                      'void f(float *x, unsigned n) { float *s = cf_cuda_shared_bytes(' + size + '); x[0] = s[0]; }')
+            invalid = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
+                                      "-e", source, "-o", Path(temp) / "invalid.ptx"],
+                                     capture_output=True, text=True)
+            assert invalid.returncode and "cf_cuda_shared_bytes requires" in invalid.stderr, (size, invalid.stderr)
         for filename, kernels in programs.items():
             source = CF.parent / "tests" / "programs" / filename
             for kernel in kernels:

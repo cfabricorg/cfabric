@@ -1,4 +1,22 @@
-static bool s_ptx_shared, s_ptx_local;
+static unsigned s_ptx_shared_bytes;
+static bool s_ptx_local;
+
+/* All calls, including those in device functions, address the same block
+ * scratch array. Size it before emitting the module-level declaration. */
+static void ptx_require_shared(uint32_t idx, bool sized) {
+    const unsigned limit = 16384;
+    int64_t bytes = limit;
+    if (sized) {
+        const Node *arg = idx ? &g_cf.nodes[idx - 1] : NULL;
+        if (g_cf.nodes[idx].aux != 1 || !arg || arg->op != OP_ARG ||
+            (arg->flags & FLAG_DEAD) || arg->in0 == WIRE_NONE || g_cf.nodes[arg->in0].op != OP_CONST)
+            cf_die(0, "GPU/CUDA: cf_cuda_shared_bytes requires a constant byte count");
+        bytes = g_cf.consts[g_cf.nodes[arg->in0].imm];
+        if (bytes < 1 || bytes > limit)
+            cf_die(0, "GPU/CUDA: cf_cuda_shared_bytes requires 1..%u bytes", limit);
+    }
+    if (bytes > s_ptx_shared_bytes) s_ptx_shared_bytes = (unsigned)bytes;
+}
 
 /* PTX wires carry raw bits in .b64 registers. Typed narrow loads extend
  * directly, and narrow stores truncate the source register. */
@@ -25,9 +43,9 @@ static void emit_ptx_memory(uint32_t idx, const Node *n, const char *core) {
         strcpy(base, "%addr");
     }
     if (n->op == OP_MEM_LD)
-        gpu_printf("  ld%s.%s %%r%u, [%s%+d];\n", s_ptx_shared || s_ptx_local ? "" : ".global", type, idx, base, n->imm);
+        gpu_printf("  ld%s.%s %%r%u, [%s%+d];\n", s_ptx_shared_bytes || s_ptx_local ? "" : ".global", type, idx, base, n->imm);
     else
-        gpu_printf("  st%s.%s [%s%+d], %%r%u;\n", s_ptx_shared || s_ptx_local ? "" : ".global", type, base, n->imm, n->in2);
+        gpu_printf("  st%s.%s [%s%+d], %%r%u;\n", s_ptx_shared_bytes || s_ptx_local ? "" : ".global", type, base, n->imm, n->in2);
 }
 
 /* Keep IEEE bit patterns across argument slots, locals and memory. ptxas
@@ -193,6 +211,10 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
             cf_die(0, "GPU/CUDA: missing argument to %s", name);
         args[i] = arg->in0;
     }
+    if ((!count && !strcmp(name, "shared")) || (count == 1 && !strcmp(name, "shared_bytes"))) {
+        gpu_printf("  mov.u64 %%addr, cf_scratch;\n  cvta.shared.u64 %%r%u, %%addr;\n", idx);
+        return true;
+    }
     if (!count) {
         const char *special = !strcmp(name, "thread") ? "tid.x" :
                               !strcmp(name, "block") ? "ctaid.x" :
@@ -205,8 +227,6 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
             for (unsigned j = 0; j < 4; j++) gpu_printf("  mov.b32 %%mma%u, 0;\n", j);
         }
         else if (!strcmp(name, "barrier")) gpu_printf("  bar.sync 0;\n");
-        else if (!strcmp(name, "shared"))
-            gpu_printf("  mov.u64 %%addr, cf_scratch;\n  cvta.shared.u64 %%r%u, %%addr;\n", idx);
         else return false;
         return true;
     }

@@ -113,7 +113,7 @@ and the matrix operations below.
 | Operation | Device interface |
 | --- | --- |
 | Indexing | `__cf_tid()` is the global index. `cf_cuda_thread()`, `cf_cuda_block()`, `cf_cuda_block_size()`, `cf_cuda_grid_size()` and `cf_cuda_lane()` read the corresponding hardware registers. |
-| Block communication | `cf_cuda_shared()` gives a 16-byte-aligned, 16 KiB scratch area per block. `cf_cuda_barrier()` synchronizes the block. |
+| Block communication | `cf_cuda_shared_bytes(n)` requests a constant 1–16384 bytes per block. `cf_cuda_shared()` requests 16 KiB. All calls alias one 16-byte-aligned area sized to the largest request in the kernel or its helpers. `cf_cuda_barrier()` synchronizes the block. |
 | Warp communication | `cf_cuda_shuffle_down`, `cf_cuda_shuffle_xor`, `cf_cuda_warp_sum` and `cf_cuda_warp_max` operate on FP32 values. All 32 lanes must participate. Each lane receives the reduction. |
 | FP32 math | `cf_cuda_rsqrt`, `cf_cuda_exp2` and `cf_cuda_log2` use approximate hardware instructions. The same accuracy caveat applies to `expf`, `exp2f`, `logf`, `log2f`, `sinf`, `cosf` and `tanhf`. |
 | Atomics | `cf_cuda_atomic_add` returns the previous float. Integer `__atomic_*` operations support naturally aligned 32- and 64-bit objects at device scope. |
