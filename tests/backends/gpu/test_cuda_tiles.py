@@ -1,5 +1,6 @@
 """Compile offline everywhere, then exercise the available CUDA device via dlopen."""
 import ctypes as C
+from dataclasses import replace
 import math
 from pathlib import Path
 import shutil
@@ -14,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / 'cfabric'
 sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'examples/chapel')]
 from cfabric_cuda import Device, check
-from project_cuda import ResidualProjection, compile_projection, compile_residual
+from project_cuda import (Layer, Projection, ResidualProjection, compile_projection,
+                          compile_residual, resident_chain)
 
 
 def compile_ptx(path, source, *flags):
@@ -115,6 +117,53 @@ def resident_transfers():
     assert cu.cuMemFree_v2.call_count == 7 and cu.cuModuleUnload.call_count == 2
     with test.assertRaisesRegex(RuntimeError, 'closed'):
         run(x, skip)
+
+
+def chain_transfers():
+    test = TestCase()
+    gpu = mock_device()
+    cu = gpu.cu
+    up = Projection(gpu, 3, 2, 'FP32', 'FP32', 'thread', 128, 'up', {}, False, Path('unused'))
+    down = ResidualProjection(mock_device(), 2, 3, 1, 'BF16', 'SILU', False, True,
+                              'down', 'apply', None, {}, False, Path('unused'))
+    a = Layer(up, (C.c_float*6)())
+    b = Layer(down, (C.c_uint16*6)(), skip_from='input')
+    other_gpu = mock_device()
+    other_gpu.device.value = 1
+    for layers, reason in [
+            ((), 'at least one'),
+            ((a, a), 'shape'),
+            ((a, replace(b, plan=replace(down, batch=2))), 'shape'),
+            ((a, replace(b, plan=replace(down, gpu=other_gpu))), 'device'),
+            ((a, replace(b, skip_from=0)), 'residual shape'),
+            ((a, replace(b, skip_from=1)), 'earlier'),
+            ((a, replace(b, skip_from=-1)), 'earlier'),
+            ((replace(a, skip_from='input'),), 'does not use a residual'),
+            ((a, b, replace(a, plan=replace(up, features='FP16'))), 'FP32'),
+            ((replace(a, plan=replace(up, features='BF16')), b), 'FP32')]:
+        with test.assertRaisesRegex(ValueError, reason):
+            with resident_chain(*layers):
+                raise AssertionError('invalid chain accepted')
+    cu.cuMemAlloc_v2.assert_not_called()
+    x = (C.c_float*2)(1, 2)
+    with resident_chain(a, b) as run:
+        cu.reset_mock()
+        run.upload(x)
+        run.launch(4)
+        assert cu.cuLaunchKernel.call_count == 12 and cu.cuCtxSynchronize.call_count == 1
+        cu.cuMemcpyDtoH_v2.assert_not_called()
+        run.read()
+        assert cu.cuMemcpyHtoD_v2.call_count == cu.cuMemcpyDtoH_v2.call_count == 1
+        cu.cuMemAlloc_v2.assert_not_called()
+        cu.cuModuleLoadData.assert_not_called()
+    with resident_chain(a, replace(b, skip_from=None), a, replace(b, skip_from=None)) as run:
+        cu.reset_mock()
+        run(x, x, x)
+        assert cu.cuMemcpyHtoD_v2.call_count == 3 and cu.cuMemcpyDtoH_v2.call_count == 1
+        with test.assertRaises(TypeError):
+            run.upload(x, x)
+        with test.assertRaisesRegex(RuntimeError, 'upload'):
+            run.launch()
 
 
 def launch_sequence(tmp, gpu):
@@ -359,6 +408,44 @@ def chapel_fusion_tuning(tmp, gpu):
     print('Chapel fused and separate activation tuning, cached launches and weight layouts passed')
 
 
+def chapel_chain(tmp, gpu):
+    if not gpu or gpu.sm < 80:
+        return
+    batch = 11
+    opts = dict(batch=batch, cache_dir=tmp/'chain', repeats=2)
+    up = compile_residual(32, 16, activation='RELU', packed=True, use_residual=False, **opts)
+    down = compile_residual(16, 32, activation='SILU', weights='FP16', use_bias=False, **opts)
+    final = compile_residual(32, 16, activation='RELU', packed=True, **opts)
+    w1, w2 = (C.c_uint16*512)(), (C.c_uint16*512)()
+    for i in range(32):
+        w1[i*16+i%16] = 0x3f80
+        w2[(i%16)*32+i] = 0x3800
+    bias = (C.c_float*32)(*((i%5-2)/4 for i in range(32)))
+    prepared = up.prepare_weights(w1)
+    # Keep layer zero live both through the next matrix and as a later residual.
+    layers = (Layer(up, w1, bias), Layer(down, w2, skip_from='input'),
+              Layer(final, prepared, bias, skip_from=0, prepared=True))
+    cases = []
+    for sign in (-1, 1):
+        x = (C.c_float*(batch*16))(*(sign*(i%9-4)/8 for i in range(batch*16)))
+        hidden = up(x, prepared, bias)
+        reduced = down(hidden, w2, skip=x)
+        expected = final(reduced, prepared, bias, hidden)
+        cases.append((x, bytes(expected)))
+    assert cases[0][1] != cases[1][1]
+    with resident_chain(*layers) as run:
+        out = (C.c_float*(batch*32))()
+        for x, expected in cases:
+            run.upload(x)
+            run.launch(3)
+            assert run.read(out) is out and bytes(out) == expected
+    # External residuals are passed in layer order.
+    with resident_chain(layers[0], Layer(down, w2), Layer(final, w1, bias)) as run:
+        for x, expected in cases:
+            assert bytes(run(x, x, up(x, prepared, bias))) == expected
+    print('Chapel resident chains, input and intermediate residuals, and repeated launches passed')
+
+
 def chapel_matrix(tmp, gpu):
     pack = compile_ptx(tmp/'pack.ptx', ROOT/'examples/gpu/pack_mma.c')
     for fmt in ('bf16', 'f16'):
@@ -578,6 +665,7 @@ def verification(tmp, gpu):
 def test_cuda_tiles():
     session_lifetime()
     resident_transfers()
+    chain_transfers()
     try:
         cu = C.CDLL('libcuda.so.1')
     except OSError:
@@ -598,6 +686,7 @@ def test_cuda_tiles():
         chapel_schedule(Path(d), gpu)
         chapel_tuning(Path(d), gpu)
         chapel_fusion_tuning(Path(d), gpu)
+        chapel_chain(Path(d), gpu)
         chapel_matrix(Path(d), gpu)
     if gpu:
         check(cu.cuCtxGetCurrent(C.byref(after)))

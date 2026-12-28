@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Optional
+from typing import Optional, Union
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -64,21 +64,22 @@ def _check_array(name, value, dtype, count):
 
 
 class ResidentProjection:
-    """A projection bound to device storage for the lifetime of a resident block."""
+    """One or more projections bound to device storage for a resident block."""
 
-    def __init__(self, launch, x, y, skip=None):
+    def __init__(self, launch, x, y, skips=()):
         self._launch = launch
-        self._x, self._y, self._skip = x, y, skip
+        self._x, self._y, self._skips = x, y, skips
         self._ready = self._result = False
 
-    def upload(self, x, skip=None):
-        """Replace the dynamic inputs without uploading weights or bias again."""
+    def upload(self, x, skip=None, *more_skips):
+        """Replace the input and any external residuals in layer order."""
         self._ready = self._result = False
-        if self._skip is None and skip is not None:
-            raise TypeError('this projection takes no skip input')
+        inputs = () if skip is None and not more_skips else (skip, *more_skips)
+        if len(inputs) != len(self._skips):
+            raise TypeError(f'expected {len(self._skips)} external skip inputs')
         self._x.write(x)
-        if self._skip is not None:
-            self._skip.write(skip)
+        for dst, src in zip(self._skips, inputs):
+            dst.write(src)
         self._ready = True
 
     def launch(self, count=1):
@@ -95,8 +96,8 @@ class ResidentProjection:
             raise RuntimeError('launch the projection before reading its result')
         return self._y.read(self._y.dtype() if out is None else out)
 
-    def __call__(self, x, skip=None, *, out=None):
-        self.upload(x, skip)
+    def __call__(self, x, skip=None, *more_skips, out=None):
+        self.upload(x, skip, *more_skips)
         self.launch()
         return self.read(out)
 
@@ -114,21 +115,19 @@ class Projection:
     median_us: dict
     cached: bool
     profile_path: Path
+    batch = 1
 
     @property
     def blocks(self):
         return _blocks(self.rows, LANES[self.schedule], self.threads)
 
-    @contextmanager
+    @property
+    def steps(self):
+        return [(self.ptx, _slots(self.rows, self.cols), self.blocks, self.threads)]
+
     def resident(self, w):
         """Upload vector projection weights once and reuse input and output buffers."""
-        _check_array('w', w, TYPES[self.weights], self.rows*self.cols)
-        with self.gpu.session() as session:
-            x = session.empty(TYPES[self.features]*self.cols)
-            y = session.empty(C.c_float*self.rows)
-            step = (self.ptx, _slots(self.rows, self.cols), self.blocks, self.threads)
-            launch = session.prepare([step], [x, session.upload(w), y])
-            yield ResidentProjection(launch, x, y)
+        return resident_chain(Layer(self, w))
 
     def __call__(self, x, w):
         """Accept flat ctypes arrays with packed uint16 bits for 16-bit formats."""
@@ -425,6 +424,7 @@ class ResidualProjection:
     cached: bool
     profile_path: Path
     comparison: Optional[LayoutComparison] = None
+    features = 'FP32'
 
     @property
     def schedule(self):
@@ -447,30 +447,9 @@ class ResidualProjection:
         """Convert flat row-major uint16 weights once for reuse with this layout."""
         return _prepare_weights(self.gpu, self.pack_ptx, w, self.rows, self.cols)
 
-    @contextmanager
     def resident(self, w, bias=None, *, prepared=False):
         """Bind row-major weights, or the result of prepare_weights with prepared=True."""
-        if type(prepared) is not bool:
-            raise TypeError('prepared must be a boolean')
-        _check_array('w', w, C.c_uint16, _weight_count(self.rows, self.cols, self.packed and prepared))
-        if self.use_bias:
-            _check_array('bias', bias, C.c_float, self.rows)
-        with self.gpu.session() as session:
-            if self.packed and not prepared:
-                weights = session.empty(C.c_uint16*_weight_count(self.rows, self.cols, True))
-                # Only the packed destination survives setup. Avoid a host round trip.
-                with self.gpu.session() as setup:
-                    step = _pack_step(self.pack_ptx, self.rows, self.cols)
-                    pack = setup.prepare([step], [setup.upload(w), weights])
-                    pack()
-            else:
-                weights = session.upload(w)
-            x = session.empty(C.c_float*(self.batch*self.cols))
-            y = session.empty(C.c_float*(self.batch*self.rows))
-            device_bias = session.upload(bias) if self.use_bias else None
-            skip = session.empty(y.dtype) if self.use_residual else None
-            launch = session.prepare(self.steps, [x, weights, device_bias, skip, y])
-            yield ResidentProjection(launch, x, y, skip)
+        return resident_chain(Layer(self, w, bias if self.use_bias else None, prepared=prepared))
 
     def __call__(self, x, w, bias=None, skip=None):
         """Run the selected launch sequence with prepared weights and flat FP32 arrays."""
@@ -479,6 +458,102 @@ class ResidualProjection:
             _check_array('skip', skip, C.c_float, self.batch*self.rows)
         with self.resident(w, bias, prepared=True) as run:
             return run(x, skip if self.use_residual else None)
+
+
+@dataclass(frozen=True)
+class Layer:
+    """Bind a tuned plan to weights, optional bias and a source for its residual."""
+    plan: Union[Projection, ResidualProjection]
+    weights: C.Array = field(repr=False)
+    bias: Optional[C.Array] = field(default=None, repr=False)
+    skip_from: Optional[Union[int, str]] = None
+    prepared: bool = False
+
+    def _check(self, index, layers):
+        plan = self.plan
+        if not isinstance(plan, (Projection, ResidualProjection)):
+            raise TypeError('expected a tuned CUDA projection')
+        first = layers[0].plan
+        if plan.gpu.device.value != first.gpu.device.value:
+            raise ValueError('all layers must target the same CUDA device')
+        if index and (plan.cols != layers[index-1].plan.rows or plan.batch != first.batch):
+            raise ValueError(f'layer {index} input shape must match the preceding output')
+        if index and plan.features != 'FP32':
+            raise ValueError(f'layer {index} must accept FP32 features')
+        if type(self.prepared) is not bool:
+            raise TypeError('prepared must be a boolean')
+        batched = isinstance(plan, ResidualProjection)
+        words = _weight_count(plan.rows, plan.cols, batched and plan.packed and self.prepared)
+        _check_array('w', self.weights, TYPES[plan.weights], words)
+        if batched and plan.use_bias:
+            _check_array('bias', self.bias, C.c_float, plan.rows)
+        elif self.bias is not None:
+            raise ValueError(f'layer {index} does not use a bias')
+        source = self.skip_from
+        if source is None:
+            return
+        if not batched or not plan.use_residual:
+            raise ValueError(f'layer {index} does not use a residual')
+        if source == 'input':
+            if first.features != 'FP32':
+                raise ValueError('input residual requires FP32 features')
+            width = first.cols
+        elif type(source) is int and 0 <= source < index:
+            width = layers[source].plan.rows
+        else:
+            raise ValueError("skip_from must be 'input' or an earlier zero-based layer index")
+        if width != plan.rows:
+            raise ValueError(f'layer {index} residual shape must match its output')
+
+    def _upload_weights(self, session):
+        plan = self.plan
+        if isinstance(plan, Projection) or not plan.packed or self.prepared:
+            return session.upload(self.weights)
+        weights = session.empty(C.c_uint16*_weight_count(plan.rows, plan.cols, True))
+        # Use the chain's device handle even for independently tuned plans.
+        with session.device.session() as setup:
+            step = _pack_step(plan.pack_ptx, plan.rows, plan.cols)
+            pack = setup.prepare([step], [setup.upload(self.weights), weights])
+            pack()
+        return weights
+
+
+@contextmanager
+def resident_chain(*layers):
+    """Keep intermediate outputs on the GPU and synchronize after the last stage."""
+    if not layers:
+        raise ValueError('expected at least one layer')
+    for i, layer in enumerate(layers):
+        if not isinstance(layer, Layer):
+            raise TypeError('expected Layer objects')
+        layer._check(i, layers)
+
+    first = layers[0].plan
+    with first.gpu.session() as session:
+        x = session.empty(TYPES[first.features]*(first.batch*first.cols))
+        stages, outputs, skips = [], [], []
+        for layer in layers:
+            plan = layer.plan
+            source = outputs[-1] if outputs else x
+            weights = layer._upload_weights(session)
+            y = session.empty(C.c_float*(plan.batch*plan.rows))
+            if isinstance(plan, ResidualProjection):
+                bias = session.upload(layer.bias) if plan.use_bias else None
+                skip = None
+                if plan.use_residual:
+                    if layer.skip_from == 'input':
+                        skip = x
+                    elif layer.skip_from is not None:
+                        skip = outputs[layer.skip_from]
+                    else:
+                        skip = session.empty(y.dtype)
+                        skips.append(skip)
+                buffers = [source, weights, bias, skip, y]
+            else:
+                buffers = [source, weights, y]
+            stages.append((plan.steps, buffers))
+            outputs.append(y)
+        yield ResidentProjection(session.prepare_chain(stages), x, outputs[-1], skips)
 
 
 def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False, weight_uses=None,

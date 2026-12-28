@@ -578,6 +578,45 @@ GPU, so these ratios vary with load.
 | 12,288 × 2,048 | Row-major | 2.98× | 2.10–6.00× |
 | 12,288 × 2,048 | Packed | 8.20× | 7.62–9.99× |
 
+### Chaining CUDA projections
+
+Use `resident_chain` to feed one tuned projection's FP32 output directly
+to the next on the GPU. Each `Layer` takes its plan, row-major weights
+and optional bias. Pass `prepared=True` for weights already converted with
+that plan's `prepare_weights`. Each plan keeps its selected schedule,
+including any separate activation kernel.
+
+```python
+import ctypes as C
+from examples.chapel.project_cuda import Layer, compile_projection, resident_chain
+
+up = compile_projection(3, 2)
+down = compile_projection(2, 3)
+a = (C.c_float * 6)(1, 0, 0, 1, 1, 1)
+b = (C.c_float * 6)(1, 0, 1, 0, 1, 1)
+x = (C.c_float * 2)(2, 3)
+
+with resident_chain(Layer(up, a), Layer(down, b)) as run:
+    assert list(run(x)) == [7, 8]
+    run.upload(x)
+    run.launch(count=3)
+    assert list(run.read()) == [7, 8]
+```
+
+All plans must use the same CUDA device and batch size. Vector plans have
+batch size one. Each subsequent plan must accept FP32 features and have
+as many columns as the preceding plan has rows. The block uploads fixed
+parameters once. Each `launch(count=N)` repeats the entire chain on the
+same inputs and synchronizes once at the end.
+
+For each plan compiled with a residual, choose its source in `Layer`.
+
+* `skip_from="input"` adds the original FP32 chain input.
+* `skip_from=0` adds the first layer's output. Any earlier zero-based
+  layer index works. The residual must have the receiving layer's output shape.
+* Omitting `skip_from` takes an external FP32 array. Supply one per external
+  residual in layer order, as in `run(x, skip1, skip2, out=out)`.
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same
