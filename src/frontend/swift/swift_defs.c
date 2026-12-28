@@ -163,8 +163,16 @@ void sw_parse_typealias(SwiftParser *p, int *naliases,
     cf_str_copy(aname, sizeof(aname), p->lex.t.text);
     sw_next(&p->lex);
     sw_expect_sym(p, "=");
+    SwLexer look = p->lex;
+    int bare = look.t.kind == SW_ID;
+    if (bare) {
+        sw_next(&look);
+        bare = look.t.kind != SW_SYM || (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "}") ||
+               !strcmp(look.t.text, "@") || !strcmp(look.t.text, "#"));
+    }
     if (!naliases) {
-        (void)sw_parse_type(p);
+        if (bare && sw_gen_type_find(p, p->lex.t.text)) p->lex = look;
+        else (void)sw_parse_type(p);
         (void)sw_accept_sym(p, ";");
         return;
     }
@@ -175,11 +183,13 @@ void sw_parse_typealias(SwiftParser *p, int *naliases,
         sw_die(line, "too many typealiases");
     int idx = *naliases;
     if (naliases == &p->module_alias_count && p->lex.t.kind == SW_ID &&
-        sw_named_type(p, p->lex.t.text) < 0 && !sw_gen_type_find(p, p->lex.t.text) &&
+        sw_named_type(p, p->lex.t.text) < 0 && (bare || !sw_gen_type_find(p, p->lex.t.text)) &&
+        strcmp(p->lex.t.text, "any") &&
         strcmp(p->lex.t.text, "Set") && strcmp(p->lex.t.text, "Task") &&
         strcmp(p->lex.t.text, "CheckedContinuation") &&
         strcmp(p->lex.t.text, "ContinuousClock")) {
         /* The target may be a generic declared in a later source file. */
+        p->module_alias_bare[idx] = bare;
         p->module_alias_rhs[idx] = p->lex;
         sw_next(&p->lex);
         if (sw_accept_sym(p, "<")) {

@@ -224,6 +224,7 @@ void sw_compile_unit(const char *source, const char *path) {
     SwLexer end = p.lex;
     for (int i = 0; i < p.module_alias_count; i++) {
         if (p.module_alias_types[i] >= 0) continue;
+        if (p.module_alias_bare[i] && sw_gen_type_find(&p, p.module_alias_names[i])) continue;
         p.lex = p.module_alias_rhs[i];
         p.module_alias_types[i] = sw_parse_type(&p);
     }

@@ -724,6 +724,14 @@ SwGeneric *sw_generic(SwiftParser *p, const char *name) {
 
 
 SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name) {
+    /* Follow bare template aliases without instantiating the target.
+     * Bound traversal so a cyclic alias cannot recurse indefinitely. */
+    for (int depth = 0; depth < p->module_alias_count; depth++) {
+        int i = 0;
+        while (i < p->module_alias_count && (!p->module_alias_bare[i] || strcmp(p->module_alias_names[i], name))) i++;
+        if (i == p->module_alias_count) break;
+        name = p->module_alias_rhs[i].t.text;
+    }
     for (int i = 0; i < p->gen_type_count; i++)
         if (!strcmp(p->gen_types[i].name, name)) return &p->gen_types[i];
     return NULL;

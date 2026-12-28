@@ -692,6 +692,7 @@ typedef struct {
     int initializer_count;
     int module_alias_count;
     SwLexer module_alias_rhs[SW_MAX_MODULE_ALIASES];
+    unsigned char module_alias_bare[SW_MAX_MODULE_ALIASES];
     char module_alias_names[SW_MAX_MODULE_ALIASES][48];
     int module_alias_types[SW_MAX_MODULE_ALIASES];
     int enum_count;
