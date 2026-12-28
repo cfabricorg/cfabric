@@ -98,6 +98,12 @@ static void sw_session_disposition(SwiftParser *p, char *name, size_t cap) {
 
 /* Leave member accesses such as .self or .rawValue for their callers. */
 void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
+    if (p->imports_foundation && !strcmp(name, "Foundation") && sw_accept_sym(p, ".")) {
+        if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= cap)
+            sw_die(p->lex.t.line, "expected a Foundation type name");
+        strcpy(name, p->lex.t.text);
+        sw_next(&p->lex);
+    }
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSession") &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         sw_session_disposition(p, name, cap);
