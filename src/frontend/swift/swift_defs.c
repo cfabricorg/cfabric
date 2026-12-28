@@ -1410,11 +1410,14 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
             return -1;
         }
     }
+    /* A known outer type can acquire a nested type in a later extension. */
+    int dotted = look.t.kind == SW_SYM && !strcmp(look.t.text, ".") &&
+        (sw_enum_find(p, token.text) || sw_struct_find(p, token.text) || sw_class_find(p, token.text));
     int array = bracketed && dict_key < 0;
     if (!strcmp(token.text, "Unicode") || !strcmp(token.text, "ArraySlice") ||
         !strcmp(token.text, "UnsafePointer") || !strcmp(token.text, "UnsafeMutablePointer") ||
         !strcmp(token.text, "any") || !strcmp(token.text, "Range") || !strcmp(token.text, "ClosedRange") ||
-        sw_named_type(p, token.text) >= 0 ||
+        (!dotted && sw_named_type(p, token.text) >= 0) ||
         sw_gen_type_find(p, token.text) || !strcmp(token.text, "ContinuousClock") ||
         !strcmp(token.text, "AsyncStream") || !strcmp(token.text, "AsyncThrowingStream") ||
         ((!strcmp(token.text, "Result") || !strcmp(token.text, "KeyPath")) && look.t.kind == SW_SYM && !strcmp(look.t.text, "<")) ||
@@ -4829,16 +4832,18 @@ static void sw_declare_extension(SwiftParser *p);
 
 void sw_extension_def(SwiftParser *p) {
     if (sw_constrained_extension(p, 1)) return;
-    /* A nested reference type may be needed for its owner's layout
+    /* A nested type may be needed for its owner's layout
      * during declaration collection, before deferred extensions run. */
     SwLexer saved = p->lex;
     sw_next(&p->lex);
-    if (p->lex.t.kind == SW_ID && sw_struct_find(p, p->lex.t.text)) {
+    int enum_owner = p->lex.t.kind == SW_ID && sw_enum_find(p, p->lex.t.text);
+    if (enum_owner || (p->lex.t.kind == SW_ID && sw_struct_find(p, p->lex.t.text))) {
         sw_next(&p->lex);
         if (sw_accept_sym(p, "{")) {
             sw_access_modifier(p);
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) sw_next(&p->lex);
-            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
+            if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "class") ||
+                (enum_owner && (!strcmp(p->lex.t.text, "enum") || !strcmp(p->lex.t.text, "struct"))))) {
                 p->lex = saved;
                 sw_declare_extension(p);
                 return;
