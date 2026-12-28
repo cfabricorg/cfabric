@@ -1052,7 +1052,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         v.type = want;
         return v;
     }
-    sw_die(line, "type mismatch");
+    char from[96], to[96];
+    sw_type_display(p, v.type, from, sizeof(from));
+    sw_type_display(p, want, to, sizeof(to));
+    sw_die(line, "type mismatch: cannot convert %s to %s", from, to);
     return v;
 }
 
