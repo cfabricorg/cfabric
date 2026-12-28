@@ -197,6 +197,10 @@ ITSUBAKI_STATE_FILES = (
     "testdata/qsp.qasm",
     "testdata/svg/inv_qft.qasm",
     "testdata/svg/barrier.qasm",
+    "testdata/emit.qasm",
+    "testdata/grover.qasm",
+    "testdata/quantum_counting.qasm",
+    "testdata/svg/grover.qasm",
 )
 
 

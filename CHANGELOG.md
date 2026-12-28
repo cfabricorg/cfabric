@@ -41,9 +41,12 @@ All notable changes to CFabric are recorded here. The format follows
   broadcast), `gphase`, the `U` primitive phase convention, `def` subroutines
   with qubit/register parameters, `const`, classical boolean `if` blocks and
   gate definitions shadowing built-ins; runtime gains `cfrt_q_cgate` and
-  `cfrt_q_phase_mask`. 7 unmodified upstream itsubaki `testdata` files match
-  itsubaki/qasm statevectors; `examples/qasm/error_correct.qasm` runs the
-  3-qubit bit-flip code.
+  `cfrt_q_phase_mask`. `for int i in [a:b]` loops (compile-time unrolled) and
+  compile-time `int`/`float` variables with `**`, shifts, `int()`, `float()`
+  and `sqrt` unlock the remaining upstream files: all 22 itsubaki
+  `testdata`/`svg` circuit files run and 11 are statevector-verified against
+  itsubaki/qasm. `examples/qasm/error_correct.qasm` runs the 3-qubit bit-flip
+  code.
 - **`cfpkg kernel` internal tools (no GNU awk/objcopy/`ld -r`/hostprogs):**
   `objcopy-strip` ELF rewriter (vdso64.so and inner vmlinux.bin strips),
   `ld-r` partial linker for composite objects, C reimplementations of

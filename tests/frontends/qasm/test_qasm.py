@@ -341,6 +341,53 @@ c = measure b;
             return "modifiers, gphase, def, const, boolean if"
         case("qasm3_adv", case_qasm3_advanced)
 
+        def case_qasm3_loops():
+            def run3(name, body, want):
+                path = tmp / name
+                path.write_text("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n" + body)
+                r = run(path)
+                assert r.returncode == 0, f"{name}: {r.stderr}"
+                assert r.stdout.strip() == want, f"{name}: got {r.stdout.strip()!r}"
+
+            run3("forloop.qasm", """
+const int n = 2;
+qubit[n] q;
+bit[n] c;
+for int i in [0:n-1] {
+    x q[i];
+}
+c = measure q;
+""", "c=11")
+            run3("nestedfor.qasm", """
+qubit[2] q; bit[2] c;
+for int i in [0:1] {
+    for int j in [0:(1<<i)-1] {
+        x q[i];
+    }
+}
+c = measure q;
+""", "c=01")
+            run3("vars.qasm", """
+const int n = 2;
+int N = 2**n;
+int R = int(pi/4 * sqrt(float(N)/float(2)));
+qubit[1 << n] q;
+bit c;
+for int i in [0:R-1] {
+    x q[i];
+}
+measure q[0] -> c;
+""", "c=1")
+            run3("loopexpr.qasm", """
+qubit[2] q; bit[2] c;
+for int i in [0:1] {
+    rx((i + 1) * pi) q[i];
+}
+c = measure q;
+""", "c=01")
+            return "for loops, nested bounds, **/sqrt/int vars"
+        case("qasm3_loops", case_qasm3_loops)
+
         def case_qasm2_regmeasure():
             qasm_run("regmeasure.qasm", """
 qreg q[2]; creg c[2];
@@ -469,7 +516,9 @@ measure q[2] -> c[1];
                   "gate g a { x a; }\ng q[0], q[1];\n", "expects 1 qubit")
             fails("recursive.qasm", "OPENQASM 2.0;\nqreg q[1];\n"
                   "gate g a { g a; }\ng q[0];\n", "too deeply")
-            return "13 rejected"
+            fails("while.qasm", "OPENQASM 3.0;\nqubit q;\nwhile (true) { x q; }\n",
+                  "'while' is not supported")
+            return "14 rejected"
         case("diagnostics", case_diag)
 
         def case_bad_opts():

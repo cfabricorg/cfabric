@@ -57,9 +57,14 @@ with a classical loop:
 - User-defined `gate` definitions may shadow built-in gate names (the
   itsubaki `stdgates` style); `def name(qubit a, qubit[n] r) { ... }`
   subroutines take scalar or register qubit arguments and are inlined.
-- `const <type> name = <expr>;` compile-time constants usable in parameter
-  expressions; `if (<classical expr>) { ... }` with `! && || == != < > <= >=`
-  over classical bits/registers, or a single conditional statement.
+- `const <type> name = <expr>;` and `int`/`float` variable declarations
+  (compile-time evaluated) usable in parameter expressions, register sizes,
+  qubit indices and loop bounds; `if (<classical expr>) { ... }` with
+  `! && || == != < > <= >=` over classical bits/registers, or a single
+  conditional statement.
+- `for int i in [start:end] { ... }` loops (inclusive bounds, compile-time
+  unrolled; nested loops, `<<`, `**`, `int(...)`, `float(...)`, `sqrt` and
+  `pow` in bounds). Loop variables work in qarg indices and parameters.
 - User-defined gates: `gate name(params) a, b { ... }` are expanded by inlining
   with parameter substitution; bodies may call built-ins or earlier user gates.
   Recursion is rejected. `opaque` and custom definitions with the same name as
@@ -129,8 +134,9 @@ with the 3-qubit bit-flip code; it always prints `out=1`.
 - 24 qubits (256 MB statevector), noiseless simulation, no density matrix.
 - Single-shot semantics for hybrid programs beyond `--qasm-shots`; for classical
   loops around circuits call the `cfrt_q_*` functions directly from C.
-- OpenQASM 3 `for`/`while` loops and run-time classical arithmetic variables
-  are rejected with a diagnostic (compile-time `const` is supported). Using
-  those, the upstream `grover.qasm`, `quantum_counting.qasm`, `shor15.qasm`
-  (testdata) and `emit.qasm` do not run yet; the other itsubaki testdata files
-  do (see the oracle section).
+- Classical variables and `for` loop bounds are compile-time only: there is
+  no run-time classical assignment or `while` loop, and `for` is unrolled with
+  a cap of one million iterations. All 22 circuit files in the upstream
+  itsubaki `testdata`/`svg` directories now compile and run; 11 of them
+  (those without measurements) are statevector-verified against
+  itsubaki/qasm (`--itsubaki-dir`, see below).

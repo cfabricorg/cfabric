@@ -15,6 +15,7 @@
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,6 +97,9 @@ typedef struct {
 typedef struct {
     char name[64];
     char expr[QASM_EXPR];
+    double val;
+    int is_int;
+    long long ival;
 } QConst;
 
 typedef struct {
@@ -266,8 +270,10 @@ static void qlex(QParse *p) {
             if ((c == '-' && c2 == '>') || (c == '=' && c2 == '=') ||
                 (c == '&' && c2 == '&') || (c == '|' && c2 == '|') ||
                 (c == '!' && c2 == '=') || (c == '<' && c2 == '=') ||
-                (c == '>' && c2 == '=')) { t->len = 2; i += 2; }
-            else { t->len = 1; i++; }
+                (c == '>' && c2 == '=') || (c == '*' && c2 == '*') ||
+                (c == '<' && c2 == '<') || (c == '>' && c2 == '>')) {
+                t->len = 2; i += 2;
+            } else { t->len = 1; i++; }
         }
     }
     if (p->nt == cap) {
@@ -400,7 +406,7 @@ static void qexpr_atom(QParse *p, char *b, int *n, int cap, QSub *sub) {
                 }
             }
         }
-        for (i = 0; i < p->nconsts; i++) {
+        for (i = p->nconsts - 1; i >= 0; i--) {
             if (!strcmp(p->consts[i].name, nm)) {
                 qexpr_put(p, b, n, cap, "(");
                 qexpr_put(p, b, n, cap, p->consts[i].expr);
@@ -408,6 +414,15 @@ static void qexpr_atom(QParse *p, char *b, int *n, int cap, QSub *sub) {
                 qadvance(p);
                 return;
             }
+        }
+        if (!strcmp(nm, "int") || !strcmp(nm, "float") || !strcmp(nm, "double")) {
+            qadvance(p);
+            qexpect(p, "(");
+            qexpr_put(p, b, n, cap, !strcmp(nm, "int") ? "((long long)(" : "((double)(");
+            qexpr_sum(p, b, n, cap, sub);
+            qexpr_put(p, b, n, cap, "))");
+            qexpect(p, ")");
+            return;
         }
         fn = qexpr_func(nm);
         if (fn) {
@@ -443,7 +458,7 @@ static void qexpr_power(QParse *p, char *b, int *n, int cap, QSub *sub) {
         int bn = 0;
         base[0] = '\0';
         qexpr_atom(p, base, &bn, (int)sizeof base, sub);
-        if (qtxt(p, qtok(p), "^")) {
+        if (qtxt(p, qtok(p), "^") || qtxt(p, qtok(p), "**")) {
             char exp[QASM_EXPR];
             int en = 0;
             exp[0] = '\0';
@@ -491,6 +506,142 @@ static void qexpr_sum(QParse *p, char *b, int *n, int cap, QSub *sub) {
     }
 }
 
+/* --- compile-time numeric evaluator -------------------------------------
+ * Used for register sizes, qubit indices, loop bounds and variable
+ * declarations. Loop variables and int/float declarations live in p->consts
+ * with their numeric value alongside the rendered C expression. */
+
+static QConst *qconst_lookup(QParse *p, const char *name) {
+    int i;
+    for (i = p->nconsts - 1; i >= 0; i--)
+        if (!strcmp(p->consts[i].name, name)) return &p->consts[i];
+    return NULL;
+}
+
+static double qeval_shift(QParse *p);
+
+static double qeval_primary(QParse *p) {
+    QTok *t = qtok(p);
+    if (t->kind == Q_NUM) {
+        char tmp[64], *end;
+        double v;
+        if (t->len >= (int)sizeof tmp) qdie(t->line, "number too long");
+        memcpy(tmp, p->src + t->off, (size_t)t->len);
+        tmp[t->len] = '\0';
+        v = strtod(tmp, &end);
+        qadvance(p);
+        return v;
+    }
+    if (qtxt(p, t, "(")) {
+        double v;
+        qadvance(p);
+        v = qeval_shift(p);
+        qexpect(p, ")");
+        return v;
+    }
+    if (t->kind == Q_IDENT) {
+        QTok id = *t;
+        char nm[64];
+        QConst *c;
+        qtok_str(p, &id, nm, sizeof nm);
+        qadvance(p);
+        if (!strcmp(nm, "pi")) return 3.14159265358979323846;
+        if (!strcmp(nm, "true")) return 1.0;
+        if (!strcmp(nm, "false")) return 0.0;
+        if (qtxt(p, qtok(p), "(")) {
+            double a, b;
+            qadvance(p);
+            a = qeval_shift(p);
+            b = 0.0;
+            if (qtxt(p, qtok(p), ",")) {
+                qadvance(p);
+                b = qeval_shift(p);
+            }
+            qexpect(p, ")");
+            if (!strcmp(nm, "int")) return (double)(long long)a;
+            if (!strcmp(nm, "float") || !strcmp(nm, "double")) return a;
+            if (!strcmp(nm, "sqrt")) return sqrt(a);
+            if (!strcmp(nm, "sin")) return sin(a);
+            if (!strcmp(nm, "cos")) return cos(a);
+            if (!strcmp(nm, "tan")) return tan(a);
+            if (!strcmp(nm, "exp")) return exp(a);
+            if (!strcmp(nm, "ln") || !strcmp(nm, "log")) return log(a);
+            if (!strcmp(nm, "pow")) return pow(a, b);
+            qdie(id.line, "unsupported function '%s' in constant expression", nm);
+        }
+        c = qconst_lookup(p, nm);
+        if (!c) qdie(id.line, "unknown constant '%s'", nm);
+        return c->val;
+    }
+    qdie(t->line, "unsupported constant expression");
+}
+
+static double qeval_power(QParse *p) {
+    QTok *t = qtok(p);
+    if (qtxt(p, t, "-") || qtxt(p, t, "+")) {
+        char op = p->src[t->off];
+        double v;
+        qadvance(p);
+        v = qeval_power(p);
+        return op == '-' ? -v : v;
+    }
+    {
+        double base = qeval_primary(p);
+        if (qtxt(p, qtok(p), "**") || qtxt(p, qtok(p), "^")) {
+            double e;
+            qadvance(p);
+            e = qeval_power(p);
+            return pow(base, e);
+        }
+        return base;
+    }
+}
+
+static double qeval_mul(QParse *p) {
+    double v = qeval_power(p);
+    for (;;) {
+        QTok *t = qtok(p);
+        if (qtxt(p, t, "*")) { qadvance(p); v = v * qeval_power(p); }
+        else if (qtxt(p, t, "/")) { qadvance(p); v = v / qeval_power(p); }
+        else break;
+    }
+    return v;
+}
+
+static double qeval_add(QParse *p) {
+    double v = qeval_mul(p);
+    for (;;) {
+        QTok *t = qtok(p);
+        if (qtxt(p, t, "+")) { qadvance(p); v = v + qeval_mul(p); }
+        else if (qtxt(p, t, "-")) { qadvance(p); v = v - qeval_mul(p); }
+        else break;
+    }
+    return v;
+}
+
+static double qeval_shift(QParse *p) {
+    double v = qeval_add(p);
+    for (;;) {
+        QTok *t = qtok(p);
+        if (qtxt(p, t, "<<")) {
+            qadvance(p);
+            v = (double)((long long)v << (long long)qeval_add(p));
+        } else if (qtxt(p, t, ">>")) {
+            qadvance(p);
+            v = (double)((long long)v >> (long long)qeval_add(p));
+        } else break;
+    }
+    return v;
+}
+
+static long long qexpect_index(QParse *p, const char *what) {
+    double v = qeval_shift(p);
+    long long iv = (long long)v;
+    if (v < -1e15 || v > 1e15 || (double)iv != v)
+        qdie(qtok(p)->line, "expected integer %s", what);
+    return iv;
+}
+
 /* --- registers ---------------------------------------------------------- */
 
 static QReg *qlookup(QParse *p, QTok *name, QReg *regs, int count, int line) {
@@ -508,9 +659,9 @@ static QArg qqubit_arg(QParse *p) {
     if (qtxt(p, qtok(p), "[")) {
         long long idx;
         qadvance(p);
-        idx = qexpect_int(p, "qubit index");
+        idx = qexpect_index(p, "qubit index");
         qexpect(p, "]");
-        if (idx >= r->size) qdie(id.line, "qubit index %lld out of range", idx);
+        if (idx < 0 || idx >= r->size) qdie(id.line, "qubit index %lld out of range", idx);
         return (QArg){ r->base + idx, 1 };
     }
     return (QArg){ r->base, r->size };
@@ -685,9 +836,9 @@ static QArg qemit_frame_arg(QParse *p, QFrame *frame) {
     if (qtxt(p, qtok(p), "[")) {
         long long idx;
         qadvance(p);
-        idx = qexpect_int(p, "qubit index");
+        idx = qexpect_index(p, "qubit index");
         qexpect(p, "]");
-        if (idx >= a.size) qdie(id.line, "qubit index %lld out of range", idx);
+        if (idx < 0 || idx >= a.size) qdie(id.line, "qubit index %lld out of range", idx);
         a.base += idx;
         a.size = 1;
     }
@@ -1016,7 +1167,7 @@ static void qparse_measure_stmt(QParse *p, const char *cond) {
         if (qtxt(p, qtok(p), "[")) {
             long long ci;
             qadvance(p);
-            ci = qexpect_int(p, "classical bit index");
+            ci = qexpect_index(p, "classical bit index");
             qexpect(p, "]");
             qexpect(p, ";");
             if (ci >= cr->size)
@@ -1162,7 +1313,7 @@ static void qparse_def(QParse *p) {
             qadvance(p);
             if (qtxt(p, qtok(p), "[")) {
                 qadvance(p);
-                dp->size = qexpect_int(p, "qubit array size");
+                dp->size = qexpect_index(p, "qubit array size");
                 qexpect(p, "]");
             }
             id = qexpect_ident(p, "parameter name");
@@ -1177,23 +1328,98 @@ static void qparse_def(QParse *p) {
     p->ndefs++;
 }
 
-static void qparse_const_stmt(QParse *p) {
-    QTok nm;
+/* Parse `= <expr> ;`, render the C expression and evaluate its numeric value
+ * for compile-time use (register sizes, loop bounds, indices). */
+static void qstore_numeric_var(QParse *p, QTok nm, const char *type) {
     char expr[QASM_EXPR];
-    int n = 0;
-    if (p->nconsts >= 64) qdie(qtok(p)->line, "too many const definitions");
-    qadvance(p);    /* past 'const' */
-    if (qtok(p)->kind != Q_IDENT) qdie(qtok(p)->line, "expected type after 'const'");
-    qadvance(p);    /* type: float / int / double / bool / angle */
-    nm = qexpect_ident(p, "constant name");
+    QConst *c;
+    int n = 0, expr_start, after;
+    double val;
+    if (p->nconsts >= 64) qdie(nm.line, "too many constants");
     qexpect(p, "=");
+    expr_start = p->pos;
     expr[0] = '\0';
     qexpr_sum(p, expr, &n, QASM_EXPR, NULL);
+    after = p->pos;
+    p->pos = expr_start;
+    val = qeval_shift(p);
+    p->pos = after;
     qexpect(p, ";");
-    qtok_str(p, &nm, p->consts[p->nconsts].name, sizeof p->consts[0].name);
-    strncpy(p->consts[p->nconsts].expr, expr, QASM_EXPR - 1);
-    p->consts[p->nconsts].expr[QASM_EXPR - 1] = '\0';
-    p->nconsts++;
+    c = &p->consts[p->nconsts++];
+    qtok_str(p, &nm, c->name, sizeof c->name);
+    strncpy(c->expr, expr, QASM_EXPR - 1);
+    c->expr[QASM_EXPR - 1] = '\0';
+    c->val = val;
+    c->is_int = !strcmp(type, "int") || !strcmp(type, "uint") || !strcmp(type, "bool");
+    c->ival = c->is_int ? (long long)val : 0;
+}
+
+static void qparse_const_stmt(QParse *p) {
+    QTok nm, ty;
+    char type[64];
+    qadvance(p);    /* past 'const' */
+    if (qtok(p)->kind != Q_IDENT) qdie(qtok(p)->line, "expected type after 'const'");
+    ty = *qtok(p);
+    qtok_str(p, &ty, type, sizeof type);
+    qadvance(p);
+    nm = qexpect_ident(p, "constant name");
+    qstore_numeric_var(p, nm, type);
+}
+
+static int qis_var_type(const char *s) {
+    return !strcmp(s, "int") || !strcmp(s, "uint") || !strcmp(s, "float") ||
+           !strcmp(s, "double") || !strcmp(s, "angle") || !strcmp(s, "bool");
+}
+
+static void qparse_stmt(QParse *p);
+
+static void qparse_for_stmt(QParse *p) {
+    char vname[64], type[64];
+    long long start, end, v;
+    int bstart, bend, saved_pos, base_nc;
+    int has_type = 0;
+    qadvance(p);    /* past 'for' */
+    if (qtok(p)->kind != Q_IDENT) qdie(qtok(p)->line, "expected loop variable");
+    qtok_str(p, qtok(p), type, sizeof type);
+    if (qis_var_type(type)) {
+        has_type = 1;
+        qadvance(p);
+    }
+    {
+        QTok id = qexpect_ident(p, "loop variable");
+        qtok_str(p, &id, vname, sizeof vname);
+    }
+    if (!has_type && qis_var_type(vname))
+        qdie(qtok(p)->line, "expected loop variable name");
+    if (!(qtok(p)->kind == Q_IDENT && qtxt(p, qtok(p), "in")))
+        qdie(qtok(p)->line, "expected 'in'");
+    qadvance(p);
+    qexpect(p, "[");
+    start = qexpect_index(p, "loop start");
+    qexpect(p, ":");
+    end = qexpect_index(p, "loop end");
+    qexpect(p, "]");
+    qexpect(p, "{");
+    qskip_block(p, &bstart, &bend);
+    if (end < start) return;
+    if (end - start > 1000000) qdie(qtok(p)->line, "loop has too many iterations");
+    saved_pos = p->pos;
+    base_nc = p->nconsts;
+    for (v = start; v <= end; v++) {
+        QConst *c;
+        if (base_nc >= 64) qdie(qtok(p)->line, "too many constants");
+        c = &p->consts[base_nc];
+        snprintf(c->name, sizeof c->name, "%s", vname);
+        snprintf(c->expr, sizeof c->expr, "%lld", v);
+        c->val = (double)v;
+        c->is_int = 1;
+        c->ival = v;
+        p->nconsts = base_nc + 1;
+        p->pos = bstart;
+        while (p->pos < bend) qparse_stmt(p);
+        p->nconsts = base_nc;
+    }
+    p->pos = saved_pos;
 }
 
 /* --- classical condition expressions ------------------------------------ */
@@ -1354,6 +1580,19 @@ static void qparse_stmt(QParse *p) {
         qparse_const_stmt(p);
         return;
     }
+    if (t->kind == Q_IDENT) {
+        char tn[64];
+        qtok_str(p, t, tn, sizeof tn);
+        if (qis_var_type(tn) && p->pos + 2 < p->nt &&
+            p->t[p->pos + 1].kind == Q_IDENT &&
+            p->t[p->pos + 2].kind == Q_SYM && qtxt(p, &p->t[p->pos + 2], "=")) {
+            QTok nm;
+            qadvance(p);
+            nm = qexpect_ident(p, "variable name");
+            qstore_numeric_var(p, nm, tn);
+            return;
+        }
+    }
     if (t->kind == Q_IDENT && (qtxt(p, t, "qreg") || qtxt(p, t, "creg"))) {
         int is_q = qtxt(p, t, "qreg");
         QTok nm;
@@ -1361,7 +1600,7 @@ static void qparse_stmt(QParse *p) {
         qadvance(p);
         nm = qexpect_ident(p, "register name");
         qexpect(p, "[");
-        size = qexpect_int(p, "register size");
+        size = qexpect_index(p, "register size");
         qexpect(p, "]");
         qexpect(p, ";");
         qdeclare_reg(p, is_q, &nm, size);
@@ -1375,7 +1614,7 @@ static void qparse_stmt(QParse *p) {
         qadvance(p);
         if (qtxt(p, qtok(p), "[")) {
             qadvance(p);
-            size = qexpect_int(p, "register size");
+            size = qexpect_index(p, "register size");
             qexpect(p, "]");
         }
         nm = qexpect_ident(p, "register name");
@@ -1436,9 +1675,12 @@ static void qparse_stmt(QParse *p) {
     if (t->kind == Q_IDENT && qtxt(p, t, "opaque")) {
         qdie(t->line, "opaque declarations are not supported by the qasm frontend");
     }
-    if (t->kind == Q_IDENT && (qtxt(p, t, "for") || qtxt(p, t, "while"))) {
-        qdie(t->line, "'%.*s' is not supported by the qasm frontend",
-             t->len, p->src + t->off);
+    if (t->kind == Q_IDENT && qtxt(p, t, "for")) {
+        qparse_for_stmt(p);
+        return;
+    }
+    if (t->kind == Q_IDENT && qtxt(p, t, "while")) {
+        qdie(t->line, "'while' is not supported by the qasm frontend");
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "barrier")) {
         qadvance(p);
