@@ -954,6 +954,7 @@ SwInitializer *sw_decoder_initializer(SwiftParser *p, SwInitializer *init);
 int sw_struct_field_index(const SwStruct *sd, const char *name);
 int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, int line);
 int sw_active_type(SwiftParser *p, const char *name);
+int sw_thrown_type(SwiftParser *p, int line);
 int sw_escaping_attribute(SwiftParser *p);
 int sw_callback_parameters(SwiftParser *p, const int *types, int n);
 SwVal sw_convert_collection(SwiftParser *p, SwVal input, int want, unsigned *valid, int line);

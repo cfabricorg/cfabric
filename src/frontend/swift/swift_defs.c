@@ -1853,7 +1853,7 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
 
 /* Resolve initializer signatures once field layouts and static constants
  * are known. A parameter need not share a name or type with a stored field. */
-static int sw_thrown_type(SwiftParser *p, int line) {
+int sw_thrown_type(SwiftParser *p, int line) {
     if (!sw_accept_sym(p, "(")) return 0;
     int error = sw_parse_type(p);
     sw_expect_sym(p, ")");
@@ -4381,6 +4381,18 @@ static int sw_protocol_method_attribute(SwiftParser *p) {
     return 1;
 }
 
+static void sw_skip_generic_requirement(SwiftParser *p, int line) {
+    if (!sw_accept_sym(p, "<")) sw_die(line, "expected generic protocol requirement");
+    while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM &&
+           (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "}")))) sw_next(&p->lex);
+    sw_skip_parameters(p);
+    while (p->lex.t.kind != SW_EOF &&
+           !(p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) &&
+           !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var") ||
+             !strcmp(p->lex.t.text, "init") || !strcmp(p->lex.t.text, "static") ||
+             !strcmp(p->lex.t.text, "mutating") || !strcmp(p->lex.t.text, "associatedtype")))) sw_next(&p->lex);
+}
+
 void sw_protocol_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* protocol */
@@ -4526,15 +4538,7 @@ void sw_protocol_def(SwiftParser *p) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
-            if (!sw_accept_sym(p, "<")) sw_die(line, "expected generic static requirement");
-            while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM &&
-                   (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "}")))) sw_next(&p->lex);
-            sw_skip_parameters(p);
-            while (p->lex.t.kind != SW_EOF &&
-                   !(p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) &&
-                   !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var") ||
-                     !strcmp(p->lex.t.text, "init") || !strcmp(p->lex.t.text, "static") ||
-                     !strcmp(p->lex.t.text, "associatedtype")))) sw_next(&p->lex);
+            sw_skip_generic_requirement(p, line);
             pr->static_end[slot] = p->lex.pos;
             (void)sw_accept_sym(p, ";");
             continue;
@@ -4562,12 +4566,17 @@ void sw_protocol_def(SwiftParser *p) {
             if (pr->nmethods == SW_MAX_PROTO_METHODS)
                 sw_die(mline, "too many methods in protocol '%s'", pr->name);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-                SwFunc *m = &pr->methods[pr->nmethods];
                 if (isolated) sw_die(mline, "isolated generic protocol requirements are unsupported");
-                sw_declare_generic_protocol_requirement(p, pr, m, mname,
-                                                        pr->nmethods, is_mutating,
-                                                        mline);
-                pr->nmethods++;
+                int mi = pr->nmethods++;
+                SwFunc *m = &pr->methods[mi];
+                strcpy(m->name, mname);
+                m->is_generic = 1;
+                m->is_mutating = is_mutating;
+                m->body_pos = p->lex.pos;
+                m->body_line = p->lex.line;
+                m->body_tok = p->lex.t;
+                sw_skip_generic_requirement(p, mline);
+                pr->signature_end[mi] = p->lex.pos;
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
@@ -5104,6 +5113,13 @@ void sw_collect_extensions(SwiftParser *p) {
             p->lex.pos = m->body_pos;
             p->lex.line = m->body_line;
             p->lex.t = m->body_tok;
+            if (m->is_generic) {
+                char name[sizeof(m->name)];
+                strcpy(name, m->name);
+                sw_declare_generic_protocol_requirement(p, pr, m, name, j, m->is_mutating, m->body_line);
+                if (p->lex.pos != pr->signature_end[j]) sw_die(p->lex.line, "invalid generic requirement");
+                continue;
+            }
             unsigned nparams;
             int allowed = p->inout_allowed;
             p->inout_allowed = m->is_mutating ? 0 : 2;

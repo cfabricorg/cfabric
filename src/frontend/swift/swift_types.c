@@ -1366,7 +1366,10 @@ int sw_parse_base_type(SwiftParser *p) {
         int async = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async");
         if (async) sw_next(&p->lex);
         int throwing = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws");
-        if (throwing) sw_next(&p->lex);
+        if (throwing) {
+            sw_next(&p->lex);
+            (void)sw_thrown_type(p, line);
+        }
         int effects = (async ? SW_ASYNC : 0) | (throwing ? SW_THROWS : 0);
         if (byref || attributed || effects || !n || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
             sw_expect_sym(p, "->");
