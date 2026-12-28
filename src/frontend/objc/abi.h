@@ -216,6 +216,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"initWithURL:", NULL, '@', "@", false},
         {"setHTTPMethod:", NULL, 'v', "@", false},
         {"setHTTPBody:", NULL, 'v', "@", false},
+        {"allHTTPHeaderFields", NULL, '@', "", false},
         {"HTTPMethod", NULL, '@', "", false},
         {"HTTPBody", NULL, '@', "", false},
         {"setProtocolClasses:", NULL, 'v', "@", false},

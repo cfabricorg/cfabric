@@ -2812,6 +2812,16 @@ void sw_request_set(SwiftParser *p, SwVal request, const char *field, int line) 
 }
 
 static SwVal sw_request_member(SwiftParser *p, SwVal request, const char *name, int line) {
+    if (!strcmp(name, "allHTTPHeaderFields")) {
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t fields = sw_objc_send(p, NULL, name, request.w[0], NULL, 0);
+        uint16_t keys = sw_objc_send(p, NULL, "allKeys", fields, NULL, 0);
+        SwVal dict = sw_copy_foundation_entries(p, keys, fields, 0, line);
+        uint16_t present = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, fields, sw_const(0), WIRE_NONE, 0);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, dict.type), .n = 3,
+                       .w = {present, dict.w[0], dict.w[1]}};
+    }
     if (!strcmp(name, "httpMethod") || !strcmp(name, "httpBody")) {
         int text = !strcmp(name, "httpMethod");
         uint16_t raw = sw_objc_send(p, NULL, text ? "HTTPMethod" : "HTTPBody", request.w[0], NULL, 0);
