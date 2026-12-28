@@ -849,6 +849,14 @@ bool synth_const_wire_value(uint16_t w, int64_t *out, int depth) {
     }
 }
 
+/* PTX induction wires have 64 bits. Narrow unsigned counters need an
+ * explicit wrap after each increment and must stay on the generic path. */
+static bool cuda_u64_local(const LocalVar *v) {
+    return g_cf.target_arch == ARCH_CUDA && v && v->global_idx < 0 && !v->on_stack &&
+           v->type.base == TY_U64 && !v->type.ptr_depth && !v->type.is_array &&
+           !v->type.volatile_quals && !v->type.atomic_level;
+}
+
 /* Both four-way unrollers form 3*step and may advance by 4*step.
  * A large positive stride can be valid for a single scalar iteration. */
 static void guard_unroll4_stride(const LocalVar *step, uint32_t remainder) {
@@ -1279,6 +1287,9 @@ static void synth_stmt_value(ExprVal *value) {
                 if (is_unroll_int_var(bound_loc) && bound_loc != iv_loc) bound_is_var = true;
             }
 
+            bool cuda_u64 = cuda_u64_local(iv_loc) && cuda_u64_local(bound_loc) &&
+                            iv_loc != bound_loc && cond_kind == TOK_LT;
+            if (cuda_u64) bound_is_var = true;
             bool step_is_const = false, step_is_var = false;
             CfStr step_name = {0};
             LocalVar *step_loc = NULL;
@@ -1296,7 +1307,8 @@ static void synth_stmt_value(ExprVal *value) {
                     step_name = tok_name(step+2);
                     int id = cf_synth_find_local(step_name);
                     step_loc = id >= 0 ? &s_locals[id] : NULL;
-                    step_is_var = is_unroll_int_var(step_loc) && step_loc != iv_loc;
+                    step_is_var = (is_unroll_int_var(step_loc) || (cuda_u64 && cuda_u64_local(step_loc))) &&
+                                  step_loc != iv_loc;
                 }
             } else if (starts_iv && step_len == 5 && step[1].kind == TOK_ASSIGN &&
                        tok_is_ident_eq(step+2, iv_name) && step[4].kind == TOK_INT && step[4].val > 0) {
@@ -1311,7 +1323,7 @@ static void synth_stmt_value(ExprVal *value) {
                                    &has_nested, &has_ctrl, &has_cont,
                                    &has_branch, &has_call, &has_decl, &has_jump);
 
-            bool stable = is_unroll_int_var(iv_loc) &&
+            bool stable = (is_unroll_int_var(iv_loc) || cuda_u64) &&
                           !ident_modified_in_tokens(body_pos, body_end, iv_name) &&
                           (!bound_is_var || !ident_modified_in_tokens(body_pos, body_end, bound_name)) &&
                           (!step_is_var || !ident_modified_in_tokens(body_pos, body_end, step_name));
@@ -1619,7 +1631,7 @@ static void synth_stmt_value(ExprVal *value) {
                 }
 
                 /* Detect C1 / C3s: ptr[iv] = val; on uint8_t* / char* (non-Verilog) */
-                if (!(g_cf.cli_flags & CLI_VERILOG) &&
+                if (!cuda_u64 && !(g_cf.cli_flags & CLI_VERILOG) &&
                     s_cur_core->num_locals + 8 < MAX_LOCALS &&
                     (in_len == 6 || in_len == 7) &&
                     g_cf.tokens[in_s].kind == TOK_IDENT &&
@@ -1976,11 +1988,12 @@ static void synth_stmt_value(ExprVal *value) {
                 /* An unsigned counter needs unsigned compares below, and the
                  * 4x block may only be entered when at least four iterations
                  * remain: with bound < 3*step, bound - 3*step wraps and the
-                 * unsigned entry test would wrongly enter it.  A variable
-                 * unsigned bound is left to the remainder loop. */
+                 * unsigned entry test would wrongly enter it. On PTX
+                 * chunk_bound_limit clamps underflow to zero, and the
+                 * stride guard checks dynamic steps before multiplying. */
                 bool u_iv = iv_loc &&
                     (iv_loc->type.base == TY_U32 || iv_loc->type.base == TY_U64);
-                if (u_iv && !(bound_is_const && step_is_const &&
+                if (u_iv && !cuda_u64 && !(bound_is_const && step_is_const &&
                               (uint64_t)bound_c >= (uint64_t)(3 * step_c)))
                     goto c3_remainder;
 

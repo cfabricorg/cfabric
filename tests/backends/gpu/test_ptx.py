@@ -43,6 +43,19 @@ cases = {
             cf_cuda_barrier();
             if (i == 0) x[cf_cuda_block()] = s[0];
         }""", ["cvta.shared.u64", "bar.sync 0", "shfl.sync.bfly", "st.u32", "ld.u32"]),
+    "wide_stride": ("""#include "cf_cuda.h"
+int f(void) {
+    unsigned long long start = __cf_tid() + 9223372036854775808ULL;
+    unsigned long long end = start + 221;
+    unsigned long long step = cf_cuda_block_size();
+    unsigned long long sum = 0;
+    for (unsigned long long i = start; i < end; i += step) sum += i - start;
+    unsigned long long small = cf_cuda_lane() + 1;
+    for (unsigned long long i = 0; i < small; i += step) sum += 1;
+    unsigned long long large = step + 4611686018427387904ULL;
+    for (unsigned long long i = 0; i < small; i += large) sum += 10;
+    return (int)sum;
+}""", ["setp.lo.u64", "setp.hs.u64"]),
     "bf16_dot": ("""void f(const unsigned short *w, const float *x, float *y, int n) {
             float sum = 0;
             for (int i = 0; i < n; ++i) sum += x[i] * __builtin_cfabric_bf16(w[i]);
@@ -137,6 +150,13 @@ def test_ptx():
         else:
             # Thread zero reads the second warp's sum, 33 + ... + 64, plus grid size.
             assert run.returncode == 0 and run.stdout.strip() == "result=1554", (run.stdout, run.stderr)
+            # Seven terms from a counter above INT64_MAX, a short range
+            # and a stride too large for a four-iteration chunk.
+            wide = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
+                                   "--gpu-run", "--gpu-blocks=1", "--gpu-threads=32",
+                                   "-e", cases["wide_stride"][0]], capture_output=True,
+                                  text=True, timeout=60)
+            assert wide.returncode == 0 and wide.stdout.strip() == "result=683", (wide.stdout, wide.stderr)
             subprocess.run([probe, Path(temp) / "scale.ptx", Path(temp) / "mma_f16.ptx",
                             Path(temp) / "mma_bf16.ptx", Path(temp) / "float_pair.ptx"], check=True, timeout=60)
     print("PTX kernels passed:", len(paths), "(assembled)" if shutil.which("ptxas") else "(ptxas unavailable)")

@@ -84,8 +84,9 @@ static void reduction(Parser *p, Expr *e, int id, bool warp) {
         if (warp && e->right->type == I64 && (e->right->kind != LITERAL ||
             strtoll(e->right->token.text, NULL, 10) > INT64_MAX - 31))
             emit(p, ";\nunsigned long long ch_limit%d = count%d > 0 ? count%d : 0;\n"
+                    "long long v%d;\n"
                     "for (unsigned long long ch_i = ch_lane; ch_i < ch_limit%d; ch_i += ch_width) {\n"
-                    "long long v%d = (long long)ch_i;\n", id, id, id, id, iv);
+                    "v%d = ch_i;\n", id, id, id, iv, id, iv);
         else if (warp)
             emit(p, ";\nfor (long long v%d = ch_lane; v%d < count%d; v%d += ch_width) {\n",
                  iv, iv, id, iv);

@@ -251,6 +251,9 @@ class Chapel(unittest.TestCase):
             result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", code)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.count("shfl.sync.bfly"), 5)
+            if code == wide:
+                # Four independent load pairs and a scalar remainder.
+                self.assertEqual(result.stdout.count("fma.rn.f32"), 5)
             self.assertIn("%laneid", result.stdout)
             self.assertIn("%ntid.x", result.stdout)
         # A non-FP32 reduction must retain the serial mapping.
