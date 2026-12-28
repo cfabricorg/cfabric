@@ -1214,6 +1214,7 @@ static uint16_t chunk_bound_limit(uint16_t bound_w, uint16_t gap, const LocalVar
 typedef struct {
     SimdArr arr;
     LocalVar *offset;
+    int32_t literal_offset;
 } SimdRow;
 
 static uint16_t emit_simd_row_base(const SimdRow *row);
@@ -1472,7 +1473,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     bool bf16 = is_dot && y.arr.base_ty == TY_U16;
                     bool square = is_dot && !bf16 && x.arr.is_glob == y.arr.is_glob &&
                                   x.arr.on_stack == y.arr.on_stack && x.arr.id == y.arr.id &&
-                                  x.offset == y.offset;
+                                  x.offset == y.offset && x.literal_offset == y.literal_offset;
                     int p1_slot = is_dot && !square ? alloc_temp_int_slot() : -1;
                     int e_slot  = alloc_temp_int_slot();
                     int va0_sl  = alloc_temp_vec_slot();
@@ -2299,8 +2300,8 @@ static bool match_scaled_row(uint32_t start, uint32_t end, CfStr iv, CfStr *dst,
            !cf_str_eq(tmp, *weight) && !cf_str_eq(tmp, *scale);
 }
 
-/* Recognize p[i], p[base+i] and p[i+base]. Keep offsets in registers and
- * require signed word-wide addition so a narrower index cannot wrap. */
+/* Recognize p[i], p[base+i] and p[i+base]. A signed 64-bit index or
+ * register base prevents narrower arithmetic from wrapping at a row edge. */
 static bool match_simd_row(TokRange r, CfStr iv, LocalVar *iv_loc,
                            LocalVar *bound_loc, SimdRow *row) {
     r = tok_strip_parens(r);
@@ -2309,16 +2310,22 @@ static bool match_simd_row(TokRange r, CfStr iv, LocalVar *iv_loc,
         t[r.e - 1].kind != TOK_RBRACK) return false;
     TokRange index = tok_strip_parens((TokRange){r.s + 2, r.e - 1});
     row->offset = NULL;
+    row->literal_offset = 0;
     if (index.e == index.s + 3 && t[index.s + 1].kind == TOK_PLUS) {
         uint32_t base = index.s, counter = index.s + 2;
         if (tok_is_ident_eq(&t[base], iv)) { base = index.s + 2; counter = index.s; }
-        if (!tok_is_ident_eq(&t[counter], iv) || t[base].kind != TOK_IDENT ||
-            ty_is_unsigned(iv_loc->type)) return false;
-        int local = cf_synth_find_local(tok_name(&t[base]));
-        if (local < 0) return false;
-        LocalVar *offset = &s_locals[local];
-        if (offset == iv_loc || !sum_register(offset) || offset->type.base != TY_I64) return false;
-        row->offset = offset;
+        if (!tok_is_ident_eq(&t[counter], iv) || ty_is_unsigned(iv_loc->type)) return false;
+        if (t[base].kind == TOK_INT) {
+            if (iv_loc->type.base != TY_I64 || (uint64_t)t[base].val > INT32_MAX) return false;
+            row->literal_offset = (int32_t)t[base].val;
+        } else {
+            if (t[base].kind != TOK_IDENT) return false;
+            int local = cf_synth_find_local(tok_name(&t[base]));
+            if (local < 0) return false;
+            LocalVar *offset = &s_locals[local];
+            if (offset == iv_loc || !sum_register(offset) || offset->type.base != TY_I64) return false;
+            row->offset = offset;
+        }
     } else if (index.e != index.s + 1 || !tok_is_ident_eq(&t[index.s], iv)) {
         return false;
     }
@@ -2359,7 +2366,7 @@ static bool match_simd_reduction(uint32_t start, uint32_t end, CfStr iv, LocalVa
         return sum_register(iv_loc) && (!bound || sum_register(bound));
     if (*dot && (!match_simd_row((TokRange){mul + 1, rhs.e}, iv, iv_loc, bound, y) ||
                  x->arr.base_ty != y->arr.base_ty)) return false;
-    if (!x->offset && (!*dot || !y->offset)) return true;
+    if (!x->offset && !x->literal_offset && (!*dot || (!y->offset && !y->literal_offset))) return true;
     return (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64) &&
            (x->arr.base_ty == TY_F32 || x->arr.base_ty == TY_F64) &&
            sum_register(iv_loc) && (!bound || sum_register(bound));
@@ -2367,6 +2374,10 @@ static bool match_simd_reduction(uint32_t start, uint32_t end, CfStr iv, LocalVa
 
 static uint16_t emit_simd_row_base(const SimdRow *row) {
     uint16_t base = emit_simd_arr_base(&row->arr);
+    if (row->literal_offset) {
+        int64_t bytes = (int64_t)row->literal_offset << row->arr.elem_sh;
+        return emit_node(OP_ADD, FLAG_PURE, 0, base, emit_const_int(bytes), WIRE_NONE, 0);
+    }
     if (!row->offset) return base;
     uint16_t bytes = emit_simd_scaled_iv(read_flop(row->offset->slot), row->arr.elem_sh);
     return emit_node(OP_ADD, FLAG_PURE, 0, base, bytes, WIRE_NONE, 0);
