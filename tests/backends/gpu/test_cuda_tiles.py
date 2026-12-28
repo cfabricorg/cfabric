@@ -770,6 +770,9 @@ def chapel_fusion_tuning(tmp, gpu):
         data += bytes(other) + (bytes(residual) if add_skip else b'')
         result = native_package(tmp, path, 0, 2, -2, data=data)
         assert result.stdout == bytes(y) + bytes(expected)
+        if gpu.supports_graphs and layout == 'packed' and add_skip:
+            result = native_package(tmp, path, 0, 2, -2, '--calibrate', data=data)
+            assert result.stdout == bytes(y) + bytes(expected) and b'direct' in result.stderr
     print('Chapel fused and separate activation tuning, cached launches and weight layouts passed')
 
 
@@ -810,6 +813,9 @@ def native_chain(tmp, package, comparison, layers, cases):
     for uses, mode in [(3, b'direct'), (4, b'graph')]:
         result = native_package(tmp, path, uses, 1, -2, -1, 0, -1, data=params + bytes(b.weights) + inputs)
         assert result.stdout == expected and mode in result.stderr, result.stderr
+    result = native_package(tmp, path, 1000, 1, -2, -1, 0, -1, '--calibrate',
+                            data=params + bytes(b.weights) + inputs)
+    assert result.stdout == expected and b'threshold=' in result.stderr
     print('Native Chapel chains matched Python with direct launches and CUDA Graph replay')
 
 

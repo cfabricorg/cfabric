@@ -1,8 +1,10 @@
 /* Run the packaged Chapel kernels with just the CUDA driver API. */
+#define _POSIX_C_SOURCE 200809L
 #include "package_internal.h"
 #include "cf_cuda_graph.h"
 #include <stdarg.h>
 #include <stdlib.h>
+#include <time.h>
 
 typedef uint64_t DevicePtr;
 typedef struct {
@@ -288,13 +290,16 @@ static int setup(CfCudaRun *r, const CfCudaPackage *p, const CfCudaBinding *bind
     return 0;
 }
 
-static void capture(CfCudaRun *r) {
+static int capture(CfCudaRun *r, void **exec) {
     int (*create)(void **, unsigned) = dlsym(r->library, "cuStreamCreate");
     int (*destroy)(void *) = dlsym(r->library, "cuStreamDestroy_v2");
     void *stream = NULL;
-    if (!create || !destroy || cf_cuda_graph_init(&r->graph, r->library) || create(&stream, 1)) return;
-    cf_cuda_graph_capture(&r->graph, &r->exec, stream, enqueue, r);
+    if (!create || !destroy || cf_cuda_graph_init(&r->graph, r->library)) return -1;
+    int rc = create(&stream, 1);
+    if (rc) return rc;
+    rc = cf_cuda_graph_capture(&r->graph, exec, stream, enqueue, r);
     destroy(stream);
+    return rc;
 }
 
 void cf_cuda_run_free(CfCudaRun *r) {
@@ -348,7 +353,7 @@ CfCudaRun *cf_cuda_package_bind(const CfCudaPackage *p, unsigned device,
         goto failure;
     }
     rc = setup(r, p, bindings, layers, err);
-    if (!rc && p->min_uses && uses >= p->min_uses) capture(r);
+    if (!rc && p->min_uses && uses >= p->min_uses) capture(r, &r->exec);
     void *ctx;
     int pop = r->cu.pop(&ctx);
     if (rc) goto failure;
@@ -366,30 +371,150 @@ failure:
 
 bool cf_cuda_run_graph(const CfCudaRun *r) { return r && r->exec; }
 
-int cf_cuda_run(CfCudaRun *r, CfCudaInput input, const CfCudaInput *skips, size_t skip_count,
-        uint64_t passes, float *output, size_t output_count, char *error, size_t capacity) {
-    Error err = {error, capacity};
+static int validate(CfCudaRun *r, CfCudaInput input, const CfCudaInput *skips,
+                    size_t skip_count, uint64_t passes, Error err) {
     if (!r || !matches(input, r->buffers[0].bytes)) return fail(err, "invalid CUDA run or input");
     if (!passes || (r->passes && r->passes != passes)) return fail(err, "incorrect pass count");
-    Buffer y = r->buffers[r->output];
-    if (!output || output_count != y.bytes / sizeof(float)) return fail(err, "incorrect output size");
     if (skip_count != r->nskip || (skip_count && !skips)) return fail(err, "incorrect residual count");
     for (size_t i = 0; i < skip_count; i++)
         if (!matches(skips[i], r->buffers[r->skips[i]].bytes))
             return fail(err, "incorrect external residual %zu", i);
+    return 0;
+}
+
+static int upload(CfCudaRun *r, CfCudaInput input, const CfCudaInput *skips) {
+    int rc = r->cu.upload(r->buffers[0].ptr, input.data, input.bytes);
+    for (size_t i = 0; !rc && i < r->nskip; i++)
+        rc = r->cu.upload(r->buffers[r->skips[i]].ptr, skips[i].data, skips[i].bytes);
+    return rc;
+}
+
+static int execute(CfCudaRun *r, void *exec, uint64_t passes) {
+    for (uint64_t i = 0; i < passes; i++) {
+        int rc = exec ? r->graph.launch(exec, NULL) : enqueue(NULL, r);
+        if (rc) return rc;
+    }
+    return r->cu.sync(NULL);
+}
+
+int cf_cuda_run(CfCudaRun *r, CfCudaInput input, const CfCudaInput *skips, size_t skip_count,
+        uint64_t passes, float *output, size_t output_count, char *error, size_t capacity) {
+    Error err = {error, capacity};
+    if (validate(r, input, skips, skip_count, passes, err)) return -1;
+    Buffer y = r->buffers[r->output];
+    if (!output || output_count != y.bytes / sizeof(float)) return fail(err, "incorrect output size");
     Driver *cu = &r->cu;
     int rc = cu->push(r->context);
     if (rc) return fail(err, "cannot push CUDA context (error %d)", rc);
-    rc = cu->upload(r->buffers[0].ptr, input.data, input.bytes);
-    for (size_t i = 0; !rc && i < skip_count; i++)
-        rc = cu->upload(r->buffers[r->skips[i]].ptr, skips[i].data, skips[i].bytes);
-    for (uint64_t i = 0; !rc && i < passes; i++)
-        rc = r->exec ? r->graph.launch(r->exec, NULL) : enqueue(NULL, r);
-    if (!rc) rc = cu->sync(NULL);
+    rc = upload(r, input, skips);
+    if (!rc) rc = execute(r, r->exec, passes);
     if (!rc) rc = cu->download(output, y.ptr, y.bytes);
     void *ctx;
     int pop = cu->pop(&ctx);
     if (rc) return fail(err, "CUDA execution failed (error %d)", rc);
+    if (pop) return fail(err, "cannot restore CUDA context (error %d)", pop);
+    return 0;
+}
+
+static uint64_t now_ns(void) {
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC, &time)) return 0;
+    return (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
+}
+
+static int elapsed(uint64_t start, uint64_t *ns, Error err) {
+    uint64_t end = now_ns();
+    if (!start || end <= start || end - start > INT64_MAX)
+        return fail(err, "invalid CUDA calibration interval");
+    *ns = end - start;
+    return 0;
+}
+
+/* As in the Python tuner, measure one synchronized group on resident inputs.
+ * Invalidate the result first so a replay that does nothing cannot pass. */
+static int sample(CfCudaRun *r, void *exec, uint64_t passes, const unsigned char *expected,
+                  unsigned char *actual, uint64_t *ns, Error err) {
+    Buffer y = r->buffers[r->output];
+    unsigned char poison = expected[0] ^ 255;
+    int rc = r->cu.upload(y.ptr, &poison, 1);
+    if (!rc) rc = r->cu.sync(NULL);
+    if (rc) return fail(err, "cannot reset CUDA calibration output (error %d)", rc);
+    uint64_t start = now_ns();
+    rc = execute(r, exec, passes);
+    if (rc) return fail(err, "CUDA calibration launch failed (error %d)", rc);
+    if (ns && elapsed(start, ns, err)) return -1;
+    rc = r->cu.download(actual, y.ptr, y.bytes);
+    if (rc) return fail(err, "CUDA calibration readback failed (error %d)", rc);
+    if (memcmp(expected, actual, y.bytes)) return fail(err, "incorrect CUDA calibration result");
+    return 0;
+}
+
+static int measure(CfCudaRun *r, uint64_t passes, CfCudaGraphTimings *t, void **exec,
+                   unsigned char *expected, unsigned char *actual, Error err) {
+    Buffer y = r->buffers[r->output];
+    int rc = execute(r, NULL, 1);
+    if (!rc) rc = r->cu.download(expected, y.ptr, y.bytes);
+    if (rc) return fail(err, "cannot obtain CUDA calibration reference (error %d)", rc);
+
+    for (int i = 0; i < CF_CUDA_GRAPH_TRIALS; i++) {
+        for (int mode = 0; mode < 2; mode++) {
+            if (mode == i % 2) {
+                if (sample(r, NULL, 1, expected, actual, NULL, err) ||
+                    sample(r, NULL, passes, expected, actual, &t->direct[i], err)) return -1;
+            } else {
+                uint64_t start = now_ns();
+                rc = capture(r, exec);
+                if (rc) return fail(err, "CUDA graph capture failed during calibration (error %d)", rc);
+                if (elapsed(start, &t->capture[i], err) ||
+                    sample(r, *exec, passes, expected, actual, &t->first[i], err) ||
+                    sample(r, *exec, passes, expected, actual, &t->graph[i], err)) return -1;
+                if (i + 1 < CF_CUDA_GRAPH_TRIALS) {
+                    rc = r->graph.release(*exec);
+                    *exec = NULL;
+                    if (rc) return fail(err, "cannot release CUDA calibration graph (error %d)", rc);
+                }
+            }
+        }
+    }
+    t->min_uses = cf_package_graph_threshold(cf_package_median(t->direct), cf_package_median(t->graph),
+                                            cf_package_median(t->first), cf_package_median(t->capture));
+    return 0;
+}
+
+int cf_cuda_run_calibrate(CfCudaRun *r, CfCudaInput input, const CfCudaInput *skips,
+        size_t skip_count, uint64_t passes, uint64_t uses, CfCudaGraphTimings *timings,
+        char *error, size_t capacity) {
+    Error err = {error, capacity};
+    if (validate(r, input, skips, skip_count, passes, err)) return -1;
+    size_t bytes = r->buffers[r->output].bytes;
+    unsigned char *scratch = malloc(2 * bytes);
+    if (!scratch) return fail(err, "cannot allocate CUDA calibration outputs");
+    void *exec = NULL, *ctx;
+    CfCudaGraphTimings measured;
+    int rc = r->cu.push(r->context);
+    if (rc) {
+        free(scratch);
+        return fail(err, "cannot push CUDA context (error %d)", rc);
+    }
+    rc = upload(r, input, skips);
+    if (rc) rc = fail(err, "CUDA calibration upload failed (error %d)", rc);
+    if (!rc) rc = measure(r, passes, &measured, &exec, scratch, scratch + bytes, err);
+    free(scratch);
+    if (!rc) {
+        /* Reuse the last captured graph, even if the package originally
+         * selected direct launches. The old mode survives failed probes. */
+        if (r->exec) r->graph.release(r->exec);
+        r->exec = NULL;
+        if (measured.min_uses && uses >= measured.min_uses) {
+            r->exec = exec;
+            exec = NULL;
+        }
+        r->passes = passes;
+        if (timings) *timings = measured;
+    }
+    if (exec) r->graph.release(exec);
+    int pop = r->cu.pop(&ctx);
+    if (rc) return -1;
     if (pop) return fail(err, "cannot restore CUDA context (error %d)", pop);
     return 0;
 }

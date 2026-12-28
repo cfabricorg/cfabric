@@ -50,8 +50,25 @@ uint64_t cf_cuda_package_min_uses(const CfCudaPackage *package);
 CfCudaRun *cf_cuda_package_bind(const CfCudaPackage *package, unsigned device,
         const CfCudaBinding *layers, size_t count, uint64_t uses, char *error, size_t capacity);
 bool cf_cuda_run_graph(const CfCudaRun *run);
+
+enum { CF_CUDA_GRAPH_TRIALS = 7 };
+typedef struct {
+    /* Nanoseconds per group of passes, except capture (once per binding). */
+    uint64_t direct[CF_CUDA_GRAPH_TRIALS], graph[CF_CUDA_GRAPH_TRIALS];
+    uint64_t capture[CF_CUDA_GRAPH_TRIALS], first[CF_CUDA_GRAPH_TRIALS];
+    uint64_t min_uses; /* Zero if replay did not save time. */
+} CfCudaGraphTimings;
+
+/* Explicitly benchmark native launches on one representative request. On
+ * success select the mode for uses expected calls and fix the pass count.
+ * Zero uses keeps direct launches. Timings may be NULL. A failed calibration
+ * reports an error and leaves the previous launch mode in place. */
+int cf_cuda_run_calibrate(CfCudaRun *run, CfCudaInput input, const CfCudaInput *skips,
+        size_t skip_count, uint64_t passes, uint64_t uses, CfCudaGraphTimings *timings,
+        char *error, size_t capacity);
+
 /* Supply external residuals in plan order. passes must match the package
- * when recorded. Returns zero on success or -1 with a diagnostic in error.
+ * or calibration when recorded. Returns zero on success or -1 with a diagnostic in error.
  * Use each run from one thread at a time. */
 int cf_cuda_run(CfCudaRun *run, CfCudaInput input, const CfCudaInput *skips, size_t skip_count,
         uint64_t passes, float *output, size_t output_count, char *error, size_t capacity);

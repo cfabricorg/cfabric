@@ -3,6 +3,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static CfCudaInput read_array(size_t bytes) {
     void *data = malloc(bytes);
@@ -37,7 +38,8 @@ int main(int argc, char **argv) {
         cf_cuda_package_free(p);
         return 0;
     }
-    if ((size_t)argc != 4 + n) return 2;
+    bool calibrate = (size_t)argc == 5 + n && !strcmp(argv[argc-1], "--calibrate");
+    if (!calibrate && (size_t)argc != 4 + n) return 2;
     uint64_t uses = strtoull(argv[2], NULL, 10), passes = strtoull(argv[3], NULL, 10);
     CfCudaBinding *layers = calloc(n, sizeof(*layers));
     CfCudaInput *skips = calloc(n, sizeof(*skips));
@@ -64,10 +66,24 @@ int main(int argc, char **argv) {
     if (!out) return 2;
     int rc = 1;
     if (!run) goto done;
-    fprintf(stderr, "%s\n", cf_cuda_run_graph(run) ? "graph" : "direct");
     for (int i = 0; i < 2; i++) {
         CfCudaInput x = read_array(input_bytes);
         for (size_t k = 0; k < nskip; k++) skips[k] = read_array(skips[k].bytes);
+        if (!i && calibrate) {
+            CfCudaGraphTimings t;
+            bool original = cf_cuda_run_graph(run);
+            if (!cf_cuda_run_calibrate(run, x, skips, nskip, 0, uses, &t, err, sizeof(err)) ||
+                cf_cuda_run_graph(run) != original) return 2;
+            if (cf_cuda_run_calibrate(run, x, skips, nskip, passes, uses, &t, err, sizeof(err))) {
+                free((void *)x.data);
+                for (size_t k = 0; k < nskip; k++) free((void *)skips[k].data);
+                goto done;
+            }
+            if (cf_cuda_run_graph(run) != (t.min_uses && uses >= t.min_uses)) return 2;
+            fprintf(stderr, "threshold=%" PRIu64 " ", t.min_uses);
+            if (!cf_cuda_run(run, x, skips, nskip, passes + 1, out, outputs, err, sizeof(err))) return 2;
+        }
+        if (!i) fprintf(stderr, "%s\n", cf_cuda_run_graph(run) ? "graph" : "direct");
         if (!cf_cuda_run(run, x, skips, nskip, passes, out, outputs-1, err, sizeof(err))) return 2;
         int failed = cf_cuda_run(run, x, skips, nskip, passes, out, outputs, err, sizeof(err));
         free((void *)x.data);

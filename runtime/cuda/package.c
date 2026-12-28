@@ -91,17 +91,14 @@ static bool checksum(const Json *j, size_t package) {
 }
 
 static uint64_t median(const Json *j, size_t samples, const char *name) {
-    size_t items[7];
-    uint64_t sorted[7];
-    if (!array(j, json_get(j, samples, name), items, 7)) return 0;
-    for (int i = 0; i < 7; i++) {
-        uint64_t ns = number(j, items[i]);
-        if (!ns || ns > INT64_MAX) return 0;
-        int k = i;
-        while (k && sorted[k-1] > ns) { sorted[k] = sorted[k-1]; k--; }
-        sorted[k] = ns;
+    size_t items[CF_CUDA_GRAPH_TRIALS];
+    uint64_t ns[CF_CUDA_GRAPH_TRIALS];
+    if (!array(j, json_get(j, samples, name), items, CF_CUDA_GRAPH_TRIALS)) return 0;
+    for (int i = 0; i < CF_CUDA_GRAPH_TRIALS; i++) {
+        ns[i] = number(j, items[i]);
+        if (!ns[i] || ns[i] > INT64_MAX) return 0;
     }
-    return sorted[3];
+    return cf_package_median(ns);
 }
 
 static bool device_key(const Json *j, size_t key, CfCudaPackage *p) {
@@ -297,10 +294,7 @@ static bool read_graph(const Json *j, size_t graph, CfCudaPackage *p) {
     if (!p->passes || !direct || !replay || !first || !capture || fields(j, graph) != 2 ||
         fields(j, times) != 4 || fields(j, key) != 6 || !device_key(j, key, p) ||
         number(j, json_get(j, key, "version")) != 1) return false;
-    if (direct > replay) {
-        uint64_t setup = capture + (first > replay ? first - replay : 0);
-        p->min_uses = setup / (direct - replay) + 1;
-    }
+    p->min_uses = cf_package_graph_threshold(direct, replay, first, capture);
     size_t step = json_first(j, steps), index = 0;
     for (size_t i = 0; i < p->count; i++) {
         CfPackagePlan *plan = &p->plans[i];
