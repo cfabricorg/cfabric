@@ -927,7 +927,7 @@ static SwFunc *sw_select_method(SwiftParser *p, SwFunc *methods, char (*names)[1
         for (; j < n; j++) {
             int want = m->ptypes[positions[j]], have = args[j].type;
             if (want == have) continue;
-            if (m->is_generic && !owner && sw_is_param(p, want) && have >= 0) {
+            if (m->is_generic && sw_is_param(p, want) && have >= 0) {
                 /* A concrete exact match wins over a generic fallback. */
                 cost++;
                 continue;
@@ -1264,7 +1264,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
             sw_expect_sym(p, "=");
             args[nargs++] = sw_typed_expr(p, m->ptypes[1]);
         }
-    } else if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
+    } else if (!m->is_getter && (!m->is_generic || m->overloaded) && sw_is_struct(p, type_id)) {
         char labels[16][48];
         SwStruct *sd = &p->structs[p->types[type_id].ref];
         sw_contextual_args(p, args, &nargs, line, labels, m, sd->methods, sd->method_labels, sd->nmethods, NULL, &updates);

@@ -2372,9 +2372,7 @@ static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
         int previous = sw_struct_method_index(sd, mname);
         if (!strcmp(mname, "[]") && (previous >= 0 || p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "(")))
             sw_die(mline, "expected one non-generic subscript");
-        if (previous >= 0 && (sd->methods[previous].is_generic ||
-            (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
-            sw_die(mline, "duplicate method '%s'", mname);
+        if (previous >= 0) sd->methods[previous].overloaded = 1;
         if (sd->nmethods == SW_MAX_STRUCT_METHODS)
             sw_die(mline, "too many methods in struct '%s'", sd->name);
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
@@ -2964,7 +2962,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               char labels[16][48], int allow_effects) {
     unsigned default_mask = 0;
     SwGeneric *generic = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
-    if (generic && (generic->owner_kind == SW_GENERIC_ACTOR || generic->static_owner || generic->owner_kind == 5 || !strcmp(generic->name, "init")))
+    if (generic && (generic->owner_kind == SW_GENERIC_ACTOR || generic->owner_kind == 1 || generic->static_owner || generic->owner_kind == 5 || !strcmp(generic->name, "init")))
         labels = generic->param_labels;
     int nil_defaults = generic && (generic->owner_kind == SW_GENERIC_ACTOR ||
                                    generic->owner_kind == 1 || generic->owner_kind == 2);
@@ -3886,8 +3884,19 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
         if (m->is_generic) {
             char name[48];
             cf_str_copy(name, sizeof(name), m->name);
+            int overloaded = m->overloaded;
             sw_declare_generic_method(p, m, name, 1, (int)(sd - p->structs),
                                       i, m->is_mutating, sig.line);
+            m->overloaded = overloaded;
+            SwGeneric *g = &p->generics[m->gen_index];
+            memcpy(sd->method_labels[i], g->param_labels, sizeof(g->param_labels));
+            for (int j = 0; j < i; j++) {
+                SwFunc *other = &sd->methods[j];
+                if (other->is_generic && !strcmp(other->name, name) &&
+                    !memcmp(sd->method_labels[j], sd->method_labels[i], sizeof(g->param_labels)) &&
+                    sw_generic_templates_equal(&p->generics[other->gen_index], g))
+                    sw_die(sig.line, "duplicate method '%s'", name);
+            }
             continue;
         }
         if (m->is_getter) {
@@ -7694,7 +7703,7 @@ void sw_struct_functions(SwiftParser *p) {
             sw_struct_callable_name(p, mname);
             if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, &sd->encoder_body, sd->encoder_name, 0)) continue;
             int mi = sw_struct_method_index(sd, mname);
-            if (mi >= 0 && !sd->methods[mi].is_generic) {
+            if (mi >= 0) {
                 while (mi < sd->nmethods && sd->method_signatures[mi].pos != p->lex.pos) mi++;
             }
             if (mi < 0 || mi == sd->nmethods) sw_die(mline, "undeclared method '%s'", mname);
