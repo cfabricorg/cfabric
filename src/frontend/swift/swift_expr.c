@@ -3284,6 +3284,16 @@ SwVal sw_cocoa_error_code(SwiftParser *p, int line) {
     sw_die(line, "unknown CocoaError code '%s'", p->lex.t.text);
 }
 
+static SwVal sw_float_constant(SwiftParser *p, int type, int line) {
+    sw_expect_sym(p, ".");
+    int64_t bits = INT64_C(0x7ff0000000000000);
+    if (!strcmp(p->lex.t.text, "nan")) bits |= INT64_C(0x0008000000000000);
+    else if (strcmp(p->lex.t.text, "infinity"))
+        sw_die(line, "unknown floating point constant '%s'", p->lex.t.text);
+    sw_next(&p->lex);
+    return (SwVal){.type = type, .n = 1, .w = {sw_const(bits)}};
+}
+
 SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (type >= 0 && p->types[type].kind == SW_T_COCOA_CODE && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_cocoa_error_code(p, p->lex.t.line);
@@ -3291,6 +3301,12 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         !strcmp(p->lex.t.text, ".")) return sw_url_error_code(p, p->lex.t.line);
     if (type >= 0 && p->types[type].kind == SW_T_DURATION && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_duration(p, p->lex.t.line);
+    if ((type == SW_TYPE_DOUBLE || type == SW_TYPE_FLOAT) &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        int line = p->lex.t.line;
+        SwVal value = sw_float_constant(p, type, line);
+        return sw_expr_tail(p, value, 1, type, line);
+    }
     if (type == SW_TYPE_INT && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
@@ -4678,6 +4694,9 @@ SwVal sw_primary(SwiftParser *p) {
             lock.w[0] = sw_make_lock(p, lock.type, line);
             return lock;
         }
+        if ((!strcmp(tok.text, "Double") || !strcmp(tok.text, "Float")) &&
+            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))
+            return sw_float_constant(p, !strcmp(tok.text, "Double") ? SW_TYPE_DOUBLE : SW_TYPE_FLOAT, line);
         if ((!strcmp(tok.text, "Double") || !strcmp(tok.text, "Float")) &&
             !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
             SwVal arg = sw_expr(p, 1);
@@ -8994,7 +9013,9 @@ SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line) {
         right = (SwVal){.type = SW_TYPE_INT, .n = 1,
                         .w = {sw_const(!strcmp(p->lex.t.text, "max") ? INT64_MAX : INT64_MIN)}};
         sw_next(&p->lex);
-    } else if (dot && p->types[inner].kind == SW_T_DATE) right = sw_date_init(p, line);
+    } else if (dot && (inner == SW_TYPE_DOUBLE || inner == SW_TYPE_FLOAT))
+        right = sw_float_constant(p, inner, line);
+    else if (dot && p->types[inner].kind == SW_T_DATE) right = sw_date_init(p, line);
     else if (dot && (sw_is_enum(p, inner) || sw_is_struct(p, inner))) right = sw_typed_expr(p, inner);
     else right = prec ? sw_expr(p, prec) : sw_typed_expr(p, inner);
     /* A dictionary default must have the value type. Unlike ??, it
