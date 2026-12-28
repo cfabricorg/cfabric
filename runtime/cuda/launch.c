@@ -26,8 +26,6 @@ typedef struct {
     int (*launch)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
                   unsigned, void *, void **, void **);
     int (*sync)(void *);
-    int (*create)(void **, unsigned);
-    int (*destroy)(void *);
 } Driver;
 
 typedef struct {
@@ -99,8 +97,6 @@ static int open_driver(CfCudaRun *r, Error err) {
     LOAD(unload, "cuModuleUnload");
     LOAD(launch, "cuLaunchKernel");
     LOAD(sync, "cuStreamSynchronize");
-    LOAD(create, "cuStreamCreate");
-    LOAD(destroy, "cuStreamDestroy_v2");
 #undef LOAD
     return 0;
 }
@@ -293,10 +289,12 @@ static int setup(CfCudaRun *r, const CfCudaPackage *p, const CfCudaBinding *bind
 }
 
 static void capture(CfCudaRun *r) {
+    int (*create)(void **, unsigned) = dlsym(r->library, "cuStreamCreate");
+    int (*destroy)(void *) = dlsym(r->library, "cuStreamDestroy_v2");
     void *stream = NULL;
-    if (cf_cuda_graph_init(&r->graph, r->library) || r->cu.create(&stream, 1)) return;
+    if (!create || !destroy || cf_cuda_graph_init(&r->graph, r->library) || create(&stream, 1)) return;
     cf_cuda_graph_capture(&r->graph, &r->exec, stream, enqueue, r);
-    r->cu.destroy(stream);
+    destroy(stream);
 }
 
 void cf_cuda_run_free(CfCudaRun *r) {
