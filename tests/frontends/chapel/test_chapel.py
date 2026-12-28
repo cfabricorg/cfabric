@@ -226,6 +226,21 @@ class Chapel(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 subprocess.run([binary], check=True, timeout=10)
 
+    def test_cuda_bf16_projection(self):
+        src = ROOT / "examples/chapel/project_bf16.chpl"
+        result = run("--gpu=cuda", "--gpu-auto-loop", src)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for op in ("ld.global.u16", "shl.b32", "fma.rn.f32", "shfl.sync.bfly"):
+            self.assertIn(op, result.stdout)
+        self.assertNotIn(".local", result.stdout)
+        code = src.read_text()
+        for bad in (code.replace("bits: uint(16)", "bits: uint(32)"),
+                    code.replace("c_ptrConst(uint(16))", "c_ptrConst(int(32))"),
+                    code.replace("__builtin_cfabric_bf16(w[base + i])", "w[base + i]"),
+                    code.replace("real(32);", "real(64);")):
+            result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
+            self.assertNotEqual(result.returncode, 0, bad)
+
     def test_cuda_warp_reduction_bounds(self):
         src = (ROOT / "examples/chapel/project.chpl").read_text()
         wide = src.replace("cols: int(32)", "cols: int(64)")

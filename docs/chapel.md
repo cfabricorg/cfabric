@@ -187,3 +187,23 @@ cc -O2 -DPROJECT_CUDA -DPROJECT_FIXED_COLS=2048 -Iinclude bench/chapel_project.c
 /tmp/project-cuda /tmp/wide.ptx
 /tmp/project-fixed /tmp/fixed.ptx
 ```
+
+### BF16 input weights
+
+The [mixed projection](../examples/chapel/project_bf16.chpl) takes read-only
+`c_ptrConst(uint(16))` weights, FP32 inputs and FP32 outputs. Its typed
+`extern proc __builtin_cfabric_bf16(bits: uint(16)): real(32);` declaration
+selects the same conversion as C. CUDA loads a 16-bit word and shifts its
+bits into the high half of an FP32 register. This preserves the BF16 bits
+and needs only two-byte alignment. Accumulation and warp shuffles use FP32.
+
+The frontend currently accepts this specific extern signature and indexed
+read-only storage. General `uint(16)` arithmetic and arbitrary extern
+procedures remain unsupported. The device probe offsets the weight pointer by
+one element and checks each row against an integer reference.
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-kernel=project examples/chapel/project_bf16.chpl -o /tmp/project-bf16.ptx
+cc -O2 -DPROJECT_CUDA -DPROJECT_BF16 -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"$PWD" -ldl -o /tmp/project-bf16
+/tmp/project-bf16 /tmp/project-bf16.ptx
+```

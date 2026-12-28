@@ -45,6 +45,16 @@ static Symbol *bind(Parser *p, Lexeme name, Type type, bool immutable) {
     return s;
 }
 
+/* Only raw, read-only BF16 storage currently uses uint(16). Do not
+ * implicitly give general unsigned arithmetic signed C promotions. */
+static Type storage_type(Parser *p) {
+    expect(p, "uint");
+    expect(p, "(");
+    expect(p, "16");
+    expect(p, ")");
+    return U16;
+}
+
 static Type parse_type(Parser *p) {
     if (take(p, "bool")) return BOOL;
     bool real = take(p, "real");
@@ -248,6 +258,18 @@ static Expr *primary(Parser *p) {
         return node(p, maximum ? MAXIMUM : MINIMUM, t, a->type, a, b);
     }
     Symbol *s = lookup(p, identifier(p));
+    if (s == p->bf16) {
+        expect(p, "(");
+        Lexeme name = identifier(p);
+        Symbol *w = lookup(p, name);
+        if (!w->pointer || w->type != U16 || !w->immutable)
+            ch_error(p, name, "expected c_ptrConst(uint(16)) input");
+        Expr *load = reference(p, w, name);
+        expect(p, ")");
+        return node(p, BF16_LOAD, t, F32, load, NULL);
+    }
+    if (s->type == U16)
+        ch_error(p, t, "uint(16) storage requires a BF16 conversion");
     if (s->procedure) {
         if (p->promotion || p->reducing)
             ch_error(p, t, "unsupported procedure call in promoted expression");
@@ -473,6 +495,7 @@ static Stmt *statement(Parser *p) {
             }
         } else {
             Symbol *sym = lookup(p, identifier(p));
+            if (sym == p->bf16) ch_error(p, s->token, "expected BF16 conversion in expression");
             if (sym->procedure) {
                 s->kind = CALL_STMT;
                 s->value = call(p, sym);
@@ -537,7 +560,7 @@ static Stmt *procedure(Parser *p, bool exported) {
                 bool pointee_const = at(p, "c_ptrConst");
                 pop(p);
                 expect(p, "(");
-                Type elem = parse_type(p);
+                Type elem = pointee_const && at(p, "uint") ? storage_type(p) : parse_type(p);
                 expect(p, ")");
                 *next = bind(p, arg, elem, pointee_const);
                 (*next)->pointer = true;
@@ -591,6 +614,22 @@ void ch_parse(Parser *p) {
             else if (take(p, "Math")) p->math = true;
             else ch_error(p, p->token, "unsupported module");
             expect(p, ";");
+            continue;
+        }
+        if (take(p, "extern")) {
+            expect(p, "proc");
+            Lexeme name = p->token;
+            expect(p, "__builtin_cfabric_bf16");
+            expect(p, "(");
+            identifier(p);
+            expect(p, ":");
+            storage_type(p);
+            expect(p, ")");
+            expect(p, ":");
+            if (parse_type(p) != F32) ch_error(p, name, "BF16 conversion returns real(32)");
+            expect(p, ";");
+            p->bf16 = bind(p, name, F32, true);
+            p->bf16->procedure = true;
             continue;
         }
         bool exported = take(p, "export");

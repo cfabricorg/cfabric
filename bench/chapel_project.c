@@ -8,7 +8,14 @@ enum { max_rows = 1024, max_cols = PROJECT_FIXED_COLS };
 #else
 enum { max_rows = 1024, max_cols = 1024 };
 #endif
-static float x[max_cols + 1], w[max_rows * max_cols + 1], y[max_rows + 2];
+static float x[max_cols + 1], y[max_rows + 2];
+#ifdef PROJECT_BF16
+typedef unsigned short Weight;
+#else
+typedef float Weight;
+#endif
+static Weight w[max_rows * max_cols + 1];
+static int weight(int i) { return i % 13 - 6; }
 
 #if defined(PROJECT_CUDA) || defined(PROJECT_HIP)
 #include "cfabric.h"
@@ -75,7 +82,7 @@ static void *init_device(const char *path) {
     return lib;
 }
 #else
-extern void project(const float *, const float *, float *, int, int);
+extern void project(const float *, const Weight *, float *, int, int);
 #endif
 
 static double now(void) {
@@ -89,7 +96,7 @@ static int measure(int m, int n, int blocks, int threads, int repeats) {
     for (int i = 0; i < max_rows + 2; i++) y[i] = 1234567;
 #if defined(PROJECT_CUDA) || defined(PROJECT_HIP)
     args[0] = dx + sizeof(float);
-    args[1] = dw + sizeof(float);
+    args[1] = dw + sizeof(Weight);
     args[2] = dy + sizeof(float);
     args[3] = m;
     args[4] = n;
@@ -129,7 +136,7 @@ static int measure(int m, int n, int blocks, int threads, int repeats) {
 #endif
     for (int r = 0; r < m; ++r) {
         int want = 0;
-        for (int j = 0; j < n; ++j) want += (int)x[1+j] * (int)w[1+r*n+j];
+        for (int j = 0; j < n; ++j) want += (int)x[1+j] * weight(1+r*n+j);
         if (y[r+1] != want) {
             printf("%dx%d row %d got %g expected %d\n", m, n, r, (double)y[r+1], want);
             return 1;
@@ -142,7 +149,15 @@ static int measure(int m, int n, int blocks, int threads, int repeats) {
 
 int main(int argc, char **argv) {
     for (int i = 0; i < max_cols + 1; ++i) x[i] = i%7 - 3;
-    for (int i = 0; i < max_rows*max_cols + 1; ++i) w[i] = i%13 - 6;
+    for (int i = 0; i < max_rows*max_cols + 1; ++i) {
+#ifdef PROJECT_BF16
+        union { float f; unsigned u; } bits;
+        bits.f = (float)weight(i);
+        w[i] = bits.u >> 16;
+#else
+        w[i] = weight(i);
+#endif
+    }
 #if defined(PROJECT_CUDA) || defined(PROJECT_HIP)
     if (argc != 2) return 2;
     void *lib = init_device(argv[1]);

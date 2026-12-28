@@ -11,7 +11,7 @@ typedef struct {
     int line, column;
 } Lexeme;
 
-typedef enum { UNKNOWN, VOID_TYPE, BOOL, I32, I64, F32, F64 } Type;
+typedef enum { UNKNOWN, VOID_TYPE, U16, BOOL, I32, I64, F32, F64 } Type;
 typedef struct Symbol Symbol;
 typedef struct Expr Expr;
 typedef struct Stmt Stmt;
@@ -35,7 +35,7 @@ struct Symbol {
     Symbol *previous, *params, *next_param, *next_array;
 };
 
-typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, MAXIMUM, MINIMUM, REDUCE } ExprKind;
+typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, BF16_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, MAXIMUM, MINIMUM, REDUCE } ExprKind;
 struct Expr {
     ExprKind kind;
     Lexeme token;
@@ -63,7 +63,7 @@ typedef struct {
     const char *cursor, *line_start;
     int line, depth, scope, next_id;
     Lexeme token;
-    Symbol *symbols, *function;
+    Symbol *symbols, *function, *bf16;
     int forall_scope;
     Symbol *reduction, *promotion;
     bool arrays, reducing, ctypes, math;

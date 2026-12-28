@@ -28,7 +28,7 @@ static void emit(Parser *p, const char *fmt, ...) {
 }
 
 static const char *ctype(Type type) {
-    static const char *const names[] = {"", "void", "_Bool", "int", "long long", "float", "double"};
+    static const char *const names[] = {"", "void", "unsigned short", "_Bool", "int", "long long", "float", "double"};
     return names[type];
 }
 
@@ -151,6 +151,11 @@ static void expr(Parser *p, Expr *e) {
         emit(p, "]");
         break;
     }
+    case BF16_LOAD:
+        emit(p, "__builtin_cfabric_bf16(");
+        expr(p, e->left);
+        emit(p, ")");
+        break;
     case MATH_CALL:
         emit(p, "%s%s(", text, e->type == F32 ? "f" : "");
         expr(p, e->left);
@@ -353,7 +358,7 @@ static bool grid_expr(Expr *e) {
         return e->symbol->pointer && e->symbol->immutable && grid_expr(e->left);
     case REDUCE:
         return e->right && grid_expr(e->left) && grid_expr(e->right);
-    case UNARY: case CAST: case MATH_CALL: case BINARY: case MINIMUM: case MAXIMUM:
+    case UNARY: case CAST: case BF16_LOAD: case MATH_CALL: case BINARY: case MINIMUM: case MAXIMUM:
         return grid_expr(e->left) && grid_expr(e->right);
     default: return false;
     }
