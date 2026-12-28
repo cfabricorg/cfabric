@@ -568,7 +568,8 @@ int sw_function_block(SwiftParser *p, int has_result) {
     return sw_block_contents(p, has_result, line);
 }
 
-int sw_block_contents(SwiftParser *p, int has_result, int line) {
+static int sw_block_body(SwiftParser *p, int has_result, int line, SwClass *delegating) {
+    int forwarded = 0;
     int exits = 0;
     sw_nest_enter(p, line);
     unsigned saved = p->var_count;
@@ -578,9 +579,29 @@ int sw_block_contents(SwiftParser *p, int has_result, int line) {
         if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "return") ||
             !strcmp(p->lex.t.text, "throw") || !strcmp(p->lex.t.text, "break") ||
             !strcmp(p->lex.t.text, "continue"))) exits = 1;
+        if (delegating && p->lex.t.kind == SW_ID) {
+            SwLexer look = p->lex;
+            if (!strcmp(look.t.text, "try")) {
+                sw_next(&look);
+                if (look.t.kind == SW_SYM && !strcmp(look.t.text, "!")) sw_next(&look);
+            }
+            if (look.t.kind == SW_ID && !strcmp(look.t.text, "self")) {
+                sw_next(&look);
+                if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                    sw_next(&look);
+                    if (look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
+                        if (forwarded) sw_die(look.line, "duplicate initializer delegation");
+                        sw_delegate_class_init(p, delegating, look.line);
+                        forwarded = 1;
+                        continue;
+                    }
+                }
+            }
+        }
         sw_statement(p, has_result);
         has_result = 0;
     }
+    if (delegating && !forwarded) sw_die(line, "convenience initializer requires self.init");
     sw_expect_sym(p, "}");
     sw_release_locals(p, saved, line);
     p->var_count = saved;
@@ -588,7 +609,14 @@ int sw_block_contents(SwiftParser *p, int has_result, int line) {
     return exits;
 }
 
+int sw_block_contents(SwiftParser *p, int has_result, int line) {
+    return sw_block_body(p, has_result, line, NULL);
+}
 
+void sw_convenience_block(SwiftParser *p, SwClass *cd, int line) {
+    sw_expect_sym(p, "{");
+    (void)sw_block_body(p, 0, line, cd);
+}
 
 void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src,
                                     uint16_t count, int line) {

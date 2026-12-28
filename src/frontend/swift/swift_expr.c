@@ -475,7 +475,6 @@ static SwFunc *sw_class_init_arguments(SwiftParser *p, SwClass *cd, SwVal *args,
 /* A forwarding convenience initializer passes its allocated receiver to
  * the designated initializer. Only the latter owns partial-field cleanup. */
 void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line) {
-    sw_expect_sym(p, "{");
     int mode = 0;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "try")) {
         sw_next(&p->lex);
@@ -490,10 +489,12 @@ void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line) {
     if (init->is_convenience || init->is_generic)
         sw_die(line, "expected delegation to a non-generic designated initializer");
     SwVal status = sw_invoke_initializer(p, cd, init, sw_read_slot(0), args, n, 1, line);
+    unsigned mask = p->class_init_mask_slot;
     p->class_init_mask_slot = 0;
     (void)sw_effect_result(p, status, mode, line);
+    p->class_init_mask_slot = mask;
+    if (mask) sw_write_slot(mask, sw_const(cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1));
     (void)sw_accept_sym(p, ";");
-    sw_expect_sym(p, "}");
 }
 
 SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {

@@ -909,6 +909,7 @@ SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
     int idx = p->gen_inst_count++;
     SwFunc *f = &p->gen_inst[idx];
     memset(f, 0, sizeof(*f));
+    f->is_convenience = g->is_convenience;
     snprintf(f->name, sizeof(f->name), "%s", g->name);
     f->core = g_cf.core_count++;
     f->nparams = g->nparams;

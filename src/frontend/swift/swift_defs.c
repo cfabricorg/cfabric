@@ -5966,8 +5966,9 @@ void sw_class_def(SwiftParser *p) {
             cd->has_init = 1;
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-                if (convenience) sw_die(iline, "generic convenience initializers are unsupported");
                 sw_declare_generic_method(p, init, "init", 3, (int)(cd - p->classes), index, 0, iline);
+                init->is_convenience = convenience;
+                p->generics[init->gen_index].is_convenience = convenience;
                 memcpy(index < 0 ? cd->init_labels : cd->method_labels[index],
                        p->generics[init->gen_index].param_labels, sizeof(cd->init_labels));
                 continue;
@@ -7265,7 +7266,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         sw_write_slot(p->class_init_mask_slot, sw_const(cd->default_mask));
     }
     if (f->is_convenience) {
-        sw_delegate_class_init(p, cd, line);
+        sw_convenience_block(p, cd, line);
     } else if (f->is_getter) {
         SwCleanup scope;
         sw_cleanup_begin(p, &scope);

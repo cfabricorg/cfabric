@@ -124,6 +124,7 @@ typedef struct {
     int line;
     /* S8b: 0 free function, 1 struct method, 2 enum method, 3 class method. */
     int owner_kind;
+    int is_convenience;
     int owner_index;
     int method_index;
     int is_mutating;
@@ -1070,6 +1071,7 @@ SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args, unsign
 int sw_precedence(const char *op);
 void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line, char labels[16][48]);
 void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line);
+void sw_convenience_block(SwiftParser *p, SwClass *cd, int line);
 void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *args, unsigned nargs, int line);
 SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line);
