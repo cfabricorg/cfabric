@@ -1357,6 +1357,15 @@ static void sw_switch_arm(SwiftParser *p, int expression, int expected, SwVal *r
     sw_merge_switch_locals(p, locals, exits);
 }
 
+static int sw_pattern_covers_all(const SwSPat *sp, int idx) {
+    const SwSPatNode *node = &sp->nodes[idx];
+    if (node->kind == SW_SK_WILD || node->kind == SW_SK_BIND) return 1;
+    if (node->kind != SW_SK_TUPLE) return 0;
+    for (int i = 0; i < node->child_count; i++)
+        if (!sw_pattern_covers_all(sp, node->child[i])) return 0;
+    return 1;
+}
+
 static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
     unsigned slots[SW_MAX_WIRES];
     SwVal result = {.type = SW_TYPE_INVALID};
@@ -1367,8 +1376,8 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
         p->types[scrut.type].kind == SW_T_SUBSTRING)) scrut.type = SW_TYPE_STRING;
     if (scrut.type < 0)
         sw_die(line, "switch value has no type");
-    if (scrut.n < 1 || sw_is_struct(p, scrut.type))
-        sw_die(line, "switch requires a scalar, enum or optional value");
+    if (scrut.n < 1 || (sw_is_struct(p, scrut.type) && !p->structs[p->types[scrut.type].ref].is_tuple))
+        sw_die(line, "switch requires a scalar, enum, tuple or optional value");
     if (sw_is_array(p, scrut.type))
         sw_die(line, "switch on an array is not in the S6a subset");
     if (sw_is_range(p, scrut.type))
@@ -1432,7 +1441,7 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
                 SwSPatNode *pattern = &spat.nodes[root];
                 int guarded = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where");
                 if (!guarded && pattern->kind == SW_SK_ENUM) seen[pattern->case_idx] = 1;
-                if (!guarded && (pattern->kind == SW_SK_BIND || pattern->kind == SW_SK_WILD)) catch_all = 1;
+                if (!guarded && sw_pattern_covers_all(&spat, root)) catch_all = 1;
                 SwBindings pb;
                 memset(&pb, 0, sizeof(pb));
                 uint16_t cond = sw_match_pattern(p, &spat, root, scrut.type,
