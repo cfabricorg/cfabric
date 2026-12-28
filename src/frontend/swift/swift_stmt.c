@@ -1920,6 +1920,8 @@ void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line)
     uint16_t off = sw_node(OP_MUL, FLAG_PURE, 0, i, width, WIRE_NONE, 0);
     uint32_t missing = UINT32_MAX;
     SwVal item = {.type = elem, .lv_mem = 1};
+    int subscript = 0;
+    char op[2] = {0};
     for (;;) {
         if (!sw_is_struct(p, item.type)) sw_die(line, "expected a stored struct field");
         SwStruct *sd = &p->structs[p->types[item.type].ref];
@@ -1929,6 +1931,17 @@ void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line)
         item = sw_struct_field(p, item, fi);
         sw_next(&p->lex);
         if (sw_accept_sym(p, "=")) break;
+        if (p->types[item.type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
+            subscript = 1;
+            break;
+        }
+        if (p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "+=") ||
+            !strcmp(p->lex.t.text, "-=") || !strcmp(p->lex.t.text, "*=") ||
+            !strcmp(p->lex.t.text, "/="))) {
+            op[0] = p->lex.t.text[0];
+            sw_next(&p->lex);
+            break;
+        }
         if (sd->did_set[fi]) sw_die(line, "nested assignment through an observed field is unsupported");
         if (sw_accept_sym(p, "?")) {
             if (!sw_is_optional(p, item.type)) sw_die(line, "expected an optional field");
@@ -1945,16 +1958,26 @@ void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line)
     }
     SwCleanup scope;
     if (missing != UINT32_MAX) sw_cleanup_begin(p, &scope);
-    SwVal value = sw_typed_expr(p, item.type);
+    SwVal key = {0};
+    if (subscript) {
+        key = sw_typed_expr(p, p->types[item.type].ref);
+        sw_expect_sym(p, "]");
+        sw_expect_sym(p, "=");
+    }
+    SwVal value = sw_typed_expr(p, subscript ? p->types[item.type].inner : item.type);
     uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, array.w[1], width, WIRE_NONE, 0);
     uint16_t base = sw_field_arena_alloc_words(p, words, line);
     sw_array_copy_dynamic(p, base, array.w[0], words, line);
     item.lv_base = sw_array_elem_addr(p, base, off, line);
-    if (item.observer_owner) {
+    if (item.observer_owner || subscript || op[0]) {
         for (int j = 0; j < item.n; j++)
             item.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), item.lv_base, WIRE_NONE, WIRE_NONE, item.lv_byte_off + j*8);
     }
-    sw_lv_store_value(p, item, value, line);
+    if (subscript) sw_dict_access(p, item, key, &value, line);
+    else {
+        if (op[0]) value = sw_binary(p, item, op, value, line);
+        sw_lv_store_value(p, item, value, line);
+    }
     SwVal updated = {.type = array.type, .n = 2, .w = {base, array.w[1]}};
     sw_lv_store_wires(p, array, updated, line);
     if (missing != UINT32_MAX) {
