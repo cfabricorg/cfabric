@@ -4255,6 +4255,73 @@ static SwVal sw_unmanaged_member(SwiftParser *p, SwVal token, const char *name, 
     return object;
 }
 
+static CType sw_imported_c_type(SwiftParser *p, int type) {
+    switch (p->types[type].kind) {
+    case SW_T_UNIT: return (CType){.base = TY_VOID};
+    case SW_T_INT32: return (CType){.base = TY_I32};
+    case SW_T_UINT16: return (CType){.base = TY_U16};
+    case SW_T_UINT32: return (CType){.base = TY_U32};
+    default: return (CType){.base = TY_VOID, .ptr_depth = 1};
+    }
+}
+
+static SwVal sw_imported_c_call(SwiftParser *p, const SwCFunction *fn, int line) {
+    uint16_t args[16];
+    CType params[16];
+    SwVar *updates[16] = {0};
+    sw_expect_sym(p, "(");
+    for (int i = 0; i < fn->count; i++) {
+        if (i) sw_expect_sym(p, ",");
+        int type = fn->params[i];
+        SwType t = p->types[type];
+        params[i] = sw_imported_c_type(p, type);
+        if (t.kind == SW_T_C_POINTER && t.ref && p->types[t.inner].kind == SW_T_UINT32 &&
+            sw_accept_sym(p, "&")) {
+            SwVar *var = sw_find_var(p, p->lex.t.text);
+            if (!var || !var->is_var || var->type != t.inner) sw_die(line, "expected mutable UInt32 storage");
+            for (int j = 0; j < i; j++)
+                if (updates[j] == var) sw_die(line, "overlapping C pointer arguments");
+            sw_next(&p->lex);
+            updates[i] = var;
+            args[i] = sw_stack_buffer(p, 8);
+            SwVal current = sw_read_var(p, var);
+            sw_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 0), args[i], WIRE_NONE, current.w[0], 0);
+            continue;
+        }
+        SwVal value = sw_typed_expr(p, type);
+        if (t.kind == SW_T_C_POINTER && !t.ref && sw_is_string(p, value.type))
+            args[i] = sw_c_string_argument(p, value, line);
+        else if (params[i].ptr_depth && value.type == SW_TYPE_NIL) args[i] = sw_const(0);
+        else if (params[i].ptr_depth && sw_is_optional(p, value.type) && p->types[value.type].inner == type)
+            args[i] = sw_node(OP_MUX, FLAG_PURE, 0, value.w[1], sw_const(0), value.w[0], 0);
+        else if (t.kind == SW_T_RAW_POINTER && value.type >= 0 &&
+                 (p->types[value.type].kind == SW_T_C_POINTER || p->types[value.type].kind == SW_T_RAW_POINTER) &&
+                 (!t.ref || p->types[value.type].ref)) args[i] = value.w[0];
+        else {
+            value = sw_convert(p, value, type, line);
+            if (value.n != 1) sw_die(line, "unsupported C argument layout");
+            args[i] = value.w[0];
+        }
+    }
+    sw_expect_sym(p, ")");
+    CType ret = sw_imported_c_type(p, fn->result);
+    uint16_t result = sw_extern_call(p, fn->name, ret, args, fn->count, params, line);
+    for (int i = 0; i < fn->count; i++) {
+        if (!updates[i]) continue;
+        uint16_t word = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0), args[i], WIRE_NONE, WIRE_NONE, 0);
+        sw_write_var(p, updates[i], (SwVal){.type = updates[i]->type, .n = 1, .w = {word}});
+    }
+    if (ret.ptr_depth)
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, fn->result), .n = 2,
+                       .w = {sw_compare(CC_NE, result, sw_const(0)), result}};
+    if (ret.base == TY_VOID) return sw_void_value();
+    if (ret.base == TY_I32) {
+        result = sw_node(OP_SHL, FLAG_PURE, 0, result, sw_const(32), WIRE_NONE, 0);
+        result = sw_node(OP_ASR_IMM, FLAG_PURE, 32, result, WIRE_NONE, WIRE_NONE, 0);
+    } else result = sw_node(OP_AND, FLAG_PURE, 0, result, sw_const(ret.base == TY_U16 ? UINT16_MAX : UINT32_MAX), WIRE_NONE, 0);
+    return (SwVal){.type = fn->result, .n = 1, .w = {result}};
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -5455,6 +5522,10 @@ SwVal sw_primary(SwiftParser *p) {
             if (!f && !local && !strcmp(tok.text, "abs")) return sw_absolute_value(p, tok.line);
             if (!f && !local && (!strcmp(tok.text, "min") || !strcmp(tok.text, "max")))
                 return sw_extremum(p, tok.text, tok.line);
+            if (!f && !local)
+                for (int i = 0; i < p->c_function_count; i++)
+                    if (!strcmp(tok.text, p->c_functions[i].name))
+                        return sw_imported_c_call(p, &p->c_functions[i], tok.line);
             if (!f) sw_die(tok.line, "unknown function '%s'", tok.text);
             return sw_named_call(p, f, tok.line);
         }

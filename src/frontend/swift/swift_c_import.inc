@@ -1,6 +1,6 @@
 /* A SwiftPM C target exports public headers in Sources/Target/include.
  * Search only explicit -I roots. Recognize integer enums, fixed-width integer aliases and
- * void callback typedefs in unconditional header text. */
+ * void callback typedefs and simple function prototypes in unconditional header text. */
 #include "policy.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -30,8 +30,85 @@ static void sw_c_alias(SwiftParser *p, const char *name, size_t len, int type, i
     p->module_alias_types[p->module_alias_count++] = type;
 }
 
+static int sw_c_identifier(const char **cursor, char *out, size_t cap) {
+    const char *name = sw_c_space(*cursor);
+    if (!sw_is_id_start(*name)) return 0;
+    const char *end = name + 1;
+    while (sw_is_id(*end)) end++;
+    if ((size_t)(end - name) >= cap) return 0;
+    memcpy(out, name, end - name);
+    out[end - name] = 0;
+    *cursor = end;
+    return 1;
+}
+
+/* Return a Swift type for the subset with a known one-register C ABI. */
+static int sw_c_prototype_type(SwiftParser *p, const char **cursor) {
+    int immutable = sw_c_take(cursor, "const");
+    char name[64];
+    if (!sw_c_identifier(cursor, name, sizeof(name))) return -1;
+    int pointer = sw_c_take(cursor, "*");
+    if (!strcmp(name, "void"))
+        return sw_type_intern(p, pointer ? SW_T_RAW_POINTER : SW_T_UNIT, pointer && !immutable, 0);
+    if (pointer) {
+        for (int i = 0; i < p->c_handle_count; i++)
+            if (!strcmp(p->c_handles[i], name)) return sw_type_intern(p, SW_T_OPAQUE_POINTER, 0, 0);
+        if (!strcmp(name, "char") || (!immutable && !strcmp(name, "uint32_t"))) {
+            int elem = sw_type_intern(p, !strcmp(name, "char") ? SW_T_UINT8 : SW_T_UINT32, 0, 0);
+            return sw_type_intern(p, SW_T_C_POINTER, !immutable, elem);
+        }
+        return -1;
+    }
+    if (!strcmp(name, "int") || !strcmp(name, "int32_t")) return sw_type_intern(p, SW_T_INT32, 0, 0);
+    if (!strcmp(name, "uint32_t")) return sw_type_intern(p, SW_T_UINT32, 0, 0);
+    if (!strcmp(name, "uint16_t")) return sw_type_intern(p, SW_T_UINT16, 0, 0);
+    for (int i = 0; i < p->module_alias_count; i++) {
+        int type = p->module_alias_types[i];
+        if (!strcmp(name, p->module_alias_names[i]) && p->types[type].kind == SW_T_C_CALLBACK) return type;
+    }
+    return -1;
+}
+
+static void sw_c_prototype(SwiftParser *p, const char *s, int line) {
+    SwCFunction f = {0};
+    f.result = sw_c_prototype_type(p, &s);
+    if (f.result < 0 || !sw_c_identifier(&s, f.name, sizeof(f.name)) || !sw_c_take(&s, "(")) return;
+    do {
+        if (f.count == 16 || f.count == MAX_CALL_ARGS) return;
+        int type = sw_c_prototype_type(p, &s);
+        if (type < 0) return;
+        if (p->types[type].kind == SW_T_UNIT) {
+            if (f.count) return;
+            break;
+        }
+        f.params[f.count++] = type;
+        char param[64];
+        (void)sw_c_identifier(&s, param, sizeof(param));
+    } while (sw_c_take(&s, ","));
+    if (!sw_c_take(&s, ")") || !sw_c_take(&s, ";")) return;
+    for (int i = 0; i < p->c_function_count; i++) {
+        SwCFunction *prev = &p->c_functions[i];
+        if (strcmp(prev->name, f.name)) continue;
+        if (prev->count != f.count || prev->result != f.result ||
+            memcmp(prev->params, f.params, f.count * sizeof(int)))
+            sw_die(line, "conflicting C prototypes for '%s'", f.name);
+        return;
+    }
+    if (p->c_function_count == 128) sw_die(line, "too many C functions");
+    p->c_functions[p->c_function_count++] = f;
+}
+
 static void sw_c_typedef(SwiftParser *p, const char *s, int line) {
     if (!sw_c_take(&s, "typedef")) return;
+    if (sw_c_take(&s, "struct")) {
+        char tag[64], alias[64];
+        if (sw_c_identifier(&s, tag, sizeof(tag)) && sw_c_identifier(&s, alias, sizeof(alias)) &&
+            sw_c_take(&s, ";")) {
+            if (p->c_handle_count == 32) sw_die(line, "too many opaque C types");
+            strcpy(p->c_handles[p->c_handle_count++], alias);
+        }
+        return;
+    }
     static const struct { const char *name; SwTKind kind; } integers[] = {
         {"uint8_t", SW_T_UINT8}, {"uint16_t", SW_T_UINT16}, {"int32_t", SW_T_INT32}, {"uint32_t", SW_T_UINT32},
         {"int64_t", SW_T_INT64}, {"uint64_t", SW_T_UINT64},
@@ -149,7 +226,8 @@ static void sw_c_header(SwiftParser *p, const char *path, int line) {
                 p->c_constants[i].value = (int)value++;
                 if (*s == ',') s = sw_c_space(s + 1);
             }
-        }
+        } else if (depth == guard && cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG))
+            sw_c_prototype(p, s, line);
         s = sw_c_space(s + strcspn(s, "\n"));
     }
 }
@@ -178,8 +256,9 @@ static int sw_import_c_module(SwiftParser *p, const char *module, int line) {
         struct stat st;
         if (!*header || !cf_safe_read_allowed(header) || stat(header, &st) || !S_ISREG(st.st_mode)) continue;
         int before = p->c_constant_count, aliases = p->module_alias_count;
+        int functions = p->c_function_count;
         sw_c_header(p, header, line);
-        if (before == p->c_constant_count && aliases == p->module_alias_count) return 0;
+        if (before == p->c_constant_count && aliases == p->module_alias_count && functions == p->c_function_count) return 0;
         if (p->c_module_count == SW_MAX_C_MODULES) sw_die(line, "too many C modules");
         strcpy(p->c_modules[p->c_module_count++], module);
         return 1;

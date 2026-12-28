@@ -58,6 +58,10 @@ static uint16_t pack_bytes(SwiftParser *p, SwVal value, int terminated, int path
     return buf;
 }
 
+uint16_t sw_c_string_argument(SwiftParser *p, SwVal value, int line) {
+    return pack_bytes(p, value, 1, 0, line);
+}
+
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
     return pack_bytes(p, value, path, path, line);
 }

@@ -563,6 +563,11 @@ typedef struct {
 } SwCaptureUpdates;
 
 typedef struct {
+    char name[64];
+    int result, count, params[16];
+} SwCFunction;
+
+typedef struct {
     SwLexer lex;
     IPCore *core;
     SwVar vars[SW_MAX_VARS];
@@ -686,7 +691,9 @@ typedef struct {
     uint32_t actor_tid_off;
     uint32_t actor_loop_label;
     uint32_t actor_done_label;
-    int c_constant_count, c_module_count;
+    int c_constant_count, c_module_count, c_function_count, c_handle_count;
+    SwCFunction c_functions[128];
+    char c_handles[32][64];
     struct { char name[64]; int value; } c_constants[SW_MAX_C_CONSTANTS];
     char c_modules[SW_MAX_C_MODULES][64];
     int imports_dispatch, imports_foundation;
@@ -1169,6 +1176,7 @@ int sw_posix_primary(SwiftParser *p, const char *name, SwVal *out, int line);
 uint16_t sw_errno_address(SwiftParser *p, int line);
 SwVal sw_lstat(SwiftParser *p, int line);
 SwVal sw_parse_double(SwiftParser *p, SwVal text, int line);
+uint16_t sw_c_string_argument(SwiftParser *p, SwVal value, int line);
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line);
 uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams);
 uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line);
