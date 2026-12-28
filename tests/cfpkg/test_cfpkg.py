@@ -918,22 +918,23 @@ def test_code16gcc_c():
             "    gsw = fsw; gcw = fcw;\n"
             "    return x + y + n;\n"
             "}\n")
-        obj = td / "c16.o"
-        res = subprocess.run([str(CFABRIC), "--arch=i386", "--grow-buffers", "-m16",
-                              "-c", str(src), "-o", str(obj)],
-                             capture_output=True, text=True)
-        assert res.returncode == 0, res.stderr
-        data = obj.read_bytes()
-        assert data[:4] == b"\x7fELF" and data[4] == 1 and data[18:20] == b"\x03\x00"
-        secs, relocs = _elf32_sections(obj)
-        text = b"".join(v for k, v in secs.items() if k.startswith(".text"))
-        assert b"\x66\x55\x66\x89\xe5" in text          # pushl %ebp; movl %esp,%ebp
-        assert b"\x67\xdd" in text                      # fnstsw (addr32, x87 DD /7)
-        assert b"\x67\xd9" in text                      # fnstcw (addr32, x87 D9 /7)
-        assert b"\x66\xc3" in text                      # retl in 16-bit mode
-        assert b"\x66\x0f\xa3" in text                  # btl (32-bit operand)
-        assert b"\x67\x66\x89" in text                  # 32-bit store through 32-bit address
-        assert secs.get(".rodata") is not None
+        for extra in ([], ["-Os"]):
+            obj = td / ("c16_os.o" if extra else "c16.o")
+            res = subprocess.run([str(CFABRIC), "--arch=i386", "--grow-buffers", "-m16",
+                                  *extra, "-c", str(src), "-o", str(obj)],
+                                 capture_output=True, text=True)
+            assert res.returncode == 0, res.stderr
+            data = obj.read_bytes()
+            assert data[:4] == b"\x7fELF" and data[4] == 1 and data[18:20] == b"\x03\x00"
+            secs, relocs = _elf32_sections(obj)
+            text = b"".join(v for k, v in secs.items() if k.startswith(".text"))
+            assert b"\x66\x55\x66\x89\xe5" in text          # pushl %ebp; movl %esp,%ebp
+            assert b"\x67\xdd" in text                      # fnstsw (addr32, x87 DD /7)
+            assert b"\x67\xd9" in text                      # fnstcw (addr32, x87 D9 /7)
+            assert b"\x66\xc3" in text                      # retl in 16-bit mode
+            assert b"\x66\x0f\xa3" in text                  # btl (32-bit operand)
+            assert b"\x67\x66\x89" in text                  # 32-bit store through 32-bit address
+            assert secs.get(".rodata") is not None
 
         # ILP32 literal types (run under gcc -m32 when available): L/UL are
         # 32-bit, LL/ULL are 64-bit.
@@ -955,7 +956,7 @@ def test_code16gcc_c():
                 "}\n"
                 "int main(void) { return test(); }\n")
             lit_o = td / "lit.o"
-            res = subprocess.run([str(CFABRIC), "--arch=i386", "-c", str(lit),
+            res = subprocess.run([str(CFABRIC), "--arch=i386", "-Os", "-c", str(lit),
                                   "-o", str(lit_o)], capture_output=True, text=True)
             assert res.returncode == 0, res.stderr
             start = td / "start32.S"

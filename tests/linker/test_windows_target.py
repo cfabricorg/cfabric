@@ -230,7 +230,10 @@ int c(int x) {return b(x);}
         rvas = export_rvas(dll)
         image, _, delta, _ = text_layout(dll)
         fn, use = (delta + rvas[name] for name in ("f", "use"))
-        assert bytes.fromhex("b8 16 00 00 00") in image[fn:fn+40]
+        # The strong definition (return 22) wins; the constant may be
+        # materialized directly or via a home register.
+        body = image[fn:fn+40]
+        assert b"\x16\x00\x00\x00" in body and b"\x0b\x00\x00\x00" not in body
         call = image.index(b"\xe8", use, use + 40)
         assert call + 5 + struct.unpack_from("<i", image, call + 1)[0] == fn
     print("  [PASS] split COFF symbols, DLL entries, multi-page relocations and weak exports")
