@@ -5208,7 +5208,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             SwLexer look = p->lex;
             sw_next(&look);
             if (look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
-                (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "}")))) {
+                (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "@") || !strcmp(look.t.text, "}")))) {
                 cd->deferred_fields[fi] = annotation;
                 p->lex = look;
                 return SW_TYPE_INVALID;
@@ -5219,7 +5219,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             sw_next(&look);
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
                 sw_next(&look);
-                if (look.t.kind != SW_SYM || !strcmp(look.t.text, ";") || !strcmp(look.t.text, "}")) {
+                if (look.t.kind != SW_SYM || !strcmp(look.t.text, ";") || !strcmp(look.t.text, "@") || !strcmp(look.t.text, "}")) {
                     ac->deferred_fields[fi] = annotation;
                     ac->has_default[fi] = 1;
                     p->lex = look;
