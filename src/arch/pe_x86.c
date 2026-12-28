@@ -1262,7 +1262,7 @@ int cf_coff_x86_write(const char *path) {
     uint32_t first_undef = nsyms;
 
     /* Helper: find a defined symbol covering offset in a space (0 code,1 data,2 string). */
-    #define XG_SYM_FOR(space_, off_, addend_) ({ \
+    #define XG_SYM_FOR(dst_, space_, off_, addend_) do { \
         uint32_t _sym = UINT32_MAX; uint32_t _bo = 0; (void)_bo; \
         if ((space_) == 2) { _sym = sec_sym[1]; } \
         else { \
@@ -1275,7 +1275,8 @@ int cf_coff_x86_write(const char *path) {
             } \
             if (_sym == UINT32_MAX) _sym = sec_sym[(space_) == 0 ? 0 : 2]; \
         } \
-        (void)(addend_); _sym; })
+        (void)(addend_); (dst_) = _sym; \
+    } while (0)
 
     /* Build COFF sections relocs. */
     typedef struct { uint32_t off, sym; uint16_t type; } X86CoffRel;
@@ -1296,7 +1297,7 @@ int cf_coff_x86_write(const char *path) {
         if (f->off + 4 > agg.code_len) continue;
         uint32_t addend = 0, symidx;
         if (f->kind == XF_IMG_REL_CODE) {
-            symidx = XG_SYM_FOR(0, f->target, 0);
+            XG_SYM_FOR(symidx, 0, f->target, 0);
             uint32_t best = 0; bool have = false;
             for (uint32_t k = 0; k < agg.nsym; k++)
                 if (agg.sym[k].is_code && agg.sym[k].offset <= f->target &&
@@ -1314,7 +1315,8 @@ int cf_coff_x86_write(const char *path) {
                     if ((agg.sym[k].is_code ? 0u : 1u) == space && agg.sym[k].offset <= f->target &&
                         (!have || agg.sym[k].offset > best)) { best = agg.sym[k].offset; have = true; }
             addend = (have ? f->target - best : f->target) + (uint32_t)f->addend;
-            symidx = space == 2 ? sec_sym[1] : XG_SYM_FOR(space, f->target, 0);
+            if (space == 2) symidx = sec_sym[1];
+            else XG_SYM_FOR(symidx, space, f->target, 0);
             xg_put32(agg.code + f->off, addend);
             XG_REL_ADD(0, f->off, symidx, 0x0006);
         } else if (f->kind == XF_IMG_REL_EXT) {
@@ -1343,7 +1345,8 @@ int cf_coff_x86_write(const char *path) {
                     if ((agg.sym[k].is_code ? 0u : 1u) == p->space && agg.sym[k].offset <= p->target &&
                         (!have || agg.sym[k].offset > best)) { best = agg.sym[k].offset; have = true; }
             addend = (uint32_t)((have ? p->target - best : p->target) + p->addend);
-            symidx = p->space == 2 ? sec_sym[1] : XG_SYM_FOR(p->space, p->target, 0);
+            if (p->space == 2) symidx = sec_sym[1];
+        else XG_SYM_FOR(symidx, p->space, p->target, 0);
         }
         xg_put32(agg.data + p->off, addend);
         XG_REL_ADD(2, p->off, symidx, 0x0006);

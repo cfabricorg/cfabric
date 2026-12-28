@@ -1,2 +1,4 @@
 option('tests', type: 'feature', value: 'auto',
   description: 'Build the embedding API test program')
+option('cli', type: 'boolean', value: true,
+  description: 'Build the cfabric CLI executable and JIT runtime library (C frontend)')

@@ -13,6 +13,60 @@
 #include "cfabric.h"
 #include "cfabric_ir.h"
 
+#ifdef _WIN32
+#include <stdio.h>
+
+static int metal_unavailable(void) {
+    snprintf(g_cf.last_err, sizeof(g_cf.last_err), "GPU/Metal: Metal is only available on macOS");
+    return -1;
+}
+
+int cf_metal_launch(const char *source, uint64_t *args, unsigned nargs,
+                    unsigned char *globals, size_t globals_bytes,
+                    unsigned blocks, unsigned threads) {
+    (void)source; (void)args; (void)nargs; (void)globals; (void)globals_bytes;
+    (void)blocks; (void)threads;
+    return metal_unavailable();
+}
+
+int cf_metal_launch_profile(const char *source, uint64_t *args, unsigned nargs,
+                            unsigned char *globals, size_t globals_bytes,
+                            unsigned blocks, unsigned threads,
+                            double *compile_ms, double *launch_ms) {
+    (void)source; (void)args; (void)nargs; (void)globals; (void)globals_bytes;
+    (void)blocks; (void)threads; (void)compile_ms; (void)launch_ms;
+    return metal_unavailable();
+}
+
+void *cf_metal_args_ptr(void) { return NULL; }
+void *cf_metal_globals_ptr(void) { return NULL; }
+
+int cf_metal_launch_batch(const char *source, const void *calls_v, int ncalls,
+                          unsigned blocks, unsigned threads) {
+    (void)source; (void)calls_v; (void)ncalls; (void)blocks; (void)threads;
+    return metal_unavailable();
+}
+
+int cf_metal_persistent_start(const char *source, int njobs, unsigned threads_per_job,
+                              size_t globals_bytes) {
+    (void)source; (void)njobs; (void)threads_per_job; (void)globals_bytes;
+    return metal_unavailable();
+}
+
+int cf_metal_persistent_submit(int job, const uint64_t *args,
+                               const unsigned char *globals, size_t globals_bytes) {
+    (void)job; (void)args; (void)globals; (void)globals_bytes;
+    return metal_unavailable();
+}
+
+int cf_metal_persistent_wait(int job, uint64_t *args,
+                             unsigned char *globals, size_t globals_bytes) {
+    (void)job; (void)args; (void)globals; (void)globals_bytes;
+    return metal_unavailable();
+}
+
+void cf_metal_persistent_stop(void) {}
+#else
 #include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
@@ -707,4 +761,5 @@ void cf_metal_persistent_stop(void) {
     OBJC(void (*)(void *, void *))(s_pers.library, s_metal.get_sel("release"));
     memset(&s_pers, 0, sizeof(s_pers));
 }
+#endif /* !_WIN32 */
 

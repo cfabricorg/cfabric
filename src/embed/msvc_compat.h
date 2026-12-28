@@ -13,6 +13,12 @@
 
 #define __attribute__(x)
 
+#if defined(_MSC_VER) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 201112L)
+#define _CF_SA_JOIN2(a, b) a##b
+#define _CF_SA_JOIN(a, b) _CF_SA_JOIN2(a, b)
+#define _Static_assert(expr, msg) typedef char _CF_SA_JOIN(cf_static_assert_, __LINE__)[(expr) ? 1 : -1]
+#endif
+
 typedef int pid_t;
 
 static __forceinline int cf_msvc_ctz64(unsigned long long value) {

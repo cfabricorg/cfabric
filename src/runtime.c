@@ -1170,11 +1170,13 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "strlen")   == 0) return (void *)(uintptr_t)&strlen;
     if (strcmp(name, "strcmp")   == 0) return (void *)(uintptr_t)&strcmp;
     /* Darwin binds the standard streams under their libc-specific names. */
+#ifndef _MSC_VER
     if (strcmp(name, "stdin")    == 0) return (void *)(uintptr_t)&stdin;
     if (strcmp(name, "stdout")   == 0) return (void *)(uintptr_t)&stdout;
     /* Support JIT sources that declare errno as an extern variable. */
     if (strcmp(name, "errno") == 0) return (void *)(uintptr_t)&errno;
     if (strcmp(name, "stderr")   == 0) return (void *)(uintptr_t)&stderr;
+#endif
     if (strcmp(name, "fopen")    == 0) return (void *)(uintptr_t)&fopen;
     if (strcmp(name, "fread")    == 0) return (void *)(uintptr_t)&fread;
     if (strcmp(name, "fwrite")   == 0) return (void *)(uintptr_t)&fwrite;

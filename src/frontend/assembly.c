@@ -2547,7 +2547,7 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
                     CfStr one = asm_trim(comma ? cf_str_between(rest.ptr, comma)
                                                : cf_str(rest.ptr, rest.len));
                     int64_t v = 0;
-                    unsigned __int128 v128 = 0;
+                    uint64_t v128_lo = 0, v128_hi = 0;
                     CfStr sym;
                     int64_t add = 0;
                     bool have_sym = false;
@@ -2555,16 +2555,19 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
                     int ev_sec2 = -1;
                     if (width == 16 && one.len > 2 && one.len <= 34 &&
                         one.ptr[0] == '0' && (one.ptr[1] == 'x' || one.ptr[1] == 'X')) {
-                        unsigned __int128 acc = 0;
+                        uint64_t lo = 0, hi = 0;
                         bool ok128 = true;
                         for (size_t i = 2; i < one.len; i++) {
                             char h = one.ptr[i];
                             if (!isxdigit((unsigned char)h)) { ok128 = false; break; }
-                            acc = (acc << 4) | (unsigned)(h <= '9' ? h - '0' : (h | 32) - 'a' + 10);
+                            unsigned nib = (unsigned)(h <= '9' ? h - '0' : (h | 32) - 'a' + 10);
+                            hi = (hi << 4) | (lo >> 60);
+                            lo = (lo << 4) | nib;
                         }
                         if (!ok128)
                             cf_die(line, "unsupported data directive argument '%.*s'", CF_STR_FMT(one));
-                        v128 = acc;
+                        v128_lo = lo;
+                        v128_hi = hi;
                     } else {
                         AsmExprVal ev;
                         if (!asm_eval_expr(one, sec, ctx->pass, &ev)) {
@@ -2577,7 +2580,8 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
                         }
                         if (ev.kind == 0) {
                             v = ev.num;
-                            v128 = (unsigned __int128)(uint64_t)v;
+                            v128_lo = (uint64_t)v;
+                            v128_hi = 0;
                         } else {
                             if (width == 16)
                                 cf_die(line, "symbolic '.octa' argument is unsupported");
@@ -2723,7 +2727,7 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
                         }
                         if (width == 16) {
                             for (int i = 0; i < 16; i++)
-                                asmbuf_byte(&sec->data, (unsigned char)(v128 >> (8 * i)));
+                                asmbuf_byte(&sec->data, (unsigned char)((i < 8 ? v128_lo >> (8 * i) : v128_hi >> (8 * (i - 8)))));
                         } else {
                             for (int i = 0; i < width; i++)
                                 asmbuf_byte(&sec->data, (unsigned char)((uint64_t)v >> (8 * i)));

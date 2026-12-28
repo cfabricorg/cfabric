@@ -54,13 +54,15 @@ extern void *FindFirstFileA(const char *, void *);
 extern BOOL FindNextFileA(void *, void *);
 extern BOOL FindClose(void *);
 extern DWORD GetFileAttributesA(const char *);
+#ifndef _MSC_VER
 extern char *_mktemp(char *);
-extern int MoveFileExA(const char *, const char *, unsigned long);
 extern int _mkdir(const char *);
 extern int _isatty(int);
 extern int _putenv_s(const char *, const char *);
 extern int _gmtime64_s(struct tm *, const long long *);
 extern intptr_t _getpid(void);
+#endif
+extern int MoveFileExA(const char *, const char *, unsigned long);
 
 #define CF_WIN_INVALID_HANDLE ((void *)(intptr_t)-1)
 #define CF_WIN_INVALID_ATTRS 0xFFFFFFFFu
@@ -117,6 +119,7 @@ int cf_win_hw_threads(void) {
 
 /* --- file / process compatibility --------------------------------------- */
 
+#ifndef _MSC_VER
 ssize_t read(int fd, void *buf, size_t count) {
     return _read(fd, buf, (unsigned int)count);
 }
@@ -128,7 +131,6 @@ ssize_t write(int fd, const void *buf, size_t count) {
 int close(int fd) { return _close(fd); }
 int dup(int fd) { return _dup(fd); }
 int dup2(int oldfd, int newfd) { return _dup2(oldfd, newfd); }
-int pipe(int fds[2]) { return _pipe(fds, 4096, 0); }
 int isatty(int fd) { return _isatty(fd); }
 int access(const char *path, int mode) { return _access(path, mode); }
 int chdir(const char *path) { return _chdir(path); }
@@ -141,10 +143,14 @@ int rename(const char *from, const char *to) {
 }
 int rmdir(const char *path) { return _rmdir(path); }
 int getpid(void) { return (int)_getpid(); }
+#endif
+int pipe(int fds[2]) { return _pipe(fds, 4096, 0); }
 pid_t setsid(void) { errno = ENOSYS; return -1; }
 int openat(int fd, const char *path, int flags, ...) { (void)fd; (void)path; (void)flags; errno = ENOSYS; return -1; }
 
+#ifndef _MSC_VER
 char **environ = (char **)0;
+#endif
 
 ssize_t getline(char **lineptr, size_t *n, FILE *stream) {
     if (!lineptr || !n || !stream) { errno = EINVAL; return -1; }
@@ -174,14 +180,17 @@ ssize_t getline(char **lineptr, size_t *n, FILE *stream) {
     return (ssize_t)len;
 }
 
+#ifndef _MSC_VER
 long double strtold(const char *s, char **end) {
     return (long double)strtod(s, end);
 }
+#endif
 
 int lstat(const char *path, struct stat *st) {
     return stat(path, st);
 }
 
+#ifndef _MSC_VER
 int open(const char *path, int flags, ...) {
     int mode = 0;
     if (flags & (O_CREAT | O_TRUNC)) {
@@ -213,6 +222,7 @@ char *getcwd(char *buf, size_t size) {
     }
     return buf;
 }
+#endif
 
 char *realpath(const char *path, char *resolved) {
     if (!path) { errno = EINVAL; return (char *)0; }
@@ -252,10 +262,12 @@ pid_t waitpid(pid_t pid, int *status, int options) {
     return -1;
 }
 
+#ifndef _MSC_VER
 int execv(const char *path, char *const argv[]) { (void)path; (void)argv; errno = ENOSYS; return -1; }
 int execvp(const char *path, char *const argv[]) { (void)path; (void)argv; errno = ENOSYS; return -1; }
 int execl(const char *path, const char *arg, ...) { (void)path; (void)arg; errno = ENOSYS; return -1; }
 int execlp(const char *path, const char *arg, ...) { (void)path; (void)arg; errno = ENOSYS; return -1; }
+#endif
 unsigned int alarm(unsigned int seconds) { (void)seconds; return 0; }
 long sysconf(int name) {
     (void)name;
@@ -280,6 +292,19 @@ static int win_temp_dir(char *buf, size_t cap) {
         buf[n] = 0;
     }
     return (int)n;
+}
+
+int mkstemps(char *tmpl, int suffixlen) {
+    if (!tmpl || suffixlen < 0) { errno = EINVAL; return -1; }
+    size_t len = strlen(tmpl);
+    if ((size_t)suffixlen + 6u > len) { errno = EINVAL; return -1; }
+    char suffix[64];
+    if ((size_t)suffixlen >= sizeof(suffix)) { errno = EINVAL; return -1; }
+    memcpy(suffix, tmpl + len - (size_t)suffixlen, (size_t)suffixlen + 1u);
+    tmpl[len - (size_t)suffixlen] = '\0';
+    if (!_mktemp(tmpl)) return -1;
+    memcpy(tmpl + strlen(tmpl), suffix, (size_t)suffixlen + 1u);
+    return open(tmpl, O_RDWR | O_CREAT | O_EXCL | O_BINARY, 0600);
 }
 
 int mkstemp(char *tmpl) {
@@ -646,6 +671,7 @@ static int win_vsnprintf(char *dst, size_t cap, const char *fmt, va_list ap) {
 }
 
 
+#ifndef _MSC_VER
 int vsnprintf(char *dst, size_t cap, const char *fmt, va_list ap) {
     return win_vsnprintf(dst, cap, fmt, ap);
 }
@@ -666,12 +692,14 @@ int sprintf(char *dst, const char *fmt, ...) {
     va_end(ap);
     return r;
 }
+#endif
 
 int setenv(const char *name, const char *value, int overwrite) {
     if (!overwrite && getenv(name)) return 0;
     return _putenv_s(name, value);
 }
 int unsetenv(const char *name) { return _putenv_s(name, ""); }
+#ifndef _MSC_VER
 long double fabsl(long double x) { return x < 0 ? -x : x; }
 long double frexpl(long double x, int *exp) {
     return (long double)frexp((double)x, exp);
@@ -679,6 +707,7 @@ long double frexpl(long double x, int *exp) {
 long double ldexpl(long double x, int exp) {
     return (long double)ldexp((double)x, exp);
 }
+#endif
 int nanosleep(const struct timespec *req, struct timespec *rem) {
     (void)req; (void)rem;
     return 0;
@@ -743,10 +772,12 @@ int pthread_key_delete(pthread_key_t key) { (void)key; return 0; }
 void *pthread_getspecific(pthread_key_t key) { (void)key; return (void *)0; }
 int pthread_setspecific(pthread_key_t key, const void *value) { (void)key; (void)value; return 0; }
 
+#ifndef _MSC_VER
 cf_sighandler_t signal(int sig, cf_sighandler_t handler) {
     (void)sig; (void)handler;
     return (cf_sighandler_t)0;
 }
+#endif
 int kill(int pid, int sig) { (void)pid; (void)sig; return -1; }
 
 int posix_spawn(int *pid, const char *path, const posix_spawn_file_actions_t *fa,
@@ -762,10 +793,12 @@ int posix_spawnp(int *pid, const char *path, const posix_spawn_file_actions_t *f
     return ENOSYS;
 }
 
+#ifndef _MSC_VER
 int gmtime_s(struct tm *result, const long long *timep) {
     if (!timep || !result) return 1;
     return _gmtime64_s(result, timep);
 }
+#endif
 
 struct tm *gmtime_r(const time_t *timep, struct tm *result) {
     if (!timep || !result) return (struct tm *)0;

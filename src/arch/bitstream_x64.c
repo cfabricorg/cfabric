@@ -340,7 +340,11 @@ static void x64_align(uint32_t boundary) {
     }
 }
 
+#ifdef _MSC_VER
+static __declspec(noinline) void rex(bool w, int r, int x, int b) {
+#else
 static inline void rex(bool w, int r, int x, int b) {
+#endif
     uint8_t v = 0x40u | (w ? 8u : 0u) | ((r & 8) ? 4u : 0u) | ((x & 8) ? 2u : 0u) | ((b & 8) ? 1u : 0u);
     if (v != 0x40u) eb(v);
 }
@@ -564,12 +568,17 @@ static bool x64_direct_core(uint32_t target) {
 #endif
 }
 
+/* True when emitting a Windows PE32+/COFF image rather than in-process JIT. */
+static inline bool x64_win_image(void) {
+    return cf_target_windows() && ((g_cf.cli_flags & CLI_HOSTED) || cf_link_active());
+}
+
 static void x_mov_extern(int dst, ExternFn *ef) {
     if (x64_native_object()) {
         x_object_addr(dst, CF_OBJ_EXTERN, (uint32_t)(ef - g_cf.externs));
         return;
     }
-    if ((cf_target_windows() || s_image) && !(g_cf.cli_flags & CLI_BARE_METAL)) {
+    if ((x64_win_image() || s_image) && !(g_cf.cli_flags & CLI_BARE_METAL)) {
         if ((ef->is_var || (s_image && cf_target_darwin() && ef->weak)) &&
             !(g_cf.cli_flags & CLI_HOSTED_OBJ) && !cf_link_active()) {
             if (s_image) {
@@ -3076,7 +3085,7 @@ static void emit_one_core_x64(IPCore *core) {
             if (n->aux == 2 && x64_native_object()) {
                 x_object_abs64(rd, CF_OBJ_GLOBAL_ABS64, (uint32_t)n->imm,
                                x_const_wire_value(n->in1));
-            } else if ((s_win64 || s_image) && !x64_native_object()) {
+            } else if ((x64_win_image() || s_image) && !x64_native_object()) {
                 uint32_t off = (uint32_t)n->imm + (cf_link_active() ? g_cf.data_base : 0u);
                 x_mov_fixup64(rd, XFIX_ABS_DATA, off);
                 if (s_win64 && cf_link_active() && !n->aux) {
@@ -3104,7 +3113,7 @@ static void emit_one_core_x64(IPCore *core) {
         }
         case OP_STR_ADDR: {
             int rd = dst_xint(n, X_RAX);
-            if ((s_win64 || s_image) && !x64_native_object()) {
+            if ((x64_win_image() || s_image) && !x64_native_object()) {
                 uint32_t off = (uint32_t)n->imm;
                 if (cf_link_active())
                     off += g_cf.data_base + ((g_cf.data_used + 15u) & ~15u);
@@ -3999,7 +4008,7 @@ void cf_x64_emit_finish(void) {
             s_fixups[i].target_id = g_cf.cores[s_fixups[i].target_id].jit_offset;
             continue;
         }
-        if ((s_win64 || s_image) && !x64_native_object() && (s_fixups[i].kind == XFIX_CORE_ABS64 ||
+        if ((x64_win_image() || s_image) && !x64_native_object() && (s_fixups[i].kind == XFIX_CORE_ABS64 ||
                         s_fixups[i].kind == XFIX_ABS_DATA ||
                         s_fixups[i].kind == XFIX_ABS_STRING ||
                         s_fixups[i].kind == XFIX_ABS_EXTERN ||

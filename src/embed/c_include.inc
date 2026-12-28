@@ -38,3 +38,22 @@ static bool include_file(CfStr name, CfStr dir, bool quoted, int depth, int line
     cf_embed_leave_file(parent);
     return true;
 }
+
+static bool pp_has_include(CfStr name, CfStr dir, bool quoted) {
+    PpBuffer path_buf = {0};
+    size_t length = 0;
+    if (quoted && dir.len && embed_join_path(&path_buf, dir, name) &&
+        cf_embed_load_header(path_buf.data, &length)) {
+        free(path_buf.data);
+        return true;
+    }
+    for (uint32_t i = 0; i < cf_embed_include_dir_count(); i++) {
+        embed_join_path(&path_buf, cf_str_cstr(cf_embed_include_dir(i)), name);
+        if (cf_embed_load_header(path_buf.data, &length)) {
+            free(path_buf.data);
+            return true;
+        }
+    }
+    free(path_buf.data);
+    return false;
+}

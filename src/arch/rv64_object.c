@@ -2155,7 +2155,7 @@ int cf_rv64_write_elf_object(const char *path) {
     for (uint32_t i = 1; i < nsym; i++) {
         if (syms[i].bind != 0) { first_global = i; break; }
     }
-    #define RV64_UNDEF(name_) ({ \
+    #define RV64_UNDEF(dst_, name_) do { \
         const char *_nm = (name_); uint32_t _id = UINT32_MAX; \
         for (uint32_t _i = 1; _i < nsym; _i++) \
             if (syms[_i].shndx == 0 && !strcmp(syms[_i].name, _nm)) { _id = _i; break; } \
@@ -2163,7 +2163,8 @@ int cf_rv64_write_elf_object(const char *path) {
             _id = nsym++; syms[_id].name = _nm; own_names[_id] = rv64strdup(_nm); \
             syms[_id].name = own_names[_id]; syms[_id].bind = 1; syms[_id].type = 0; \
         } \
-        _id; })
+        (dst_) = _id; \
+    } while (0)
 
     RvRela *trel = NULL; uint32_t ntr = 0, ctr = 0;
     RvRela *drel = NULL; uint32_t ndr = 0, cdr = 0;
@@ -2177,7 +2178,7 @@ int cf_rv64_write_elf_object(const char *path) {
             int gid = rv64_find_global(&agg, r->name);
             if (gid >= 0) symidx = agg_sym_idx[gid];
             else {
-                symidx = RV64_UNDEF(r->name);
+                RV64_UNDEF(symidx, r->name);
                 if (r->tls) syms[symidx].type = 6; /* STT_TLS */
             }
             if (r->tls) syms[symidx].type = 6;
@@ -2222,7 +2223,8 @@ int cf_rv64_write_elf_object(const char *path) {
         int64_t addend = p->addend;
         if (p->space == 3) {
             int gid = rv64_find_global(&agg, p->name);
-            symidx = gid >= 0 ? agg_sym_idx[gid] : RV64_UNDEF(p->name);
+            if (gid >= 0) symidx = agg_sym_idx[gid];
+            else RV64_UNDEF(symidx, p->name);
         } else if (p->space == 2) {
             symidx = 2;
             addend += p->target;

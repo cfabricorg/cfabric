@@ -836,7 +836,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     uint32_t nimp = 0;
     if (!im) cf_die(0, "out of memory");
     int start_idx = -1;
-    #define H32_IMP(name_) ({ \
+    #define H32_IMP(dst_, name_) do { \
         const char *_nm = (name_); int _id = -1; \
         for (uint32_t _i = 0; _i < nimp; _i++) \
             if (!strcmp(im[_i].name, _nm)) { _id = (int)_i; break; } \
@@ -844,8 +844,9 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
             if (nimp >= 512) cf_die(0, "too many ELF32 imports"); \
             _id = (int)nimp++; snprintf(im[_id].name, sizeof(im[_id].name), "%s", _nm); \
         } \
-        _id; })
-    if (!shared) start_idx = H32_IMP(cf_elf_direct_entry() ? "exit" : "__libc_start_main");
+        (dst_) = _id; \
+    } while (0)
+    if (!shared) H32_IMP(start_idx, cf_elf_direct_entry() ? "exit" : "__libc_start_main");
     for (uint32_t i = 0; i < agg->nfix; i++) {
         H32Fix *f = &agg->fix[i];
         if (f->space != H_EXT) continue;
@@ -855,9 +856,9 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
             f->target = agg->sym[sid].offset;
         } else if (f->kind == HF_CALL) {
             if (f->is_var) { fprintf(stderr, "cfabric: imported data symbol '%s' not supported\n", f->name); free(im); return 1; }
-            f->target = (uint32_t)H32_IMP(f->name);
+            int imp_id; H32_IMP(imp_id, f->name); f->target = (uint32_t)imp_id;
         } else {
-            f->target = (uint32_t)H32_IMP(f->name);
+            int imp_id; H32_IMP(imp_id, f->name); f->target = (uint32_t)imp_id;
         }
     }
     for (uint32_t i = 0; i < agg->nptr; i++) {
@@ -868,7 +869,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
             p->space = agg->sym[sid].is_code ? H_CODE : H_DATA;
             p->target = agg->sym[sid].offset;
         } else if (!p->is_var) {
-            p->target = (uint32_t)H32_IMP(p->name);
+            int imp_id; H32_IMP(imp_id, p->name); p->target = (uint32_t)imp_id;
         } else {
             fprintf(stderr, "cfabric: imported data pointer '%s' is not supported in ELF32\n", p->name);
             free(im); return 1;

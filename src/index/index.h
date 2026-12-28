@@ -10,6 +10,7 @@ typedef struct {
     char cfpkg[PATH_MAX];
 } CfProject;
 
+#undef OVERFLOW
 enum RecordKind { DIAGNOSTIC, SYMBOL, OCCURRENCE, OVERFLOW };
 typedef struct {
     unsigned line, core, start, end;
