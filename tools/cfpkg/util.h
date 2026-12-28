@@ -2,10 +2,20 @@
 #define CFPKG_UTIL_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* Longest path cfpkg builds in a fixed buffer.  Paths longer than this are
  * rejected instead of sizing a stack frame from user input. */
 #define CFPKG_PATH_MAX 4096
+
+#ifdef _WIN32
+/* Win32 rename() refuses to replace an existing destination; cfpkg's atomic
+ * writers expect POSIX replacement semantics. */
+int cfpkg_win_rename(const char *from, const char *to);
+#define rename cfpkg_win_rename
+intptr_t cfpkg_win_spawnvp(int mode, const char *cmd, char *const *argv);
+#define _spawnvp cfpkg_win_spawnvp
+#endif
 
 /* Reads a whole file and appends a NUL terminator. Caller frees *data. */
 int cfpkg_read_file(const char *path, char **data, size_t *length,

@@ -558,6 +558,30 @@ objtool (so `.orc_unwind` sections are absent — unwinding works via
 frame pointers at a degraded level), the sorttable pass, and a
 linker-script-capable internal ld / GAS-grade internal assembler.
 
+### Windows-hosted kernel build
+
+The same `cfpkg kernel linux build` pipeline also runs from a Windows host
+using CFabric-built `cfabric.exe` and `cfpkg.exe` (see
+`docs/windows-target.md`). On Linux this is exercised under Wine:
+
+```sh
+make windows-host
+CF_WIN_MSVCRT=1 wine build/windows-host/cfpkg.exe kernel linux build \
+    Z:/path/to/configured/linux
+```
+
+`cfpkg.exe` locates `cfabric.exe` beside itself, runs all compilation and
+assembly steps sequentially through `_spawnvp`, and passes explicit
+`x86_64-linux`/`i386-linux` targets for main-kernel, vDSO, realmode,
+compressed and setup inputs so the host target cannot leak into preprocessing
+or object formats. The resulting `vmlinux`/`bzImage` are ELF/Linux images and
+can be booted under QEMU exactly like the POSIX-hosted build; the setup
+payload keeps the all-CFabric `_end` below `0x8000` (`0x7f90` on the reference
+allnoconfig tree). `test-windows-host` (optionally with
+`CF_WINE_KERNEL_SRC=/path/to/linux`) covers the smoke/self-host checks and the
+full build. Fork/parallel pools are sequential on Windows; the resulting image
+is reproducible across clean Windows-host builds.
+
 Clean-build timing matrix (allnoconfig tree, `make distclean`
 plus restored `.config` before each; wall / user+sys CPU):
 

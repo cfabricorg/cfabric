@@ -7146,7 +7146,8 @@ static int run_in_dir(char *const argv[], const char *dir) {
  * binary is located the same way compile.h generation finds it. */
 static int kernel_gen_ld_script(const char *srcdir, const char *cfabric_path,
                                 const char *in_rel, const char *out_rel,
-                                const char *const *extra, int n_extra) {
+                                const char *const *extra, int n_extra,
+                                const char *arch, const char *target) {
     char error[512];
     char *resolved = NULL;
     if (!cfabric_path) {
@@ -7168,6 +7169,8 @@ static int kernel_gen_ld_script(const char *srcdir, const char *cfabric_path,
     char *argv[64];
     int argc = 0;
     argv[argc++] = (char *)cfabric_path;
+    argv[argc++] = (char *)arch;
+    argv[argc++] = (char *)target;
     argv[argc++] = "--preprocess-only";
     argv[argc++] = "-P";
     for (size_t i = 0; i < sizeof(common_flags) / sizeof(common_flags[0]); i++)
@@ -7195,13 +7198,33 @@ static uint64_t tc_gcd(uint64_t a, uint64_t b) {
     return a;
 }
 
+/* (n << shift) / d without a 128-bit division libcall: CFabric's
+ * Windows-hosted build has no __udivti3 in the Windows CRT, and every valid
+ * timeconst value fits in 64 bits. */
+static uint64_t tc_muldiv(unsigned shift, uint64_t n, uint64_t d, int round_up) {
+    uint64_t rem = 0, quot = 0;
+    int started = 0;
+    for (int i = 63; i >= -(int)shift; i--) {
+        unsigned bit = (i >= 0) ? (unsigned)((n >> i) & 1u) : 0u;
+        rem = (rem << 1) | bit;
+        unsigned qb = rem >= d;
+        if (qb) rem -= d;
+        if (started || qb) {
+            quot = (quot << 1) | qb;
+            started = 1;
+        }
+    }
+    if (round_up && rem) quot++;
+    return quot;
+}
+
 static uint64_t tc_fmul(unsigned shift, uint64_t n, uint64_t d) {
-    return (uint64_t)((((unsigned __int128)1 << shift) * n + d - 1) / d);
+    return tc_muldiv(shift, n, d, 1);
 }
 
 static uint64_t tc_fadj(unsigned shift, uint64_t n, uint64_t d) {
     uint64_t reduced = d / tc_gcd(n, d);
-    return (uint64_t)(((unsigned __int128)1 << shift) * (reduced - 1) / reduced);
+    return tc_muldiv(shift, reduced - 1, reduced, 0);
 }
 
 static unsigned tc_fmuls(unsigned bits, uint64_t n, uint64_t d) {
@@ -8568,7 +8591,12 @@ static int gen_vt_tables(const char *srcdir) {
         argv[argc++] = "--exe";
         argv[argc++] = "-O2";
         argv[argc++] = "-o";
-        argv[argc++] = "drivers/tty/vt/conmakehash";
+#ifdef _WIN32
+        const char *conmakehash_exe = "drivers/tty/vt/conmakehash.exe";
+#else
+        const char *conmakehash_exe = "drivers/tty/vt/conmakehash";
+#endif
+        argv[argc++] = (char *)conmakehash_exe;
         argv[argc++] = "drivers/tty/vt/conmakehash.c";
         argv[argc] = NULL;
         if (run_in_dir(argv, srcdir) != 0) {
@@ -8578,7 +8606,7 @@ static int gen_vt_tables(const char *srcdir) {
         }
         free(cfabric_path);
         char *rargv[4];
-        rargv[0] = "drivers/tty/vt/conmakehash";
+        rargv[0] = (char *)conmakehash_exe;
         rargv[1] = "drivers/tty/vt/cp437.uni";
         rargv[2] = NULL;
         if (run_in_dir_capture(rargv, srcdir, "drivers/tty/vt/consolemap_deftbl.c") != 0) {
@@ -10883,7 +10911,8 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
     kern_phase_begin("vmlinux-lds");
     /* vmlinux.lds from vmlinux.lds.S */
     if (kernel_gen_ld_script(srcdir, cfabric_path, "arch/x86/kernel/vmlinux.lds.S",
-                             "arch/x86/kernel/vmlinux.lds", NULL, 0) != 0)
+                             "arch/x86/kernel/vmlinux.lds", NULL, 0,
+                             "--arch=x64", "--target=x86_64-linux") != 0)
         return 1;
     /* kallsyms passes */
     char kallsyms_o[CFPKG_PATH_MAX];
@@ -11305,7 +11334,8 @@ static int kernel_gen_vdso_image(const char *srcdir, const char *cfabric_path) {
     char pathbuf[CFPKG_PATH_MAX];
     /* vdso.lds from vdso.lds.S */
     if (kernel_gen_ld_script(srcdir, cfabric_path, "arch/x86/entry/vdso/vdso.lds.S",
-                             "arch/x86/entry/vdso/vdso.lds", NULL, 0) != 0)
+                             "arch/x86/entry/vdso/vdso.lds", NULL, 0,
+                             "--arch=x64", "--target=x86_64-linux") != 0)
         return -1;
     /* vDSO objects with CFL flags */
     static const char *const vobjs_c[] = {
@@ -11371,6 +11401,8 @@ static int kernel_gen_vdso_image(const char *srcdir, const char *cfabric_path) {
         char *argv[64];
         int argc = 0;
         argv[argc++] = (char *)cfabric_path;
+        argv[argc++] = "--arch=x64";
+        argv[argc++] = "--target=x86_64-linux";
         argv[argc++] = "--grow-buffers";
         argv[argc++] = "-E";
         argv[argc++] = "-P";
@@ -11621,6 +11653,8 @@ static int kernel_gen_realmode_image(const char *srcdir) {
         char *argv[80];
         int argc = 0;
         argv[argc++] = cfabric_path;
+        argv[argc++] = "--arch=i386";
+        argv[argc++] = "--target=i386-linux";
         argv[argc++] = "--grow-buffers";
         argv[argc++] = "-E";
         argv[argc++] = "-P";
@@ -11647,6 +11681,7 @@ static int kernel_gen_realmode_image(const char *srcdir) {
         argc = 0;
         argv[argc++] = cfabric_path;
         argv[argc++] = "--arch=i386";
+        argv[argc++] = "--target=i386-linux";
         argv[argc++] = "--grow-buffers";
         argv[argc++] = "-c";
         argv[argc++] = tmps;
@@ -11678,7 +11713,8 @@ static int kernel_gen_realmode_image(const char *srcdir) {
     {
         static const char *const rm_extra[] = {"-I./arch/x86/realmode/rm"};
         if (kernel_gen_ld_script(srcdir, NULL, "arch/x86/realmode/rm/realmode.lds.S",
-                                 "arch/x86/realmode/rm/realmode.lds", rm_extra, 1) != 0)
+                                 "arch/x86/realmode/rm/realmode.lds", rm_extra, 1,
+                                 "--arch=i386", "--target=i386-linux") != 0)
             return -1;
     }
     /* ld realmode.elf */
@@ -12419,6 +12455,8 @@ static int kernel_gen_images(const char *srcdir) {
             snprintf(tmps, sizeof(tmps), "%s/.cfpkg-%s.s", cdir, comp_objs_s[v]);
             int argc = 0;
             argv[argc++] = cfp;
+            argv[argc++] = "--arch=x64";
+            argv[argc++] = "--target=x86_64-linux";
             argv[argc++] = "--grow-buffers";
             argv[argc++] = "-E";
             argv[argc++] = "-P";
@@ -12456,6 +12494,7 @@ static int kernel_gen_images(const char *srcdir) {
             argc = 0;
             argv[argc++] = cfp;
             argv[argc++] = "--arch=x64";
+            argv[argc++] = "--target=x86_64-linux";
             argv[argc++] = "--grow-buffers";
             argv[argc++] = "-c";
             argv[argc++] = tmps;
@@ -12474,7 +12513,8 @@ static int kernel_gen_images(const char *srcdir) {
     /* 5. compressed vmlinux.lds + link */
     {
         if (kernel_gen_ld_script(srcdir, NULL, "arch/x86/boot/compressed/vmlinux.lds.S",
-                                 "arch/x86/boot/compressed/vmlinux.lds", NULL, 0) != 0)
+                                 "arch/x86/boot/compressed/vmlinux.lds", NULL, 0,
+                                 "--arch=x64", "--target=x86_64-linux") != 0)
             return -1;
         static const char *const link_objs[] = {
             "kernel_info", "head_64", "misc", "string", "cmdline", "error",
@@ -12569,6 +12609,8 @@ static int kernel_gen_images(const char *srcdir) {
                 }
                 snprintf(tmps, sizeof(tmps), "%s/.cfpkg-%s.s", bdir, setup_objs[v]);
                 argv[argc++] = cfabric_path;
+                argv[argc++] = "--arch=i386";
+                argv[argc++] = "--target=i386-linux";
                 argv[argc++] = "--grow-buffers";
                 argv[argc++] = "-E";
                 argv[argc++] = "-P";
@@ -12600,6 +12642,7 @@ static int kernel_gen_images(const char *srcdir) {
                 argc = 0;
                 argv[argc++] = cfabric_path;
                 argv[argc++] = "--arch=i386";
+                argv[argc++] = "--target=i386-linux";
                 argv[argc++] = "--grow-buffers";
                 argv[argc++] = "-c";
                 argv[argc++] = tmps;
@@ -12624,6 +12667,7 @@ static int kernel_gen_images(const char *srcdir) {
             }
             argv[argc++] = cfabric_path;
             argv[argc++] = "--arch=i386";
+            argv[argc++] = "--target=i386-linux";
             argv[argc++] = "--grow-buffers";
             for (size_t i = 0; i < sizeof(setup_cflags) / sizeof(setup_cflags[0]); i++)
                 argv[argc++] = (char *)setup_cflags[i];
@@ -13529,6 +13573,8 @@ static int kernel_linux_build(int argc, char **argv, int first) {
                 char *argv[96];
                 int argc = 0;
                 argv[argc++] = cfabric_path;
+                argv[argc++] = "--arch=x64";
+                argv[argc++] = "--target=x86_64-linux";
                 argv[argc++] = "--grow-buffers";
                 argv[argc++] = "-E";
                 argv[argc++] = "-P";
@@ -13550,6 +13596,7 @@ static int kernel_linux_build(int argc, char **argv, int first) {
                 argc = 0;
                 argv[argc++] = cfabric_path;
                 argv[argc++] = "--arch=x64";
+                argv[argc++] = "--target=x86_64-linux";
                 argv[argc++] = "--grow-buffers";
                 argv[argc++] = "-c";
                 argv[argc++] = tmps;

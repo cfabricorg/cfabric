@@ -222,6 +222,9 @@ jobs:
       - name: Windows x64 target tests
         run: make test-windows
 
+      - name: Windows-hosted self-hosted toolchain tests
+        run: make test-windows-host
+
   # Portability gate.  The Linux paths in src/ are exercised here: the warning
   # gate uses clang (the same compiler as the macOS job), and a second build
   # with the default Linux toolchain (gcc) keeps that path -- including libm

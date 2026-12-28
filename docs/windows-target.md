@@ -2,9 +2,12 @@
 
 CFabric cross-compiles **x86-64 Windows** (`PE32+`), **ARM64 Windows**
 (`PE32+`) and **IA-32 Windows** (`PE32`) from macOS or Linux. The compiler
-itself remains a POSIX host tool; these targets are output-only, so Windows
-images and objects are validated with `llvm-readobj` and, when a matching
-runner is available, executed under Wine.
+itself can also be built as a Windows x86-64 executable: `cfabric.exe` and
+`cfpkg.exe` form a self-hosted C/x86 kernel toolchain that runs under Wine on
+Linux (and on Windows itself), so a Linux kernel can be built from a Windows
+host with no external compiler, assembler, linker, make, shell, awk or
+binutils. Windows images and objects are validated with `llvm-readobj` and,
+when a matching runner is available, executed under Wine.
 
 ```sh
 # Single translation unit -> PE32+ console executable
@@ -83,11 +86,40 @@ quote); backslash handling before a closing quote is simplified.
 (`cfabric --target=x86_64-windows --link` over `tools/cfpkg/*.c` +
 `src/lsp/json.c`) and its kernel tools (`inat-tables`, `crc32table`,
 `capflags`, `cpustr`, `objcopy-strip`, `ld-r`, `relocs`, `gzip`) run
-under Wine with byte-identical outputs. Remaining gaps for a full
-Windows-hosted *kernel build*: a `cfabric.exe` (the compiler's own host
-port: `mmap` slab, `fork` pools, `dlopen`, pthreads), the Win32 fork-pool
-fallbacks in cfpkg run sequentially, and `watch` mode runs builds
-in-process instead of fork-isolated.
+under Wine with byte-identical outputs.
+
+## Windows-hosted toolchain
+
+`src/host_win32.c` supplies the small POSIX host surface the compiler uses
+(anonymous virtual-memory mapping and protection, file/path helpers, a
+`FindFirstFileA` directory shim, dynamic loading, time/memory helpers, and
+single-threaded process/TLS fallbacks). The compiler is therefore built by
+CFabric itself as a Windows PE image, without MinGW, MSVC or Windows SDK
+headers:
+
+```sh
+make windows-host
+CF_WIN_MSVCRT=1 wine build/windows-host/cfabric.exe --version
+CF_WIN_MSVCRT=1 wine build/windows-host/cfpkg.exe --version
+make test-windows-host       # smoke + self-hosted relink under Wine
+```
+
+`CF_WIN_MSVCRT=1` makes the built compiler and its generated PE programs import
+the Wine-implemented `msvcrt.dll` stdio family; the Makefile sets it for the
+Windows-host build and test targets. The self-hosted compiler keeps the C
+frontend, assembler and x86/x86-64 emitters/object/PE writers; the other
+frontends, checked C, ARM64 Windows output and `libcfabric` remain host-only.
+Fork-based parallel pools degrade to sequential child processes, and `watch`
+mode runs builds in-process instead of fork-isolated.
+
+A Linux kernel builds end-to-end from the Windows-hosted toolchain with:
+
+```sh
+CF_WIN_MSVCRT=1 wine build/windows-host/cfpkg.exe kernel linux build \
+    Z:/path/to/configured/linux
+```
+
+See `docs/linux-kernel-boot.md` for validation details.
 
 ## Linking and object files
 

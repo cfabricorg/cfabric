@@ -100,7 +100,7 @@ DIR *opendir(const char *path) {
         free(dir);
         return NULL;
     }
-    dir->started = 1;
+    dir->started = 0;
     return dir;
 }
 
@@ -510,6 +510,115 @@ void globfree(glob_t *pglob) {
     free(pglob->gl_pathv);
     pglob->gl_pathv = NULL;
     pglob->gl_pathc = 0;
+}
+extern int MoveFileExA(const char *, const char *, unsigned long);
+int cfpkg_win_rename(const char *from, const char *to) {
+    if (MoveFileExA(from, to, 0x1u)) return 0;
+    errno = EEXIST;
+    return -1;
+}
+
+/* Win32 process runner with a standard command-line encoder.  Wine's CRT
+ * _spawnvp joins argv without quoting, which breaks -DNAME="string"
+ * arguments on kernel TU compiles; CreateProcessA lets us quote each
+ * argument exactly and inherit the CRT's redirected stdio handles. */
+typedef struct {
+    unsigned long cb;
+    char *lpReserved, *lpDesktop, *lpTitle;
+    unsigned long dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars;
+    unsigned long dwFillAttribute, dwFlags;
+    unsigned short wShowWindow, cbReserved2;
+    unsigned char *lpReserved2;
+    void *hStdInput, *hStdOutput, *hStdError;
+} CfpkgWinStartupA;
+typedef struct {
+    void *hProcess, *hThread;
+    unsigned long dwProcessId, dwThreadId;
+} CfpkgWinProcInfo;
+
+extern int CreateProcessA(const char *, char *, void *, void *, int, unsigned long,
+                          void *, const char *, void *, void *);
+extern unsigned long WaitForSingleObject(void *, unsigned long);
+extern int GetExitCodeProcess(void *, unsigned long *);
+extern int CloseHandle(void *);
+extern int SetHandleInformation(void *, unsigned long, unsigned long);
+extern intptr_t _get_osfhandle(int);
+
+typedef struct { char *p; size_t len, cap; } WinCmdBuf;
+
+static void win_cmd_reserve(WinCmdBuf *b, size_t extra) {
+    if (b->len + extra + 1 <= b->cap) return;
+    size_t next = b->cap ? b->cap : 256;
+    while (next < b->len + extra + 1) next *= 2;
+    char *np = (char *)realloc(b->p, next);
+    if (!np) return;
+    b->p = np;
+    b->cap = next;
+}
+
+static void win_cmd_putc(WinCmdBuf *b, char c) {
+    win_cmd_reserve(b, 1);
+    if (b->p && b->len + 1 < b->cap) b->p[b->len++] = c;
+}
+
+static void win_cmd_arg(WinCmdBuf *b, const char *arg) {
+    win_cmd_putc(b, '"');
+    size_t backslashes = 0;
+    for (const char *p = arg; *p; p++) {
+        if (*p == '\\') {
+            backslashes++;
+        } else if (*p == '"') {
+            for (size_t i = 0; i < backslashes * 2 + 1; i++) win_cmd_putc(b, '\\');
+            backslashes = 0;
+            win_cmd_putc(b, '"');
+        } else {
+            for (size_t i = 0; i < backslashes; i++) win_cmd_putc(b, '\\');
+            backslashes = 0;
+            win_cmd_putc(b, *p);
+        }
+    }
+    for (size_t i = 0; i < backslashes * 2; i++) win_cmd_putc(b, '\\');
+    win_cmd_putc(b, '"');
+}
+
+intptr_t cfpkg_win_spawnvp(int mode, const char *cmd, char *const *argv) {
+    (void)mode;
+    if (!cmd || !argv) { errno = EINVAL; return -1; }
+    WinCmdBuf cb = {0};
+    win_cmd_reserve(&cb, strlen(cmd) * 2 + 8);
+    for (int i = 0; argv[i]; i++) {
+        if (i) win_cmd_putc(&cb, ' ');
+        win_cmd_arg(&cb, argv[i]);
+    }
+    win_cmd_putc(&cb, 0);
+    if (!cb.p) { errno = ENOMEM; return -1; }
+
+    CfpkgWinStartupA si;
+    memset(&si, 0, sizeof(si));
+    si.cb = (unsigned long)sizeof(si);
+    si.dwFlags = 0x100u; /* STARTF_USESTDHANDLES */
+    intptr_t hs[3] = { _get_osfhandle(0), _get_osfhandle(1), _get_osfhandle(2) };
+    void *hh[3];
+    for (int i = 0; i < 3; i++) {
+        hh[i] = (hs[i] == -1) ? (void *)0 : (void *)hs[i];
+        if (hh[i]) SetHandleInformation(hh[i], 1u /* HANDLE_FLAG_INHERIT */, 1u);
+    }
+    si.hStdInput = hh[0];
+    si.hStdOutput = hh[1];
+    si.hStdError = hh[2];
+    CfpkgWinProcInfo pi;
+    memset(&pi, 0, sizeof(pi));
+    int ok = CreateProcessA(NULL, cb.p, NULL, NULL, 1, 0, NULL, NULL, &si, &pi);
+    int saved = (int)errno;
+    free(cb.p);
+    if (!ok) { errno = ENOENT; return -1; }
+    WaitForSingleObject(pi.hProcess, 0xFFFFFFFFu);
+    unsigned long code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    (void)saved;
+    return (intptr_t)code;
 }
 #endif /* _WIN32 */
 
