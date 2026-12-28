@@ -20,6 +20,7 @@ typedef struct {
     CfCudaFormat features, weights;
     CfCudaActivation activation;
     bool warp, batched, packed, separate, bias, residual;
+    bool fixed_cols, unrolled; /* Specialized vectors still take cols as their row stride. */
 } CfCudaPlan;
 
 typedef struct {

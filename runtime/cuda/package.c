@@ -159,29 +159,33 @@ static CfCudaFormat format(const Json *j, size_t i) {
     return 0;
 }
 
-static bool vector(const Json *j, size_t key, size_t times, bool paired, CfCudaPackage *p, CfPackagePlan *plan) {
-    static const char *const names[] = {"thread", "warp"};
+static bool vector(const Json *j, size_t key, size_t times, unsigned version, bool paired,
+                   CfCudaPackage *p, CfPackagePlan *plan) {
+    int count = ch_cuda_vector_count(version, plan->info.cols);
     CfCudaPlan *m = &plan->info;
     size_t sizes[3], map = json_get(j, key, "ptx");
     m->features = format(j, json_get(j, key, "features"));
     m->batch = 1;
-    if (!m->features || fields(j, key) != 10 || !candidates(j, map, names, 2) || fields(j, times) != 6 ||
+    if (!m->features || fields(j, key) != 10 || !candidates(j, map, ch_cuda_vector_names, count) ||
+        fields(j, times) != (size_t)count * 3 ||
         !array(j, json_get(j, key, "threads"), sizes, 3)) return false;
     for (unsigned i = 0; i < 3; i++)
         if (number(j, sizes[i]) != (64u << i)) return false;
     ChCudaVectorTimes timings;
-    for (int warp = 0; warp < 2; warp++) {
+    for (int k = 0; k < count; k++) {
         for (int b = 0; b < 3; b++) {
-            char name[16];
-            snprintf(name, sizeof(name), "%s-%u", names[warp], ch_cuda_threads[b]);
-            if (!read_samples(j, times, name, timings.ns[warp][b])) return false;
+            char name[32];
+            snprintf(name, sizeof(name), "%s-%u", ch_cuda_vector_names[k], ch_cuda_threads[b]);
+            if (!read_samples(j, times, name, timings.ns[k][b])) return false;
         }
     }
-    ChCudaVectorChoice choice = ch_cuda_choose_vector(&timings, m->cols, m->weights != CF_CUDA_FP32, paired);
+    ChCudaVectorChoice choice = ch_cuda_choose_vector(&timings, count, m->cols, m->weights != CF_CUDA_FP32, paired);
     m->threads = choice.threads;
     m->warp = choice.warp;
+    m->fixed_cols = choice.kernel >= CH_CUDA_FIXED_THREAD;
+    m->unrolled = choice.kernel == CH_CUDA_UNROLLED;
     m->blocks = cf_package_blocks((uint64_t)m->rows * (m->warp ? 32 : 1), m->threads);
-    plan->project = find_code(j, map, m->warp ? "warp" : "thread", p);
+    plan->project = find_code(j, map, ch_cuda_vector_names[choice.kernel], p);
     return plan->project != NULL;
 }
 
@@ -265,8 +269,9 @@ static bool read_plan(const Json *j, size_t record, CfCudaPackage *p, CfPackageP
     if ((selection && !equals(j, selection, "paired-v1")) ||
         fields(j, record) != (selection ? 4u : 3u) || !m->rows || !m->cols || !m->weights ||
         !dimension(j, json_get(j, key, "repeats")) || !device_key(j, key, p) ||
-        (version < 3 && !json_is(j, uses, 'n'))) return false;
-    if (version == 1) return vector(j, key, times, selection != 0, p, plan);
+        (version == 5 && !selection) ||
+        ((version < 3 || version == 5) && !json_is(j, uses, 'n'))) return false;
+    if (version == 1 || version == 5) return vector(j, key, times, version, selection != 0, p, plan);
     return residual(j, key, times, uses, version, selection != 0, p, plan);
 }
 

@@ -31,9 +31,10 @@ int main(int argc, char **argv) {
         printf("%zu %" PRIu64 " %" PRIu64 "\n", n, cf_cuda_package_passes(p), cf_cuda_package_min_uses(p));
         for (size_t i = 0; i < n; i++) {
             const CfCudaPlan *m = cf_cuda_package_plan(p, i);
-            printf("%u %u %u %s %u %s\n", m->rows, m->cols, m->batch,
+            printf("%u %u %u %s %u %s%s\n", m->rows, m->cols, m->batch,
                    m->batched ? (m->separate ? "separate" : "fused") : (m->warp ? "warp" : "thread"),
-                   m->threads, m->packed ? "packed" : "row_major");
+                   m->threads, m->packed ? "packed" : "row_major",
+                   m->unrolled ? " unrolled" : m->fixed_cols ? " fixed" : "");
         }
         cf_cuda_package_free(p);
         return 0;

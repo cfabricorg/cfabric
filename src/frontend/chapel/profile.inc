@@ -1,12 +1,12 @@
-/* CLI-only reader for the v1 measurements in examples/chapel/project_cuda.py.
+/* CLI-only reader for the vector measurements in examples/chapel/project_cuda.py.
  * The build host needs neither a CUDA driver nor a Python interpreter. */
 #include "cuda_tuning.h"
 #include "lsp/json.h"
 
 typedef struct {
     unsigned rows, cols, threads, sm, driver;
-    char uuid[33], ptx[65], settings[2][48];
-    const char *features, *weights;
+    char uuid[33], ptx[65], settings[4][48];
+    const char *features, *weights, *specialization;
 } ChapelProfile;
 
 static void profile_invalid(const char *field) __attribute__((noreturn));
@@ -42,7 +42,6 @@ static void profile_hex(const Json *j, size_t i, char *out, size_t length) {
 static void profile_checksum(const Json *j, size_t key, size_t samples) {
     profile_object(j, 1, 3);
     profile_object(j, key, 10);
-    profile_object(j, samples, 6);
     char expected[65];
     profile_hex(j, json_get(j, 1, "checksum"), expected, 64);
     char *data = NULL;
@@ -82,6 +81,7 @@ static void profile_setting(ChapelOptions *options, char setting[48], const char
         const char *arg = options->settings[i];
         if (CF_CSTR_PREFIX(arg, "ProjectionConfig.")) arg += 17;
         if (strcspn(arg, "=") == strlen(name) && !strncmp(arg, name, strlen(name))) {
+            if (!strcmp(arg, name) && !strcmp(fmt, "true")) return;
             if (strcmp(arg, setting)) cf_die(0, "--gpu-profile requires -s%s", setting);
             return;
         }
@@ -108,7 +108,8 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     if (!json_parse(&j, text)) profile_invalid("expected JSON");
     size_t key = json_get(&j, 1, "key"), samples = json_get(&j, 1, "samples_ns");
     profile_checksum(&j, key, samples);
-    if (profile_integer(&j, json_get(&j, key, "version"), INT32_MAX) != 1 ||
+    unsigned version = profile_integer(&j, json_get(&j, key, "version"), INT32_MAX);
+    if ((version != 1 && version != 5) ||
         profile_integer(&j, json_get(&j, key, "trials"), INT32_MAX) != CH_CUDA_TRIALS)
         profile_invalid("unsupported version or trial count");
     profile_integer(&j, json_get(&j, key, "repeats"), INT32_MAX);
@@ -130,39 +131,50 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     if (item) profile_invalid("unexpected block sizes");
 
     ChCudaVectorTimes timings;
-    char hashes[2][65];
+    int count = ch_cuda_vector_count(version, profile->cols);
+    profile_object(&j, samples, count * 3);
+    char hashes[CH_CUDA_KERNELS][65];
     size_t ptx = json_get(&j, key, "ptx");
-    profile_object(&j, ptx, 2);
-    for (int warp = 0; warp <= 1; warp++) {
-        const char *schedule = warp ? "warp" : "thread";
-        profile_hex(&j, json_get(&j, ptx, schedule), hashes[warp], 64);
+    profile_object(&j, ptx, count);
+    for (int k = 0; k < count; k++) {
+        const char *kernel = ch_cuda_vector_names[k];
+        profile_hex(&j, json_get(&j, ptx, kernel), hashes[k], 64);
         for (int b = 0; b < 3; b++) {
-            char name[16];
-            snprintf(name, sizeof(name), "%s-%u", schedule, ch_cuda_threads[b]);
+            char name[32];
+            snprintf(name, sizeof(name), "%s-%u", kernel, ch_cuda_threads[b]);
             size_t times = json_get(&j, samples, name);
             item = json_first(&j, times);
             for (int i = 0; i < CH_CUDA_TRIALS; i++) {
-                timings.ns[warp][b][i] = profile_integer(&j, item, INT64_MAX);
+                timings.ns[k][b][i] = profile_integer(&j, item, INT64_MAX);
                 item = json_next(&j, times, item);
             }
             if (item) profile_invalid("expected seven samples");
         }
     }
-    ChCudaVectorChoice choice = ch_cuda_choose_vector(&timings, profile->cols,
+    ChCudaVectorChoice choice = ch_cuda_choose_vector(&timings, count, profile->cols,
                                                       strcmp(profile->weights, "FP32") != 0, true);
     options->schedule = choice.warp ? CH_SCHEDULE_WARP : CH_SCHEDULE_THREAD;
     profile->threads = choice.threads;
-    memcpy(profile->ptx, hashes[choice.warp], sizeof(profile->ptx));
+    memcpy(profile->ptx, hashes[choice.kernel], sizeof(profile->ptx));
+    bool fixed = choice.kernel >= CH_CUDA_FIXED_THREAD, unrolled = choice.kernel == CH_CUDA_UNROLLED;
+    profile->specialization = unrolled ? "unrolled" : fixed ? "fixed" : "dynamic";
     json_free(&j);
     options->profile_ptx = profile->ptx;
     profile_setting(options, profile->settings[0], "inputFormat", profile->features);
     profile_setting(options, profile->settings[1], "weightFormat", profile->weights);
+    if (version == 5) {
+        char width[16];
+        snprintf(width, sizeof(width), "%u", fixed ? profile->cols : 0);
+        profile_setting(options, profile->settings[2], "fixedCols", width);
+        profile_setting(options, profile->settings[3], "unroll", unrolled ? "true" : "false");
+    }
 }
 
 static void chapel_report_profile(const ChapelProfile *p, ChapelSchedule schedule) {
     bool warp = schedule == CH_SCHEDULE_WARP;
     unsigned blocks = ((uint64_t)p->rows * (warp ? 32 : 1) + p->threads - 1) / p->threads;
     fprintf(stderr, "Chapel CUDA profile: rows=%u cols=%u features=%s weights=%s schedule=%s "
-            "blocks=%u threads=%u uuid=%s sm=%u driver=%u\n", p->rows, p->cols, p->features,
-            p->weights, warp ? "warp" : "thread", blocks, p->threads, p->uuid, p->sm, p->driver);
+            "blocks=%u threads=%u uuid=%s sm=%u driver=%u specialization=%s\n", p->rows, p->cols, p->features,
+            p->weights, warp ? "warp" : "thread", blocks, p->threads, p->uuid, p->sm, p->driver,
+            p->specialization);
 }

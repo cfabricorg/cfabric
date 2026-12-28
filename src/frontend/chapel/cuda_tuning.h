@@ -35,36 +35,65 @@ static inline bool ch_cuda_paired_wins(const uint64_t *candidate, const uint64_t
 /* Lexical order preserves the original tie break for median-only packages. */
 static const unsigned ch_cuda_threads[] = {128, 256, 64};
 
+enum {
+    CH_CUDA_THREAD, CH_CUDA_WARP, CH_CUDA_FIXED_THREAD, CH_CUDA_FIXED_WARP,
+    CH_CUDA_UNROLLED, CH_CUDA_KERNELS
+};
+static const char *const ch_cuda_vector_names[] = {
+    "thread", "warp", "fixed-thread", "fixed-warp", "unrolled-thread"
+};
+
+static inline int ch_cuda_vector_count(unsigned version, unsigned cols) {
+    if (version == 1) return 2;
+    return cols <= 32 ? 5 : 4;
+}
+
 typedef struct {
-    uint64_t ns[2][3][CH_CUDA_TRIALS]; /* thread/warp, block size, trial */
+    uint64_t ns[CH_CUDA_KERNELS][3][CH_CUDA_TRIALS]; /* kernel, block size, trial */
 } ChCudaVectorTimes;
 
 typedef struct {
-    bool warp;
+    int kernel;
     unsigned threads;
+    bool warp;
 } ChCudaVectorChoice;
 
-static inline ChCudaVectorChoice ch_cuda_choose_vector(const ChCudaVectorTimes *times,
+static inline int ch_cuda_mapping(const uint64_t *const *samples, int first, bool warp, bool paired) {
+    int base = first + warp, other = first + !warp;
+    if (ch_cuda_median(samples[other]) < ch_cuda_median(samples[base]) &&
+        (!paired || ch_cuda_paired_wins(samples[other], samples[base]))) return other;
+    return base;
+}
+
+static inline ChCudaVectorChoice ch_cuda_choose_vector(const ChCudaVectorTimes *times, int count,
                                                        unsigned cols, bool packed, bool paired) {
-    int block[2] = {0, 0};
-    for (int s = 0; s < 2; s++) {
+    const uint64_t *selected[CH_CUDA_KERNELS];
+    unsigned threads[CH_CUDA_KERNELS];
+    for (int s = 0; s < count; s++) {
         const uint64_t (*samples)[CH_CUDA_TRIALS] = times->ns[s];
-        uint64_t best = ch_cuda_median(samples[0]);
+        int block = 0;
         for (int b = 1; b < 3; b++) {
-            uint64_t median = ch_cuda_median(samples[b]);
             /* Both challengers face 128 threads, independent of visit order. */
-            if (median < best && (!paired || ch_cuda_paired_wins(samples[b], samples[0]))) {
-                best = median;
-                block[s] = b;
-            }
+            if (ch_cuda_median(samples[b]) < ch_cuda_median(samples[block]) &&
+                (!paired || ch_cuda_paired_wins(samples[b], samples[0]))) block = b;
         }
+        selected[s] = samples[block];
+        threads[s] = ch_cuda_threads[block];
     }
-    int base = paired && cols > ch_cuda_thread_cutoff(packed);
-    const uint64_t *baseline = times->ns[base][block[base]];
-    const uint64_t *other = times->ns[!base][block[!base]];
-    if (ch_cuda_median(other) < ch_cuda_median(baseline) &&
-        (!paired || ch_cuda_paired_wins(other, baseline))) base = !base;
-    return (ChCudaVectorChoice){base, ch_cuda_threads[block[base]]};
+    bool warp = paired && cols > ch_cuda_thread_cutoff(packed);
+    int dynamic = ch_cuda_mapping(selected, CH_CUDA_THREAD, warp, paired);
+    int best = dynamic;
+    if (count > 2) {
+        /* Compare both specializations to the same tuned dynamic launch. */
+        int fixed = ch_cuda_mapping(selected, CH_CUDA_FIXED_THREAD, warp, paired);
+        if (ch_cuda_median(selected[fixed]) < ch_cuda_median(selected[dynamic]) &&
+            ch_cuda_paired_wins(selected[fixed], selected[dynamic])) best = fixed;
+        if (count > CH_CUDA_UNROLLED &&
+            ch_cuda_median(selected[CH_CUDA_UNROLLED]) < ch_cuda_median(selected[best]) &&
+            ch_cuda_paired_wins(selected[CH_CUDA_UNROLLED], selected[dynamic])) best = CH_CUDA_UNROLLED;
+    }
+    bool use_warp = best == CH_CUDA_WARP || best == CH_CUDA_FIXED_WARP;
+    return (ChCudaVectorChoice){best, threads[best], use_warp};
 }
 
 #endif

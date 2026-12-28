@@ -711,6 +711,51 @@ def native_vector_selection(tmp, gpu, plan):
         assert native_package(tmp, path).stdout.splitlines()[1] == b'16 17 1 ' + expected + b' row_major'
 
 
+def native_specialized_vectors(tmp, gpu):
+    # Force each specialized path with real PTX. Exercise its actual launch
+    # on CUDA even if the device's natural timings favor a different path.
+    device = gpu or mock_device()
+    if not gpu:
+        device.identity = lambda: dict(uuid='ab'*16, driver=12000, sm=90, name='test')
+    path = tmp/'specialized.json'
+    for cols, kernel, schedule, kind in (
+            (17, 'fixed-thread', 'thread', 'fixed'),
+            (33, 'fixed-warp', 'warp', 'fixed'),
+            (32, 'unrolled-thread', 'thread', 'unrolled')):
+        names = project_cuda._vector_samples(project_cuda.vector_sources(cols))
+        samples = {name: [100]*7 for name in names}
+        samples[kernel+'-64'] = [70]*6+[115]
+        with patch('project_cuda.Device', return_value=device), \
+                patch('project_cuda.measure_projections', return_value=samples):
+            plan = compile_projection(13, cols, weights='BF16', features='FP16', specialize=True,
+                                      cache_dir=tmp/'variants', retune=True)
+            save_package(path, plan)
+            restored, = project_cuda.load_package(path).plans
+        assert restored.specialization == kind and restored.fixed_cols == cols
+        assert restored.steps == plan.steps and len(plan.median_us) == (15 if cols <= 32 else 12)
+        expected = f'13 {cols} 1 {schedule} 64 row_major {kind}'
+        assert native_package(tmp, path).stdout.decode().splitlines()[1] == expected
+        if gpu:
+            w = (C.c_uint16*(13*cols))()
+            for i in range(13):
+                w[i*cols+cols-1-i] = 0x3f80
+            x = (C.c_uint16*cols)(*[0x3c00 if i%2 else 0 for i in range(cols)])
+            other = (C.c_uint16*cols)(*[0 if v else 0x3c00 for v in x])
+            y, z = restored(x, w), restored(other, w)
+            assert list(y) == [(cols-1-i)%2 for i in range(13)] and list(z) == [1-v for v in y]
+            result = native_package(tmp, path, 0, 2, -2, data=bytes(w)+bytes(x)+bytes(other))
+            assert result.stdout == bytes(y)+bytes(z)
+    original = path.read_bytes()
+    for change in (lambda p: p.pop('selection'), lambda p: p.update(weight_uses=2),
+                   lambda p: p['key'].update(cols=33), lambda p: p['samples_ns'].pop('fixed-warp-256')):
+        bad = json.loads(original)['package']
+        change(bad['plans'][0])
+        project_cuda._write_json(path, dict(package=bad, checksum=project_cuda._digest(bad)))
+        native_package(tmp, path, failure=b'invalid plan')
+        with patch('project_cuda.Device', return_value=device), TestCase().assertRaises(ValueError):
+            project_cuda.load_package(path)
+
+
 def native_layout_selection(tmp, gpu, original):
     path = tmp/'layout-package.json'
     # Older packages contain only the median winner. Keep that PTX usable
@@ -1494,6 +1539,7 @@ def test_cuda_tiles():
         assert len(gpu.identity()['uuid']) == 32
     with tempfile.TemporaryDirectory() as d:
         chapel_native_reader(Path(d))
+        native_specialized_vectors(Path(d), gpu)
         graph_selection(Path(d))
         graph_profiles(Path(d))
         launch_sequence(Path(d), gpu)

@@ -679,6 +679,14 @@ class Chapel(unittest.TestCase):
             def tune(**opts):
                 return tuner.compile_projection(131, 17, weights="BF16", cache_dir=d, specialize=True, **opts)
 
+            def rebuild(plan, *settings):
+                result = run("--gpu=cuda", "--gpu-auto-loop", "--gpu-profile="+str(plan.profile_path),
+                             "--gpu-cache="+str(Path(d)/"native"), *settings, EXAMPLES/"project.chpl")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, plan.ptx)
+                self.assertIn(f"specialization={plan.specialization}", result.stderr)
+                self.assertIn(f"schedule={plan.schedule} blocks={plan.blocks} threads={plan.threads}", result.stderr)
+
             base = {name: [100]*7 for name in tuner._vector_samples(tuner.vector_sources(17))}
             # The fastest median only wins five times. Fixed warp wins six
             # at its selected block size, including against tuned dynamic.
@@ -691,6 +699,8 @@ class Chapel(unittest.TestCase):
             self.assertEqual(first.comparison.candidates["dynamic"], "thread-128")
             self.assertEqual(first.comparison.candidates["fixed"], "fixed-warp-256")
             self.assertEqual(first.blocks, 17)
+            rebuild(first)
+            rebuild(first, "-sfixedCols=17")
             self.assertEqual(len(first.median_us), 15)
             self.assertEqual(tune().steps, first.steps)
             self.assertEqual(tune(profile_in=path).steps, first.steps)
@@ -705,10 +715,18 @@ class Chapel(unittest.TestCase):
             measure.return_value = {**times, "thread-64": [70]*7, "unrolled-thread-128": [70]*7}
             dynamic = tune(retune=True)
             self.assertEqual((dynamic.specialization, dynamic.fixed_cols, dynamic.threads), ("dynamic", None, 64))
+            rebuild(dynamic)
             measure.return_value = {**times, "unrolled-thread-64": [40]*7}
             short = tune(retune=True)
             self.assertEqual((short.specialization, short.schedule, short.threads), ("unrolled", "thread", 64))
             self.assertEqual(short.blocks, 3)
+            rebuild(short)
+            rebuild(short, "-sunroll")
+            for flag in ("-sfixedCols=16", "-sunroll=false"):
+                result = run("--gpu=cuda", "--gpu-auto-loop", "--gpu-profile="+str(short.profile_path),
+                             flag, EXAMPLES/"project.chpl")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires -s", result.stderr)
             self.assertEqual(short.steps, tune().steps)
             self.assertEqual(tune(profile_in=path).steps, first.steps)
             package = Path(d)/"short.pkg"
