@@ -2392,6 +2392,11 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
     sw_cleanup_end(p, &scope, p->lex.t.line);
 }
 
+static int sw_return_context(SwiftParser *p) {
+    int type = p->cur_ret_type;
+    return type >= 0 && p->types[type].kind == SW_T_EFFECT_RESULT ? p->types[type].inner : type;
+}
+
 static void sw_statement_body(SwiftParser *p, int implicit_return) {
     /* An inout shorthand parameter is also a writable binding. Present
      * its two tokens as one name to the ordinary assignment parser. */
@@ -2584,8 +2589,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             else sw_emit_return(p, 0, (SwVal){0}, tok.line);
             return;
         }
-        int result = p->cur_ret_type;
-        if (result >= 0 && p->types[result].kind == SW_T_EFFECT_RESULT) result = p->types[result].inner;
+        int result = sw_return_context(p);
         int closure = result >= 0 && (p->types[result].kind == SW_T_CALLBACK ||
                       p->types[result].kind == SW_T_MAIN_CALLBACK) && !strcmp(p->lex.t.text, "{");
         SwVal value = closure ? sw_return_closure(p, result, tok.line) : sw_typed_expr(p, result);
@@ -3513,7 +3517,7 @@ assigned:
         p->lex.line = save.line;
         p->lex.t = save.t;
     }
-    SwVal value = implicit_return ? sw_typed_expr(p, p->cur_ret_type) : sw_expr(p, 1);
+    SwVal value = implicit_return ? sw_typed_expr(p, sw_return_context(p)) : sw_expr(p, 1);
     (void)sw_accept_sym(p, ";");
     if (implicit_return && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}")) {
         if (p->transform && p->transform->core == p->core)
