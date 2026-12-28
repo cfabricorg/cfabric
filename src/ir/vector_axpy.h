@@ -3,7 +3,7 @@
 
 #include "cfabric_ir.h"
 
-/* Unit-stride y += a*x on FP32 or FP64 rows. The caller checks the target,
+/* Unit-stride y += a*x or y = a*x on FP32 or FP64 rows. The caller checks the target,
  * arithmetic policy, trip count and overlap of the effective row addresses.
  * Pass the frontend's node emitter to retain store and branch bookkeeping. */
 typedef struct {
@@ -12,6 +12,7 @@ typedef struct {
     int dst_slot, src_slot, end_slot, scale_slot;
     uint32_t loop;
     uint8_t kind;
+    bool overwrite;
     int chunks;                     /* number of 128-bit vectors per iteration */
 } CfIrAxpy;
 
@@ -37,8 +38,13 @@ static inline void cf_ir_emit_axpy(const CfIrAxpy *op,
     for (int u = 0; u < op->chunks; u++) {
         int32_t off = u * 16;
         uint16_t x = emit(OP_VLOAD, vec, kind, src, WIRE_NONE, WIRE_NONE, off);
-        uint16_t y = emit(OP_VLOAD, vec, kind, dst, WIRE_NONE, WIRE_NONE, off);
-        uint16_t result = emit(OP_VFMA, vec, kind, a, x, y, 0);
+        uint16_t result;
+        if (op->overwrite) {
+            result = emit(OP_VMUL, vec, kind, a, x, WIRE_NONE, 0);
+        } else {
+            uint16_t y = emit(OP_VLOAD, vec, kind, dst, WIRE_NONE, WIRE_NONE, off);
+            result = emit(OP_VFMA, vec, kind, a, x, y, 0);
+        }
         emit(OP_VSTORE, 0, kind, dst, WIRE_NONE, result, off);
     }
     uint16_t step = emit(OP_CONST, FLAG_PURE | FLAG_NONNEG, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,

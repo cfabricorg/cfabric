@@ -456,6 +456,30 @@ def differential_cases():
         }
     """
 
+    out["indexed_scale"] = r"""
+        #include <stdio.h>
+        static void scale(float *y, long dst, float k, const float *x, long src, long n) {
+            for (long i = 0; i < n; ++i) y[dst+i] = (k * x[src+i]);
+        }
+        static void scale64(double *y, const double *x, double k, int n) {
+            for (int i = 2; i < n; ++i) y[i] = k * x[i];
+        }
+        int main(void) {
+            float f[80];
+            double d[80];
+            for (int delta = -9; delta <= 9; ++delta) {
+                for (int n = 0; n <= 33; ++n) {
+                    for (int i = 0; i < 80; ++i) f[i] = d[i] = i + 1;
+                    scale(f, 18 + delta, -1, f, 18, n);
+                    scale64(d + 18 + delta, d + 18, -0.5, n);
+                    for (int i = 0; i < 80; ++i)
+                        printf("%d %d\n", (int)f[i], (int)(d[i] * 16));
+                }
+            }
+            return 0;
+        }
+    """
+
     # unsigned and size_t counters reach the SIMD templates; mixed-sign and
     # mixed-width comparisons must keep their C meaning.
     out["unsigned_simd_counters"] = r"""
@@ -3177,14 +3201,15 @@ def main():
             else:
                 want = None
             variants = [("arm64", [CF, path]), ("x64", [CF_X64, path])]
-            if name == "indexed_axpy":
+            if name in ("indexed_axpy", "indexed_scale"):
+                op = "VFMA" if name == "indexed_axpy" else "VMUL"
                 for arch in ("arm64", "x64"):
                     got = run([CF, "--arch=" + arch, "--emit-only", "--netlist", path], cwd=td)
                     checked += 1
-                    if got.returncode or "VFMA" not in got.stderr:
-                        print("  [FAIL] %s [%s]: expected vector multiply-add" % (name, arch))
+                    if got.returncode or op not in got.stderr:
+                        print("  [FAIL] %s [%s]: expected %s" % (name, arch, op))
                         fails += 1
-            if name in ("indexed_axpy", "count_byte_vectors", "loop_pair_broadcasts", "byte_pair_lanes", "scalar_popcount"):
+            if name in ("indexed_axpy", "indexed_scale", "count_byte_vectors", "loop_pair_broadcasts", "byte_pair_lanes", "scalar_popcount"):
                 variants += [(label + " scalar", [argv[0], "--no-simd", path]) for label, argv in variants]
                 for arch in ("arm64", "x64"):
                     got = run([CF, "--arch=" + arch, "--no-simd", "--emit-only", "--netlist", path], cwd=td)

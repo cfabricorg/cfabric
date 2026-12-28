@@ -2449,6 +2449,7 @@ static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
                            CfStr iv_name, LocalVar *iv_loc, bool bound_is_const,
                            int64_t bound_c, LocalVar *bound_loc) {
     uint32_t assign = tok_find_top((TokRange){start, end}, TOK_PLUSEQ);
+    if (assign == end) assign = tok_find_top((TokRange){start, end}, TOK_ASSIGN);
     if (assign == end) return false;
     TokRange rhs = tok_strip_parens((TokRange){assign + 1, end});
     uint32_t mul = tok_find_top(rhs, TOK_STAR);
@@ -2468,6 +2469,7 @@ static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
     int step = simd_step_elems(bound_is_const, bound_c, y.arr.lanes, 2);
     CfIrAxpy op = {0};
     op.kind = y.arr.vec_kind;
+    op.overwrite = g_cf.tokens[assign].kind == TOK_ASSIGN;
     op.chunks = step / y.arr.lanes;
     op.dst_slot = alloc_temp_int_slot();
     op.src_slot = alloc_temp_int_slot();
