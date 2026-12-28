@@ -1,19 +1,12 @@
 # Chapel numerical frontend
 
-**Status — proposed.** The current [.chpl translator](../../micro/micro_chapel.c)
-is a line-oriented integer subset that emits C internally. The following
-commands reproduce the starting point from the repository root.
-
-```sh
-./cfabric examples/micro/chapel/sum_sq.chpl
-./cfabric --lang=chapel -e 'forall i in 1..4 do writeln(i);'
-```
-
-The first prints 385. The second fails on `forall`. Keep the existing
-[conformance fixtures](../../../tests/frontends/micro/test_micro_conformance.py)
-passing during migration. Preserve the file extension and CLI aliases.
-Report unsupported constructs with a Chapel source location. Never pass
-unknown source lines through as C in the new frontend.
+**Status — experimental.** The [dedicated frontend](../../../docs/chapel.md)
+replaces MicroChapel. It uses a lexer, typed syntax tree and internal C
+lowering. Stages 1 through 3 below are partially implemented. The [frontend
+tests](../../../tests/frontends/chapel/test_chapel.py) cover scalar exports,
+domain iteration, borrowed arrays, promotion, reductions and diagnostics.
+Retain the original [native and Verilog cases](../../../tests/frontends/micro/test_micro_conformance.py)
+as regression fixtures.
 
 ## Standard Chapel compatibility
 
@@ -31,8 +24,10 @@ ownership and race diagnostics are opt-in checks.
 
 ## First vertical slice
 
-Compile this proposed test, check every element against a serial oracle
-and link a callable kernel to a C harness using CFabric alone.
+The [executable ReLU test](../../../examples/chapel/relu.chpl) wraps the
+following operation in a procedure and checks each result. A separate C
+harness calls an exported scalar procedure through the internal Linux
+ARM64 linker. A checked array ABI for C callers remains open.
 
 ```chapel
 const n = 1048579;

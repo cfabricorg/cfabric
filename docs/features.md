@@ -59,7 +59,8 @@ Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength
 | **Typed Forth** (`.tforth`) | Experimental | Stack-effect-checked, with unsafe/direct lowering options |
 | **Lisp** (`.lisp`) | Experimental | Compile-time reader/compiler; lowers directly to IR, with the `LOWERED` `cfrt_lisp_vm` / `cfrt_lisp_vm_capture` as fallback and oracle |
 | **Swift** (`.swift`) | Experimental | Int subset lowered directly to IR (`src/frontend/swift/`, S1/S2: switch, enums, optionals, structs, tuples, SCC RTL mutual recursion; see [`swift.md`](swift.md)) |
-| **Micro-language family** | Experimental | Numeric/HLS subsets: Python, Go, JavaScript, Java, PHP, BASIC, Forth, Julia, MicroLua (`--lang=microlua`), R, Fortran, Pascal, C++, C#, Zig, Nim, MATLAB, Chapel, Odin, D, Ada, Mojo |
+| **Chapel** (`.chpl`) | Experimental | [Typed numerical frontend](chapel.md) with domains, array promotion, `forall` and reductions |
+| **Micro-language family** | Experimental | Numeric/HLS subsets: Python, Go, JavaScript, Java, PHP, BASIC, Forth, Julia, MicroLua (`--lang=microlua`), R, Fortran, Pascal, C++, C#, Zig, Nim, MATLAB, Odin, D, Ada, Mojo |
 | **Assembly** (`.s`) | Supported | In-process encoder for ARM64, x86-64 and RV64; standalone files and C inline `asm` |
 
 Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[hw]`, `@hw`, `@hls`, `// @hls`), and opt-in fixed-point helpers (`cf_q8_8_mul`, `cf_q16_16_mul`, `cf_q15_sat_add`).
