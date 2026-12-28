@@ -1272,8 +1272,7 @@ SwVal sw_string_has_affix(SwiftParser *p, SwVal s, SwVal affix,
 
 
 /* S7e: bounded substring search. An empty needle is always contained. */
-SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle,
-                                int line) {
+static SwVal sw_sequence_match(SwiftParser *p, SwVal s, SwVal needle, int line, int range) {
     if (s.n != 2 || needle.n != 2) sw_die(line, "malformed String value");
     unsigned res_slot = sw_new_slot(p->core);
     unsigned start_slot = sw_new_slot(p->core);
@@ -1288,6 +1287,7 @@ SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle,
     uint32_t found = cf_new_label(line);
     uint32_t done = cf_new_label(line);
 
+    if (range) sw_node(OP_BRZ, 0, 0, needle.w[1], WIRE_NONE, WIRE_NONE, done);
     uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE,
                             needle.w[1], s.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, (int32_t)done);
@@ -1338,7 +1338,27 @@ SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle,
     out.n = 1;
     out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
                        sw_read_slot(res_slot), sw_const(0), WIRE_NONE, 0);
+    if (range) {
+        int bounds = sw_type_intern(p, SW_T_RANGE, SW_TYPE_INT, 0);
+        out.type = sw_type_intern(p, SW_T_OPTIONAL, 0, bounds);
+        out.n = 3;
+        out.w[1] = sw_read_slot(start_slot);
+        out.w[2] = sw_node(OP_ADD, FLAG_PURE, 0, out.w[1], needle.w[1], WIRE_NONE, 0);
+    }
     return out;
+}
+
+SwVal sw_data_range(SwiftParser *p, SwVal data, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "of");
+    sw_expect_sym(p, ":");
+    SwVal needle = sw_convert(p, sw_expr(p, 1), data.type, line);
+    sw_expect_sym(p, ")");
+    return sw_sequence_match(p, data, needle, line, 1);
+}
+
+SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle, int line) {
+    return sw_sequence_match(p, s, needle, line, 0);
 }
 
 

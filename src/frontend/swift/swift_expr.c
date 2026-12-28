@@ -6922,8 +6922,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 continue;
             }
         }
-        if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_SET) &&
-            !strcmp(field, "removeAll")) {
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_SET ||
+                            p->types[v.type].kind == SW_T_DATA) && !strcmp(field, "removeAll")) {
             v = sw_collection_clear(p, v, line);
             continue;
         }
@@ -7118,6 +7118,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             SwVal prefix = sw_convert(p, sw_expr(p, 1), v.type, line);
             sw_expect_sym(p, ")");
             v = sw_string_has_affix(p, v, prefix, 0, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "range")) {
+            v = sw_data_range(p, v, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "removeSubrange")) {
