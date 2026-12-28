@@ -162,15 +162,23 @@ def chapel_formats(tmp, gpu):
 
     for xf in ('FP32', 'FP16', 'BF16'):
         for wf in ('FP32', 'FP16', 'BF16'):
-            ptx = compile_ptx(tmp/'matrix.ptx', ROOT/'examples/chapel/project_batch.chpl',
-                              '--gpu-auto-loop', '-sinputFormat=' + xf, '-sweightFormat=' + wf)
+            flags = ['--gpu-auto-loop', '-sinputFormat=' + xf, '-sweightFormat=' + wf]
+            ptx = compile_ptx(tmp/'matrix.ptx', ROOT/'examples/chapel/project_batch.chpl', *flags)
+            vector = compile_ptx(tmp/'vector.ptx', ROOT/'examples/chapel/project.chpl',
+                                 *flags, f'-sfixedCols={cols}', '-sunroll')
+            assert 'shfl.sync' not in vector and vector.count('fma.rn.f32') == cols
             if gpu:
                 y = (C.c_float * len(expected))()
                 gpu.run(ptx, [encode(x, xf), encode(w, wf), y],
                         [(0, 0), (1, 0), (2, 0), rows, cols, batch], 1, 64)
                 assert list(y) == expected, (xf, wf, list(y), expected)
+                # Fewer threads than rows exercises accumulator reset.
+                v = (C.c_float * rows)()
+                gpu.run(vector, [encode(x[:cols], xf), encode(w, wf), v],
+                        [(0, 0), (1, 0), (2, 0), rows, cols], 1, 4)
+                assert list(v) == expected[:rows], (xf, wf, list(v), expected[:rows])
     if gpu:
-        print('All nine Chapel input and weight formats passed')
+        print('All nine Chapel input and weight formats passed for matrix and unrolled vector')
 
 
 def chapel_matrix(tmp, gpu):

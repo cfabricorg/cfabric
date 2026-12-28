@@ -649,6 +649,19 @@ class Chapel(unittest.TestCase):
         result = run("-sweightFormat=999", "--gpu=metal", "--gpu-auto-loop", EXAMPLES / "project.chpl")
         self.assertNotEqual(result.returncode, 0)
 
+    def test_unrolled_projection(self):
+        opts = ["--gpu=metal", "--gpu-auto-loop", "-sinputFormat=FP16", "-sweightFormat=BF16"]
+        src = EXAMPLES / "project.chpl"
+        result = run(*opts, "-sfixedCols=8", "-sunroll", src)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for marker in ("// cf_grid rows 1", "// cf_arg in x f16", "// cf_arg in w bf16"):
+            self.assertIn(marker, result.stdout)
+        self.assertNotIn("simd_sum(", result.stdout)
+        # Without a compile-time width keep the runtime bound.
+        dynamic = run(*opts, "-sunroll", src)
+        self.assertEqual(dynamic.returncode, 0, dynamic.stderr)
+        self.assertEqual(dynamic.stdout, run(*opts, src).stdout)
+
     def test_cuda_bf16_projection(self):
         src = REFERENCE / "project_bf16.chpl"
         result = run("--gpu=cuda", "--gpu-auto-loop", src)

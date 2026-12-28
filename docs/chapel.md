@@ -231,11 +231,13 @@ CUDA and Metal. Chapel exposes both through typed extern declarations.
 The three dense exports share [ProjectionConfig.chpl](../examples/chapel/ProjectionConfig.chpl).
 Set `-sinputFormat=FP32` and `-sweightFormat=FP16` independently. Each
 accepts `FP32`, `FP16` or `BF16` on supported targets. The selected storage
-types change the pointer contract. Accumulation and output stay FP32.
+types change the pointer contract. Each input uses the same `decode`
+helper specialized by storage type and format. The format tests disappear
+before GPU lowering. Accumulation and output stay FP32.
 
 | Source | Default features | Default weights | Additional settings |
 |---|---|---|---|
-| `project.chpl` | FP32 | FP32 | `ColumnCount`, `fixedCols` |
+| `project.chpl` | FP32 | FP32 | `ColumnCount`, `fixedCols`, `unroll` |
 | `project_batch.chpl` | FP32 | BF16 | |
 | `project_residual.chpl` | FP32 | BF16 | `useBias`, `useResidual` |
 
@@ -582,10 +584,16 @@ Use the CUDA probe built above for variable bounds. For a literal, build
 the probe with the matching width so validation covers the exact row stride.
 A positive `fixedCols` sets the reduction length at compile time. The caller
 must pass the matching `cols` and provide full rows of that width.
+For short rows, add `-sunroll` to expand the entire dot product with
+`for param`. Each GPU thread then computes one output at a time in column
+order. This changes rounding compared with a warp reduction. Code size
+grows with the width. Without a positive `fixedCols`, `-sunroll` leaves
+the dynamic reduction in place.
 
 ```sh
 ./cfabric --gpu=cuda --gpu-auto-loop '-sColumnCount=int(64)' -o /tmp/wide.ptx examples/chapel/project.chpl
 ./cfabric --gpu=cuda --gpu-auto-loop -sfixedCols=2048 -o /tmp/fixed.ptx examples/chapel/project.chpl
+./cfabric --gpu=cuda --gpu-auto-loop -sfixedCols=8 -sunroll -o /tmp/short.ptx examples/chapel/project.chpl
 cc -O2 -DPROJECT_CUDA -DPROJECT_FIXED_COLS=2048 -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"$PWD" -ldl -o /tmp/project-fixed
 /tmp/project-cuda /tmp/wide.ptx
 /tmp/project-fixed /tmp/fixed.ptx
