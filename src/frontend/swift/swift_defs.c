@@ -2421,6 +2421,9 @@ static unsigned sw_queue_closure(SwiftParser *p, int type, int line, int shared)
 
 /* Keep function references thin. An escaping closure with captures uses
  * a negated arena address so the same Swift slot can hold either form. */
+static SwVal sw_capture_local_function(SwiftParser *p, SwVar *local, int type, int line,
+                                        int borrowed, SwCaptureUpdates *updates);
+
 static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returning, int borrowed, SwCaptureUpdates *updates, SwGenMethod *local) {
     SwLexer scan = p->lex;
     int count = 0, words = 1, depth = 1, member = 0;
@@ -2478,7 +2481,7 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
                     (!borrowed && sw_managed_type(p, v->type))))
                     sw_die(line, "unsupported mutable or managed capture '%s'", v->name);
                 vars[count++] = v;
-                words += v->n;
+                words += v->local_function.line ? 1 : v->n;
             }
         }
         member = scan.t.kind == SW_SYM && !strcmp(scan.t.text, ".");
@@ -2496,6 +2499,12 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
     for (int k = 0; k < count; k++) {
         SwVar *v = vars[k];
         strcpy(p->default_closures[index].captures[k].name, v->name);
+        if (v->local_function.line) {
+            SwVal function = sw_capture_local_function(p, v, SW_TYPE_INVALID, line, 0, NULL);
+            p->default_closures[index].captures[k].type = function.type;
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, function.w[0], offset++ * 8);
+            continue;
+        }
         p->default_closures[index].captures[k].type = v->type;
         p->default_closures[index].captures[k].weak = v == weak;
         if (updates && v->is_var && v != weak) {
@@ -2517,7 +2526,8 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
     return value;
 }
 
-SwVal sw_local_callback(SwiftParser *p, SwVar *local, int type, int line, SwCaptureUpdates *updates) {
+static SwVal sw_capture_local_function(SwiftParser *p, SwVar *local, int type, int line,
+                                        int borrowed, SwCaptureUpdates *updates) {
     SwLexer call = p->lex;
     unsigned saved = p->var_count;
     p->var_count = (unsigned)(local - p->vars);
@@ -2526,15 +2536,22 @@ SwVal sw_local_callback(SwiftParser *p, SwVar *local, int type, int line, SwCapt
     p->lex.t = local->local_function.t;
     SwGenMethod fn = {0};
     sw_local_signature(p, &fn, line);
-    if (fn.ret_type != p->types[type].inner || sw_callback_parameters(p, fn.ptypes, fn.nparams) != p->types[type].ref)
+    int params = sw_callback_parameters(p, fn.ptypes, fn.nparams);
+    int result = fn.ret_type == SW_TYPE_VOID ? sw_type_intern(p, SW_T_UNIT, 0, 0) : fn.ret_type;
+    if (type == SW_TYPE_INVALID) type = sw_type_intern(p, SW_T_CALLBACK, params, result);
+    if (result != p->types[type].inner || params != p->types[type].ref)
         sw_die(line, "local function does not match callback parameter");
     int index = p->default_closure_count;
-    SwVal value = sw_capture_closure(p, type, line, 0, 1, updates, &fn);
+    SwVal value = sw_capture_closure(p, type, line, 0, borrowed, updates, &fn);
     p->default_closures[index].local_function = 1;
     p->default_closures[index].body = local->local_function;
     p->var_count = saved;
     p->lex = call;
     return value;
+}
+
+SwVal sw_local_callback(SwiftParser *p, SwVar *local, int type, int line, SwCaptureUpdates *updates) {
+    return sw_capture_local_function(p, local, type, line, 1, updates);
 }
 
 SwVal sw_argument_closure(SwiftParser *p, int type, int line, SwCaptureUpdates *updates) {
