@@ -3,6 +3,7 @@ from pathlib import Path
 import importlib.util
 import platform
 import re
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -654,6 +655,107 @@ class Chapel(unittest.TestCase):
                 self.assertIn("// cf_simdgroup_matrix 8 8 8", result.stdout)
         result = run("-sweightFormat=999", "--gpu=metal", "--gpu-auto-loop", EXAMPLES / "project.chpl")
         self.assertNotEqual(result.returncode, 0)
+
+    def test_gpu_cache(self):
+        src = EXAMPLES / "project.chpl"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cache = root / "kernels"
+            opts = ["--gpu-cache=" + str(cache), "--gpu-auto-loop"]
+            for backend in ("cuda", "metal", "hip"):
+                flags = ["--gpu=" + backend, *opts]
+                fresh = run(*flags, src)
+                hit = run(*flags, src)
+                self.assertEqual(fresh.returncode, 0, fresh.stderr)
+                self.assertIn("cache miss", fresh.stderr)
+                self.assertIn("cache hit", hit.stderr)
+                self.assertTrue(fresh.stdout)
+                self.assertEqual(fresh.stdout, hit.stdout)
+                self.assertEqual(fresh.stdout, run(flags[0], "--gpu-auto-loop", src).stdout)
+            self.assertEqual(len(list(cache.iterdir())), 3)
+            cuda = ["--gpu=cuda", *opts]
+            for flag in ("-sweightFormat=BF16", "--gpu-sm=110a", "--gpu-inline-args", "--gpu-schedule=auto"):
+                result = run(*cuda, flag, src)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("cache miss", result.stderr)
+                self.assertEqual(result.stdout, run("--gpu=cuda", "--gpu-auto-loop", flag, src).stdout)
+            a, b = root / "first.ptx", root / "second.ptx"
+            first = run(*cuda, "-o", a, src)
+            second = run(*cuda, "-o", b, src)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn("cache hit", second.stderr)
+            self.assertEqual(a.read_bytes(), b.read_bytes())
+            for flag in ("--safe", "--netlist"):
+                result = run(*cuda, flag, src)
+                self.assertEqual(result.returncode, 0, result.stderr[:300])
+                self.assertIn("cache bypassed", result.stderr)
+                if flag == "--netlist":
+                    self.assertIn("=== IP Core:", result.stderr)
+            # A different compiler executable gets a separate entry.
+            copy = shutil.copy2(CF, root / "cfabric")
+            for status in ("miss", "hit"):
+                result = subprocess.run([copy, *cuda, src], check=True, capture_output=True,
+                                        text=True, timeout=20)
+                self.assertIn("cache " + status, result.stderr)
+
+    def test_gpu_cache_dependencies(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cache, modules = root / "cache", root / "lib"
+            modules.mkdir()
+            sizes = modules / "Sizes.chpl"
+            sizes.write_text("param n = 1;")
+            (modules / "Config.chpl").write_text("use Sizes; param scale = n;")
+            src = root / "kernel.chpl"
+            src.write_text("""use CTypes; use Config;
+                export proc scaleBy(x: c_ptrConst(real(32)), y: c_ptr(real(32)), rows: int(32)) {
+                    forall i in 0..<rows do y[i] = x[i] * (scale:real(32));
+                }""")
+            opts = ["--gpu=cuda", "--gpu-auto-loop", "-M", modules, "--gpu-cache=" + str(cache), src]
+            def compile_miss():
+                fresh = run(*opts)
+                self.assertEqual(fresh.returncode, 0, fresh.stderr)
+                self.assertIn("cache miss", fresh.stderr)
+                self.assertIn("cache hit", run(*opts).stderr)
+                return fresh.stdout
+            first = compile_miss()
+            sizes.write_text("param n = 2;")
+            second = compile_miss()
+            self.assertNotEqual(first, second)
+            (root / "Sizes.chpl").write_text("param n = 3;")
+            third = compile_miss()
+            self.assertNotEqual(second, third)
+            src.write_text(src.read_text().replace("x[i] *", "x[i] +"))
+            self.assertNotEqual(third, compile_miss())
+            count = len(list(cache.iterdir()))
+            src.write_text("use Missing;")
+            self.assertNotEqual(run(*opts).returncode, 0)
+            self.assertEqual(len(list(cache.iterdir())), count)
+
+    def test_gpu_cache_recovery(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cache = root / "cache"
+            opts = ["--gpu=cuda", "--gpu-auto-loop", "--gpu-cache=" + str(cache),
+                    EXAMPLES / "project.chpl"]
+            jobs = [subprocess.Popen([CF, *opts], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    for _ in range(4)]
+            expected = run(opts[0], opts[1], opts[-1]).stdout.encode()
+            for job in jobs:
+                output, err = job.communicate(timeout=20)
+                self.assertEqual(job.returncode, 0, err)
+                self.assertEqual(output, expected)
+            entry, = cache.iterdir()
+            original = entry.read_bytes()
+            for bad in (original[:20], original[:-1] + b"!"):
+                entry.write_bytes(bad)
+                result = run(*opts)
+                self.assertIn("cache miss", result.stderr)
+                self.assertEqual(result.stdout.encode(), expected)
+                self.assertEqual(entry.read_bytes(), original)
+            result = run(*opts[:2], "--gpu-cache=" + str(entry), opts[-1])
+            self.assertIn("cache unavailable", result.stderr)
+            self.assertEqual(result.stdout.encode(), expected)
 
     def test_cuda_schedule(self):
         opts = ["--gpu=cuda", "--gpu-auto-loop"]

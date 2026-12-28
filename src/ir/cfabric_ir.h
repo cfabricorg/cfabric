@@ -2512,9 +2512,11 @@ uint32_t cf_jvm_heap_bytes(void);
 /* The generated MSL parameter signals a buffer with a 32-bit byte count followed by text. */
 #define CF_METAL_STDOUT_CAPACITY (64u * 1024u)
 #define CF_METAL_STDOUT_PARAM "device atomic_uint *cf_stdout [[buffer(2)]]"
+#define GPU_SRC_CAPACITY (4u * 1024u * 1024u)
 void     cf_gpu_emit_source(void);
 const char *cf_gpu_source(void);
 uint32_t cf_gpu_source_len(void);
+bool cf_gpu_restore_source(const char *text, size_t length);
 uint32_t cf_gpu_entry_core(void);  /* id of the emitted cf_k_N kernel */
 int      cf_gpu_launch(const char *source, uint64_t *args, unsigned nargs,
                        unsigned char *globals, size_t globals_bytes,

@@ -31,6 +31,7 @@ const char *ch_module_source(Parser *p, Lexeme name, Module *module) {
         if (!read || memchr(source, 0, size)) ch_error(p, name, "cannot read module '%s'", path);
         cf_safe_add_input(path);
         module->path = path;
+        module->source = source;
         return source;
     }
     ch_error(p, name, "cannot find module '%s' (expected %s.chpl beside input or in -M paths)",

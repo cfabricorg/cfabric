@@ -253,6 +253,31 @@ its load and arithmetic. The argument list stays fixed, so callers still
 pass the bias and skip buffers. For a plain matrix with two input buffers
 use `project_batch.chpl`.
 
+### Reusing compiled GPU source
+
+Pass `--gpu-cache=DIR` with `--gpu-auto-loop` to cache CUDA PTX, HIP C
+or Metal source across CFabric invocations. For example, run this twice
+to see a miss followed by a hit on stderr.
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-schedule=auto \
+  --gpu-cache="$HOME/.cfabric-chapel" -sweightFormat=BF16 \
+  -o /tmp/project.ptx examples/chapel/project.chpl
+```
+
+CFabric creates the final directory if its parent exists. Use a directory
+you own, with group and other write access disabled. An unavailable cache
+falls back to compilation. Entries are checksummed and published by atomic
+rename. Remove the directory to reclaim the space.
+
+Each invocation still parses Chapel and resolves imports. A hit skips
+lowering, optimization and GPU source emission. The key covers compiler
+file identity and timestamps, input and module contents and paths, target,
+and ordered compilation options including `-s`, `-M` and the schedule.
+Changing only the name passed to `-o` reuses an entry. Safe mode, profile
+builds and diagnostic requests such as `--netlist` bypass the cache.
+The GPU driver remains responsible for compiling and loading the result.
+
 ## Chapel GPU projection
 
 Select a void export with a single `forall i in 0..<n`, optional scalar

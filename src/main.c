@@ -389,6 +389,7 @@ static void print_usage(void) {
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
 #if CF_FRONTEND_CHAPEL
         "  --gpu-schedule=auto|thread|warp  Select a Chapel CUDA row reduction schedule\n"
+        "  --gpu-cache=<dir>       Reuse Chapel GPU kernel source across compilations\n"
 #endif
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
         "  -                      Read source from stdin (default C, --lang=ts for TypeScript)\n"
@@ -607,6 +608,15 @@ static bool chapel_input(int argc, char **argv) {
 
 static int chapel_option(int argc, char **argv, int i, ChapelOptions *options) {
     const char *arg = argv[i];
+    if (!strncmp(arg, "--gpu-cache=", 12)) {
+        if (!arg[12]) cf_die(0, "--gpu-cache requires a directory");
+        if (options) {
+            options->cache_dir = arg + 12;
+            options->argc = argc;
+            options->argv = argv;
+        }
+        return 1;
+    }
     if (!strncmp(arg, "--gpu-schedule=", 15)) {
         ChapelSchedule schedule;
         if (!strcmp(arg + 15, "auto")) schedule = CH_SCHEDULE_AUTO;
@@ -6005,6 +6015,9 @@ static int run_cli(int argc, char **argv) {
     }
 #endif
 #if CF_FRONTEND_CHAPEL
+    if (chapel_options.cache_dir && (lang != CF_LANG_CHAPEL || !gpu_mode ||
+        !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)))
+        cf_die(0, "--gpu-cache requires a Chapel GPU target with --gpu-auto-loop");
     if (chapel_options.schedule && (lang != CF_LANG_CHAPEL || g_cf.target_arch != ARCH_CUDA ||
         !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)))
         cf_die(0, "--gpu-schedule requires Chapel --gpu=cuda --gpu-auto-loop");

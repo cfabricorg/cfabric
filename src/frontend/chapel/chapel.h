@@ -9,6 +9,9 @@ typedef struct {
     const char *dirs[CH_MAX_DIRS];
     int dir_count;
     ChapelSchedule schedule;
+    const char *cache_dir;
+    int argc;
+    char **argv;
 } ChapelOptions;
 
 extern ChapelOptions chapel_options;

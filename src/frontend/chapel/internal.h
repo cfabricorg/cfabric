@@ -17,7 +17,7 @@ typedef struct Symbol Symbol;
 typedef struct Expr Expr;
 typedef struct Stmt Stmt;
 typedef struct Module {
-    const char *name, *path;
+    const char *name, *path, *source;
     bool loading;
     Symbol *symbols;
     struct Module *next;
@@ -106,6 +106,9 @@ void ch_destroy(Parser *p);
 void ch_error(Parser *p, Lexeme t, const char *fmt, ...)
     __attribute__((noreturn, format(printf, 3, 4)));
 const char *ch_module_source(Parser *p, Lexeme name, Module *module);
+const char *ch_cache_path(Parser *p, const char *source);
+bool ch_cache_load(const char *path);
+void ch_cache_store(const char *path);
 void ch_scan(Parser *p);
 static inline Scanner ch_position(Parser *p) {
     return (Scanner){p->cursor, p->line_start, p->line, p->token};

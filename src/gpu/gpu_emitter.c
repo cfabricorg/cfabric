@@ -13,7 +13,6 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-#define GPU_SRC_CAPACITY (4u * 1024u * 1024u)
 #define CF_GPU_RET_SLOT  255u
 #define CF_GPU_FRAME_STRIDE 65536u /* per-thread private frame + call stack */
 #define CF_GPU_CALL_STACK_OFF 32768u /* call frames within the private frame */
@@ -68,6 +67,16 @@ static void gpu_printf(const char *fmt, ...) {
 
 const char *cf_gpu_source(void) { return s_gpu_src; }
 uint32_t cf_gpu_source_len(void) { return (uint32_t)s_gpu_len; }
+
+/* For source-only emission. Launch and persistent-kernel state still
+ * require a full compilation. */
+bool cf_gpu_restore_source(const char *text, size_t length) {
+    if (!length || length >= sizeof(s_gpu_src)) return false;
+    memcpy(s_gpu_src, text, length);
+    s_gpu_src[length] = 0;
+    s_gpu_len = length;
+    return true;
+}
 
 static bool is_fp(uint16_t wire) { return (g_cf.nodes[wire].flags & FLAG_FLOAT) != 0; }
 static bool is_f32(uint16_t wire) { return (g_cf.nodes[wire].flags & FLAG_F32) != 0; }

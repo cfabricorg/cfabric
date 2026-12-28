@@ -933,6 +933,11 @@ void ch_lower(Parser *p) {
 void chapel_compile_pipeline(const char *source, const char *path, const ChapelOptions *options) {
     Parser p = {.options = options, .path = path, .cursor = source, .line_start = source, .line = 1};
     ch_parse(&p);
+    const char *cache = options->cache_dir ? ch_cache_path(&p, source) : NULL;
+    if (cache && ch_cache_load(cache)) {
+        ch_destroy(&p);
+        return;
+    }
     ch_lower(&p);
     Parser metal = {.metal = true, .next_id = p.next_id};
     if (g_cf.target_arch == ARCH_METAL && !(g_cf.cli_flags & CLI_OVERFLOW)) {
@@ -943,5 +948,6 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
     cf_compile_pipeline(p.code);
     g_cf.metal_body = NULL;
     free(metal.code);
+    if (cache) ch_cache_store(cache);
     ch_destroy(&p);
 }
