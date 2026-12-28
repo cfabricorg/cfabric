@@ -3667,6 +3667,20 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         expect_tok(TOK_RPAREN, "')'");
         return (ExprVal){emit_const_int(0), make_type(TY_VOID)};
     }
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cfabric_bf16"))) {
+        ExprVal a = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        if (a.type.base != TY_U16 || a.type.ptr_depth || a.type.is_array)
+            cf_die((int)line, "__builtin_cfabric_bf16 requires an unsigned short");
+        /* Scalar remainder or non-SIMD target. Preserve all exponent and
+         * payload bits by reinterpreting the shifted word as FP32. */
+        uint16_t bits = emit_node(OP_SHL_IMM, FLAG_PURE, 16, a.wire, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t slot = wide_slot();
+        emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 0), wide_addr(slot), WIRE_NONE, bits, 0);
+        uint16_t fp = emit_node(OP_MEM_LD, FLAG_FLOAT | FLAG_F32, MEM_AUX(MEM_F32, 0) | MEM_AUX_VOLATILE,
+                                wide_addr(slot), WIRE_NONE, WIRE_NONE, 0);
+        return (ExprVal){fp, make_type(TY_F32)};
+    }
     if (cf_str_eq(name, CF_STR_LIT("__builtin_bswap16"))) return synth_bswap(2, line);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_bswap32"))) return synth_bswap(4, line);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_bswap64"))) return synth_bswap(8, line);

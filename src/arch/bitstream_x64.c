@@ -3498,6 +3498,18 @@ static void emit_one_core_x64(IPCore *core) {
             store_xvec(n, xd);
             break;
         }
+        case OP_VBF16_F32: {
+            /* Interleave zero low words with the BF16 high words (SSE2). */
+            int xs = load_xvec(n->in0, 0);
+            int xd = dst_xfp(n, 0);
+            int t = xs == 1 ? 2 : 1;
+            eb(0x66); eb(0x0F); eb(0xEF); modrm_rr(t, t); /* pxor */
+            eb(0x66); rex(false, t, 0, xs); eb(0x0F);
+            eb(n->imm ? 0x69 : 0x61); modrm_rr(t, xs); /* punpckhwd / punpcklwd */
+            if (xd != t) x_movsd_rr(xd, t, false);
+            store_xvec(n, xd);
+            break;
+        }
         case OP_VPACK2: {
             int xn = load_xfp(n->in0, 0);
             int xm = load_xfp(n->in1, 1);

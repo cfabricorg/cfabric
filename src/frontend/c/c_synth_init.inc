@@ -1017,6 +1017,7 @@ static void scan_for_body_features(uint32_t start, uint32_t end,
                 !tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("fabsf")) &&
                 !tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("floor")) &&
                 !tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("floorf")) &&
+                !tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("__builtin_cfabric_bf16")) &&
                 !tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("abs"))) {
                 *has_call = true;
             }

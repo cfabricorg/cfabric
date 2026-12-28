@@ -4420,6 +4420,14 @@ static void emit_one_core_arm64(IPCore *core) {
             store_fp_dst(n, vd);
             break;
         }
+        case OP_VBF16_F32: {
+            uint32_t vn = load_fp_op(n->in0, 0);
+            uint32_t vd = dst_fp_reg(n, 0);
+            /* shll/shll2 vd.4s, vn.{4h,8h}, #16 */
+            emit32((n->imm ? 0x6E613800u : 0x2E613800u) | (vn << 5) | vd);
+            store_fp_dst(n, vd);
+            break;
+        }
         case OP_VPACK2: {
             uint32_t vn = load_fp_op(n->in0, 0);
             uint32_t vm = load_fp_op(n->in1, 1);

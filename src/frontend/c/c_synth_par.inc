@@ -1466,7 +1466,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     int p0_slot = alloc_temp_int_slot();
                     /* A sum of squares needs just one input stream. Slot numbers
                      * are unique only within the same storage class. */
-                    bool square = is_dot && x.arr.is_glob == y.arr.is_glob &&
+                    bool bf16 = is_dot && y.arr.base_ty == TY_U16;
+                    bool square = is_dot && !bf16 && x.arr.is_glob == y.arr.is_glob &&
                                   x.arr.on_stack == y.arr.on_stack && x.arr.id == y.arr.id &&
                                   x.offset == y.offset;
                     int p1_slot = is_dot && !square ? alloc_temp_int_slot() : -1;
@@ -1502,7 +1503,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ab, slm, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, e_slot);
                     if (p1_slot >= 0) {
                         uint16_t bb = emit_simd_row_base(&y);
-                        emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, bb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p1_slot);
+                        uint16_t start = bf16 ? emit_simd_scaled_iv(iv0, y.arr.elem_sh) : siv;
+                        emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, bb, start, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p1_slot);
                     }
                     emit_block_label(lbl_vec);
                     {
@@ -1513,8 +1515,16 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         uint16_t a0  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p0, WIRE_NONE, WIRE_NONE, 0);
                         uint16_t a1  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p0, WIRE_NONE, WIRE_NONE, 16);
                         if (is_dot) {
-                            uint16_t b0 = square ? a0 : emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p1, WIRE_NONE, WIRE_NONE, 0);
-                            uint16_t b1 = square ? a1 : emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p1, WIRE_NONE, WIRE_NONE, 16);
+                            uint16_t b0 = a0, b1 = a1;
+                            if (bf16) {
+                                uint8_t flags = FLAG_PURE | FLAG_FLOAT;
+                                uint16_t packed = emit_node(OP_VLOAD, flags, VEC_I8x16, p1, WIRE_NONE, WIRE_NONE, 0);
+                                b0 = emit_node(OP_VBF16_F32, flags, VEC_F32x4, packed, WIRE_NONE, WIRE_NONE, 0);
+                                b1 = emit_node(OP_VBF16_F32, flags, VEC_F32x4, packed, WIRE_NONE, WIRE_NONE, 1);
+                            } else if (!square) {
+                                b0 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p1, WIRE_NONE, WIRE_NONE, 0);
+                                b1 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p1, WIRE_NONE, WIRE_NONE, 16);
+                            }
                             if (is_fp) {
                                 ac0 = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, a0, b0, ac0, 0);
                                 ac1 = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, a1, b1, ac1, 0);
@@ -1537,7 +1547,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         uint16_t np0 = emit_node(OP_ADD, FLAG_PURE, 0, p0, k32, WIRE_NONE, 0);
                         emit_node(OP_FFLOP_WR, 0, 0, np0, WIRE_NONE, WIRE_NONE, p0_slot);
                         if (p1_slot >= 0) {
-                            uint16_t np1 = emit_node(OP_ADD, FLAG_PURE, 0, p1, k32, WIRE_NONE, 0);
+                            uint16_t np1 = emit_node(OP_ADD, FLAG_PURE, 0, p1, bf16 ? emit_const_int(16) : k32, WIRE_NONE, 0);
                             emit_node(OP_FFLOP_WR, 0, 0, np1, WIRE_NONE, WIRE_NONE, p1_slot);
                         }
                         uint16_t ep  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
@@ -2272,6 +2282,26 @@ static bool match_simd_row(TokRange r, CfStr iv, LocalVar *iv_loc,
     return resolve_simd_arr(tok_name(&t[r.s]), iv_loc, bound_loc, &row->arr);
 }
 
+/* Keep packed BF16 inputs out of the ordinary same-width templates.
+ * One 16-byte load supplies the two FP32 vectors for a dot iteration. */
+static bool match_bf16_input(TokRange r, CfStr iv, SimdRow *row) {
+    if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) return false;
+    r = tok_strip_parens(r);
+    const Token *t = &g_cf.tokens[r.s];
+    if (r.e - r.s != 7 || t[0].kind != TOK_IDENT ||
+        !cf_str_eq(tok_name(t), CF_STR_LIT("__builtin_cfabric_bf16")) ||
+        t[1].kind != TOK_LPAREN || t[2].kind != TOK_IDENT || t[3].kind != TOK_LBRACK ||
+        !tok_is_ident_eq(&t[4], iv) || t[5].kind != TOK_RBRACK || t[6].kind != TOK_RPAREN)
+        return false;
+    int li = cf_synth_find_local(tok_name(&t[2]));
+    if (li < 0) return false;
+    LocalVar *v = &s_locals[li];
+    if (v->on_stack || v->type.ptr_depth != 1 || v->type.is_array ||
+        v->type.base != TY_U16 || v->type.volatile_quals || v->type.atomic_level) return false;
+    *row = (SimdRow){.arr = {.id = v->slot, .base_ty = TY_U16, .elem_sh = 1, .elem_sz = 2}};
+    return true;
+}
+
 /* Share the row recognizer with AXPY. Extended indexing is limited to
  * native floating reductions so an integer accumulator cannot also be a
  * changing row offset. GPU threads have their own reduction schedule. */
@@ -2281,6 +2311,9 @@ static bool match_simd_reduction(uint32_t start, uint32_t end, CfStr iv, LocalVa
     uint32_t mul = tok_find_top(rhs, TOK_STAR);
     *dot = mul != rhs.e;
     if (!match_simd_row((TokRange){rhs.s, mul}, iv, iv_loc, bound, x)) return false;
+    if (*dot && x->arr.base_ty == TY_F32 &&
+        match_bf16_input((TokRange){mul + 1, rhs.e}, iv, y))
+        return sum_register(iv_loc) && (!bound || sum_register(bound));
     if (*dot && (!match_simd_row((TokRange){mul + 1, rhs.e}, iv, iv_loc, bound, y) ||
                  x->arr.base_ty != y->arr.base_ty)) return false;
     if (!x->offset && (!*dot || !y->offset)) return true;
