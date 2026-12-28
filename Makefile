@@ -1051,6 +1051,8 @@ endif
 # Compile the actual pmai entry point and follow its Swift source imports.
 # Only source trees are read from the dependency checkout directory.
 PMAI_CHECKOUTS ?= $(PMAI_DIR)/MaiCore/.build/checkouts
+# Swift Crypto's source implementation avoids importing a binary CryptoKit module.
+PMAI_SWIFT_FLAGS ?= -DCRYPTO_IN_SWIFTPM -DCRYPTO_IN_SWIFTPM_FORCE_BUILD_API
 PMAI_SWIFT_PACKAGES = swift-crypto swift-nio swift-qrcode-generator swift-asn1
 .PHONY: pmai-cli-object
 pmai-cli-object: $(TARGET)
@@ -1061,7 +1063,7 @@ pmai-cli-object: $(TARGET)
 	done
 	./$(TARGET) -I "$(MAICORE_SOURCES)/CMaiWinHTTP/include" -c -o build/mai_winhttp.o "$(MAICORE_SOURCES)/CMaiWinHTTP/mai_winhttp.c"
 	./$(TARGET) --grow-buffers -I "$(MAICORE_SOURCES)" \
-		$(foreach package,$(PMAI_SWIFT_PACKAGES),-I "$(PMAI_CHECKOUTS)/$(package)/Sources") \
+		$(PMAI_SWIFT_FLAGS) $(foreach package,$(PMAI_SWIFT_PACKAGES),-I "$(PMAI_CHECKOUTS)/$(package)/Sources") \
 		-I "$(PMAI_CHECKOUTS)/swift-crypto/Sources/CCryptoBoringSSL/include" \
 		-c -o build/MaiCommand.o "$(MAICORE_SOURCES)/MaiCommand/Main.swift"
 
