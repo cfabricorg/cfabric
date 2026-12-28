@@ -12095,6 +12095,11 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             }
             bool message = cf_str_eq(member.text, CF_STR_LIT("msg"));
             bool error_code = cf_str_eq(member.text, CF_STR_LIT("code"));
+            if (single_pointer_target(value.type) == VT_ERROR &&
+                (message || error_code || cf_str_eq(member.text, CF_STR_LIT("str")))) {
+                guard_or_panic(p, value.wire, "nil error reference");
+                value = load_field(p, value, &(VField){.type = VT_ERROR});
+            }
             if (underlying(value.type) == VT_ERROR && cf_str_eq(member.text, CF_STR_LIT("str"))) {
                 expect(p, ')', "')' after error method");
                 value = error_string(p, value, member.line);
@@ -17346,6 +17351,7 @@ static bool comptime_control(VParser *p, VJoin *join, bool file_scope) {
 
 static bool c_for_header(VLexer lex) {
     unsigned parens = 0, brackets = 0;
+    bool initializer = false;
     while (lex.token.kind) {
         switch (lex.token.kind) {
         case '(': parens++; break;
@@ -17353,6 +17359,9 @@ static bool c_for_header(VLexer lex) {
         case '[': brackets++; break;
         case ']': if (brackets) brackets--; break;
         case ';': if (!parens && !brackets) return true; break;
+        case V_DECLARE: case '=':
+            if (!parens && !brackets) initializer = true;
+            break;
         case V_FN:
             v_advance(&lex);
             while (lex.token.kind && lex.token.kind != '{' && lex.token.kind != ';')
@@ -17363,7 +17372,12 @@ static bool c_for_header(VLexer lex) {
             v_advance(&lex);
             if (lex.token.kind == '{' && !v_skip_group(&lex, '{')) return false;
             continue;
-        case '{': if (!parens && !brackets) return false; break;
+        case '{':
+            /* A struct or map initializer can precede the first semicolon. */
+            if (!parens && !brackets && !initializer) return false;
+            if (!v_skip_group(&lex, '{')) return false;
+            if (!parens && !brackets) return lex.token.kind == ';';
+            continue;
         }
         v_advance(&lex);
     }
