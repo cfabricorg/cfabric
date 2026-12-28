@@ -650,6 +650,22 @@ warps always use one thread per row. Automatic selection leaves other
 reductions and matrix grids on their existing schedules. Explicitly
 unrolled dots have no reduction to schedule.
 
+Run the schedule comparison twice to exercise cache misses and hits.
+
+```sh
+python3 bench/chapel_cuda_specialization.py --schedules --cache-dir "$HOME/.cfabric-chapel"
+```
+
+The [schedule comparison on Thor](../bench/chapel_cuda_schedules_thor.csv)
+used nine cached kernels, one per schedule and weight format, across
+six widths. The launch grid followed the expected mapping above. The
+automatic cutoff selected the faster of the two forced schedules at all
+18 measured points. For 16,384 rows of eight BF16 weights, median launch
+time was 5.770 µs with `auto`, 5.788 µs with `thread` and 27.088 µs with
+`warp`. At 64 BF16 weights, `auto` took 37.179 µs and `warp` took
+34.737 µs. Runtime dispatch and other work on the shared device can
+affect timings. Measure the crossover for your workloads.
+
 Run `python3 bench/chapel_cuda_specialization.py` with a CUDA device to
 compare the dynamic reduction, a fixed bound and full unrolling. The
 [Thor samples](../bench/chapel_cuda_specialization_thor.csv) use 16,384
