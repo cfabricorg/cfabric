@@ -52,13 +52,13 @@ known domain coordinate directly. Hosted array programs use `calloc` and
 `free`. Invalid extents, bounds errors and allocation failures terminate
 the generated process. Avoid these paths inside a long-lived embedded host.
 
-The current implementation lowers supported `forall` bodies to serializable
+The host implementation lowers supported `forall` bodies to serializable
 loops. Use `--parallel=N` to enable CFabric's automatic CPU loop dispatch.
 Only eligible loops are outlined. Check actual dispatch in diagnostics.
 This is not a general implementation of task intents or a race detector.
 
 Modules, overloads, general generics, slicing, user-defined iterators,
-`coforall`, synchronization variables, distributed locales and GPU placement
+`coforall`, synchronization variables, distributed locales and general GPU placement
 remain open. Full Chapel compatibility and numerical parity across targets
 have not been established.
 
@@ -77,3 +77,81 @@ a different order, so floating-point results can differ from a serial fold.
                     n: int(32)): real(32) {
         return + reduce [i in 0..<n] x[i] * w[i];
     }
+
+Use `--overflow-checks` for the shared compiler's checked integer operations
+and conversions. A violation traps the generated program. This option can
+inhibit vectorization. Pointer extents and floating-point exceptions remain
+the caller's responsibility.
+
+## Contiguous reductions
+
+The [projection](../examples/chapel/project.chpl) takes row-major weights
+and a contiguous feature vector. The common C, Fab and Chapel lowering
+recognizes FP32 and FP64 dot products with a loop-invariant signed 64-bit
+row offset. Native SIMD uses two accumulators, then handles the tail in
+scalar order. A sum of squares consumes a single input stream. Use
+`CF_SIMD_DEBUG=1`, `--netlist` and a `--no-simd` control to inspect the choice.
+
+For packed weights, C can use `__builtin_cfabric_bf16(w[i])` with an
+`unsigned short` input. It preserves the BF16 bits as the high half of an
+FP32 word. In `sum += x[i] * __builtin_cfabric_bf16(w[i]);` the ARM64 and
+x64 paths can widen eight weights from a single 16-byte load with no FP32
+scratch row. Use `__has_builtin(__builtin_cfabric_bf16)` to guard the
+extension. This conversion is currently exposed through C.
+
+## Chapel GPU projection
+
+Select a void export with a single `forall i in 0..<n`, optional immutable
+locals and one `output[i] = expression` using read-only inputs. Use a
+one-dimensional launch, disjoint device buffers and validated extents.
+The grid-stride loop covers more rows than threads. A CUDA block with a
+multiple of 32 threads can distribute an indexed FP32 sum with an `int(32)`
+upper bound over a warp. Every lane participates, including lanes with zero
+contributions. Other block sizes, HIP and Metal use one thread per output.
+Warp reductions change the addition order. The CLI rejects `--gpu-run` and
+persistent launches for this pointer-based mapping.
+
+Build the [host and device probe](../bench/chapel_project.c) from the root.
+The GPU probes require the relevant vendor runtime and compiler. The host
+driver for these probes uses the system C compiler.
+
+```sh
+make -j8 cfabric lib
+./cfabric -c -o /tmp/project.o examples/chapel/project.chpl
+./cfabric --link -o /tmp/project bench/chapel_project.c /tmp/project.o
+taskset -c 6 /tmp/project
+
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-kernel=project examples/chapel/project.chpl -o /tmp/project.ptx
+cc -O2 -DPROJECT_CUDA -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"$PWD" -ldl -o /tmp/project-cuda
+/tmp/project-cuda /tmp/project.ptx
+
+./cfabric --gpu=hip --gpu-auto-loop --gpu-kernel=project examples/chapel/project.chpl -o /tmp/project.hip
+cc -O2 -DPROJECT_HIP -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"$PWD" -ldl -o /tmp/project-hip
+/tmp/project-hip /tmp/project.hip
+```
+
+On Apple silicon with MLX installed, run
+`python3 examples/chapel/project_mlx.py`. The [adapter](../examples/chapel/project_mlx.py)
+defines `CFABRIC_MLX` and calls the Metal grid helper from an
+[MLX custom Metal kernel](https://ml-explore.github.io/mlx/build/html/dev/custom_metal_kernels.html).
+The generated Metal and HIP sources still require verification on their
+respective devices. This experiment ran on ARM64 and NVIDIA Thor.
+
+### Thor projection timings
+
+| Rows × columns | CPU before, µs | CPU SIMD, µs | CUDA thread per row, µs | CUDA warp per row, µs |
+|---|---:|---:|---:|---:|
+| 64 × 64 | 2.490 | 0.683 | 8.268 | 4.163 |
+| 257 × 513 | 106.972 | 22.305 | 35.196 | 6.422 |
+| 1024 × 1024 | 782.159 | 156.100 | 81.145 | 15.072 |
+
+[Raw process medians](../bench/chapel_project_thor.csv) come from nine
+alternating process pairs after a warmup pair on Linux, CPU 6, variable
+clocks. Each process took seven samples of 256, 64 or 24 calls respectively.
+The CPU comparison brackets the shared row matcher. CUDA compares the
+initial grid mapping with the warp schedule, using 64 threads per block
+and enough blocks to cover all rows. Inputs and arguments stay resident.
+CUDA timings include launch and one synchronization per sample. Allocation,
+compilation, transfers, validation and cold starts are outside the timer.
+The HIP probe synchronizes per launch. Use these as warm projection
+measurements only.
