@@ -1001,6 +1001,17 @@ int sw_spat_add(SwSPat *sp, SwSKind kind, int line) {
 
 
 
+static long long sw_pattern_integer(SwiftParser *p, int type) {
+    int neg = sw_accept_sym(p, "-");
+    if (p->lex.t.kind != SW_INT) sw_die(p->lex.t.line, "expected an integer pattern in case");
+    long long value = p->lex.t.value;
+    if (type != SW_TYPE_INT && (neg || (uint64_t)value >
+        (p->types[type].kind == SW_T_UINT8 ? UINT8_MAX : UINT32_MAX)))
+        sw_die(p->lex.t.line, "integer pattern out of range");
+    sw_next(&p->lex);
+    return neg ? (long long)(0ULL - (uint64_t)value) : value;
+}
+
 int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
     int line = p->lex.t.line;
     if (p->lex.t.kind == SW_ID &&
@@ -1176,16 +1187,17 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
         sw_next(&p->lex);
         return id;
     }
-    if (type == 0) {
-        int neg = 0;
-        if (sw_accept_sym(p, "-")) neg = 1;
-        if (p->lex.t.kind != SW_INT)
-            sw_die(p->lex.t.line, "expected an integer pattern in case");
-        long long value = p->lex.t.value;
-        int ln = p->lex.t.line;
-        sw_next(&p->lex);
-        int id = sw_spat_add(sp, SW_SK_INT, ln);
-        sp->nodes[id].value = neg ? -value : value;
+    if (type == SW_TYPE_INT || (type >= 0 && (p->types[type].kind == SW_T_UINT32 ||
+                                             p->types[type].kind == SW_T_UINT8))) {
+        int id = sw_spat_add(sp, SW_SK_INT, line);
+        SwSPatNode *node = &sp->nodes[id];
+        node->value = sw_pattern_integer(p, type);
+        node->closed = sw_accept_sym(p, "...");
+        node->range = node->closed || sw_accept_sym(p, "..<");
+        if (node->range) {
+            node->upper = sw_pattern_integer(p, type);
+            if (node->upper < node->value) sw_die(line, "invalid integer pattern range");
+        }
         return id;
     }
     sw_die(p->lex.t.line, "expected a pattern in case");
@@ -1221,10 +1233,16 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
         return match;
     }
     case SW_SK_INT:
-        if (type != 0)
+        if (type != SW_TYPE_INT && p->types[type].kind != SW_T_UINT32 && p->types[type].kind != SW_T_UINT8)
             sw_die(n->line, "integer pattern requires an Int value");
         if (value.n != 1)
             sw_die(n->line, "malformed integer pattern value");
+        if (n->range) {
+            uint16_t lo = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, value.w[0], sw_const(n->value), WIRE_NONE, 0);
+            uint16_t hi = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, n->closed ? CC_LE : CC_LT,
+                                  value.w[0], sw_const(n->upper), WIRE_NONE, 0);
+            return sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lo, hi, WIRE_NONE, 0);
+        }
         return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
                        sw_const(n->value), WIRE_NONE, 0);
     case SW_SK_NIL:

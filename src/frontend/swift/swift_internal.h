@@ -782,7 +782,8 @@ typedef struct {
     int is_var;
     int line;
     int case_idx;
-    long long value;
+    long long value, upper;
+    int range, closed;
     char name[48];
     int child_count;
     int child[SW_MAX_FIELDS];
