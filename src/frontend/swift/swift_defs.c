@@ -913,6 +913,23 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             if (depth) sw_next(&p->lex);
         }
     }
+    /* Set.union preserves the base type, including a forward reference
+     * to another type's static property. Replay arguments in the core. */
+    if (!bare && literal.kind == SW_STATIC_INIT && !map_source[0] && !raw_map &&
+        (inferred_member[0] || !strcmp(literal.text, "Set") ||
+         (type >= 0 && p->types[type].kind == SW_T_SET))) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        while (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+            sw_next(&look);
+            if (look.t.kind != SW_ID || strcmp(look.t.text, "union")) break;
+            p->lex = look;
+            sw_next(&p->lex);
+            sw_skip_parameters(p);
+            bare = 1;
+            look = p->lex;
+        }
+    }
     if (!bare && literal.kind == SW_STATIC_INIT && !inferred_member[0] &&
         !strcmp(literal.text, "CodingUserInfoKey") && p->imports_foundation) {
         sw_next(&p->lex);
