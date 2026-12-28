@@ -131,7 +131,7 @@ void sw_json_date_strategy(SwiftParser *p, SwVal encoder, int line) {
     sw_next(&p->lex);
     sw_expect_sym(p, "(");
     SwToken first = p->lex.t;
-    if (first.kind != SW_ID) sw_die(line, "expected date encoding function");
+    if (first.kind != SW_ID) sw_die(line, "expected date strategy function");
     sw_next(&p->lex);
     char name[SW_FUNCTION_NAME_SIZE];
     snprintf(name, sizeof(name), "%s", first.text);
@@ -141,7 +141,13 @@ void sw_json_date_strategy(SwiftParser *p, SwVal encoder, int line) {
     }
     sw_expect_sym(p, ")");
     SwFunc *f = sw_func(p, name);
-    if (!f || f->nparams != 2 || f->inout_mask || f->main_actor || f->isolated_param ||
+    if (p->types[encoder.type].kind == SW_T_JSON_DECODER) {
+        int date = sw_type_intern(p, SW_T_DATE, 0, 0);
+        if (!f || f->nparams != 1 || f->inout_mask || f->main_actor || f->isolated_param ||
+            p->types[f->ptypes[0]].kind != SW_T_DECODER ||
+            f->ret_type != sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, date))
+            sw_die(line, "expected (Decoder) throws -> Date");
+    } else if (!f || f->nparams != 2 || f->inout_mask || f->main_actor || f->isolated_param ||
         p->types[f->ptypes[0]].kind != SW_T_DATE || p->types[f->ptypes[1]].kind != SW_T_ENCODER ||
         f->ret_type != sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, sw_type_intern(p, SW_T_UNIT, 0, 0)))
         sw_die(line, "expected (Date, Encoder) throws -> Void");

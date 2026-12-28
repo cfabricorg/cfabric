@@ -211,6 +211,22 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
         sw_unpack_bytes(p, out.w[0], bytes, out.w[1], line);
         return out;
     }
+    if (t.kind == SW_T_DATE && p->json_date_reader) {
+        uint16_t reader = p->json_date_reader - 1;
+        uint32_t standard = cf_new_label(line), done = cf_new_label(line);
+        unsigned slot = sw_new_slot(p->core);
+        sw_node(OP_BRZ, 0, 0, reader, WIRE_NONE, WIRE_NONE, standard);
+        int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
+        SwVal date = sw_call_target(p, 0, reader, &obj, 1, result, NULL, 0, line);
+        json_check_status(p, date.w[0], fail, line);
+        sw_write_slot(slot, date.w[1]);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, standard);
+        sw_write_slot(slot, json_read_object(p, obj, SW_TYPE_DOUBLE, fail, line).w[0]);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        out.w[0] = sw_read_slot(slot);
+        return out;
+    }
     if (t.kind == SW_T_INT || t.kind == SW_T_BOOL || t.kind == SW_T_DATE ||
         t.kind == SW_T_DOUBLE || t.kind == SW_T_FLOAT || t.kind == SW_T_INT32 ||
         t.kind == SW_T_INT64 || t.kind == SW_T_UINT8 || t.kind == SW_T_UINT16 || t.kind == SW_T_UINT32) {
@@ -277,8 +293,9 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
             p->decode_core[type] = g_cf.core_count++;
         }
         uint16_t storage = sw_stack_buffer(p, 8 * out.n);
-        uint16_t args[] = {obj, storage};
-        SwVal ok = sw_call_flat(p, p->decode_core[type], args, 2, SW_TYPE_INT, NULL, 0, line);
+        uint16_t args[3] = {obj, storage};
+        if (p->json_custom_dates) args[2] = p->json_date_reader ? p->json_date_reader - 1 : sw_const(0);
+        SwVal ok = sw_call_flat(p, p->decode_core[type], args, 2 + p->json_custom_dates, SW_TYPE_INT, NULL, 0, line);
         json_check_status(p, ok.w[0], fail, line);
         for (int j = 0; j < out.n; j++)
             out.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), storage, WIRE_NONE, WIRE_NONE, j*8);
@@ -779,9 +796,9 @@ void sw_emit_json_decoders(SwiftParser *p) {
         snprintf(core->name, sizeof(core->name), "__swift_decode_%d", type);
         core->is_static = core->is_defined = true;
         core->ret_type = (CType){.base = TY_I64};
-        core->num_params = 2;
-        core->param_offset = cf_reserve_param_types(2);
-        for (int j = 0; j < 2; j++) {
+        core->num_params = 2 + p->json_custom_dates;
+        core->param_offset = cf_reserve_param_types(core->num_params);
+        for (unsigned j = 0; j < core->num_params; j++) {
             g_cf.param_types[core->param_offset+j] = (CType){.base = TY_I64};
             (void)sw_new_slot(core);
         }
@@ -796,9 +813,11 @@ void sw_emit_json_decoders(SwiftParser *p) {
         if (managed)
             for (int j = 0; j < width; j++)
                 sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), target, WIRE_NONE, sw_const(0), j*8);
+        if (p->json_custom_dates) p->json_date_reader = 1 + sw_read_slot(2);
         if (sd) json_decode_struct(p, sd, obj, target, fail, line);
         else if (en) json_decode_enum(p, en, obj, target, fail, line);
         else json_decode_any(p, obj, target, fail, line);
+        p->json_date_reader = 0;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
         if (managed) {
             SwVal partial = {.type = type, .n = width};

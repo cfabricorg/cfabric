@@ -751,7 +751,7 @@ typedef struct {
     uint8_t cap_emitted[CF_RT_CAP_COUNT];
     int arena_ready;
     uint32_t arena_off;
-    int json_ready[2], json_date_strategy, json_formatting;
+    int json_ready[2], json_custom_dates, json_date_reader, json_date_strategy, json_formatting;
     uint32_t json_off[2];
     int field_arena_ready[2];
     uint32_t byte_arena[2];

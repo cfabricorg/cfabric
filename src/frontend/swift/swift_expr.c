@@ -3174,8 +3174,14 @@ static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
     if (cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
         if (p->types[receiver.type].kind == SW_T_SINGLE_DECODING)
             return json_checked_read(p, receiver.w[0], type, line);
-        if (type != SW_TYPE_INT && type != SW_TYPE_BOOL)
-            return json_checked_read(p, json_parse_data(p, data, line), type, line);
+        if (type != SW_TYPE_INT && type != SW_TYPE_BOOL) {
+            int saved = p->json_date_reader;
+            if (p->json_custom_dates)
+                p->json_date_reader = 1 + sw_node(OP_MEM_LD, 0, MEM_I64, receiver.w[0], WIRE_NONE, WIRE_NONE, 0);
+            SwVal result = json_checked_read(p, json_parse_data(p, data, line), type, line);
+            p->json_date_reader = saved;
+            return result;
+        }
     }
     if (init) {
         if (!init->throwing) sw_die(line, "custom JSON decoding requires a throwing initializer");
@@ -4946,7 +4952,12 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_json_serialization(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "JSONDecoder") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
-            return (SwVal){.type = sw_type_intern(p, SW_T_JSON_DECODER, 0, 0), .n = 1, .w = {sw_const(0)}};
+            uint16_t config = sw_const(0);
+            if (p->json_custom_dates) {
+                config = sw_field_arena_alloc_words(p, sw_const(1), line);
+                sw_node(OP_MEM_ST, 0, MEM_I64, config, WIRE_NONE, sw_const(0), 0);
+            }
+            return (SwVal){.type = sw_type_intern(p, SW_T_JSON_DECODER, 0, 0), .n = 1, .w = {config}};
         }
         if (p->imports_foundation && !strcmp(tok.text, "JSONEncoder") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");

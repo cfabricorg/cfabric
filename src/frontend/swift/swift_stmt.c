@@ -3250,6 +3250,14 @@ assigned:
         }
         if (ok && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
             sw_next(&p->lex);
+            if (path_n == 1 && !strcmp(path[0], "dateDecodingStrategy")) {
+                SwVar *decoder = sw_var(p, name.text, name.line);
+                if (decoder->type >= 0 && p->types[decoder->type].kind == SW_T_JSON_DECODER) {
+                    sw_json_date_strategy(p, sw_read_var(p, decoder), path_line);
+                    (void)sw_accept_sym(p, ";");
+                    return;
+                }
+            }
             if (path_n == 1 && (!strcmp(path[0], "dateEncodingStrategy") || !strcmp(path[0], "outputFormatting"))) {
                 SwVar *encoder = sw_var(p, name.text, name.line);
                 if (encoder->type >= 0 && p->types[encoder->type].kind == SW_T_JSON_ENCODER) {
