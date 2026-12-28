@@ -1687,7 +1687,7 @@ static SwVal sw_string_all_satisfy(SwiftParser *p, SwVal value, int line) {
     return sw_unicode_match(p, value, pattern, line);
 }
 
-static SwVal sw_foundation_regex(SwiftParser *p, int line) {
+static SwVal sw_foundation_regex(SwiftParser *p, const SwVal *argument, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "NSRegularExpression requires native macOS");
     int escape = sw_accept_sym(p, ".");
@@ -1698,7 +1698,7 @@ static SwVal sw_foundation_regex(SwiftParser *p, int line) {
     }
     sw_expect_sym(p, "(");
     sw_foundation_label(p, escape ? "for" : "pattern");
-    SwVal pattern = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    SwVal pattern = sw_convert(p, argument ? *argument : sw_expr(p, 1), SW_TYPE_STRING, line);
     int flags = 0;
     if (!escape && sw_accept_sym(p, ",")) {
         sw_foundation_label(p, "options");

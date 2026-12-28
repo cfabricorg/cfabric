@@ -4714,7 +4714,7 @@ SwVal sw_primary(SwiftParser *p) {
                            .w = {sw_const(-3750763034362895579LL)}};
         }
         if (p->imports_foundation && !strcmp(tok.text, "NSRegularExpression") && !sw_find_var(p, tok.text))
-            return sw_foundation_regex(p, line);
+            return sw_foundation_regex(p, NULL, line);
         if (p->imports_foundation && !strcmp(tok.text, "Process") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_PROCESS, line);
         if (p->imports_foundation && !strcmp(tok.text, "Pipe") && !sw_find_var(p, tok.text))
@@ -5848,6 +5848,11 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
     if (!strcmp(look.t.text, ".")) {
         sw_next(&look);
         SwVar *bound = sw_find_var(p, owner.text);
+        if (!bound && p->imports_foundation && !strcmp(owner.text, "NSRegularExpression") &&
+            !strcmp(look.t.text, "escapedPattern")) {
+            sw_next(&p->lex);
+            return sw_foundation_regex(p, &item, line);
+        }
         if (bound && bound->type == SW_TYPE_STRING && item.type == SW_TYPE_STRING &&
             look.t.kind == SW_ID && !strcmp(look.t.text, "contains")) {
             p->lex = look;
