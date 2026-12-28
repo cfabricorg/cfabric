@@ -701,6 +701,15 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
     int raw_map = 0, bare = 0, stored_closure = 0;
+    int failable_url = 0;
+    if (p->imports_foundation && literal.kind == SW_ID && !strcmp(literal.text, "URL")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "(")) {
+            sw_next(&look);
+            failable_url = look.t.kind == SW_ID && !strcmp(look.t.text, "string");
+        }
+    }
     if (!minus && literal.kind == SW_ID) {
         SwLexer start = p->lex;
         sw_next(&p->lex);
@@ -948,7 +957,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         }
     }
     if (!bare && literal.kind == SW_STATIC_INIT && !inferred_member[0] &&
-        !strcmp(literal.text, "CodingUserInfoKey") && p->imports_foundation) {
+        (failable_url || !strcmp(literal.text, "CodingUserInfoKey")) && p->imports_foundation) {
         sw_next(&p->lex);
         bare = 1;
         if (!sw_accept_sym(p, "!") && annotation < 0)
