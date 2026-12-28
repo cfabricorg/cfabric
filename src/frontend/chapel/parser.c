@@ -79,8 +79,63 @@ static void check_value(Parser *p, Type type, Expr *e) {
 }
 
 static Expr *expression(Parser *p, int min);
+static Expr *reference(Parser *p, Symbol *s, Lexeme t);
+
+static Expr *packed_input(Parser *p) {
+    Lexeme name = identifier(p);
+    Symbol *w = lookup(p, name);
+    if (w->type != U16 || !w->immutable || (!w->pointer && !(p->function && p->function->inline_proc)))
+        ch_error(p, name, "expected c_ptrConst(uint(16)) input");
+    return reference(p, w, name);
+}
+
+static void mark_format(Parser *p, Expr *load, Symbol *format) {
+    Symbol *input = load->symbol;
+    if (input->conversion && strcmp(input->conversion->name.text, format->name.text))
+        ch_error(p, load->token, "conflicting packed formats for one input");
+    input->conversion = format;
+}
+
+/* Substitution can duplicate expressions. Reject side effects and unbounded
+ * expansion. Match formals by binding, independent of caller shadowing. */
+static void check_inline_value(Parser *p, Expr *e) {
+    if (!e) return;
+    if (++p->inline_nodes > 1000000) ch_error(p, e->token, "inline expansion limit exceeded");
+    if (e->kind == CALL || e->kind == REDUCE)
+        ch_error(p, e->token, "inline expressions cannot contain calls or reductions");
+    check_inline_value(p, e->left);
+    check_inline_value(p, e->right);
+}
+
+static Expr *substitute(Parser *p, Expr *body, Symbol *formal, Expr *actual) {
+    if (!body) return NULL;
+    Symbol *sym = body->symbol;
+    if (body->kind == VARIABLE || body->kind == INDEX) {
+        Symbol *arg = formal;
+        Expr *value = actual;
+        while (arg && arg != sym) {
+            arg = arg->next_param;
+            value = value->next;
+        }
+        if (!arg) ch_error(p, body->token, "unsupported inline capture");
+        if (body->kind == VARIABLE) {
+            Expr *copy = ch_alloc(p, sizeof(*copy));
+            *copy = *value;
+            copy->next = NULL;
+            return copy;
+        }
+        sym = value->symbol;
+    }
+    Expr *left = substitute(p, body->left, formal, actual);
+    Expr *right = substitute(p, body->right, formal, actual);
+    Expr *e = node(p, body->kind, body->token, body->type, left, right);
+    e->symbol = sym;
+    if (e->kind == PACKED_LOAD) mark_format(p, left, sym);
+    return e;
+}
 
 static Expr *call(Parser *p, Symbol *s) {
+    if (s->inline_proc && !s->inline_body) ch_error(p, s->name, "recursive inline procedure");
     Expr *e = node(p, CALL, s->name, s->type, NULL, NULL);
     e->symbol = s;
     expect(p, "(");
@@ -97,6 +152,7 @@ static Expr *call(Parser *p, Symbol *s) {
             *tail = node(p, ARRAY_ARG, t, a->type, NULL, NULL);
             (*tail)->symbol = a;
             if (take(p, "+")) {
+                if (s->inline_proc) ch_error(p, t, "inline pointer arguments require a direct input");
                 Expr *offset = expression(p, 1);
                 check_value(p, I64, offset);
                 (*tail)->left = offset;
@@ -113,13 +169,23 @@ static Expr *call(Parser *p, Symbol *s) {
                 ch_error(p, t, "unsupported array arguments with different domains");
             *tail = node(p, ARRAY_ARG, t, a->type, NULL, NULL);
             (*tail)->symbol = a;
+        } else if (arg->type == U16) {
+            *tail = packed_input(p);
         } else {
             *tail = expression(p, 1);
             check_value(p, arg->type, *tail);
+            if (s->inline_proc && (*tail)->type != arg->type)
+                *tail = node(p, CAST, (*tail)->token, arg->type, *tail, NULL);
         }
+        if (s->inline_proc) check_inline_value(p, *tail);
         tail = &(*tail)->next;
     }
     expect(p, ")");
+    if (s->inline_proc) {
+        Expr *value = substitute(p, s->inline_body, s->params, e->left);
+        check_inline_value(p, value);
+        return value;
+    }
     return e;
 }
 
@@ -376,25 +442,21 @@ static Expr *primary(Parser *p) {
         return node(p, maximum ? MAXIMUM : MINIMUM, t, a->type, a, b);
     }
     Symbol *s = lookup(p, identifier(p));
-    if (s == p->bf16 || s == p->fp16) {
+    if (s->intrinsic) {
         expect(p, "(");
-        Lexeme name = identifier(p);
-        Symbol *w = lookup(p, name);
-        if (!w->pointer || w->type != U16 || !w->immutable)
-            ch_error(p, name, "expected c_ptrConst(uint(16)) input");
-        if (w->conversion && w->conversion != s)
-            ch_error(p, name, "conflicting packed formats for one input");
-        w->conversion = s;
-        Expr *load = reference(p, w, name);
+        Expr *load = packed_input(p);
         expect(p, ")");
-        return node(p, PACKED_LOAD, t, F32, load, NULL);
+        mark_format(p, load, s);
+        Expr *value = node(p, PACKED_LOAD, t, F32, load, NULL);
+        value->symbol = s;
+        return value;
     }
     if (s->param)
         return node(p, LITERAL, s->param->token, s->type, NULL, NULL);
     if (s->type == U16)
         ch_error(p, t, "uint(16) storage requires a packed conversion");
     if (s->procedure) {
-        if (p->promotion || p->reducing)
+        if (!s->inline_proc && (p->promotion || p->reducing))
             ch_error(p, t, "unsupported procedure call in promoted expression");
         return call(p, s);
     }
@@ -678,7 +740,8 @@ static Stmt *statement(Parser *p) {
             }
         } else {
             Symbol *sym = lookup(p, identifier(p));
-            if (sym == p->bf16 || sym == p->fp16) ch_error(p, s->token, "expected packed conversion in expression");
+            if (sym->intrinsic || sym->inline_proc)
+                ch_error(p, s->token, "expected inline or packed conversion in expression");
             if (sym->procedure) {
                 s->kind = CALL_STMT;
                 s->value = call(p, sym);
@@ -717,10 +780,12 @@ static bool returns(Stmt *s) {
     return false;
 }
 
-static Stmt *procedure(Parser *p, bool exported) {
+static Stmt *procedure(Parser *p, bool exported, bool inline_proc) {
+    int scope = p->scope;
     Lexeme name = identifier(p);
     Symbol *fn = bind(p, name, UNKNOWN, true);
     fn->procedure = true;
+    fn->inline_proc = inline_proc;
     fn->exported = exported;
     p->function = fn;
     p->scope = p->next_id;
@@ -742,6 +807,7 @@ static Stmt *procedure(Parser *p, bool exported) {
             if (p->ctypes && (at(p, "c_ptr") || at(p, "c_ptrConst"))) {
                 if (ref) ch_error(p, arg, "unsupported ref pointer");
                 bool pointee_const = at(p, "c_ptrConst");
+                if (inline_proc && !pointee_const) ch_error(p, arg, "inline inputs must be read-only");
                 pop(p);
                 expect(p, "(");
                 Type elem = pointee_const ? type_expr(p) : parse_type(p);
@@ -752,6 +818,7 @@ static Stmt *procedure(Parser *p, bool exported) {
                 continue;
             }
             if (take(p, "[")) {
+                if (inline_proc) ch_error(p, arg, "unsupported inline array formal");
                 if (exported) {
                     if (!readonly || !ref) ch_error(p, arg, "input view requires const ref");
                     Domain *view = ch_alloc(p, sizeof(*view));
@@ -790,7 +857,7 @@ static Stmt *procedure(Parser *p, bool exported) {
                 expect(p, "]");
                 p->arrays = true;
             } else if (ref) ch_error(p, arg, "unsupported scalar ref formal");
-            *next = bind(p, arg, parse_type(p), readonly || !ref);
+            *next = bind(p, arg, inline_proc ? type_expr(p) : parse_type(p), readonly || !ref);
             (*next)->domain = shape;
             (*next)->borrowed = ref;
             (*next)->query = defines;
@@ -799,13 +866,22 @@ static Stmt *procedure(Parser *p, bool exported) {
         expect(p, ")");
     }
     if (take(p, ":")) fn->type = parse_type(p);
-    s->body = body(p, false);
+    s->body = body(p, take(p, "do"));
     if (!fn->type) fn->type = VOID_TYPE;
     if (fn->type != VOID_TYPE && !returns(s->body))
         ch_error(p, name, "procedure may finish without returning a value");
+    if (inline_proc) {
+        Stmt *ret = s->body;
+        if (!ret || ret->next || ret->kind != RETURN_STMT || !ret->value)
+            ch_error(p, name, "inline helper requires a single return expression");
+        check_inline_value(p, ret->value);
+        fn->inline_body = ret->value;
+        if (fn->type != ret->value->type)
+            fn->inline_body = node(p, CAST, name, fn->type, ret->value, NULL);
+    }
     p->symbols = fn;
     p->function = NULL;
-    p->scope = 0;
+    p->scope = scope;
     return s;
 }
 
@@ -830,6 +906,8 @@ static Module *load_module(Parser *p, Lexeme name) {
     Module *parent = p->module;
     Symbol *saved = p->symbols;
     int scope = p->scope;
+    bool ctypes = p->ctypes, math = p->math;
+    p->ctypes = p->math = false;
     p->symbols = NULL;
     p->scope = p->next_id;
     p->module = m;
@@ -842,11 +920,13 @@ static Module *load_module(Parser *p, Lexeme name) {
     while (config_declaration(p)) {}
     if (wrapped) expect(p, "}");
     if (p->token.kind != END)
-        ch_error(p, p->token, "expected a configuration module with param, type or use declarations");
+        ch_error(p, p->token, "expected a configuration declaration or inline procedure");
     m->symbols = p->symbols;
     m->loading = false;
     ch_restore_source(p, scanner);
     p->module = parent;
+    p->ctypes = ctypes;
+    p->math = math;
     p->symbols = saved;
     p->scope = scope;
     p->depth--;
@@ -860,6 +940,11 @@ static void import_symbol(Parser *p, Module *m, Symbol *s) {
     Symbol *local = bind(p, s->name, s->type, true);
     local->param = s->param;
     local->alias = s->alias;
+    local->intrinsic = s->intrinsic;
+    local->procedure = s->procedure;
+    local->inline_proc = s->inline_proc;
+    local->inline_body = s->inline_body;
+    local->params = s->params;
     local->imported = m;
 }
 
@@ -889,9 +974,28 @@ static bool config_declaration(Parser *p) {
     } else if (take(p, "type")) {
         type_alias(p, config);
     } else if (config) ch_error(p, p->token, "expected config param or config type");
-    else if (take(p, "use")) {
-        if (!p->module && take(p, "CTypes")) p->ctypes = true;
-        else if (!p->module && take(p, "Math")) p->math = true;
+    else if (take(p, "inline")) {
+        expect(p, "proc");
+        procedure(p, false, true);
+    } else if (take(p, "extern")) {
+        expect(p, "proc");
+        Lexeme name = p->token;
+        bool half = take(p, "__builtin_cfabric_fp16");
+        if (!half) expect(p, "__builtin_cfabric_bf16");
+        expect(p, "(");
+        identifier(p);
+        expect(p, ":");
+        if (type_expr(p) != U16) ch_error(p, name, "packed conversion requires uint(16)");
+        expect(p, ")");
+        expect(p, ":");
+        if (parse_type(p) != F32) ch_error(p, name, "packed conversion returns real(32)");
+        expect(p, ";");
+        Symbol *conversion = bind(p, name, F32, true);
+        conversion->procedure = true;
+        conversion->intrinsic = true;
+    } else if (take(p, "use")) {
+        if (take(p, "CTypes")) p->ctypes = true;
+        else if (take(p, "Math")) p->math = p->math_used = true;
         else {
             use_module(p);
             return true;
@@ -911,30 +1015,11 @@ void ch_parse(Parser *p) {
     }
     while (p->token.kind != END && !(wrapped && at(p, "}"))) {
         if (config_declaration(p)) continue;
-        if (take(p, "extern")) {
-            expect(p, "proc");
-            Lexeme name = p->token;
-            bool half = take(p, "__builtin_cfabric_fp16");
-            if (!half) expect(p, "__builtin_cfabric_bf16");
-            expect(p, "(");
-            identifier(p);
-            expect(p, ":");
-            if (type_expr(p) != U16) ch_error(p, name, "packed conversion requires uint(16)");
-            expect(p, ")");
-            expect(p, ":");
-            if (parse_type(p) != F32) ch_error(p, name, "packed conversion returns real(32)");
-            expect(p, ";");
-            Symbol *conversion = bind(p, name, F32, true);
-            conversion->procedure = true;
-            if (half) p->fp16 = conversion;
-            else p->bf16 = conversion;
-            continue;
-        }
         bool exported = take(p, "export");
         if (exported || at(p, "proc")) {
             expect(p, "proc");
             if (p->main) ch_error(p, p->token, "declare procedures before module statements");
-            *fn = procedure(p, exported);
+            *fn = procedure(p, exported, false);
             fn = &(*fn)->next;
         } else {
             *main = statement(p);

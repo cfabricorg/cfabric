@@ -117,9 +117,27 @@ different defaults by changing the search path.
 
 Configuration files can use other configuration modules. Each is loaded
 once. Imports are private to the importing module. Cycles and conflicting
-names are errors. These modules support parameter and type declarations,
-not general module initialization. The main file can have one explicit
-module wrapper.
+names are errors. These modules support parameters, types, inline helpers and the two
+packed conversion externs. General module initialization is unsupported.
+The main file can have one explicit module wrapper.
+
+### Inline helpers
+
+An `inline proc` can accept scalars and direct `c_ptrConst` inputs. After
+parameter folding its body must be a single return expression. It can
+call other inline helpers and builtins. Ordinary calls, recursion,
+reductions inside the helper and mutable pointer arguments are unsupported.
+
+```chapel
+extern proc __builtin_cfabric_bf16(bits: uint(16)): real(32);
+inline proc decode(bits: uint(16)): real(32) {
+    return __builtin_cfabric_bf16(bits);
+}
+```
+
+With a read-only packed pointer `w`, use `decode(w[i])` inside the reduction.
+The compiler substitutes the typed expression before matching vector loads
+and generating the Metal argument descriptors.
 
 ## Numerical C interop
 

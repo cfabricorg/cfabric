@@ -194,6 +194,66 @@ class Chapel(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("plain.c", result.stdout)
 
+    def test_inline_helpers(self):
+        self.check("""
+            inline proc square(x: int) do return x*x;
+            inline proc shifted(x: int, y: int) { return square(y + x) - x; }
+            inline proc half(x: real) { return x/2; }
+            proc main() {
+                const x = 2;
+                writeln(shifted(x, 3));
+                writeln(half(5));
+                writeln(+ reduce [i in 0..<4] square(i));
+            }
+        """, "23\n2.5\n14")
+        self.reject("inline proc bad(x:int) { writeln(x); return x; }", "single return")
+        self.reject("inline proc bad(x:int) { return bad(x); }", "recursive")
+        self.reject("use CTypes; inline proc bad(w:c_ptr(int)) { return w[0]; }", "read-only")
+        self.reject("""proc f() { return 1; }
+                       inline proc twice(x:int) { return x+x; }
+                       writeln(twice(f()));""", "cannot contain calls")
+
+    def test_inline_weight_load(self):
+        with tempfile.TemporaryDirectory() as d:
+            config = Path(d) / "Convert.chpl"
+            config.write_text("""module Convert {
+                use CTypes;
+                config param half = false;
+                type Weight = uint(16);
+                extern proc __builtin_cfabric_bf16(bits: uint(16)): real(32);
+                extern proc __builtin_cfabric_fp16(bits: uint(16)): real(32);
+                inline proc decode(bits: Weight): real(32) {
+                    if half then return __builtin_cfabric_fp16(bits);
+                    else return __builtin_cfabric_bf16(bits);
+                }
+                inline proc readAt(w: c_ptrConst(Weight), i: int) {
+                    return decode(w[i]);
+                }
+            }""")
+            source = """use CTypes;
+                use Convert only Weight, readAt;
+                export proc project(x: c_ptrConst(real(32)), w: c_ptrConst(Weight),
+                                    y: c_ptr(real(32)), rows: int(32), cols: int(32)) {
+                    forall row in 0..<rows {
+                        const base = row * cols;
+                        y[row] = + reduce [i in 0..<cols] (x[i] * readAt(w, base + i));
+                    }
+                }"""
+            for flag, dtype, op in [("false", "bf16", "shl.b32"), ("true", "f16", "cvt.f32.f16")]:
+                opts = ["--gpu-auto-loop", "-M", d, "-shalf=" + flag, "--lang=chapel", "-e", source]
+                metal = run("--gpu=metal", *opts)
+                self.assertEqual(metal.returncode, 0, metal.stderr)
+                self.assertIn("// cf_arg in w " + dtype, metal.stdout)
+                self.assertIn("// cf_row_tile 4 cols", metal.stdout)
+                ptx = run("--gpu=cuda", *opts)
+                self.assertEqual(ptx.returncode, 0, ptx.stderr)
+                self.assertIn(op, ptx.stdout)
+                self.assertIn("shfl.sync.bfly", ptx.stdout)
+            bad = source.replace("use Convert only Weight, readAt;", "use Convert;").replace(
+                "x[i] *", "__builtin_cfabric_fp16(w[i]) *")
+            result = run("-M", d, "--lang=chapel", "-e", bad)
+            self.assertIn("conflicting packed formats", result.stderr)
+
     def test_scalars(self):
         self.check("""
             proc square(x: int): int { return x * x; }

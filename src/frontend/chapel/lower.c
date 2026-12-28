@@ -811,7 +811,7 @@ void ch_lower(Parser *p) {
                 "extern void cf_cuda_mma_accum_f16(unsigned long long,unsigned long long,unsigned long long);\n"
                 "extern void cf_cuda_mma_accum_bf16(unsigned long long,unsigned long long,unsigned long long);\n");
     emit(p, "extern int printf(const char *, ...);\n");
-    if (p->math) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
+    if (p->math_used) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
                           "extern float expf(float); extern double exp(double);\n");
     if (p->arrays) emit(p, "%s", array_runtime);
     for (Type t = I32; t <= F64; t++) {

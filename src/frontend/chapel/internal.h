@@ -35,6 +35,8 @@ struct Symbol {
     int id;
     Type type;
     bool immutable, procedure, exported, borrowed, query, pointer, alias;
+    bool intrinsic, inline_proc;
+    Expr *inline_body;
     Module *imported;
     Symbol *conversion;  /* Packed storage interpretation for host bindings. */
     Expr *param;
@@ -83,10 +85,11 @@ typedef struct {
     const char *cursor, *line_start;
     int line, depth, scope, next_id;
     Lexeme token;
-    Symbol *symbols, *function, *bf16, *fp16;
+    Symbol *symbols, *function;
+    unsigned inline_nodes;
     int forall_scope;
     Symbol *reduction, *promotion;
-    bool metal, arrays, reducing, ctypes, math;
+    bool metal, arrays, reducing, ctypes, math, math_used;
     bool min_used[F64 + 1], max_used[F64 + 1];
     int reduce_id;
     Expr *packed_weight; /* matched weight load in the CUDA scalar fallback */
