@@ -5239,8 +5239,8 @@ SwVal sw_primary(SwiftParser *p) {
             }
             if (self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
-                if (cd->url_protocol && !strcmp(tok.text, "request"))
-                    return sw_url_protocol_request(p, sw_read_slot(self->slots[0]));
+                if (cd->url_protocol && (!strcmp(tok.text, "request") || !strcmp(tok.text, "client")))
+                    return sw_url_protocol_property(p, sw_read_slot(self->slots[0]), tok.text, line);
                 int fi = sw_class_field_index(cd, tok.text);
                 if (fi >= 0) {
                     uint16_t obj = sw_read_slot(self->slots[0]);
@@ -8068,8 +8068,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (sw_is_class(p, v.type)) {
             SwClass *cd = &p->classes[p->types[v.type].ref];
-            if (cd->url_protocol && !strcmp(field, "request")) {
-                v = sw_url_protocol_request(p, v.w[0]);
+            if (cd->url_protocol && (!strcmp(field, "request") || !strcmp(field, "client"))) {
+                v = sw_url_protocol_property(p, v.w[0], field, line);
                 continue;
             }
             int fi = sw_class_field_index(cd, field);

@@ -2597,8 +2597,15 @@ static uint16_t sw_url_class(SwiftParser *p, SwClass *cd, int line) {
     return sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
 }
 
-static SwVal sw_url_protocol_request(SwiftParser *p, uint16_t state) {
+static SwVal sw_url_protocol_property(SwiftParser *p, uint16_t state, const char *name, int line) {
     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), state, WIRE_NONE, WIRE_NONE, 0);
+    if (!strcmp(name, "client")) {
+        SwProtocol *pr = sw_protocol_requirement(p, "URLProtocolClient", line);
+        if (!pr) sw_die(line, "URLProtocol client requires Foundation");
+        uint16_t client = sw_objc_send(p, NULL, "client", obj, NULL, 0);
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, pr->type_id), .n = 3,
+                       .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, client, sw_const(0), WIRE_NONE, 0), sw_const(0), client}};
+    }
     uint16_t request = sw_objc_send(p, NULL, "request", obj, NULL, 0);
     return (SwVal){.type = sw_type_intern(p, SW_T_URL_REQUEST, 0, 0), .n = 1, .w = {request}};
 }

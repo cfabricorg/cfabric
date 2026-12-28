@@ -252,6 +252,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"stringFromNumber:", NULL, '@', "@", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
+        {"client", NULL, '@', "", false},
         {"request", NULL, '@', "", false},
         {"identifier", NULL, '@', "", false},
         {"content", NULL, '@', "", false},
