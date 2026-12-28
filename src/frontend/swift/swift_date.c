@@ -43,13 +43,21 @@ SwVal sw_date_init(SwiftParser *p, int line) {
     }
     sw_expect_sym(p, "(");
     if (sw_accept_sym(p, ")")) return sw_date_now(p, line);
-    int unix_epoch = !strcmp(p->lex.t.text, "timeIntervalSince1970");
-    if (p->lex.t.kind != SW_ID || (!unix_epoch && strcmp(p->lex.t.text, "timeIntervalSinceReferenceDate")))
+    SwToken label = p->lex.t;
+    if (label.kind != SW_ID)
         sw_die(line, "expected timeIntervalSince1970 or timeIntervalSinceReferenceDate");
     sw_next(&p->lex);
     sw_expect_sym(p, ":");
     SwVal interval = sw_convert(p, sw_expr(p, 1), SW_TYPE_DOUBLE, line);
     sw_expect_sym(p, ")");
+    return sw_date_from_interval(p, label.text, interval, line);
+}
+
+SwVal sw_date_from_interval(SwiftParser *p, const char *label, SwVal interval, int line) {
+    if (interval.type != SW_TYPE_DOUBLE) sw_die(line, "Date requires a TimeInterval");
+    int unix_epoch = !strcmp(label, "timeIntervalSince1970");
+    if (!unix_epoch && strcmp(label, "timeIntervalSinceReferenceDate"))
+        sw_die(line, "expected timeIntervalSince1970 or timeIntervalSinceReferenceDate");
     if (unix_epoch) interval = sw_binary(p, interval, "-", interval_constant(SW_REFERENCE_EPOCH), line);
     return (SwVal){.type = sw_type_intern(p, SW_T_DATE, 0, 0), .n = 1, .w = {interval.w[0]}};
 }

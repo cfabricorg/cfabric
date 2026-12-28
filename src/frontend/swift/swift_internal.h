@@ -1247,6 +1247,7 @@ int sw_duration_unit(SwiftParser *p, int line);
 SwVal sw_clock_now(SwiftParser *p, int line);
 SwVal sw_current_calendar(SwiftParser *p, int line);
 SwVal sw_date_now(SwiftParser *p, int line);
+SwVal sw_date_from_interval(SwiftParser *p, const char *label, SwVal interval, int line);
 SwVal sw_date_init(SwiftParser *p, int line);
 SwVal sw_date_member(SwiftParser *p, SwVal date, const char *field, int line);
 SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right, int line);

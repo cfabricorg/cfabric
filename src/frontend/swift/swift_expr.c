@@ -5843,6 +5843,10 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
             SwToken label = p->lex.t;
             sw_next(&p->lex);
             sw_expect_sym(p, ":");
+            if (type >= 0 && p->types[type].kind == SW_T_DATE) {
+                sw_expect_sym(p, ")");
+                return sw_date_from_interval(p, label.text, item, line);
+            }
             for (SwInitializer *init = list; init; init = init->next)
                 if (init->nparams == 1 && init->types[0] == item.type && !strcmp(init->labels[0], label.text))
                     return sw_call_initializer(p, type, 0, line, list, init, owner.text, &item, 1);
