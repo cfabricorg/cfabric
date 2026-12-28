@@ -1377,6 +1377,7 @@ uint16_t sw_system_singleton(SwiftParser *p, SwTKind kind, int line);
 int sw_native_singleton_type(SwiftParser *p);
 void sw_actor_def(SwiftParser *p);
 void sw_emit_actor_members(SwiftParser *p, SwActor *ac);
+void sw_resolve_generic_functions(SwiftParser *p);
 void sw_declare_generic_function(SwiftParser *p, SwToken name, int line);
 void sw_access_modifier(SwiftParser *p);
 int sw_native_decl(SwiftParser *p, int declare);

@@ -2197,7 +2197,23 @@ void sw_declare_generic_function(SwiftParser *p, SwToken name, int line) {
     g->line = line;
 
     if (strchr(name.text, '.')) g->static_owner = p->type_scope;
-    sw_parse_type_param_list(p, g, name.text, line);
+    /* Register the name immediately for duplicate detection. Like ordinary
+     * static functions, the signature can refer to types in later files. */
+    g->body_pos = p->lex.pos;
+    g->body_line = p->lex.line;
+    g->body_tok = p->lex.t;
+    p->generic_count++;
+    sw_parse_generic_skip(p);
+}
+
+static void sw_resolve_generic_function(SwiftParser *p, int gi) {
+    SwGeneric *g = &p->generics[gi];
+    int line = g->line;
+    p->type_scope = g->static_owner;
+    p->lex.pos = g->body_pos;
+    p->lex.line = g->body_line;
+    p->lex.t = g->body_tok;
+    sw_parse_type_param_list(p, g, g->name, line);
     p->generic_decl = gi;
     p->inout_allowed = 1;
     unsigned nparams = 0;
@@ -2226,7 +2242,19 @@ void sw_declare_generic_function(SwiftParser *p, SwToken name, int line) {
     g->body_tok = body.t;
     sw_skip_block(p);
     (void)sw_accept_sym(p, ";");
-    p->generic_count++;
+}
+
+void sw_resolve_generic_functions(SwiftParser *p) {
+    SwLexer saved = p->lex;
+    int scope = p->type_scope, allowed = p->inout_allowed;
+    for (int i = 0; i < p->generic_count; i++) {
+        SwGeneric *g = &p->generics[i];
+        if (!g->owner_kind && g->body_tok.kind == SW_SYM && !strcmp(g->body_tok.text, "<"))
+            sw_resolve_generic_function(p, i);
+    }
+    p->type_scope = scope;
+    p->inout_allowed = allowed;
+    p->lex = saved;
 }
 
 

@@ -253,6 +253,7 @@ void sw_compile_unit(const char *source, const char *path) {
     }
     p.collecting_declarations = 0;
     sw_trace_phase("signatures");
+    sw_resolve_generic_functions(&p);
     sw_resolve_protocols(&p);
     for (int i = 0; i < p.protocol_count; i++) {
         SwProtocol *pr = &p.protocols[i];
