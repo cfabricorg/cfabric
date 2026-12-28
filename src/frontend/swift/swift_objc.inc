@@ -2808,6 +2808,68 @@ static SwVal sw_url_protocol_property(SwiftParser *p, uint16_t state, const char
     return (SwVal){.type = sw_type_intern(p, SW_T_URL_REQUEST, 0, 0), .n = 1, .w = {request}};
 }
 
+static SwVal sw_url_client_call(SwiftParser *p, SwVal client, const char *name, int line) {
+    sw_expect_sym(p, "(");
+    SwVal owner = sw_expr(p, 1);
+    if (!sw_is_class(p, owner.type) || !p->classes[p->types[owner.type].ref].url_protocol)
+        sw_die(line, "expected URLProtocol instance");
+    uint16_t args[3] = {sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), owner.w[0], WIRE_NONE, WIRE_NONE, 0)};
+    const char *selector = "URLProtocolDidFinishLoading:";
+    int count = 1, release = 0;
+    if (!strcmp(name, "urlProtocol")) {
+        sw_expect_sym(p, ",");
+        SwToken label = p->lex.t;
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        SwVal value = sw_expr(p, 1);
+        count = 2;
+        if (!strcmp(label.text, "didLoad") && value.type >= 0 && p->types[value.type].kind == SW_T_DATA) {
+            selector = "URLProtocol:didLoadData:";
+            args[1] = sw_nsdata_object(p, value, line);
+        } else if (!strcmp(label.text, "didReceive") && value.type >= 0 &&
+                   (p->types[value.type].kind == SW_T_HTTP_RESPONSE || p->types[value.type].kind == SW_T_URL_RESPONSE)) {
+            selector = "URLProtocol:didReceiveResponse:cacheStoragePolicy:";
+            args[1] = value.w[0];
+            sw_expect_sym(p, ",");
+            sw_foundation_label(p, "cacheStoragePolicy");
+            sw_expect_sym(p, ".");
+            int policy = !strcmp(p->lex.t.text, "allowed") ? 0 : !strcmp(p->lex.t.text, "allowedInMemoryOnly") ? 1 :
+                         !strcmp(p->lex.t.text, "notAllowed") ? 2 : -1;
+            if (policy < 0) sw_die(line, "expected cache storage policy");
+            sw_next(&p->lex);
+            args[2] = sw_const(policy);
+            count = 3;
+        } else if (!strcmp(label.text, "didFailWithError")) {
+            selector = "URLProtocol:didFailWithError:";
+            uint16_t status = sw_error_status(p, value, line);
+            unsigned code = sw_new_slot(p->core);
+            sw_write_slot(code, sw_const(-1));
+            SwVal domain = sw_string_value(p, "NSURLErrorDomain", 16, line);
+            unsigned fields[] = {sw_new_slot(p->core), sw_new_slot(p->core)};
+            for (int j = 0; j < 2; j++) sw_write_slot(fields[j], domain.w[j]);
+            for (int ns = 0; ns <= 1; ns++) {
+                uint32_t next = cf_new_label(line);
+                sw_error_match(p, status, sw_type_intern(p, ns ? SW_T_NS_ERROR : SW_T_URL_ERROR, 0, 0), next);
+                sw_write_slot(code, sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, 24));
+                if (ns) for (int j = 0; j < 2; j++)
+                    sw_write_slot(fields[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, 48 + j*8));
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+            }
+            for (int j = 0; j < 2; j++) domain.w[j] = sw_read_slot(fields[j]);
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSError");
+            uint16_t object = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+            uint16_t init[] = {sw_nsstring_object(p, domain, line), sw_read_slot(code), sw_const(0)};
+            args[1] = sw_objc_send(p, NULL, "initWithDomain:code:userInfo:", object, init, 3);
+            sw_objc_reference(p, init[0], 0);
+            release = 1;
+        } else sw_die(line, "unsupported URLProtocolClient argument");
+    }
+    sw_expect_sym(p, ")");
+    sw_objc_send(p, NULL, selector, client.w[1], args, count);
+    if (release) sw_objc_reference(p, args[1], 0);
+    return sw_void_value();
+}
+
 static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
     IPCore *core = sw_url_entry(p, cd->url_callbacks + which, which < 2 ? 3 : 2,
                                  !which ? TY_U8 : which == 1 ? TY_I64 : TY_VOID);

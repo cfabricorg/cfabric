@@ -8829,6 +8829,11 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 v = sw_proto_get_property(p, pr, &pr->props[pi], v, line);
                 continue;
             }
+            if (!strcmp(pr->name, "URLProtocolClient") &&
+                (!strcmp(field, "urlProtocol") || !strcmp(field, "urlProtocolDidFinishLoading"))) {
+                v = sw_url_client_call(p, v, field, line);
+                continue;
+            }
             int mi = sw_protocol_method_index(pr, field);
             if (mi < 0) {
                 if (pi >= 0)
