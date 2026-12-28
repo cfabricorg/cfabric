@@ -64,7 +64,7 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
     if (array) return type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY ? type : -1;
     if (sw_is_enum(p, type) || (type >= 0 && (p->types[type].kind == SW_T_FILE_MANAGER ||
         p->types[type].kind == SW_T_COCOA_CODE || p->types[type].kind == SW_T_URL_ERROR_CODE))) return type;
-    return sw_is_struct(p, type) && !strcmp(look.t.text, "init") ? type : -1;
+    return sw_is_struct(p, type) ? type : -1;
 }
 
 static int sw_match_labels(SwFunc *f, char expected[16][48], char labels[16][48],
@@ -9218,7 +9218,7 @@ static SwVal sw_expr_tail(SwiftParser *p, SwVal left, int minprec, int expected,
                          p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
         int comparison_type = left.type;
         if (sw_is_optional(p, comparison_type)) comparison_type = p->types[comparison_type].inner;
-        int enum_case = sw_is_enum(p, comparison_type) &&
+        int shorthand = (sw_is_enum(p, comparison_type) || sw_is_struct(p, comparison_type)) &&
                         (!strcmp(op.text, "==") || !strcmp(op.text, "!=")) &&
                         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
         if (!strcmp(op.text, "??")) {
@@ -9240,7 +9240,7 @@ static SwVal sw_expr_tail(SwiftParser *p, SwVal left, int minprec, int expected,
             sw_expect_sym(p, ")");
         } else if (concat && !strcmp(p->lex.t.text, "[") && !sw_transformed_literal(p->lex))
             right = sw_array_literal(p, left.type);
-        else if (enum_case || error_code ||
+        else if (shorthand || error_code ||
                  (comparison_type >= 0 && p->types[comparison_type].kind == SW_T_DATE &&
                   (prec == 3 || prec == 4) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")))
             right = sw_typed_expr(p, comparison_type);
