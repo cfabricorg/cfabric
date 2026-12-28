@@ -8,7 +8,9 @@ its marker to the serial console and powers off — the boot milestone
 is met (see below for the last bugs that blocked it). The same kernel
 also builds end-to-end without make via `cfpkg kernel linux build`
 (see "Building without Kbuild" below), in less wall time than either
-Kbuild route.
+Kbuild route. The same pipeline runs from a Windows x86-64 host with the
+CFabric-built `cfabric.exe` and `cfpkg.exe` (under Wine or native Windows; see
+"Windows-hosted kernel build" below).
 
 This document records how to build and boot, the bugs found and fixed
 along the way, and the debugging techniques that worked.
@@ -560,27 +562,95 @@ linker-script-capable internal ld / GAS-grade internal assembler.
 
 ### Windows-hosted kernel build
 
-The same `cfpkg kernel linux build` pipeline also runs from a Windows host
-using CFabric-built `cfabric.exe` and `cfpkg.exe` (see
-`docs/windows-target.md`). On Linux this is exercised under Wine:
+The same `cfpkg kernel linux build` pipeline runs on a Windows x86-64 host
+using the CFabric-built `cfabric.exe` and `cfpkg.exe` — no MinGW, MSVC,
+Windows SDK, make, shell, awk, gcc or binutils is needed on the Windows side.
+The complete guide (building the pair, preparing the kernel tree and
+`.config`, Wine vs native Windows command lines, boot checks, troubleshooting
+and implementation notes) is in
+[`docs/windows-target.md`](windows-target.md#building-a-linux-kernel-from-windows).
+
+Quick path from a Linux checkout:
 
 ```sh
 make windows-host
-CF_WIN_MSVCRT=1 wine build/windows-host/cfpkg.exe kernel linux build \
-    Z:/path/to/configured/linux
+cp -a /path/to/linux-6.12 /tmp/opencode/linux-win
+make -C /tmp/opencode/linux-win mrproper
+cp /path/to/reference.config /tmp/opencode/linux-win/.config
+CF_WIN_MSVCRT=1 WINEDEBUG=-all wine build/windows-host/cfpkg.exe \
+    kernel linux build Z:/tmp/opencode/linux-win
 ```
 
-`cfpkg.exe` locates `cfabric.exe` beside itself, runs all compilation and
-assembly steps sequentially through `_spawnvp`, and passes explicit
-`x86_64-linux`/`i386-linux` targets for main-kernel, vDSO, realmode,
-compressed and setup inputs so the host target cannot leak into preprocessing
-or object formats. The resulting `vmlinux`/`bzImage` are ELF/Linux images and
-can be booted under QEMU exactly like the POSIX-hosted build; the setup
-payload keeps the all-CFabric `_end` below `0x8000` (`0x7fc0` on the reference
-allnoconfig tree with the Windows-hosted compiler). `test-windows-host` (optionally with
-`CF_WINE_KERNEL_SRC=/path/to/linux`) covers the smoke/self-host checks and the
-full build. Fork/parallel pools are sequential on Windows; the resulting image
-is reproducible across clean Windows-host builds.
+On native Windows run `cfpkg.exe kernel linux build C:\work\linux-6.12` with
+`CF_WIN_MSVCRT=1` set. `Z:` is Wine's mapping of the host `/`; `winepath -w`
+prints the Windows form of a path. The tree must already contain `.config`
+(the driver does not run Kconfig) and be writable because generated headers
+and objects are written in-tree. The config must be x86-64, keep
+`CONFIG_SMP=n`, leave `CONFIG_INITRAMFS_SOURCE` empty, and enable
+`BLK_DEV_INITRD`, `BINFMT_ELF`, `DEVTMPFS` and `DEVTMPFS_MOUNT` to boot an ELF
+`/init`. See [`docs/windows-target.md`](windows-target.md#building-a-linux-kernel-from-windows)
+for why and for the clean-tree preparation.
+
+Kernel-specific adjustments on the Windows host:
+
+- `cfpkg.exe` resolves `cfabric.exe` beside itself, `$CFABRIC` or `PATH`, and
+  spawns it sequentially through a `CreateProcessA` runner with standard
+  Windows argument quoting (preserving `-DKBUILD_MODNAME="..."` and paths
+  with spaces) and inherited stdio handles. Wine's `_spawnvp` did not quote
+  arguments correctly.
+- Every `cfabric.exe` invocation carries an explicit Linux target: `x86_64-linux`
+  for main-kernel, vDSO, compressed and kernel linker-script inputs, and
+  `i386-linux` with `--arch=i386` for realmode, `-m16` setup and their linker
+  scripts. Without these, the Windows compiler's default Windows target
+  leaked OS macros and COFF object output into the build.
+- `conmakehash` gets an `.exe` suffix, replacement renames use `MoveFileExA`,
+  the Win32 `readdir` shim returns the first entry, and `timeconst.h` is
+  computed with the 64-bit `tc_muldiv` helper because the Windows CRT does
+  not provide `__udivti3` for 128-bit division. The resulting `timeconst.h`
+  is byte-identical to the kbuild baseline.
+- Fork/parallel pools degrade to sequential child-process execution on
+  Windows, so all 695 reference TUs compile serially. `-jN` is accepted but
+  does not add parallelism.
+
+Validation on the reference 6.12 config (Wine 10.0 over Linux, compared with
+the POSIX-hosted build):
+
+- **Build:** 695 TUs compiled, 0 skipped-up-to-date, 0 failed; 760 object
+  files. `vmlinux` 23,991,816 bytes, `arch/x86/boot/compressed/vmlinux`
+  4,152,648 bytes, `arch/x86/boot/bzImage` 4,169,728 bytes, `setup.elf`
+  105,704 bytes. A clean build takes about four minutes under Wine (serial)
+  versus 9.1 s wall for the native `-j32` pipeline.
+- **Setup payload:** the all-CFabric `setup.elf` has `_end = 0x7fc0`
+  (64 bytes below `setup.ld`'s `0x8000` assert), versus `0x7f90` from the
+  POSIX-hosted compiler; `.rodata`, `.data` and `.bss` sizes match and the
+  difference is 48 bytes of setup `.text` between the two compiler host
+  builds.
+- **Boot:** the QEMU command from the top of this document (with a 50 s
+  watchdog, since the reference config has no ACPI poweroff and can spend
+  30 s at the video-mode prompt) reaches
+  `Linux version 6.12.0 (cfabric@reproducible) (gcc (CFabric 1.6.0) 14.2.0) #1 Thu Jan  1 00:00:00 UTC 1970`,
+  `Run /init as init process`, and
+  `reboot: Power off not available: System halted instead` — the same endpoint
+  as the POSIX-hosted baseline, which the Windows build matches. The test
+  initramfs marker is swallowed by an initial-console warning on both builds;
+  reaching `Run /init as init process` is the success criterion.
+- **Reproducibility:** two clean Windows-hosted builds produced byte-identical
+  complete trees (87,510 files), including all 760 objects, `vmlinux` and
+  `bzImage`, with the pinned epoch/build stamps.
+- **Tests:** `make test-windows-host` runs the smoke, cross-ELF, `.S`
+  preprocessing, self-hosted relink (`self-cfabric.exe`) and cfpkg kernel-tool
+  checks under Wine; setting `CF_WINE_KERNEL_SRC=/path/to/configured/linux`
+  adds this full kernel build. CI's `windows-target` job runs
+  `make test-windows-host` without the optional kernel tree because it needs
+  an external source tree and several minutes.
+
+The kernel pipeline gaps listed under "Open issues" below apply equally to
+Windows-hosted builds (`CONFIG_SMP` unsupported, non-empty
+`CONFIG_INITRAMFS_SOURCE` rejected, objtool/sorttable skipped, x86-64 only).
+On the Windows host side the compiler is the C/x86 subset (other frontends,
+checked C, ARM64 Windows output and `libcfabric` remain POSIX-host-only); the
+resulting kernel images themselves are ordinary Linux ELF/bzImage binaries
+and are identical in structure to POSIX-hosted ones.
 
 Clean-build timing matrix (allnoconfig tree, `make distclean`
 plus restored `.config` before each; wall / user+sys CPU):
@@ -818,8 +888,9 @@ for `record_param_consts` and the empty-body func-body lookup
   gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), only x86_64
   configs are supported, and a non-empty `CONFIG_INITRAMFS_SOURCE` is
   rejected. The setup C objects are now built by cfabric with `-m16`
-  and fit the real-mode limit (`_end = 0x7f90`), so the build has no
-  external gcc/ld dependency; see "Building without Kbuild" above.
+  and fit the real-mode limit (`_end = 0x7f90` POSIX-hosted, `0x7fc0`
+  Windows-hosted), so the build has no external gcc/ld dependency; see
+  "Building without Kbuild" above.
 
 ## Licensing note
 
