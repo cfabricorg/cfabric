@@ -3245,11 +3245,11 @@ static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected);
  * be inferred independently of the final result's contextual array type. */
 static SwVal sw_expr_tail(SwiftParser *p, SwVal left, int minprec, int expected, int nest_line);
 
-static SwVal sw_contextual_literal(SwiftParser *p, int type) {
+static SwVal sw_contextual_literal(SwiftParser *p, int type, int prec) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
     SwVal literal = sw_array_literal(p, type);
-    SwVal value = sw_expr_tail(p, literal, 1, type, line);
+    SwVal value = sw_expr_tail(p, literal, prec, type, line);
     sw_nest_leave(p);
     return value;
 }
@@ -3587,20 +3587,20 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (target >= 0 && (p->types[target].kind == SW_T_DICT || p->types[target].kind == SW_T_VALUE_ARRAY) &&
         (sw_is_enum(p, p->types[target].inner) || sw_is_protocol(p, p->types[target].inner)) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
-        return sw_contextual_literal(p, target);
+        return sw_contextual_literal(p, target, 1);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
         (p->types[type].inner == SW_TYPE_FLOAT || sw_is_struct(p, p->types[type].inner) ||
          p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY) &&
-        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type);
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type, 1);
     if (target >= 0 && p->types[target].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&
-        !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, target);
+        !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, target, 1);
     if (type >= 0 && p->types[type].kind == SW_T_ANY && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[") && !sw_transformed_literal(p->lex))
-        return sw_contextual_literal(p, type);
+        return sw_contextual_literal(p, type, 1);
     if (type >= 0 && sw_any_payload(p, type) && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[") && (p->types[type].kind == SW_T_VALUE_ARRAY ||
                                         p->types[type].kind == SW_T_DICT))
-        return sw_contextual_literal(p, type);
+        return sw_contextual_literal(p, type, 1);
     if (!sw_is_option_set(p, type)) return sw_expr_expected(p, 1, type);
     int line = p->lex.t.line;
     if (!sw_accept_sym(p, "[")) return sw_option_element(p, type, line);
@@ -9568,7 +9568,14 @@ SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line) {
         right = sw_float_constant(p, inner, line);
     else if (dot && p->types[inner].kind == SW_T_DATE) right = sw_date_init(p, line);
     else if (dot && (sw_is_enum(p, inner) || sw_is_struct(p, inner))) right = sw_typed_expr(p, inner);
-    else right = prec ? sw_expr(p, prec) : sw_typed_expr(p, inner);
+    else if (prec && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[") &&
+             (p->types[inner].kind == SW_T_VALUE_ARRAY || p->types[inner].kind == SW_T_DICT ||
+              p->types[inner].kind == SW_T_SET) && sw_is_enum(p, p->types[inner].inner)) {
+        SwLexer after = sw_after_delimiters(p->lex, "[", "]");
+        if (after.t.kind == SW_SYM && (!strcmp(after.t.text, ".") || !strcmp(after.t.text, "[") ||
+                                      !strcmp(after.t.text, "("))) right = sw_expr(p, prec);
+        else right = sw_contextual_literal(p, inner, prec);
+    } else right = prec ? sw_expr(p, prec) : sw_typed_expr(p, inner);
     /* A dictionary default must have the value type. Unlike ??, it
      * cannot promote the result to the optional lookup type. */
     int optional = prec && (right.type == left.type || (right.type == SW_TYPE_NIL && !sw_is_optional(p, inner)));
