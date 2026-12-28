@@ -8162,13 +8162,23 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             continue;
         }
         if ((sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) &&
-            (!strcmp(field, "removeFirst") || !strcmp(field, "removeLast"))) {
+            (!strcmp(field, "removeFirst") || !strcmp(field, "removeLast") || !strcmp(field, "removeSubrange"))) {
             if (!sw_mutable_receiver(p, v)) sw_die(line, "removing a character requires a mutable String");
             sw_expect_sym(p, "(");
-            int one = sw_accept_sym(p, ")"), back = !strcmp(field, "removeLast");
+            int prefix = !strcmp(field, "removeSubrange");
+            int one = !prefix && sw_accept_sym(p, ")"), back = !strcmp(field, "removeLast");
             uint16_t zero = sw_const(0), end = v.w[1], cut;
             SwVal removed = sw_void_value();
-            if (one) {
+            if (prefix) {
+                int through = sw_accept_sym(p, "...");
+                if (!through) sw_expect_sym(p, "..<");
+                SwVal bound = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+                if (bound.type < 0 || p->types[bound.type].kind != SW_T_STRING_INDEX)
+                    sw_die(line, "String prefix removal requires String.Index");
+                sw_index_boundary(p, v, bound.w[0], line);
+                cut = through ? sw_index_step(p, v, bound.w[0], 0, line) : bound.w[0];
+            } else if (one) {
                 cut = sw_index_step(p, v, back ? end : zero, back, line);
                 removed = sw_string_view(p, v, back ? cut : zero, back ? end : cut, SW_T_CHARACTER, line);
             } else {
