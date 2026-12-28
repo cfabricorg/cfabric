@@ -71,9 +71,10 @@ This starts at the unmodified `MaiCommand/Main.swift` entry point. Set
 if they live outside `../pmai/MaiCore/.build/checkouts`. The target uses
 local sources only and does not fetch packages. It compiles the three
 CMaiTerminal C files and CMaiWinHTTP, then attempts `build/MaiCommand.o`.
-The first Swift failure with these checkouts is the throwing generic
-initializer requirement in Swift Crypto's `Sources/Crypto/AEADs/Cipher.swift:45`.
-Later compilation phases and the REPL link remain unverified.
+The first Swift failure with these checkouts is a static generic
+protocol method in Swift Crypto's `Sources/Crypto/AEADs/Cipher.swift:64`.
+The parser stops at `static func seal`. The signature also uses typed
+throws. The build has yet to emit the CLI object or link the REPL.
 
 ## Reproduce the build probes
 
