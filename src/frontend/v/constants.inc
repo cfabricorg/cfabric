@@ -11,7 +11,8 @@ static void skip_constant_args(VParser *p);
 static void skip_constant_fallback(VParser *p);
 
 static bool static_infix(int kind) {
-    return arith_op(kind) || kind == V_AND || kind == V_OR || static_comparison(kind);
+    /* arith_op also recognizes postfix updates and compound assignments. */
+    return precedence(kind) > 0 && (arith_op(kind) || kind == V_AND || kind == V_OR || static_comparison(kind));
 }
 
 static void skip_initializer_suffix(VParser *p, int at) {
