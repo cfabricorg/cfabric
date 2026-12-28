@@ -241,7 +241,9 @@ static VValue binding_property(VParser *p, const VComptimeField *binding, VToken
         if (cf_str_eq(member.text, CF_STR_LIT("location"))) {
             const VFile *file = &p->program->files[method->file];
             char location[PATH_MAX + 32];
-            snprintf(location, sizeof(location), "%s:%u:%u", file->path ? file->path : "",
+            CfStr path = method->body.logical_file;
+            if (!path.ptr) path = cf_str_cstr(file->path ? file->path : "");
+            snprintf(location, sizeof(location), "%.*s:%u:%u", CF_STR_FMT(path),
                      method->name_line, method->name_column);
             return string_constant(p, location);
         }

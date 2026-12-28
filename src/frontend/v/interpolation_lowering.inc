@@ -1469,7 +1469,8 @@ static VValue interpolate_string(VParser *p, VToken text) {
             result = append_interpolation(p, &interpolation, result, prefix, (VInterpolationFormat){0}, part_line);
         }
         int value_line = at;
-        p->lex = (VLexer){.next = s + 2, .token.line = at};
+        p->lex = (VLexer){.next = s + 2, .token.line = at,
+            .logical_file = after.logical_file, .line_delta = after.line_delta};
         v_advance(&p->lex);
         VValue value = narrow_option_declaration(p, display_expression(p));
         char modifiers[22];

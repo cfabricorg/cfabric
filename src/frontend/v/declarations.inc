@@ -491,7 +491,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     if (is_main) g_cf.main_core_id = (int32_t)id;
     if (kind(p) != '{') cf_die(line(p), "V: expected a function body");
     function.name = name.text;
-    function.name_line = name.line;
+    function.name_line = (uint32_t)name.line + p->lex.line_delta;
     const char *line_start = name_start;
     const char *start = p->program->files[p->file].declarations.token.text.ptr;
     while (line_start > start && line_start[-1] != '\n') line_start--;
@@ -1314,6 +1314,7 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     case V_TRUE: case V_FALSE: return (VNumericOperand){.type = VT_BOOL};
     case V_RUNE: return (VNumericOperand){.type = VT_RUNE};
     case V_CSTRING: return (VNumericOperand){.type = VT_C_STRING};
+    case V_CT_COLUMN: case V_CT_PLATFORM: case V_CT_DATE: case V_CT_TIME: case V_CT_TIMESTAMP:
     case V_CT_FILE: case V_CT_DIR: case V_CT_LINE: case V_CT_CC:
     case V_CT_MOD: case V_CT_OS: case V_CT_BACKEND: case V_CT_FN: case V_CT_METHOD:
     case V_CT_FILE_LINE: case V_CT_LOCATION: case V_CT_OWNER:

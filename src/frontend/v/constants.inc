@@ -1233,10 +1233,11 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
             entry.value.string = v_store_string(literal_token);
     } else if (!negative && !positive && (take(p, V_STRING) || take(p, V_RAWSTRING))) {
         entry = static_string_literal(p, literal_token);
-    } else if (!negative && !positive && (take(p, V_CT_FILE) || take(p, V_CT_DIR) || take(p, V_CT_LINE))) {
+    } else if (!negative && !positive && (kind(p) == V_CT_FILE || kind(p) == V_CT_DIR || kind(p) == V_CT_LINE)) {
         entry.type = VT_STRING;
         if (p->declaring_records || p->saving_static)
-            entry.value.string = v_location_literal(&p->program->files[p->file], literal_token);
+            entry.value.string = source_location(p, literal_token);
+        v_advance(&p->lex);
     } else if (!negative && !positive && comptime_string_token(kind(p))) {
         v_advance(&p->lex);
         entry.type = VT_STRING;

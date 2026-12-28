@@ -9016,7 +9016,22 @@ static void emit_defers(VParser *p, unsigned first);
 #include "template_lowering.inc"
 
 static bool comptime_string_token(int k) {
-    return k == V_CT_MOD || k == V_CT_OS || k == V_CT_CC || k == V_CT_BACKEND || k == V_CT_FN;
+    return k == V_CT_COLUMN || k == V_CT_PLATFORM || k == V_CT_DATE || k == V_CT_TIME || k == V_CT_TIMESTAMP ||
+           k == V_CT_MOD || k == V_CT_OS || k == V_CT_CC || k == V_CT_BACKEND || k == V_CT_FN;
+}
+
+static uint32_t source_location(VParser *p, VToken tok) {
+    if (tok.kind == V_CT_FILE && p->lex.logical_file.ptr) {
+        CfStr path = p->lex.logical_file;
+        uint32_t offset = cf_reserve_literal(path.len + 1);
+        cf_str_terminate(g_cf.str_pool + offset, path);
+        return offset;
+    }
+    if (tok.kind == V_CT_LINE) {
+        if (p->lex.line_delta > INT_MAX - tok.line) cf_die(tok.line, "V: logical line overflow");
+        tok.line += p->lex.line_delta;
+    }
+    return v_location_literal(&p->program->files[p->file], tok);
 }
 
 static CfStr comptime_string(VParser *p, VToken tok) {
@@ -9024,6 +9039,33 @@ static CfStr comptime_string(VParser *p, VToken tok) {
     case V_CT_MOD: {
         CfStr module = p->program->modules[current_module(p)].name;
         return module.len ? module : CF_STR_LIT("main");
+    }
+    case V_CT_COLUMN: {
+        static char column[24];
+        const char *start = p->program->files[p->file].declarations.token.text.ptr;
+        const char *s = tok.text.ptr;
+        while (s > start && s[-1] != '\n' && s[-1] != '\r') s--;
+        snprintf(column, sizeof(column), "%zu", (size_t)(tok.text.ptr - s) + 1);
+        return cf_str_cstr(column);
+    }
+    case V_CT_PLATFORM:
+        switch (g_cf.target_arch) {
+        case ARCH_ARM64: return CF_STR_LIT("arm64");
+        case ARCH_X64: return CF_STR_LIT("amd64");
+        case ARCH_ARM32: return CF_STR_LIT("arm32");
+        case ARCH_RV32: return CF_STR_LIT("rv32");
+        case ARCH_RV64: return CF_STR_LIT("rv64");
+        case ARCH_WASM: return CF_STR_LIT("wasm32");
+        case ARCH_S390X: return CF_STR_LIT("s390x");
+        default: cf_die(tok.line, "V: unsupported @PLATFORM");
+        }
+    case V_CT_DATE: case V_CT_TIME: case V_CT_TIMESTAMP: {
+        static char stamp[32];
+        if (!p->program->build_timestamp) p->program->build_timestamp = time(NULL);
+        time_t build = p->program->build_timestamp;
+        if (tok.kind == V_CT_TIMESTAMP) snprintf(stamp, sizeof(stamp), "%lld", (long long)build);
+        else strftime(stamp, sizeof(stamp), tok.kind == V_CT_DATE ? "%Y-%m-%d" : "%H:%M:%S", gmtime(&build));
+        return cf_str_cstr(stamp);
     }
     case V_CT_OS: return cf_str_cstr(v_target_platform());
     case V_CT_CC: return CF_STR_LIT(V_HOST_CC);
@@ -9195,8 +9237,11 @@ static VValue operand(VParser *p) {
     if (take(p, V_STRING)) return v_string_literal(p, store_v_literal(tok));
     if (take(p, V_RAWSTRING)) return literal(p, v_store_string(tok));
     if (take(p, V_INTERPOLATED_STRING)) return interpolate_string(p, tok);
-    if (take(p, V_CT_FILE) || take(p, V_CT_DIR) || take(p, V_CT_LINE))
-        return literal(p, v_location_literal(&p->program->files[p->file], tok));
+    if (tok.kind == V_CT_FILE || tok.kind == V_CT_DIR || tok.kind == V_CT_LINE) {
+        uint32_t location = source_location(p, tok);
+        v_advance(&p->lex);
+        return literal(p, location);
+    }
     if (comptime_string_token(tok.kind)) {
         v_advance(&p->lex);
         return literal(p, v_store_string_text(comptime_string(p, tok), tok.line));
@@ -9205,26 +9250,34 @@ static VValue operand(VParser *p) {
     if (take(p, V_CT_VMODROOT)) return literal(p, vmodroot_literal(p));
     if (take(p, V_CT_VEXEROOT)) return literal(p, vexeroot_literal(p, tok.line));
     if (take(p, V_CT_VEXE)) return literal(p, vexe_literal(p, tok.line));
-    if (take(p, V_CT_METHOD) || take(p, V_CT_OWNER) ||
-        take(p, V_CT_LOCATION) || take(p, V_CT_FILE_LINE)) {
+    if (tok.kind == V_CT_METHOD || tok.kind == V_CT_OWNER ||
+        tok.kind == V_CT_LOCATION || tok.kind == V_CT_FILE_LINE) {
+        bool location = tok.kind == V_CT_LOCATION || tok.kind == V_CT_FILE_LINE;
+        VToken file = tok;
+        file.kind = V_CT_FILE;
+        uint32_t offset = location ? source_location(p, file) : 0;
+        uint32_t number = (uint32_t)tok.line + p->lex.line_delta;
+        v_advance(&p->lex);
         const VFunction *function = p->core && !p->in_constant ? &functions[p->core - g_cf.cores] : NULL;
         CfStr name = function && function->name.len ? function->name : CF_STR_LIT("");
         if (tok.kind == V_CT_OWNER) {
             if (function && function->owner.len) return literal(p, v_store_string_text(function->owner, tok.line));
             return string_constant(p, function && function->receiver ? type_name(function->receiver) : "");
         }
-        if (tok.kind == V_CT_LOCATION || tok.kind == V_CT_FILE_LINE) {
-            VToken file = tok;
-            file.kind = V_CT_FILE;
-            uint32_t offset = v_location_literal(&p->program->files[p->file], file);
+        if (location) {
             const char *path = g_cf.str_pool + offset;
             const char *slash = strrchr(path, '/');
             CfStr module = p->program->modules[current_module(p)].name;
             if (!module.len) module = CF_STR_LIT("main");
             char text[PATH_MAX + 2 * CF_IDENT_SIZE + 32];
             if (tok.kind == V_CT_FILE_LINE)
-                snprintf(text, sizeof(text), "%s:%d", slash ? slash + 1 : path, tok.line);
-            else snprintf(text, sizeof(text), "%s:%d, %.*s.%.*s", path, tok.line, CF_STR_FMT(module), CF_STR_FMT(name));
+                snprintf(text, sizeof(text), "%s:%u", slash ? slash + 1 : path, number);
+            else if (function && (function->owner.len || function->receiver)) {
+                CfStr owner = function->owner.len ? function->owner : cf_str_cstr(type_name(function->receiver));
+                snprintf(text, sizeof(text), "%s:%u, %.*s.%.*s%s.%.*s%s", path, number, CF_STR_FMT(module),
+                         CF_STR_FMT(owner), function->receiver ? "{}" : "", CF_STR_FMT(name),
+                         function->receiver ? "" : " (static)");
+            } else snprintf(text, sizeof(text), "%s:%u, %.*s.%.*s", path, number, CF_STR_FMT(module), CF_STR_FMT(name));
             return string_constant(p, text);
         }
         if (tok.kind == V_CT_METHOD && function && (function->owner.len || function->receiver)) {

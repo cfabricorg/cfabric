@@ -3,6 +3,32 @@
 #include "cf_utf8.h"
 
 #include <ctype.h>
+#include <limits.h>
+
+/* Keep physical line numbers for diagnostics, newlines and parser lookahead.
+ * Logical locations travel with lexer snapshots, including deferred bodies. */
+static const char *line_directive(VLexer *p, const char *s) {
+    s += strspn(s, " \t");
+    int n = 0;
+    while (isdigit((unsigned char)*s)) {
+        int digit = *s++ - '0';
+        if (n > (INT_MAX - digit) / 10) cf_die(p->token.line, "V: #line number too large");
+        n = n * 10 + digit;
+    }
+    if (!n) cf_die(p->token.line, "V: expected a positive #line number");
+    p->line_delta = n - p->token.line - 1;
+    s += strspn(s, " \t");
+    if (*s == '"') {
+        const char *start = ++s;
+        s += strcspn(s, "\"\r\n");
+        if (*s != '"') cf_die(p->token.line, "V: unterminated #line filename");
+        p->logical_file = cf_str_between(start, s++);
+        s += strspn(s, " \t");
+    }
+    if (*s && *s != '\r' && *s != '\n' && strncmp(s, "//", 2))
+        cf_die(p->token.line, "V: unexpected text after #line");
+    return s;
+}
 
 static void v_skip_trivia(VLexer *p) {
     for (;;) {
@@ -10,6 +36,8 @@ static void v_skip_trivia(VLexer *p) {
         if (isspace((unsigned char)*s)) {
             p->token.line += *s == '\n' || (*s == '\r' && s[1] != '\n');
             p->next++;
+        } else if (!strncmp(s, "#line", 5) && (s[5] == ' ' || s[5] == '\t')) {
+            p->next = line_directive(p, s + 5);
         } else if (s[0] == '/' && s[1] == '/') {
             do { s++; } while (*s && *s != '\n' && *s != '\r');
             p->next = s;
@@ -170,6 +198,9 @@ static void scan_token(VLexer *lex, unsigned depth) {
             {CF_STR_INIT("@VEXEROOT"), V_CT_VEXEROOT}, {CF_STR_INIT("@VEXE"), V_CT_VEXE},
             {CF_STR_INIT("@FN"), V_CT_FN}, {CF_STR_INIT("@METHOD"), V_CT_METHOD},
             {CF_STR_INIT("@MOD"), V_CT_MOD}, {CF_STR_INIT("@OS"), V_CT_OS},
+            {CF_STR_INIT("@COLUMN"), V_CT_COLUMN}, {CF_STR_INIT("@PLATFORM"), V_CT_PLATFORM},
+            {CF_STR_INIT("@BUILD_DATE"), V_CT_DATE}, {CF_STR_INIT("@BUILD_TIME"), V_CT_TIME},
+            {CF_STR_INIT("@BUILD_TIMESTAMP"), V_CT_TIMESTAMP},
             {CF_STR_INIT("@BACKEND"), V_CT_BACKEND}, {CF_STR_INIT("@CCOMPILER"), V_CT_CC},
             {CF_STR_INIT("@FILE_LINE"), V_CT_FILE_LINE}, {CF_STR_INIT("@LOCATION"), V_CT_LOCATION},
             {CF_STR_INIT("@STRUCT"), V_CT_OWNER}, {CF_STR_INIT("$typeof"), V_CT_TYPEOF},

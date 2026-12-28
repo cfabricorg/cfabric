@@ -5,6 +5,7 @@
 #include "lexer.h"
 
 #include <limits.h>
+#include <time.h>
 
 #define V_MAX_FILES 4096
 #define V_MAX_MODULES 512
@@ -68,6 +69,7 @@ typedef struct {
     VModule modules[V_MAX_MODULES];
     VManifestLiteral *manifests;
     size_t manifest_count, manifest_capacity;
+    time_t build_timestamp;
     VBuiltinCache builtin;
     uint16_t file_count, module_count;
 } VProgram;

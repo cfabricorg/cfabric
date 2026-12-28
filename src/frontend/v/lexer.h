@@ -17,7 +17,7 @@ enum {
     V_INC, V_DEC, V_POWER, V_SHL, V_SHR, V_USHR, V_ADD_ASSIGN, V_SUB_ASSIGN, V_MUL_ASSIGN,
     V_DIV_ASSIGN, V_MOD_ASSIGN, V_AND_ASSIGN, V_OR_ASSIGN, V_XOR_ASSIGN,
     V_LOGICAL_AND_ASSIGN, V_LOGICAL_OR_ASSIGN, V_POWER_ASSIGN, V_SHL_ASSIGN, V_SHR_ASSIGN, V_USHR_ASSIGN,
-    V_CT_TEMPLATE, V_CT_HTML, V_CT_EMBED, V_CT_CC, V_CT_FILE_LINE, V_CT_LOCATION, V_CT_OWNER, V_CT_TYPEOF,
+    V_CT_TEMPLATE, V_CT_HTML, V_CT_EMBED, V_CT_CC, V_CT_FILE_LINE, V_CT_LOCATION, V_CT_COLUMN, V_CT_PLATFORM, V_CT_DATE, V_CT_TIME, V_CT_TIMESTAMP, V_CT_OWNER, V_CT_TYPEOF,
 };
 
 typedef struct {
@@ -28,7 +28,8 @@ typedef struct {
 typedef struct {
     const char *next;
     VToken token;
-    int trailing_lines;
+    CfStr logical_file;
+    int line_delta, trailing_lines;
     unsigned indent;
     bool newline_before, close_script;
 } VLexer;
