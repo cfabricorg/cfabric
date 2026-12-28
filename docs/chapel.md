@@ -620,6 +620,34 @@ For each plan compiled with a residual, choose its source in `Layer`.
 * Omitting `skip_from` takes an external FP32 array. Supply one per external
   residual in layer order, as in `run(x, skip1, skip2, out=out)`.
 
+#### Replaying a CUDA Graph
+
+Pass `graph=True` to `resident_chain` or either plan's `resident` method
+to capture the selected kernels once at setup. This includes any separate
+activation kernels. Weight packing and host transfers stay outside the
+graph. Using the vector plans and weights above, this example replays
+the same graph with two inputs.
+
+```python
+with resident_chain(Layer(up, a), Layer(down, b), graph=True) as run:
+    assert list(run(x)) == [7, 8]
+    run.upload((C.c_float * 2)(1, 0))
+    run.launch(count=10)
+    assert list(run.read()) == [2, 1]
+```
+
+Each repetition submits the entire chain in one graph launch. The ten
+replays above use the same uploaded input and synchronize once. Changing
+inputs or external residuals does not require recapture. Exiting the
+block releases the executable graph. Use a new block for different
+weights, plans or shapes.
+
+Direct launches remain the default because graph setup has a cost. To
+use replay only when the driver exports the required
+[CUDA Graph functions](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__GRAPH.html),
+pass `graph=up.gpu.supports_graphs`. Explicit `graph=True` reports missing
+functions or capture failures as a `RuntimeError`.
+
 #### Two-layer timings on Thor
 
 The [chain benchmark](../bench/chapel_cuda_resident.py) compares two

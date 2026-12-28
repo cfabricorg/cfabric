@@ -183,6 +183,18 @@ def resident_transfers():
     assert cu.cuMemFree_v2.call_count == 7 and cu.cuModuleUnload.call_count == 2
     with test.assertRaisesRegex(RuntimeError, 'closed'):
         run(x, skip)
+    cu.reset_mock()
+    with plan.resident(w, bias, graph=True) as run:
+        # Packing runs once before capture. Only the projection and activation replay.
+        streams = [call.args[8] for call in cu.cuLaunchKernel.call_args_list]
+        assert streams[0] is None and [s.value for s in streams[1:]] == [1, 1]
+        run(x, skip)
+        cu.cuGraphLaunch.assert_called_once()
+        cu.cuGraphLaunch.return_value = 42
+        with test.assertRaisesRegex(RuntimeError, 'driver error 42'):
+            run.launch()
+        with test.assertRaisesRegex(RuntimeError, 'launch'):
+            run.read()
 
 
 def chain_transfers():
@@ -212,16 +224,24 @@ def chain_transfers():
                 raise AssertionError('invalid chain accepted')
     cu.cuMemAlloc_v2.assert_not_called()
     x = (C.c_float*2)(1, 2)
-    with resident_chain(a, b) as run:
+    for graph in (False, True):
+        with resident_chain(a, b, graph=graph) as run:
+            cu.reset_mock()
+            run.upload(x)
+            run.launch(4)
+            assert cu.cuLaunchKernel.call_count == (0 if graph else 12)
+            assert cu.cuGraphLaunch.call_count == (4 if graph else 0)
+            assert cu.cuCtxSynchronize.call_count == 1
+            cu.cuMemcpyDtoH_v2.assert_not_called()
+            run.read()
+            assert cu.cuMemcpyHtoD_v2.call_count == cu.cuMemcpyDtoH_v2.call_count == 1
+            cu.cuMemAlloc_v2.assert_not_called()
+            cu.cuModuleLoadData.assert_not_called()
+            cu.cuStreamBeginCapture_v2.assert_not_called()
+    with up.resident(a.weights, graph=True) as run:
         cu.reset_mock()
-        run.upload(x)
-        run.launch(4)
-        assert cu.cuLaunchKernel.call_count == 12 and cu.cuCtxSynchronize.call_count == 1
-        cu.cuMemcpyDtoH_v2.assert_not_called()
-        run.read()
-        assert cu.cuMemcpyHtoD_v2.call_count == cu.cuMemcpyDtoH_v2.call_count == 1
-        cu.cuMemAlloc_v2.assert_not_called()
-        cu.cuModuleLoadData.assert_not_called()
+        run(x)
+        cu.cuGraphLaunch.assert_called_once()
     with resident_chain(a, replace(b, skip_from=None), a, replace(b, skip_from=None)) as run:
         cu.reset_mock()
         run(x, x, x)
@@ -520,17 +540,20 @@ def chapel_chain(tmp, gpu):
             run.upload(x)
             run.launch(3)
             assert run.read(out) is out and bytes(out) == expected
-    # The fourth layer can overwrite the second output, but never the original input.
-    with resident_chain(*layers, layers[1]) as run:
-        for x, expected in cases:
-            hidden = (C.c_float*(batch*32)).from_buffer_copy(expected)
-            run.upload(x)
-            run.launch(3)
-            assert bytes(run.read()) == bytes(down(hidden, w2, skip=x))
-    # External residuals are passed in layer order.
-    with resident_chain(layers[0], Layer(down, w2), Layer(final, w1, bias)) as run:
-        for x, expected in cases:
-            assert bytes(run(x, x, up(x, prepared, bias))) == expected
+    for graph in (False, True) if gpu.supports_graphs else (False,):
+        # The fourth layer can overwrite the second output, but never the original input.
+        with resident_chain(*layers, layers[1], graph=graph) as run:
+            for x, expected in cases:
+                hidden = (C.c_float*(batch*32)).from_buffer_copy(expected)
+                run.upload(x)
+                run.launch(3)
+                assert bytes(run.read()) == bytes(down(hidden, w2, skip=x))
+        # External residuals are passed in layer order.
+        with resident_chain(layers[0], Layer(down, w2), Layer(final, w1, bias), graph=graph) as run:
+            for x, expected in cases:
+                assert bytes(run(x, x, up(x, prepared, bias))) == expected
+    if gpu.supports_graphs:
+        print('Chapel CUDA Graph replay matched separate calls with changing inputs and residuals')
     print('Chapel resident chains, input and intermediate residuals, and repeated launches passed')
 
 

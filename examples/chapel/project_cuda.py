@@ -125,9 +125,9 @@ class Projection:
     def steps(self):
         return [(self.ptx, _slots(self.rows, self.cols), self.blocks, self.threads)]
 
-    def resident(self, w):
+    def resident(self, w, *, graph=False):
         """Upload vector projection weights once and reuse input and output buffers."""
-        return resident_chain(Layer(self, w))
+        return resident_chain(Layer(self, w), graph=graph)
 
     def __call__(self, x, w):
         """Accept flat ctypes arrays with packed uint16 bits for 16-bit formats."""
@@ -447,9 +447,10 @@ class ResidualProjection:
         """Convert flat row-major uint16 weights once for reuse with this layout."""
         return _prepare_weights(self.gpu, self.pack_ptx, w, self.rows, self.cols)
 
-    def resident(self, w, bias=None, *, prepared=False):
+    def resident(self, w, bias=None, *, prepared=False, graph=False):
         """Bind row-major weights, or the result of prepare_weights with prepared=True."""
-        return resident_chain(Layer(self, w, bias if self.use_bias else None, prepared=prepared))
+        layer = Layer(self, w, bias if self.use_bias else None, prepared=prepared)
+        return resident_chain(layer, graph=graph)
 
     def __call__(self, x, w, bias=None, skip=None):
         """Run the selected launch sequence with prepared weights and flat FP32 arrays."""
@@ -540,8 +541,8 @@ def _chain_outputs(session, layers):
 
 
 @contextmanager
-def resident_chain(*layers):
-    """Keep intermediate outputs on the GPU and synchronize after the last stage."""
+def resident_chain(*layers, graph=False):
+    """Keep intermediate outputs on the GPU. Use graph=True to capture one full pass."""
     if not layers:
         raise ValueError('expected at least one layer')
     for i, layer in enumerate(layers):
@@ -574,7 +575,8 @@ def resident_chain(*layers):
             else:
                 buffers = [source, weights, y]
             stages.append((plan.steps, buffers))
-        yield ResidentProjection(session.prepare_chain(stages), x, outputs[-1], skips)
+        launch = session.prepare_chain(stages, graph=graph)
+        yield ResidentProjection(launch, x, outputs[-1], skips)
 
 
 def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False, weight_uses=None,
