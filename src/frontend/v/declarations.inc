@@ -1244,7 +1244,7 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
         VLexer saved = p->lex;
         p->lex = *argument;
         CfStr names[MAX_CALL_ARGS];
-        VCallback sig = parse_callback_signature(p, names, false, NULL);
+        VCallback sig = parse_callback_signature(p, names, false, NULL, NULL);
         *argument = p->lex;
         p->lex = saved;
         if (!v_skip_group(argument, '{')) return (VNumericOperand){0};
@@ -1668,7 +1668,8 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
     unsigned argument_index = 0;
     v_advance(&parameter);
     while (parameter.token.kind && parameter.token.kind != ')' && argument.token.kind && argument.token.kind != ')') {
-        bool mut_param = parameter.token.kind == V_MUT;
+        bool shared = shared_modifier_at(parameter);
+        bool mut_param = shared || parameter.token.kind == V_MUT;
         if (mut_param) v_advance(&parameter);
         unsigned count = 1;
         v_advance(&parameter); /* Parameter name. */
@@ -1730,7 +1731,9 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
             else v_advance(&parameter);
         }
         for (unsigned i = 0; (variadic || i < count) && argument.token.kind != ')'; i++, argument_index++) {
-            if (argument.token.kind == V_MUT) {
+            if (shared && cf_str_eq(argument.token.text, CF_STR_LIT("shared"))) {
+                v_advance(&argument);
+            } else if (argument.token.kind == V_MUT) {
                 v_advance(&argument);
                 /* mut &local borrows the local. The explicit address does
                  * not add a pointer layer to a generic value parameter. */
@@ -2470,9 +2473,9 @@ static uint16_t register_function_literal(VParser *p, int at, VType expected) {
         }
     }
     CfStr names[MAX_CALL_ARGS + 1] = {0};
-    VParameterMask references = {0};
+    VParameterMask references = {0}, shared_params = {0};
     VCallback signature = shorthand ? lambda_signature(p, expected, names + 1)
-                                   : parse_callback_signature(p, names + 1, false, &references);
+                                   : parse_callback_signature(p, names + 1, false, &references, &shared_params);
     if (!shorthand && kind(p) != '{') cf_die(line(p), "V: expected a callback body");
     if (expected && !shorthand && !signature.variadic) {
         const VCallback *target = callback_of(expected);
@@ -2515,7 +2518,7 @@ static uint16_t register_function_literal(VParser *p, int at, VType expected) {
                             .capture_start = capture_start, .capture_size = capture_size,
                             .capture_alignment = capture_alignment,
                             .capture_count = capture_count, .comptime_captures = bindings,
-                            .reference_params = references,
+                            .reference_params = references, .shared_params = shared_params,
                             .mutable_params = signature.mutable_params, .variadic = signature.variadic,
                             .bindings = p->bindings};
     memcpy(function->params, signature.params, signature.count * sizeof(*signature.params));

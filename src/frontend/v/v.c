@@ -822,12 +822,11 @@ static int peek(const VParser *p) {
     return next.token.kind;
 }
 
-static bool shared_modifier(const VParser *p) {
-    if (kind(p) != V_NAME || !cf_str_eq(token(p).text, CF_STR_LIT("shared"))) return false;
+static bool shared_modifier_at(VLexer look) {
+    if (look.token.kind != V_NAME || !cf_str_eq(look.token.text, CF_STR_LIT("shared"))) return false;
     /* `shared` is also a valid identifier (e.g. a bool parameter named
      * shared): it is a modifier only when what follows is not a complete
      * type on its own (mirrors V's shared_parameter_token_is_identifier). */
-    VLexer look = p->lex;
     v_advance(&look); /* token after 'shared' */
     if (look.token.kind == V_MUT) return true;
     if (look.token.kind != V_NAME) return false;
@@ -844,6 +843,10 @@ static bool shared_modifier(const VParser *p) {
         }
     }
     return true;
+}
+
+static bool shared_modifier(const VParser *p) {
+    return shared_modifier_at(p->lex);
 }
 
 static void skip_block(VLexer *lex) {
@@ -7895,7 +7898,7 @@ static VValue parse_interface_method(VParser *p, VValue receiver, VToken name) {
 
 static VType function_reference_type(VParser *p, int id, VToken name) {
     const VFunction *function = &functions[id];
-    if (id == g_cf.main_core_id || function->unsafe_call)
+    if (id == g_cf.main_core_id || function->unsafe_call || has_mutable_parameters(function->shared_params))
         cf_die(name.line, "V: cannot take this function as a callback");
     /* Taking a function as a value is not privacy-checked across modules
      * (direct calls still are); native V accepts e.g. cpu.xsave. */
@@ -18814,14 +18817,19 @@ static VType parse_parameter_type(VParser *p, bool mutable, bool *variadic) {
 }
 
 static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interface_method,
-                                          VParameterMask *references) {
+                                          VParameterMask *references, VParameterMask *shared_params) {
     VCallback signature = {0};
     if (interface_method) signature.params[signature.count++] = VT_POINTER;
     expect(p, '(', "'(' in callback signature");
     if (kind(p) != ')') {
         do {
             if (signature.count == MAX_CALL_ARGS) cf_die(line(p), "V: too many callback parameters");
-            bool mutable = take(p, V_MUT);
+            bool shared = shared_params && shared_modifier(p);
+            if (shared) {
+                set_parameter_bit(shared_params, signature.count);
+                v_advance(&p->lex);
+            }
+            bool mutable = shared || take(p, V_MUT);
             if (names) {
                 names[signature.count] = expect(p, V_NAME, "a callback parameter name").text;
             } else if (kind(p) == V_NAME && (type_starts(peek(p)) || peek(p) == V_INCLUSIVE) &&
@@ -18837,7 +18845,8 @@ static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interfa
             if (type && alias_of(type)->resolving && (peek(p) == ',' || peek(p) == ')'))
                 v_advance(&p->lex);
             else
-                type = parse_parameter_type(p, mutable, &signature.variadic);
+                type = parse_parameter_type(p, mutable && !shared, &signature.variadic);
+            if (shared && signature.variadic) cf_die(line(p), "V: variadic parameters cannot be shared");
             if (mutable) set_parameter_bit(&signature.mutable_params, signature.count);
             signature.params[signature.count++] = type;
         } while (more_parameters(p));
@@ -19071,7 +19080,7 @@ static VType parse_type(VParser *p) {
     }
     if (take(p, V_FN)) {
         enter(p);
-        VCallback signature = parse_callback_signature(p, NULL, false, NULL);
+        VCallback signature = parse_callback_signature(p, NULL, false, NULL, NULL);
         p->depth--;
         return callback_tag(signature.result, signature.params, signature.count, signature.mutable_params,
                             signature.variadic, line(p));
@@ -20258,7 +20267,7 @@ static void layout_interface(VParser *p, VRecord *record) {
         VLexer start = p->lex;
         VToken name = expect_member_name(p, "an interface method or embedded type name");
         if (kind(p) == '(') {
-            VCallback sig = parse_callback_signature(p, NULL, true, NULL);
+            VCallback sig = parse_callback_signature(p, NULL, true, NULL, NULL);
             VType callback = callback_tag(sig.result, sig.params, sig.count, sig.mutable_params,
                                           sig.variadic, name.line);
             add_interface_member(record, (VField){.name = name.text, .type = callback,

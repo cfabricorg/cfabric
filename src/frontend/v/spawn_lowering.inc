@@ -128,7 +128,14 @@ static VType thread_tag(VType result, int at) {
 
 static uint16_t spawn_target(VParser *p, int at, VValue *receiver, VValue *callback) {
     if (take(p, V_FN)) {
-        *callback = parse_function_literal(p, at, VT_VOID);
+        uint16_t id = register_function_literal(p, at, VT_VOID);
+        const VFunction *function = &functions[id];
+        if (!function->capture_count) {
+            expect(p, '(', "'(' after spawn function");
+            return id;
+        }
+        VValue code = function_reference(p, id, (VToken){function->name, V_FN, at});
+        *callback = capture_closure(p, function, code, at);
         return 0;
     }
     if (take(p, '(')) {
