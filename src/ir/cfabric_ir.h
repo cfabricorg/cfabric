@@ -1315,6 +1315,7 @@ typedef struct {
     int       par_threads;     /* >0: auto-parallelize loops (0 = off) */
     int       par_unroll;      /* 1: force spatial unroll on native targets (testing) */
     bool      cli_no_opt;      /* -O0 requested, applied per supported frontend */
+    bool      opt_size;        /* -Os requested: prefer size over speed */
     bool      no_stdinc;       /* -nostdinc: no hosted virtual headers (kernel builds) */
     int       char_signedness; /* -funsigned-char=1 / -fsigned-char=-1 / 0 = target default */
     bool      kernel_model;    /* -mcmodel=kernel: non-PIC kernel address model */

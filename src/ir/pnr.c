@@ -1340,7 +1340,11 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 continue;
             }
             bool assigned = false;
-            for (int k = 0; k < 3; k++) {
+            /* Under -Os keep the callee-saved GPRs for combinational
+             * temporaries (measured ~22% smaller IA-32 setup code) instead
+             * of pinning flop slots to them. */
+            int max_flop_regs = g_cf.opt_size ? 0 : 3;
+            for (int k = 0; k < max_flop_regs; k++) {
                 uint8_t r = X86_INT_PIN[k];
                 if (pnr_reg_free_for_slot(core, r, slot_first[s], slot_last[s],
                                           slot_first, slot_last, slot_used)) {

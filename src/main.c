@@ -4175,6 +4175,7 @@ static int run_cli(int argc, char **argv) {
         if (strcmp(a, "-O1") == 0 || strcmp(a, "-O2") == 0 || strcmp(a, "-O3") == 0 ||
             strcmp(a, "-Os") == 0 || strcmp(a, "-Og") == 0) {
             g_cf.cli_no_opt = false;
+            g_cf.opt_size = strcmp(a, "-Os") == 0;
             continue;
         }
         if (!strcmp(a, "-g")) { g_cf.cli_flags |= CLI_DEBUG; continue; }

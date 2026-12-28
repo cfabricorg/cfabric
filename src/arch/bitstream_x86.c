@@ -252,6 +252,9 @@ static int32_t local_disp(uint32_t off) {
 static uint32_t load_int_op(uint16_t w, uint32_t scratch) {
     if (w == WIRE_NONE) cf_die(0, "IA-32: missing operand");
     const Node *m = &g_cf.nodes[w];
+    /* A constant that PnR homed in a GPR is already materialized there by
+     * its OP_CONST node: use that register instead of re-emitting mov $imm. */
+    if (is_gpr(m->reg) && !(m->flags & FLAG_FLOAT)) return m->reg;
     if (m->op == OP_CONST && !(m->flags & FLAG_FLOAT)) {
         mov_ri((uint8_t)scratch, (uint32_t)g_cf.consts[m->imm]);
         return scratch;
@@ -272,6 +275,17 @@ static uint32_t load_int_op(uint16_t w, uint32_t scratch) {
 
 static uint32_t dst_int_reg(const Node *n, uint32_t scratch) {
     return is_gpr(n->reg) ? n->reg : scratch;
+}
+
+/* A constant operand that fits a 32-bit IA-32 immediate. */
+static bool x86_const32(uint16_t w, int32_t *out) {
+    if (w == WIRE_NONE) return false;
+    const Node *m = &g_cf.nodes[w];
+    if (m->op != OP_CONST || (m->flags & FLAG_FLOAT)) return false;
+    int64_t v = g_cf.consts[m->imm];
+    if (v < -2147483648LL || v > 4294967295LL) return false;
+    *out = (int32_t)(uint32_t)v;
+    return true;
 }
 
 static void store_int_dst(const Node *n, uint32_t r) {
@@ -692,6 +706,9 @@ static void emit_core_code(IPCore *core) {
                 }
                 break;
             }
+            /* A spilled constant is rematerialized at each use by
+             * load_int_op(): its spill slot is never read. */
+            if (n->reg == REG_SPILLED || n->reg == REG_NONE) break;
             uint32_t rd = dst_int_reg(n, X_EAX);
             mov_ri((uint8_t)rd, (uint32_t)g_cf.consts[n->imm]);
             store_int_dst(n, rd);
@@ -706,6 +723,29 @@ static void emit_core_code(IPCore *core) {
         }
 
         case OP_ADD: case OP_SUB: case OP_AND: case OP_OR: case OP_XOR: case OP_MUL: {
+            int32_t cimm;
+            bool commutative = op != OP_SUB;
+            uint16_t var_w = n->in0;
+            if (x86_const32(n->in1, &cimm)) {
+                /* op $imm, rd */
+                uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
+                uint32_t a = load_int_op(var_w, pick_scratch(rd, 8, 8));
+                if (rd != a) mov_rr((uint8_t)rd, (uint8_t)a);
+                unsigned idx = op == OP_ADD ? 0u : op == OP_OR ? 1u : op == OP_AND ? 4u :
+                               op == OP_SUB ? 5u : op == OP_XOR ? 6u : 0u;
+                alu_ri(idx, (uint8_t)rd, cimm);
+                store_int_dst(n, rd);
+                break;
+            }
+            if (commutative && x86_const32(n->in0, &cimm)) {
+                uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
+                uint32_t a = load_int_op(n->in1, pick_scratch(rd, 8, 8));
+                if (rd != a) mov_rr((uint8_t)rd, (uint8_t)a);
+                unsigned idx = op == OP_ADD ? 0u : op == OP_OR ? 1u : op == OP_AND ? 4u : 6u;
+                alu_ri(idx, (uint8_t)rd, cimm);
+                store_int_dst(n, rd);
+                break;
+            }
             uint32_t rd = dst_int_reg(n, pick_scratch(8, 8, 8));
             uint32_t a = load_int_op(n->in0, pick_scratch(rd, 8, 8));
             uint32_t b = load_int_op(n->in1, pick_scratch(rd, a, 8));
@@ -925,8 +965,11 @@ static void emit_core_code(IPCore *core) {
 
         case OP_CMP: case OP_CMP_IMM: {
             uint32_t a = load_int_op(n->in0, pick_scratch(8, 8, 8));
+            int32_t cimm;
             if (op == OP_CMP_IMM) {
                 alu_ri(7, (uint8_t)a, n->imm);
+            } else if (x86_const32(n->in1, &cimm)) {
+                alu_ri(7, (uint8_t)a, cimm);
             } else {
                 uint32_t b = load_int_op(n->in1, pick_scratch(a, 8, 8));
                 alu_rr(7, (uint8_t)a, (uint8_t)b);
