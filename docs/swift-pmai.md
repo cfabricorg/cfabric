@@ -37,22 +37,43 @@ make maicore
 
 This produces `build/MaiCore.o` and `build/mai_winhttp.o` without SwiftPM,
 Apple Swift or prebuilt pmai objects. Set `PMAI_DIR` to use a checkout
-outside `../pmai`. The Swift object exports only `_main`. MaiCLI still
-needs an importable MaiCore module.
+outside `../pmai`. The Swift object exports only `_main`.
 
-To run a Swift caller today, compile it in the same unit. Omit
-`import MaiCore` in the caller. The system linker links the two CFabric
-objects with the macOS frameworks. This example printed `MaiCore`.
+A separate Swift caller can now use `import MaiCore`. With an explicit
+`-I` source root, CFabric finds Swift files in the named module directory
+and follows transitive imports. Imported sources precede callers in one
+compilation unit. They still share a namespace and access visibility.
+This example printed `MaiCore` on macOS. The system linker links the
+CFabric objects with the system frameworks.
 
 ```sh
-mkdir -p build
-cat > build/main.swift <<'EOF'
-let headers = ProviderHeaders.parse(lines: ["# ignored", "X-Test: first", "X-Test: MaiCore"])
+make maicore
+mkdir -p build/maicore-check/import
+d=build/maicore-check/import
+cat > "$d/main.swift" <<'EOF'
+import MaiCore
+let headers = ProviderHeaders.parse(lines: ["X-Test: first", "X-Test: MaiCore"])
 print(headers["X-Test"] ?? "failed")
 EOF
-make maicore MAICORE_MAIN=build/main.swift
-./build/maicore-main
+./cfabric --grow-buffers -I ../pmai/MaiCore/Sources -c -o "$d/main.o" "$d/main.swift"
+cc "$d/main.o" build/mai_winhttp.o -framework Foundation -framework CoreFoundation -lobjc -o "$d/run"
+"$d/run"
 ```
+
+### CLI object build in progress
+
+```sh
+make pmai-cli-object
+```
+
+This starts at the unmodified `MaiCommand/Main.swift` entry point. Set
+`PMAI_CHECKOUTS` to the directory containing the dependency source trees
+if they live outside `../pmai/MaiCore/.build/checkouts`. The target uses
+local sources only and does not fetch packages. It compiles the three
+CMaiTerminal C files and CMaiWinHTTP, then attempts `build/MaiCommand.o`.
+The first Swift failure with these checkouts is the throwing generic
+initializer requirement in Swift Crypto's `Sources/Crypto/AEADs/Cipher.swift:45`.
+Later compilation phases and the REPL link remain unverified.
 
 ## Reproduce the build probes
 
@@ -71,16 +92,8 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 | Target | Swift files | Result |
 | --- | ---: | --- |
 | MaiCore | 147 | Compiled to a 13 MB arm64 Mach-O object. |
-| MaiCLI | 120 | `CLIOptions.swift:2` imports `MaiCore`. |
-| MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
-
-Of 15 local Swift targets, MaiCore and MaiPluginSDK emitted objects. Eleven stopped
-at an unsupported module import. MaiDocuments and MaiMarkdown stopped at
-`DOCXImporter.swift:207` and `MarkdownInline.swift:118`, respectively.
-The count excludes the C targets and external packages. With `--grow-buffers`
-the driver accepts all 396 Swift files (4,929,000 bytes) together in probe
-order. This combined build reaches `import MaiCore` in `CLIOptions.swift:2`.
-Combining source files does not resolve module boundaries.
+| MaiCLI | 120 | With only the local source root, the build reaches MaiOpenAI's external Crypto import. |
+| MaiCommand | 1 | With the package roots above, compilation enters Swift Crypto. |
 
 The standalone MaiPluginSDK object exports only `_main`. It cannot yet serve
 as an importable Swift library. To exercise the SDK, compile a caller and
@@ -101,7 +114,7 @@ EOF
 build/sdk-probe/run
 ```
 
-In isolation, 24 of 147 MaiCore files compiled. This probe omits declarations
+In a scan before source imports were supported, 24 of 147 MaiCore files compiled in isolation. This probe omits declarations
 from sibling files, so missing types such as `AgentMessage` and `JSONValue`
 also count as failures. The comparison suite runs
 `MessagePinning.swift` unchanged with two conforming structs. It checks
@@ -118,7 +131,7 @@ messages longer than the default string buffer.
 the script and compares all 2,871 output bytes with Apple Swift. The other five
 accepted files across the package were four Windows implementations and an
 AVFoundation implementation with their bodies excluded by conditional
-compilation. Of the 120 MaiCLI files, 111 stopped at imports. These are first
+compilation. That earlier scan stopped at imports for 111 of the 120 MaiCLI files. These are first
 errors only. For example, 18 MaiCore files refer to `AgentRuntime` in an
 extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. CFabric collects actor extension methods and
@@ -346,7 +359,7 @@ union of current, renamed and legacy tool names against Apple Swift.
    on CFabric's standalone `ListIndex.o` shows only `_main`. Apple Swift
    exports the mangled resolver and type metadata with `-parse-as-library`.
    A CFabric module needs a library mode, exported symbols, type information
-   and import resolution. Reusing SwiftPM objects also requires compatible
+   and binary module resolution. Reusing SwiftPM objects also requires compatible
    calling conventions and value layouts, or explicit C bridges.
 2. **Handle static initialization and model declarations.** The constructor
    at `AgentContextTools.swift:290` now matches Apple Swift with a reduced
