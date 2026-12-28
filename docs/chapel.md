@@ -507,6 +507,77 @@ to refresh the timings under representative load. `--profile-out` copies
 the measurements for inspection. The compiler's offline `--gpu-profile`
 accepts vector profiles only. Use `-o` to export the batched kernels.
 
+### Reusing CUDA weights and buffers across calls
+
+Both tuned projection types support `with project.resident(...)`. Use a
+resident block when the weights stay fixed across several calls. The block
+loads the selected kernels and allocates their argument slots, inputs and
+outputs once. Each call updates the changing inputs and reads the FP32
+result. Pass `out=` to reuse a host output array as well.
+
+```python
+import ctypes as C
+from examples.chapel.project_cuda import compile_residual
+
+project = compile_residual(2, 16, 1, activation="RELU", packed=True)
+w = (C.c_uint16 * 32)(*([0x3f80] * 32))  # Row-major BF16 ones
+bias = (C.c_float * 2)(1, -20)
+x = (C.c_float * 16)(*([1.0] * 16))
+skip = (C.c_float * 2)(2, 1)
+out = (C.c_float * 2)()
+
+with project.resident(w, bias) as run:
+    run(x, skip, out=out)
+    assert list(out) == [19, 0]
+    skip[1] = 7
+    run.upload(x, skip)
+    run.launch()
+    run.read(out)
+    assert list(out) == [19, 3]
+```
+
+By default, `resident` takes row-major weights for either layout. When
+packing is selected, setup packs once on the GPU and releases the temporary
+row-major copy. Pass `prepared=True` if `w` is already the result of
+`project.prepare_weights`. Omit `bias` or `skip` when its addition is disabled.
+Changing the original host weights or bias after setup has no effect.
+Open a new block to replace them.
+
+Use `run.launch(count=N)` to run the selected sequence N times on the
+most recently uploaded inputs without any host copies between launches.
+It synchronizes once and leaves the last result on the device. Call
+`run.read()` for a new host array or `run.read(out)` to fill an existing
+one. Use the block on its original thread. Exiting releases the allocations
+and modules and restores the previous CUDA context, including on exceptions.
+
+#### Resident projection timings on Thor
+
+The [benchmark](../bench/chapel_cuda_resident.py) compares repeated calls
+with the one-call API. Both modes alternate two inputs and residuals and
+read every result back. The benchmark excludes tuning, initial weight
+preparation and resident setup. The one-call measurement includes per-call
+allocation, module loading and weight transfers. The resident measurement
+reuses the host output array as well as device storage.
+
+```sh
+taskset -c 6 python3 bench/chapel_cuda_resident.py
+taskset -c 6 python3 bench/chapel_cuda_resident.py --packed
+```
+
+The [Thor samples](../bench/chapel_cuda_resident_thor.csv) use BF16 weights,
+eight FP32 inputs, bias, residual and SiLU. Each process alternated the
+order of the two modes across seven samples of 16 synchronous calls.
+Speedup divides the one-call median by the resident median for that run.
+The table summarizes three runs per layout. Other workloads shared the
+GPU, so these ratios vary with load.
+
+| Rows × columns | Layout | Median speedup | Range |
+|---|---|---:|---:|
+| 2,048 × 2,048 | Row-major | 7.29× | 2.84–9.56× |
+| 2,048 × 2,048 | Packed | 9.68× | 2.33–10.20× |
+| 12,288 × 2,048 | Row-major | 2.98× | 2.10–6.00× |
+| 12,288 × 2,048 | Packed | 8.20× | 7.62–9.99× |
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same
@@ -786,6 +857,11 @@ project = compile_projection(2, 3)
 x = (C.c_float * 3)(1, 2, 3)
 w = (C.c_float * 6)(1, 0, 0, 0, 1, 1)
 assert list(project(x, w)) == [1, 5]
+
+with project.resident(w) as run:
+    assert list(run(x)) == [1, 5]
+    x[0] = 4
+    assert list(run(x)) == [4, 5]
 ```
 
 On first use the adapter tries one thread and one warp per row with
