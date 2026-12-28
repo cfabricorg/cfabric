@@ -1993,7 +1993,10 @@ void sw_for(SwiftParser *p) {
  * ordinary field store on the new element before publishing the array. */
 void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line) {
     int elem = p->types[array.type].inner;
-    if (!sw_is_struct(p, elem)) sw_die(line, "expected a struct array element");
+    int subscript = p->types[array.type].kind == SW_T_DICT && sw_accept_sym(p, "[");
+    if (subscript && p->types[elem].kind != SW_T_DICT && p->types[elem].kind != SW_T_VALUE_ARRAY &&
+        !sw_is_array(p, elem)) sw_die(line, "expected a nested collection");
+    if (!subscript && !sw_is_struct(p, elem)) sw_die(line, "expected a struct array element");
     if (!array.lv_var || (!array.lv_var->is_var &&
         !(p->in_mutating_method && !strcmp(array.lv_var->name, "self"))))
         sw_die(line, "element assignment requires a mutable array");
@@ -2009,10 +2012,9 @@ void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line)
     uint16_t width = sw_const(prefix + sw_type_nvals(p, elem));
     uint16_t off = sw_node(OP_MUL, FLAG_PURE, 0, i, width, WIRE_NONE, 0);
     if (prefix) off = sw_node(OP_ADD, FLAG_PURE, 0, off, sw_const(prefix), WIRE_NONE, 0);
-    SwVal item = {.type = elem, .lv_mem = 1};
-    int subscript = 0;
+    SwVal item = {.type = elem, .lv_mem = 1, .n = sw_type_nvals(p, elem)};
     char op[2] = {0};
-    for (;;) {
+    while (!subscript) {
         if (!sw_is_struct(p, item.type)) sw_die(line, "expected a stored struct field");
         SwStruct *sd = &p->structs[p->types[item.type].ref];
         int fi = sw_struct_field_index(sd, p->lex.t.text);
@@ -2049,12 +2051,14 @@ void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line)
     SwCleanup scope;
     if (missing != UINT32_MAX) sw_cleanup_begin(p, &scope);
     SwVal key = {0};
+    int dict = p->types[item.type].kind == SW_T_DICT;
     if (subscript) {
-        key = sw_typed_expr(p, p->types[item.type].ref);
+        key = sw_typed_expr(p, dict ? p->types[item.type].ref : SW_TYPE_INT);
         sw_expect_sym(p, "]");
         sw_expect_sym(p, "=");
     }
-    SwVal value = sw_typed_expr(p, subscript ? p->types[item.type].inner : item.type);
+    int expected = sw_is_array(p, item.type) ? SW_TYPE_INT : p->types[item.type].inner;
+    SwVal value = sw_typed_expr(p, subscript ? expected : item.type);
     uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, array.w[1], width, WIRE_NONE, 0);
     uint16_t base = sw_field_arena_alloc_words(p, words, line);
     sw_array_copy_dynamic(p, base, array.w[0], words, line);
@@ -2067,7 +2071,8 @@ void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line)
         for (int j = 0; j < item.n; j++)
             item.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), item.lv_base, WIRE_NONE, WIRE_NONE, item.lv_byte_off + j*8);
     }
-    if (subscript) sw_dict_access(p, item, key, &value, line);
+    if (subscript && dict) sw_dict_access(p, item, key, &value, line);
+    else if (subscript) sw_array_assign_lvalue(p, item, key, value, line);
     else {
         if (op[0]) value = sw_binary(p, item, op, value, line);
         sw_lv_store_value(p, item, value, line);
@@ -3044,7 +3049,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             }
             sw_expect_sym(p, "]");
             if (lv.type >= 0 && p->types[lv.type].kind == SW_T_DICT && sw_accept_sym(p, "?")) {
-                sw_expect_sym(p, ".");
+                if (strcmp(p->lex.t.text, "[")) sw_expect_sym(p, ".");
                 sw_assign_element_field(p, lv, index, line);
                 goto assigned;
             }
