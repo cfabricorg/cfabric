@@ -2860,8 +2860,11 @@ static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool
         return;
     }
     if (mutable && map_type(value.type) && !retain_local_record(value.type, addressed)) {
-        VValue owner = has_runtime() && array_escapes(name.text) ? application_allocations(p, name.line) : p->array_scope;
-        value = copy_array_value(p, value, owner, V_RECORD_SHARE);
+        /* A local view borrows the map's growable headers, including
+         * headers owned by a caller further up the stack. */
+        if (has_runtime() && array_escapes(name.text))
+            value = copy_array_value(p, value, application_allocations(p, name.line), V_RECORD_SHARE);
+        else value = snapshot_record(p, value);
         p->array_scope_used = true;
     } else if (array_type(value.type) && !value.slice_view && has_runtime() &&
                ((addressed && addressed->escapes_binding) ||
@@ -10817,7 +10820,9 @@ static VValue variable_address(VParser *p, int at) {
     bool field = false;
     bool path = scan_address_path(&after, &root, &field, 0);
     if (path && field) return field_address(p, true, at);
-    if (path && kind(p) == '(' && find_local(p, root.text) >= 0 && after.token.kind != '[') {
+    VLexer group_end = p->lex;
+    bool indexed_group = path && kind(p) == '(' && v_skip_group(&group_end, '(') && group_end.token.kind == '[';
+    if (path && kind(p) == '(' && find_local(p, root.text) >= 0 && !indexed_group) {
         v_advance(&p->lex);
         VValue address = variable_address(p, at);
         expect(p, ')', "')' after addressed variable");
@@ -10850,6 +10855,8 @@ static VValue variable_address(VParser *p, int at) {
         VValue pointer = expression(p, 1);
         p->addressed_expression_depth = outer;
         expect(p, ')', "')' after pointer expression");
+        if (indexed_group && (map_type(pointer.type) || array_type(pointer.type)) && take(p, '['))
+            return array_element_reference(p, pointer, at);
         if (pointer.scalar_address && !path && kind(p) != '[')
             return (VValue){.type = typed_pointer_tag(pointer.type, 1, at), .wire = pointer.scalar_address - 1};
         if (!path && (record_type(pointer.type) || array_type(pointer.type))) {
@@ -14682,10 +14689,13 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
     VType map_type_tag = assignment_target_type(p, name, &index_path);
     if (index_path.token.kind != '[' || !map_type(map_type_tag)) return false;
     if (!global && !p->locals[local].mutable && !map_pointer_target(p->locals[local].type) &&
-        !shared_field_path(p->locals[local].type, path, NULL))
+        !(p->unsafe && path.token.kind == '[') && !shared_field_path(p->locals[local].type, path, NULL))
         cf_die(name.line, "V: cannot assign to immutable '%.*s'", CF_STR_FMT(name.text));
     VValue map = global ? mutable_global_record(p, global) : local_value(p, local);
-    if (path.token.kind == '[') map = narrow_option_member(p, map);
+    if (path.token.kind == '[') {
+        map = narrow_option_member(p, map);
+        if (p->unsafe) map.writable = true;
+    }
     VLexer rhs = p->lex;
     p->lex = path;
     while (token(p).text.ptr != index_path.token.text.ptr) {
@@ -15242,7 +15252,8 @@ static void append_array_statement(VParser *p) {
     int index = find_local(p, name.text);
     VLocal *local = index < 0 ? NULL : &p->locals[index];
     VType map = local ? map_pointer_target(local->type) : VT_VOID;
-    if (local && !map && !local->mutable && !shared_field_path(local->type, p->lex, NULL))
+    if (local && !map && !local->mutable && !(p->unsafe && array_pointer_target(local->type) && kind(p) == V_SHL) &&
+        !shared_field_path(local->type, p->lex, NULL))
         cf_die(name.line, "V: cannot append to immutable '%.*s'", CF_STR_FMT(name.text));
     if (local && option_type(local->type) && kind(p) == V_SHL) {
         VValue option = local_value(p, index);
@@ -16105,7 +16116,19 @@ static void retain_returned_array_reference(VParser *p, const VFunction *functio
 
 static VValue transfer_returned_array(VParser *p, VValue value) {
     if (!borrows_array(value.type)) return value;
-    return copy_array_value(p, value, read_slot(p, VT_POINTER, p->array_owner_slot), V_RECORD_SHARE);
+    VValue owner = read_slot(p, VT_POINTER, p->array_owner_slot);
+    if (map_type(value.type)) {
+        /* Only the current frame expires on return. A borrowed map must
+         * keep its original headers when forwarded through a helper. */
+        VValue storage = load_field(p, value, &map_owner_field);
+        VValue result = snapshot_record(p, value);
+        uint32_t done = label(p);
+        branch(p, OP_BRNZ, compare(p, CC_NE, storage, p->array_scope).wire, done);
+        copy_record(p, result, copy_array_value(p, value, owner, V_RECORD_SHARE));
+        mark(p, done);
+        return result;
+    }
+    return copy_array_value(p, value, owner, V_RECORD_SHARE);
 }
 
 static VValue result_expression_value(VParser *p, VType type, VValue value, int at) {

@@ -7000,6 +7000,33 @@ fn main() {
 """)
 
 
+def test_borrowed_map_result():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Table {
+mut:
+    data map[string]int
+}
+fn (mut t Table) view() !map[string]int {
+    mut borrowed := unsafe { t.data }
+    return borrowed
+}
+fn (mut t Table) add() ! {
+    mut tab := unsafe { t.view()! }
+    tab['key'] = 42
+}
+fn main() {
+    mut table := Table{}
+    table.add()!
+    assert table.data['key'] == 42
+    unsafe {
+        ptr := &table.data
+        found := &(*ptr)['key'] or { panic('missing') }
+        assert *found == 42
+    }
+}
+""")
+
+
 def test_fixed_matrix_storage():
     run(CFABRIC, "--lang=v", "-e", """
 fn main() {
@@ -8670,6 +8697,7 @@ def main():
     test_voidptr_argument_storage()
     test_inline_fields_and_reference_membership()
     test_union_interface_display()
+    test_borrowed_map_result()
     test_fixed_matrix_storage()
     test_pointer_inference_and_comparisons()
     test_instrumentation_attributes()
