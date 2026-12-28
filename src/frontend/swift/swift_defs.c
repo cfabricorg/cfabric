@@ -4589,13 +4589,11 @@ void sw_protocol_def(SwiftParser *p) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
-            if (pr->generic_init || p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "<"))
+            if (pr->generic_init_site.line || p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "<"))
                 sw_die(iline, "expected one generic initializer requirement");
-            SwFunc requirement;
-            sw_declare_generic_protocol_requirement(p, pr, &requirement, "init", -1, 0, iline);
-            SwGeneric *init = &p->generics[requirement.gen_index];
-            if (init->has_result) sw_die(iline, "initializer requirement cannot return a value");
-            pr->generic_init = requirement.gen_index + 1;
+            pr->generic_init_site = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+            sw_skip_method_requirement(p, iline);
+            pr->generic_init_end = p->lex.pos;
             (void)sw_accept_sym(p, ";");
             continue;
         }
@@ -5175,6 +5173,17 @@ void sw_collect_extensions(SwiftParser *p) {
     for (int i = 0; i < p->protocol_count; i++) {
         SwProtocol *pr = &p->protocols[i];
         p->protocol_decl = i;
+        if (pr->generic_init_site.line) {
+            SwSave site = pr->generic_init_site;
+            p->lex.pos = site.pos;
+            p->lex.line = site.line;
+            p->lex.t = site.t;
+            SwFunc req;
+            sw_declare_generic_protocol_requirement(p, pr, &req, "init", -1, 0, site.line);
+            if (p->generics[req.gen_index].has_result || p->lex.pos != pr->generic_init_end)
+                sw_die(site.line, "invalid generic initializer requirement");
+            pr->generic_init = req.gen_index + 1;
+        }
         for (SwInitializer *req = pr->init_requirements; req; req = req->next)
             sw_resolve_initializer(p, pr->type_id, req);
         for (int j = 0; j < pr->nstatic_requirements; j++) {
