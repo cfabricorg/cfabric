@@ -6067,9 +6067,9 @@ fn main() {
     direct := spawn rename(mut worker)
     direct.wait()
     assert worker.name == 'changed'
-    saved := spawn worker.task('saved')
-    assert saved == saved
-    assert saved.wait() == 'saved!'
+    saved_task := spawn worker.task('saved')
+    assert saved_task == saved_task
+    assert saved_task.wait() == 'saved!'
     t := spawn worker.task('hello')
     assert t.wait() == 'hello!'
     assert worker.name == 'hello'
@@ -6960,6 +6960,23 @@ fn main() {
     assert 3 !in p
     assert positive(s.count)
     assert typeof[!string]().name == '!string'
+}
+""")
+
+
+def test_union_interface_display():
+    run(CFABRIC, "--lang=v", "-e", """
+interface Value {}
+struct Item {}
+union Slot {
+    number f64
+    value Value
+}
+fn main() {
+    live := Slot{value: Item{}}
+    assert live.str().contains('value: Value(Item{})')
+    inactive := Slot{number: 2.0}
+    assert inactive.str().contains('value: unknown interface value')
 }
 """)
 
@@ -8633,6 +8650,7 @@ def main():
     test_program_arguments()
     test_voidptr_argument_storage()
     test_inline_fields_and_reference_membership()
+    test_union_interface_display()
     test_fixed_matrix_storage()
     test_pointer_inference_and_comparisons()
     test_instrumentation_attributes()
