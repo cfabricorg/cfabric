@@ -2992,6 +2992,12 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 sw_lv_store_value(p, lv, sum, line);
                 goto assigned;
             }
+            if (lv.type == SW_TYPE_DOUBLE || lv.type == SW_TYPE_FLOAT) {
+                char binary[] = {op[0], 0};
+                SwVal value = sw_convert(p, rhs, lv.type, line);
+                sw_lv_store_value(p, lv, sw_binary(p, lv, binary, value, line), line);
+                goto assigned;
+            }
             if (lv.type == SW_TYPE_INT || (lv.type >= 0 && p->types[lv.type].kind == SW_T_INT64)) {
                 uint16_t a = sw_int_wire(p, lv, op, line);
                 SwVal rv = sw_convert(p, rhs, lv.type, line);
@@ -3011,7 +3017,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 sw_lv_store_value(p, lv, result, line);
                 goto assigned;
             }
-            sw_die(line, "compound assignment requires an Int or String lvalue");
+            sw_die(line, "unsupported compound assignment for this type");
         }
         sw_die(tok.line, "expected assignment after lvalue");
 assigned:
