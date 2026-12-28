@@ -2004,6 +2004,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_expect_sym(p, "(");
         SwVal initial = sw_expr(p, 1);
         sw_expect_sym(p, ")");
+        if (initial.integer_literal && p->expression_type == SW_TYPE_DOUBLE)
+            initial = sw_convert(p, initial, SW_TYPE_DOUBLE, line);
         accumulator = initial.type;
         if (accumulator != SW_TYPE_INT && accumulator != SW_TYPE_BOOL && accumulator != SW_TYPE_DOUBLE)
             sw_die(line, "reduce requires an Int, Bool or Double accumulator");
