@@ -8555,6 +8555,24 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (is_order && left.type == right.type && sw_is_struct(p, left.type)) {
         SwStruct *sd = &p->structs[p->types[left.type].ref];
+        if (sd->is_tuple && sd->nfields >= 2 && sd->nfields <= 6) {
+            unsigned result = sw_new_slot(p->core);
+            uint32_t done = cf_new_label(line);
+            for (int i = 0; i < sd->nfields; i++) {
+                SwVal a = sw_struct_field(p, left, i);
+                SwVal b = sw_struct_field(p, right, i);
+                if (i + 1 < sd->nfields) {
+                    uint32_t next = cf_new_label(line);
+                    uint16_t same = sw_binary(p, a, "==", b, line).w[0];
+                    sw_node(OP_BRNZ, 0, 0, same, WIRE_NONE, WIRE_NONE, next);
+                    sw_write_slot(result, sw_binary(p, a, op, b, line).w[0]);
+                    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+                    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+                } else sw_write_slot(result, sw_binary(p, a, op, b, line).w[0]);
+            }
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_read_slot(result)}};
+        }
         if (!sd->less_core) sw_die(line, "ordering requires static func <");
         int reverse = !strcmp(op, ">") || !strcmp(op, "<=");
         SwVal args[] = {reverse ? right : left, reverse ? left : right};
