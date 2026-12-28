@@ -6325,7 +6325,9 @@ static VType instantiate_type(VParser *p, int id, VToken name, bool layout, VTyp
         if (memcmp(type_bindings.data[saved - 1].types, bindings.types,
                    bindings.params.count * sizeof(*bindings.types))) continue;
         if (generic->is_alias) resolve_alias_type(p, type);
-        else if (layout) layout_record(p, record_of(type));
+        /* An array or pointer can refer back to a specialization still
+         * being laid out. Inline fields check for recursion at placement. */
+        else if (layout && !record_of(type)->laying_out) layout_record(p, record_of(type));
         return type;
     }
     uint16_t binding_id = save_type_bindings(&bindings, name.line);
