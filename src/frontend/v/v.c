@@ -2429,7 +2429,11 @@ static VValue pack_sum(VParser *p, VType type, VValue payload, int at) {
     return sum_value(p, type, payload, variant);
 }
 
+static VValue allocate_string_reference(VParser *p, VValue value, VType type, int at);
+
 static VValue option_payload_value(VParser *p, const VField *field, VValue payload, int at) {
+    if (single_pointer_target(field->type) == payload.type && underlying(payload.type) == VT_STRING)
+        return allocate_string_reference(p, payload, field->type, at);
     if (single_pointer_target(field->type) == payload.type && record_type(payload.type)) {
         if (!payload.stable_record && !payload.addressable_record)
             payload = retain_record_storage(p, payload, at);
@@ -10591,6 +10595,28 @@ static VValue variable_address(VParser *p, int at) {
             address.type = typed_pointer_tag(type, 1, at);
             address.buffer_capacity = constant(p, VT_INT, cf_type_size(abi_type(type))).wire + 1;
             return address;
+        }
+        /* Taking the address of a result lifts the reference through
+         * the result. A failed result has no initialized payload. */
+        if (result_type(p->locals[local].type) && kind(p) != '.' && kind(p) != '[') {
+            VValue source = local_value(p, local);
+            VType payload = result_payload_type(source.type);
+            if (!payload || result_type(payload)) cf_die(at, "V: expected an addressable result payload");
+            VType pointer = typed_pointer_tag(payload, 1, at);
+            VValue result = new_result(p, result_tag(pointer, at));
+            VValue error = load_field(p, source, &result_error_field);
+            store_field(p, result, &result_error_field, error);
+            uint32_t done = label(p);
+            branch(p, OP_BRNZ, error.wire, done);
+            VValue item = load_result_payload(p, source);
+            VValue ref = underlying(payload) == VT_STRING ? allocate_string_reference(p, item, pointer, at) :
+                         record_type(payload) ? retain_record_storage(p, item, at) :
+                         array_type(payload) ? retain_local_array(p, item, at, true) :
+                         scalar_reference_copy(p, item, pointer, at);
+            ref.type = pointer;
+            store_result_payload(p, result, ref);
+            mark(p, done);
+            return result;
         }
         if (underlying(p->locals[local].type) == VT_STRING && kind(p) != '.') {
             if (!take(p, '[')) return address_string_local(p, (uint16_t)local, at);
