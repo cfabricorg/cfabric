@@ -4488,7 +4488,9 @@ void sw_protocol_def(SwiftParser *p) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
             int line = p->lex.t.line;
             sw_next(&p->lex);
-            sw_expect_word(p, "func");
+            int property = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var");
+            if (property) sw_next(&p->lex);
+            else sw_expect_word(p, "func");
             if (p->lex.t.kind != SW_ID) sw_die(line, "expected static requirement name");
             if (pr->nstatic_requirements == SW_MAX_PROTO_METHODS)
                 sw_die(line, "too many static protocol requirements");
@@ -4497,6 +4499,17 @@ void sw_protocol_def(SwiftParser *p) {
             /* Resolve generic bounds and forward references with the other
              * protocol signatures. No instance dispatch slot is needed. */
             sw_next(&p->lex);
+            if (property) {
+                sw_expect_sym(p, ":");
+                while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM &&
+                       (!strcmp(p->lex.t.text, "{") || !strcmp(p->lex.t.text, "}")))) sw_next(&p->lex);
+                pr->static_end[slot] = p->lex.pos;
+                sw_expect_sym(p, "{");
+                sw_expect_word(p, "get");
+                sw_expect_sym(p, "}");
+                (void)sw_accept_sym(p, ";");
+                continue;
+            }
             if (!sw_accept_sym(p, "<")) sw_die(line, "expected generic static requirement");
             while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM &&
                    (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "}")))) sw_next(&p->lex);
@@ -5059,6 +5072,11 @@ void sw_collect_extensions(SwiftParser *p) {
             p->lex.line = site.line;
             p->lex.t = site.t;
             sw_next(&p->lex);
+            if (sw_accept_sym(p, ":")) {
+                pr->static_property[j] = sw_parse_type(p) + 1;
+                if (p->lex.pos != pr->static_end[j]) sw_die(site.line, "invalid static property type");
+                continue;
+            }
             SwFunc req;
             sw_declare_generic_protocol_requirement(p, pr, &req, site.t.text, -1, 0, site.line);
             if (p->lex.pos != pr->static_end[j]) sw_die(site.line, "invalid static requirement");

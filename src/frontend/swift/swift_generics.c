@@ -1916,9 +1916,22 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
             if (!impl) sw_die(line, "%s '%s' lacks matching initializer for '%s'", kind, name, pr->name);
         }
         for (int ri = 0; ri < pr->nstatic_requirements; ri++) {
-            SwGeneric *req = &p->generics[pr->static_generic[ri]];
             char qualified[SW_FUNCTION_NAME_SIZE];
             sw_static_name(qualified, sizeof(qualified), name, &pr->static_requirements[ri].t);
+            if (pr->static_property[ri]) {
+                int type = sw_subst_protocol_type(p, pr->static_property[ri] - 1, naliases, alias_names, alias_types, line);
+                int owner = sw_named_type(p, name);
+                SwStaticLet *item = sw_static_let(p, owner, pr->static_requirements[ri].t.text);
+                if (item && item->type == type) continue;
+                unsigned k = 0;
+                for (; k < p->func_count; k++) {
+                    SwFunc *getter = &p->funcs[k];
+                    if (getter->is_getter && getter->ret_type == type && !strcmp(getter->name, qualified)) break;
+                }
+                if (k == p->func_count) sw_die(line, "missing static property '%s' for '%s'", qualified, pr->name);
+                continue;
+            }
+            SwGeneric *req = &p->generics[pr->static_generic[ri]];
             int found = 0;
             for (int gi = 0; gi < p->generic_count; gi++) {
                 SwGeneric *got = &p->generics[gi];
