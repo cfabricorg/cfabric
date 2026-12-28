@@ -620,6 +620,35 @@ For each plan compiled with a residual, choose its source in `Layer`.
 * Omitting `skip_from` takes an external FP32 array. Supply one per external
   residual in layer order, as in `run(x, skip1, skip2, out=out)`.
 
+#### Two-layer timings on Thor
+
+The [chain benchmark](../bench/chapel_cuda_resident.py) compares two
+individually resident calls with a single chain using the same tuned plans.
+Both project eight 512-element inputs to a hidden layer and back, with
+BF16 weights, bias and SiLU in each layer. The second layer adds the
+original input before SiLU. Chaining saves one synchronization, a round trip
+for the hidden layer and a second upload of the input for the residual.
+Both modes reuse host output arrays and exclude setup. Every timed call's
+output is checked against separate calls outside the timed interval.
+
+```sh
+taskset -c 6 python3 bench/chapel_cuda_resident.py --chain --cols 512 --rows 2048 8192 --repeats 32
+taskset -c 6 python3 bench/chapel_cuda_resident.py --chain --cols 512 --rows 2048 8192 --repeats 32 --packed
+```
+
+Each [run](../bench/chapel_cuda_chain_thor.csv) alternated the order of
+the two modes across seven samples of 32 calls. Speedup divides the median
+time for separate calls by the median time for the chain. The table shows
+the median and range of three runs per configuration. GPU load varied
+substantially across runs, so compare modes within each run.
+
+| Hidden width | Layout | Median speedup | Range |
+|---:|---|---:|---:|
+| 2,048 | Row-major | 1.69× | 1.23–3.62× |
+| 2,048 | Packed | 2.84× | 2.78–3.02× |
+| 8,192 | Row-major | 2.09× | 1.45–4.34× |
+| 8,192 | Packed | 3.02× | 2.70–4.10× |
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same

@@ -11,7 +11,20 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'examples/chapel'))
-from project_cuda import TRIALS, compile_residual, reference_inputs
+from project_cuda import Layer, TRIALS, compile_residual, reference_inputs, resident_chain
+
+
+def measure(run, inputs, repeats):
+    run(*inputs[-1][0])
+    elapsed = 0
+    for i in range(repeats):
+        args, expected = inputs[i%2]
+        start = time.perf_counter_ns()
+        y = run(*args)
+        elapsed += time.perf_counter_ns()-start
+        if bytes(y) != expected:
+            raise RuntimeError(f'wrong output at call {i}')
+    return round(elapsed/repeats/1000, 3)
 
 
 def compare(plan, repeats):
@@ -32,19 +45,7 @@ def compare(plan, repeats):
             ref = max(0., z) if plan.activation == 'RELU' else z/(1+math.exp(-z))
             if not math.isclose(value, ref, rel_tol=2e-6, abs_tol=1e-7):
                 raise RuntimeError(f'wrong reference output at {i}')
-        inputs.append((x, skip, bytes(y)))
-
-    def measure(run):
-        run(*inputs[-1][:2])
-        elapsed = 0
-        for i in range(repeats):
-            x, skip, expected = inputs[i%2]
-            start = time.perf_counter_ns()
-            y = run(x, skip)
-            elapsed += time.perf_counter_ns()-start
-            if bytes(y) != expected:
-                raise RuntimeError(f'wrong output at call {i}')
-        return round(elapsed/repeats/1000, 3)
+        inputs.append(((x, skip), bytes(y)))
 
     # Alternate which mode runs first. Exclude tuning and setup, include
     # argument transfers, synchronization and one full readback per call.
@@ -53,14 +54,48 @@ def compare(plan, repeats):
     for trial in range(TRIALS):
         for mode in reversed(samples) if trial % 2 else samples:
             if mode == 'one_shot':
-                us = measure(lambda x, skip: plan(x, prepared, bias, skip))
+                us = measure(lambda x, skip: plan(x, prepared, bias, skip), inputs, repeats)
             else:
                 with plan.resident(w, bias) as run:
-                    us = measure(lambda x, skip: run(x, skip, out=out))
+                    us = measure(lambda x, skip: run(x, skip, out=out), inputs, repeats)
             samples[mode].append(us)
     for mode, times in samples.items():
         print(rows, cols, batch, plan.weights, plan.layout, plan.activation, plan.schedule, mode,
               repeats, statistics.median(times), *times, sep=',', flush=True)
+
+
+def compare_chain(up, down, repeats):
+    rows, cols, batch = up.rows, up.cols, up.batch
+    vector, w1, _ = reference_inputs(rows, cols, up.weights)
+    _, w2, _ = reference_inputs(cols, rows, down.weights)
+    b1 = (C.c_float*rows)(*((i%5-2)/8 for i in range(rows)))
+    b2 = (C.c_float*cols)(*((i%7-3)/4 for i in range(cols)))
+    hidden = (C.c_float*(batch*rows))()
+    out = (C.c_float*(batch*cols))()
+    inputs = []
+    with up.resident(w1, b1) as first, down.resident(w2, b2) as second:
+        for sign in (-1, 1):
+            scales = [sign*(2*(t%8)-7)/64 for t in range(batch)]
+            x = (C.c_float*(batch*cols))(*(s*v for s in scales for v in vector))
+            inputs.append(((x,), bytes(second(first(x), x))))
+    if inputs[0][1] == inputs[1][1]:
+        raise RuntimeError('expected distinct outputs for the two inputs')
+
+    # Both modes reuse device weights and host outputs. Separate calls also
+    # read and re-upload the hidden state and upload x again for the residual.
+    samples = {'separate': [], 'chain': []}
+    for trial in range(TRIALS):
+        for mode in reversed(samples) if trial % 2 else samples:
+            if mode == 'separate':
+                with up.resident(w1, b1) as first, down.resident(w2, b2) as second:
+                    us = measure(lambda x: second(first(x, out=hidden), x, out=out), inputs, repeats)
+            else:
+                with resident_chain(Layer(up, w1, b1), Layer(down, w2, b2, skip_from='input')) as run:
+                    us = measure(lambda x: run(x, out=out), inputs, repeats)
+            samples[mode].append(us)
+    for mode, times in samples.items():
+        print(rows, cols, batch, up.weights, up.layout, up.activation, up.schedule, down.schedule,
+              mode, repeats, statistics.median(times), *times, sep=',', flush=True)
 
 
 def main():
@@ -71,17 +106,24 @@ def main():
     parser.add_argument('--weights', choices=('BF16', 'FP16'), default='BF16')
     parser.add_argument('--activation', choices=('RELU', 'SILU'), default='SILU')
     parser.add_argument('--packed', action='store_true')
+    parser.add_argument('--chain', action='store_true',
+                        help='compare two resident calls with a cols → rows → cols chain and input residual')
     parser.add_argument('--repeats', type=int, default=16)
     args = parser.parse_args()
     if args.repeats < 2:
         parser.error('expected at least two calls to exercise changing inputs')
-    print('rows,cols,batch,weights,layout,activation,schedule,mode,repeats,median_us,' +
+    schedules = 'up_schedule,down_schedule' if args.chain else 'schedule'
+    print(f'rows,cols,batch,weights,layout,activation,{schedules},mode,repeats,median_us,' +
           ','.join(f'us{i}' for i in range(TRIALS)))
     with tempfile.TemporaryDirectory() as d:
+        opts = dict(weights=args.weights, packed=args.packed, activation=args.activation, cache_dir=d)
         for rows in args.rows:
-            plan = compile_residual(rows, args.cols, args.batch, weights=args.weights, packed=args.packed,
-                                    activation=args.activation, cache_dir=d)
-            compare(plan, args.repeats)
+            plan = compile_residual(rows, args.cols, args.batch, use_residual=not args.chain, **opts)
+            if args.chain:
+                down = compile_residual(args.cols, rows, args.batch, **opts)
+                compare_chain(plan, down, args.repeats)
+            else:
+                compare(plan, args.repeats)
 
 
 if __name__ == '__main__':
