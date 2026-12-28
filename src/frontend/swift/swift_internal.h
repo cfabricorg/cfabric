@@ -327,6 +327,7 @@ typedef struct {
     int gen_types[SW_MAX_GEN_PARAMS];
     int naliases;
     char alias_names[SW_MAX_TYPEALIASES][48];
+    SwDeferredType deferred_aliases[SW_MAX_TYPEALIASES];
     int alias_types[SW_MAX_TYPEALIASES];
 } SwStruct;
 

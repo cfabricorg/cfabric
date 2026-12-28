@@ -219,6 +219,13 @@ void sw_compile_unit(const char *source, const char *path) {
         p.decoding_error = p.enums[p.enum_count - 1].type_id;
         p.lex = saved;
     }
+    /* Extensions in later files may supply the target of a nested typealias. */
+    for (int i = 0; i < p.struct_count; i++) {
+        SwStruct *sd = &p.structs[i];
+        for (int j = 0; j < sd->naliases; j++)
+            if (sd->deferred_aliases[j].line)
+                sd->alias_types[j] = sw_resolve_stored_type(&p, &sd->deferred_aliases[j]);
+    }
     for (int i = 0; i < p.gen_type_count; i++)
         sw_resolve_generic_fields(&p, &p.gen_types[i]);
     SwLexer end = p.lex;
