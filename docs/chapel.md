@@ -252,11 +252,13 @@ use `project_batch.chpl`.
 
 ## Chapel GPU projection
 
-Select a void export with a single `forall i in 0..<n`, optional immutable
-locals and one `output[i] = expression` using read-only inputs. Use a
+Select a void export with a single `forall i in 0..<n`, optional scalar
+locals and one `output[i] = expression` using read-only inputs. A private
+`var` can accumulate results across unrolled iterations and resets for
+each output. Assignments to captured scalars are rejected. Use a
 one-dimensional launch, disjoint device buffers and validated extents.
 A CUDA elementwise loop may read its own `output[i]` before the final
-store, including through an immutable local. Other mutable inputs, shifted
+store, including through a local. Other mutable inputs, shifted
 indices and in-place warp reductions are rejected.
 The grid-stride loop covers more rows than threads. A CUDA block with a
 multiple of 32 threads distributes indexed FP32 sums over a warp for

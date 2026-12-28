@@ -25,7 +25,9 @@ static void metal_tile_weight(Parser *p, Expr *weight, const char *vector) {
  * per-row SIMD reduction order and the original scalar epilogue. */
 static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
     Stmt *base = loop->body, *dot = base->next;
-    if (!dot || (dot != store && dot->next != store) || dot->value->kind != REDUCE ||
+    if (base->kind != DECL || !base->symbol->immutable || !base->value || !dot ||
+        (dot != store && (dot->next != store || dot->kind != DECL || !dot->symbol->immutable)) ||
+        !dot->value || dot->value->kind != REDUCE ||
         !metal_dot_shape(dot->value) || dot->value->right->kind != VARIABLE) return;
     Expr *sum = dot->value, *mul = base->value, *w = sum->left->right;
     if (w->kind == PACKED_LOAD) w = w->left;

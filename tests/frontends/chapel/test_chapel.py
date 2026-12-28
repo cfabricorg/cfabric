@@ -927,6 +927,42 @@ class Chapel(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("shfl.sync", result.stdout)
 
+    def test_gpu_private_accumulator(self):
+        src = """use CTypes;
+            inline proc times(param n, a: real(32)): real(32) {
+                return a * (n:real(32));
+            }
+            export proc project(x: c_ptrConst(real(32)), y: c_ptr(real(32)), rows: int(32)) {
+                forall row in 0..<rows {
+                    const base = row * 4;
+                    var sum: real(32);
+                    for param i in 0..<4 do sum += times(i+1, x[base+i]);
+                    y[row] = sum;
+                }
+            }"""
+        opts = ["--gpu-auto-loop", "--lang=chapel", "-e"]
+        for backend in ("cuda", "metal", "hip"):
+            result = run("--gpu=" + backend, *opts, src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if backend == "cuda":
+                self.assertEqual(result.stdout.count("fma.rn.f32"), 4)
+                self.assertNotIn("shfl.sync", result.stdout)
+            elif backend == "metal":
+                self.assertIn("// cf_grid rows 1", result.stdout)
+                self.assertEqual(len(re.findall(r"v\d+ \+= \(", result.stdout)), 4)
+        mixed = src.replace("y[row] = sum;", "sum += + reduce [j in 0..<4] x[j]; y[row] = sum;")
+        for backend, op in (("cuda", "shfl.sync"), ("metal", "simd_sum(")):
+            result = run("--gpu=" + backend, *opts, mixed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(op, result.stdout)
+        for bad in (src.replace("sum +=", "y[row] +="),
+                    src.replace("x[base+i]", "y[row+1]"),
+                    src.replace("var sum: real(32);", "").replace("forall", "var sum: real(32); forall"),
+                    mixed.replace("x[j]", "y[row]")):
+            result = run("--gpu=cuda", *opts, bad)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("forall", result.stderr)
+
     def test_gpu_forall(self):
         src = ROOT / "examples/chapel/project.chpl"
         opts = ["--gpu-auto-loop", "--gpu-kernel=project"]

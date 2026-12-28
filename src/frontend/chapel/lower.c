@@ -435,7 +435,8 @@ static bool uses_symbol(const Expr *e, const Symbol *sym) {
  * repeated read-only inputs. Limit live accumulators and keep each lane's
  * accumulation order. grid_expr has excluded writes, calls and arrays. */
 static Stmt *simd_sum_group(Parser *p, Stmt *first) {
-    if (first->kind != DECL || first->symbol->type != F32 || first->value->kind != REDUCE) return first;
+    if (first->kind != DECL || first->symbol->type != F32 ||
+        !first->value || first->value->kind != REDUCE) return first;
     Expr *bound = first->value->right;
     bool literal = bound->kind == LITERAL;
     if (literal) {
@@ -444,7 +445,8 @@ static Stmt *simd_sum_group(Parser *p, Stmt *first) {
     Stmt *last = first;
     for (int n = 1; n < 4; n++) {
         Stmt *s = last->next;
-        if (!s || s->kind != DECL || s->symbol->type != F32 || s->value->kind != REDUCE) break;
+        if (!s || s->kind != DECL || s->symbol->type != F32 ||
+            !s->value || s->value->kind != REDUCE) break;
         Expr *other = s->value->right;
         if (other->kind != bound->kind || (literal ?
             strcmp(other->token.text, bound->token.text) : other->symbol != bound->symbol)) break;
@@ -637,6 +639,14 @@ static bool grid_matrix(Stmt *rows) {
            grid_matrix_input(mul->right, rows->symbol, sum);
 }
 
+/* The parser rejects writes to captured scalars. A private accumulator
+ * lives inside the grid-stride loop and is reset for each output. */
+static bool grid_local(Stmt *s) {
+    if (s->kind != DECL && !(s->kind == ASSIGN && s->target && s->target->kind == VARIABLE))
+        return false;
+    return !s->symbol->domain && !s->symbol->pointer;
+}
+
 static Stmt *grid_function(Parser *p) {
     if (!cf_target_gpu() || !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)) return NULL;
     if (g_cf.cli_flags & (CLI_GPU_PERSIST | CLI_GPU_RUN))
@@ -664,14 +674,14 @@ static Stmt *grid_function(Parser *p) {
      * reductions read-only, since a whole warp can read the same row. */
     Stmt *store = loop->body;
     bool inplace = g_cf.target_arch == ARCH_CUDA;
-    while (store && store->kind == DECL && store->symbol->immutable && !store->symbol->domain) {
+    while (store && grid_local(store)) {
         if (store->value && store->value->kind == REDUCE) inplace = false;
         store = store->next;
     }
     if (!store || store->next || store->kind != ASSIGN || strcmp(store->token.text, "=") ||
         !store->symbol->pointer || !store->target || store->target->kind != INDEX ||
         store->target->left->kind != VARIABLE || store->target->left->symbol != loop->symbol)
-        ch_error(p, loop->token, "GPU forall needs local constants and one output[i] = expression");
+        ch_error(p, loop->token, "GPU forall needs local scalars and one output[i] = expression");
     if (store->value->kind == REDUCE) inplace = false;
     for (Stmt *s = loop->body; s; s = s->next)
         if (!grid_expr(s->value, inplace ? store->symbol : NULL, loop->symbol))
