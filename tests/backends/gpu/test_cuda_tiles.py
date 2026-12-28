@@ -14,7 +14,7 @@ from unittest.mock import Mock
 ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / 'cfabric'
 sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'examples/chapel')]
-from cfabric_cuda import Device, check
+from cfabric_cuda import Device, GraphCaptureError, check
 from project_cuda import (Layer, Projection, ResidualProjection, compile_projection,
                           compile_residual, resident_chain)
 
@@ -119,6 +119,29 @@ def graph_lifetime():
     assert calls.index('cuGraphExecDestroy') < calls.index('cuModuleUnload')
     with test.assertRaisesRegex(RuntimeError, 'closed'):
         launch()
+    with test.assertRaisesRegex(RuntimeError, 'closed'):
+        launch.set_graph(True)
+
+    # Tuning can alternate launch modes without rebinding the modules or arguments.
+    cu.reset_mock()
+    with gpu.session() as session:
+        launch = session.prepare(steps, [session.empty(C.c_int*64)])
+        assert not launch.graph
+        for enabled in (True, True, False, False, True):
+            launch.set_graph(enabled)
+            assert launch.graph == enabled
+            launch()
+        assert cu.cuStreamBeginCapture_v2.call_count == 2
+        assert cu.cuGraphExecDestroy.call_count == 1
+        assert cu.cuGraphLaunch.call_count == 3
+        assert cu.cuModuleLoadData.call_count == 2 and cu.cuMemAlloc_v2.call_count == 3
+        launch.set_graph(False)
+        cu.cuGraphInstantiateWithFlags.side_effect = [42]
+        with test.assertRaisesRegex(GraphCaptureError, 'driver error 42'):
+            launch.set_graph(True)
+        assert not launch.graph
+        launch()
+    assert cu.cuGraphExecDestroy.call_count == 2
 
     # End invalidated captures, preserving the original launch failure.
     for failure in ('cuLaunchKernel', 'cuStreamEndCapture', 'cuGraphInstantiateWithFlags'):
