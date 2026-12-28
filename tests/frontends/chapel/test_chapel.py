@@ -959,16 +959,29 @@ class Chapel(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, bad)
 
     def test_matrix_epilogue(self):
-        code = (ROOT / "examples/chapel/project_residual.chpl").read_text()
+        src = EXAMPLES / "project_residual.chpl"
+        code = src.read_text()
         for flags in ([], ["-suseResidual=false"], ["-suseBias=false"],
                       ["-suseResidual=false", "-suseBias=false"]):
             for target in ("metal", "cuda"):
-                result = run("--gpu=" + target, "--gpu-auto-loop", *flags, EXAMPLES / "project_residual.chpl")
+                result = run("--gpu=" + target, "--gpu-auto-loop", *flags, src)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 if target == "metal":
                     self.assertIn(" = ch_t + t;", result.stdout)
                     self.assertIn("float value = simd_sum(", result.stdout)
                     self.assertNotIn("cf_simdgroup_matrix", result.stdout)
+            for kind in ("NONE", "RELU", "SILU"):
+                result = run("--gpu=metal", "--gpu-auto-loop", *flags, "-sactivation=" + kind, src)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("metal::max(" in result.stdout, kind == "RELU")
+                self.assertEqual("metal::exp(" in result.stdout, kind == "SILU")
+                for arg, setting in (("bias", "useBias"), ("skip", "useResidual")):
+                    name = re.search(r"// cf_arg in " + arg + r" f32\ndevice const float \*(v\d+)", result.stdout)
+                    self.assertIsNotNone(name)
+                    self.assertEqual(name[1] + "[" in result.stdout, "-s" + setting + "=false" not in flags)
+        for invalid in ("OTHER", "3"):
+            result = run("--gpu=cuda", "--gpu-auto-loop", "-sactivation=" + invalid, src)
+            self.assertNotEqual(result.returncode, 0)
         for bad in (code.replace("bias[row]", "bias[t]"),
                     code.replace("skip[t*rows", "skip[t*cols"),
                     code.replace("skip[t*rows", "y[t*rows"),

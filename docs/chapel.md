@@ -240,18 +240,27 @@ before GPU lowering. Accumulation and output stay FP32.
 |---|---|---|---|
 | `project.chpl` | FP32 | FP32 | `ColumnCount`, `fixedCols`, `unroll` |
 | `project_batch.chpl` | FP32 | BF16 | |
-| `project_residual.chpl` | FP32 | BF16 | `useBias`, `useResidual` |
+| `project_residual.chpl` | FP32 | BF16 | `useBias`, `useResidual`, `activation` |
 
 ```sh
 ./cfabric -sweightFormat=FP16 --gpu=cuda --gpu-auto-loop examples/chapel/project.chpl
 ./cfabric -sinputFormat=BF16 -sweightFormat=FP32 --gpu=metal --gpu-auto-loop examples/chapel/project_batch.chpl
 ./cfabric -suseResidual=false -c -o bias.o examples/chapel/project_residual.chpl
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-tensor-cores -sactivation=SILU examples/chapel/project_residual.chpl -o silu.ptx
 ```
 
 The two fused additions default to enabled. Disabling an addition removes
 its load and arithmetic. The argument list stays fixed, so callers still
 pass the bias and skip buffers. For a plain matrix with two input buffers
 use `project_batch.chpl`.
+
+[Activations.chpl](../examples/chapel/Activations.chpl) selects the final
+FP32 operation at compile time. With both additions enabled, each output
+uses `z = (sum + bias[row]) + skip[t*rows + row]`. The default
+`-sactivation=NONE` stores `z`. Use `RELU` for `max(z, 0)` or `SILU`
+for `z / (1 + exp(-z))`. The GPU performs the activation before the
+single output store. This saves a separate launch and a read and write of
+the FP32 output. Native callers using SiLU may need to link with `-lm`.
 
 ### Reusing compiled GPU source
 
@@ -325,11 +334,11 @@ cc -O2 -DPROJECT_HIP -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"
 ./cfabric --gpu=cuda --gpu-auto-loop --gpu-tensor-cores examples/chapel/project_batch.chpl -o projection.ptx
 ```
 
-This opt-in lowering recognizes a nested projection with FP32 activations
-and packed BF16 or FP16 weights, including the bias and residual additions
+This opt-in lowering recognizes a nested projection with FP32 inputs
+and BF16 or FP16 weights, including the optional bias, residual and activation
 in [project_residual.chpl](../examples/chapel/project_residual.chpl).
 It requires SM 80 or newer. A warp computes 16 outputs across up to eight
-inputs, rounding activations to the weight format before FP32 accumulation.
+inputs, rounding each input to the weight format before FP32 accumulation.
 This changes rounding and reduction order. Keep the default for FP32 input
 precision. The weight pointer must be four-byte aligned, K must be a positive
 multiple of 16 and the block size a multiple of 32 for the fast path.
@@ -434,12 +443,14 @@ header requires a matching adapter so older adapters cannot allocate a
 single row of results. CUDA uses the general outer grid loop.
 
 [project_residual.chpl](../examples/chapel/project_residual.chpl) names the
-FP32 reduction with `const sum` and stores
-`sum + bias[row] + skip[t*rows + row]`. The Metal vector grid performs
-the additions in source order on the lane that stores each output.
+FP32 reduction with `const sum`. Each subsequent immutable FP32 local can
+add a read-only bias or residual to the preceding value. An inline scalar
+activation can reuse the final local. The Metal vector grid evaluates these
+operations in source order on the lane that stores each output.
 The bias and residual are optional read-only FP32 arrays. Pass their
 axes to MLX with `shapes={"bias": ("rows",), "skip": ("batch", "rows")}`.
-The scalar grid also evaluates the additions when the dot length is zero.
+Set `config={"activation": "SILU"}` to enable SiLU in MLX. The scalar
+grid evaluates the additions and activation even when the dot length is zero.
 The fused form uses the vector or scalar grid exclusively.
 
 On Apple GPUs with SIMD-group matrix support, opt in for a direct

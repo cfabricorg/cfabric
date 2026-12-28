@@ -180,11 +180,13 @@ def chapel_tuning(tmp, gpu):
 def chapel_matrix(tmp, gpu):
     pack = compile_ptx(tmp/'pack.ptx', ROOT/'examples/gpu/pack_mma.c')
     for fmt in ('bf16', 'f16'):
-        for residual in (False, True):
-            stem = 'project_residual' if residual else 'project_batch'
+        for activation in (None, 'NONE', 'RELU', 'SILU'):
+            stem = 'project_residual' if activation else 'project_batch'
             source = ROOT/f'examples/chapel/{stem}.chpl'
             weight = 'FP16' if fmt == 'f16' else 'BF16'
             flags = ['--gpu-auto-loop', '-sweightFormat=' + weight]
+            if activation in ('RELU', 'SILU'):
+                flags.append('-sactivation=' + activation)
             scalar = compile_ptx(tmp/'scalar.ptx', source, *flags)
             assert 'mma.sync' not in scalar
             ptx = compile_ptx(tmp/'tensor.ptx', source, '--gpu-tensor-cores', *flags)
@@ -192,6 +194,9 @@ def chapel_matrix(tmp, gpu):
             assert 'mma.sync' in tiled and 'ld.global.b64' in tiled
             assert f'mma.sync.aligned.m16n8k16.row.col.f32.{fmt}.{fmt}.f32' in ptx
             assert '.local' not in ptx
+            for kernel in (scalar, ptx, tiled):
+                assert kernel.count('.entry ') == 1
+                assert ('ex2.approx.f32' in kernel) == (activation == 'SILU')
             if not gpu or gpu.sm < 80:
                 continue
             # Odd output and batch tails, K tail, shifted weight pointer,
@@ -213,12 +218,17 @@ def chapel_matrix(tmp, gpu):
                     w[shift+i] = (struct.unpack('<I', struct.pack('<f', value))[0] >> 16
                                   if fmt == 'bf16' else struct.unpack('<H', struct.pack('<e', value))[0])
                 slots = [(0, 0), (1, 2*shift)]
-                if residual:
+                if activation:
                     slots.extend([(3, 0), (4, 0)])
                 slots.extend([(2, 4), rows, k, batch])
                 gpu.run(ptx, [x, w, y, bias, skip], slots, 1, threads)
                 assert y[0] == y[-1] == -9999
                 expected = bytes(y)
+                if k == 64:
+                    C.memset(y, 0, C.sizeof(y))
+                    y[0] = y[-1] = -9999
+                    gpu.run(scalar, [x, w, y, bias, skip], slots, 1, threads)
+                    assert expected == bytes(y), (stem, fmt, activation, 'scalar')
                 length = ((rows+15)//16)*((k+15)//16)*256
                 packed = (C.c_uint16*(length+2))()
                 packed[0] = packed[-1] = 12345
@@ -235,9 +245,16 @@ def chapel_matrix(tmp, gpu):
                 for i in range(rows*batch):
                     t, r = divmod(i, rows)
                     ref = sum(x[t*k+j]*(((r*k+j)*3 % 13)-6) for j in range(k))
-                    if residual:
+                    if activation:
                         ref += bias[r]+skip[i]
-                    assert y[i+1] == ref, (stem, fmt, rows, k, batch, i, y[i+1], ref)
+                    if activation == 'RELU':
+                        ref = max(0., ref)
+                    if activation == 'SILU':
+                        ref = ref / (1 + math.exp(-ref)) if ref > -90 else 0.
+                        ok = math.isclose(y[i+1], ref, rel_tol=2e-6, abs_tol=1e-7)
+                    else:
+                        ok = y[i+1] == ref
+                    assert ok, (stem, fmt, activation, rows, k, batch, i, y[i+1], ref)
                 if k == 2048:
                     # Inexact inputs distinguish MMA rounding from an FP32 fallback.
                     for j in range(batch*k):
@@ -252,7 +269,7 @@ def chapel_matrix(tmp, gpu):
                                 [(0, offset), *slots[1:]], 1, threads)
                         assert bytes(y) == expected, (stem, fmt, offset)
     if gpu and gpu.sm >= 80:
-        print('Chapel BF16 and FP16 projections, bias, residual and tails passed')
+        print('Chapel BF16 and FP16 projections, bias, residual, ReLU, SiLU and tails passed')
 
 
 def routing(tmp, gpu):

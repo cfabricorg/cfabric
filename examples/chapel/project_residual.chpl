@@ -1,5 +1,6 @@
 use CTypes;
 use ProjectionConfig;
+use Activations;
 
 config param useBias: bool = true;
 config param useResidual: bool = true;
@@ -12,14 +13,9 @@ export proc project_residual(x: c_ptrConst(Feature), w: c_ptrConst(BatchWeight),
         foreach t in 0..<batch {
             const sum = + reduce [i in 0..<cols]
                 (readFeature(x[t*cols + i]) * readBatchWeight(w[row*cols + i]));
-            if useBias && useResidual then
-                y[t*rows + row] = sum + bias[row] + skip[t*rows + row];
-            else if useBias then
-                y[t*rows + row] = sum + bias[row];
-            else if useResidual then
-                y[t*rows + row] = sum + skip[t*rows + row];
-            else
-                y[t*rows + row] = sum;
+            const biased = if useBias then sum + bias[row] else sum;
+            const z = if useResidual then biased + skip[t*rows + row] else biased;
+            y[t*rows + row] = activate(z);
         }
     }
 }

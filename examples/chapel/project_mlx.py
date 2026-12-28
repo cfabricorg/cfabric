@@ -70,9 +70,12 @@ if __name__ == "__main__":
     print("Chapel batched projection passed on MLX")
 
     for cooperative in (False, True):
-        affine = compile_kernel(HERE / "project_residual.chpl", "project_residual",
-                                shapes={"bias": ("rows",), "skip": ("batch", "rows")},
-                                cooperative=cooperative)
+        def projection(activation):
+            return compile_kernel(HERE / "project_residual.chpl", "project_residual",
+                                  shapes={"bias": ("rows",), "skip": ("batch", "rows")},
+                                  config={"activation": activation}, cooperative=cooperative)
+
+        affine, relu, silu = map(projection, ("NONE", "RELU", "SILU"))
         for b, m, k in ((1, 4, 8), (2, 8, 128), (3, 5, 17), (4, 12, 0),
                         (5, 16, 64), (8, 24, 32), (16, 32, 128)):
             x = (mx.arange(b*k) % 7 - 3).astype(mx.float32).reshape(b, k)
@@ -80,8 +83,11 @@ if __name__ == "__main__":
             bias = mx.arange(m, dtype=mx.float32) / 4
             skip = mx.arange(b*m, dtype=mx.float32).reshape(b, m) / 8
             dot = x @ w.astype(mx.float32).T if k else mx.zeros((b, m))
-            assert mx.array_equal(affine(x, w, bias, skip), (dot + bias) + skip).item(), (b, m, k)
-    print("Chapel batched bias and residual passed on MLX")
+            z = (dot + bias) + skip
+            assert mx.array_equal(affine(x, w, bias, skip), z).item(), (b, m, k)
+            assert mx.array_equal(relu(x, w, bias, skip), mx.maximum(z, 0)).item(), (b, m, k)
+            assert mx.allclose(silu(x, w, bias, skip), z * mx.sigmoid(z), atol=1e-6).item(), (b, m, k)
+    print("Chapel batched bias, residual and activation passed on MLX")
 
     project = compile_kernel(HERE / "project_views.chpl", "project")
     x = mx.arange(204, dtype=mx.float32)[3::3]
