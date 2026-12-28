@@ -2440,10 +2440,153 @@ static SwVal sw_http_response(SwiftParser *p, int line) {
     return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {valid, obj}};
 }
 
+static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int line);
+
+/* NSURLProtocol owns the object. Its extra ivar stores the native receiver
+ * followed by the fields accessed by Swift methods. */
+static const char *const sw_url_selectors[] = {
+    "canInitWithRequest:", "canonicalRequestForRequest:", "startLoading", "stopLoading", "dealloc"
+};
+
+static uint16_t sw_url_cstring(const char *text) {
+    uint32_t off = cf_store_literal(text, strlen(text) + 1);
+    return sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
+}
+
+static uint16_t sw_url_class(SwiftParser *p, SwClass *cd, int line) {
+    if (cd->has_init) sw_die(line, "custom URLProtocol initializers are unsupported");
+    if (!cd->url_callbacks) {
+        if (g_cf.core_count + 5 > MAX_CORES) sw_die(line, "too many URLProtocol overrides");
+        cd->url_callbacks = g_cf.core_count;
+        g_cf.core_count += 5;
+    }
+    uint16_t parent = sw_objc_lookup(p, "objc_getClass", "NSURLProtocol");
+    uint16_t slot = sw_glob_addr(cd->objc_class_off);
+    sw_call_import(p, cf_objc_extern("objc_sync_enter", 'i', "@"), &parent, 1);
+    uint16_t cls = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+    uint32_t ready = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, cls, WIRE_NONE, WIRE_NONE, ready);
+    char name[96];
+    snprintf(name, sizeof(name), "CFabricURL_%d_%s", cd->type_id, cd->name);
+    uint16_t args[] = {parent, sw_url_cstring(name), sw_const(0)};
+    cls = sw_call_import(p, cf_objc_extern("objc_allocateClassPair", '@', "@*Q"), args, 3);
+    sw_require_objc(cls, line);
+    char encoding[32];
+    snprintf(encoding, sizeof(encoding), "[%dQ]", cd->total_nvals);
+    uint16_t ivar[] = {cls, sw_url_cstring("_cfSwiftState"), sw_const(cd->total_nvals * 8),
+                       sw_const(3), sw_url_cstring(encoding)};
+    sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
+    uint16_t meta = sw_call_import(p, cf_objc_extern("object_getClass", '@', "@"), &cls, 1);
+    for (int i = 0; i < 5; i++) {
+        uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->url_callbacks + i);
+        uint16_t method[] = {i < 2 ? meta : cls, sw_objc_lookup(p, "sel_registerName", sw_url_selectors[i]),
+                             imp, sw_url_cstring(!i ? "B@:@" : i == 1 ? "@@:@" : "v@:")};
+        sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
+    }
+    sw_call_import(p, cf_objc_extern("objc_registerClassPair", 'v', "@"), &cls, 1);
+    uint16_t field = sw_call_import(p, cf_objc_extern("class_getInstanceVariable", '@', "@*"), ivar, 2);
+    sw_require_objc(field, line);
+    uint16_t offset = sw_call_import(p, cf_objc_extern("ivar_getOffset", 'q', "@"), &field, 1);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, offset, 8);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, cls, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+    sw_call_import(p, cf_objc_extern("objc_sync_exit", 'i', "@"), &parent, 1);
+    return sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static SwVal sw_url_protocol_request(SwiftParser *p, uint16_t state) {
+    uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), state, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t request = sw_objc_send(p, NULL, "request", obj, NULL, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_URL_REQUEST, 0, 0), .n = 1, .w = {request}};
+}
+
+static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
+    IPCore *core = &g_cf.cores[cd->url_callbacks + which];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), "__swift_url_%d_%d", cd->type_id, which);
+    core->is_static = core->is_defined = true;
+    core->ret_type = (CType){.base = !which ? TY_U8 : which == 1 ? TY_I64 : TY_VOID};
+    core->num_params = which < 2 ? 3 : 2;
+    core->param_offset = cf_reserve_param_types(core->num_params);
+    for (int j = 0; j < core->num_params; j++) {
+        g_cf.param_types[core->param_offset + j] = (CType){.base = TY_I64};
+        (void)sw_new_slot(core);
+    }
+    core->start_node = g_cf.node_count;
+    p->core = core;
+    int line = cd->url_line;
+    uint16_t result = WIRE_NONE;
+    if (which < 2) {
+        SwToken member = {.line = line};
+        cf_str_copy(member.text, sizeof(member.text), which ? "canonicalRequest" : "canInit");
+        char name[SW_FUNCTION_NAME_SIZE];
+        sw_static_name(name, sizeof(name), cd->name, &member);
+        SwFunc *fn = sw_func(p, name);
+        if (!fn) sw_die(line, "missing URLProtocol override '%s'", member.text);
+        uint16_t request = sw_read_slot(2);
+        result = sw_call_raw(p, fn->core, &request, 1, line);
+        if (which) result = sw_call_import(p, cf_objc_extern("objc_autorelease", '@', "@"), &result, 1);
+    } else {
+        uint16_t obj = sw_read_slot(0);
+        uint16_t offset = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(cd->objc_class_off), WIRE_NONE, WIRE_NONE, 8);
+        uint16_t state = sw_node(OP_ADD, FLAG_PURE, 0, obj, offset, WIRE_NONE, 0);
+        uint32_t ready = cf_new_label(line);
+        if (which < 4) {
+            int mi = sw_class_method_index(cd, sw_url_selectors[which]);
+            if (mi < 0) sw_die(line, "missing URLProtocol override '%s'", sw_url_selectors[which]);
+            sw_call_import(p, cf_objc_extern("objc_sync_enter", 'i', "@"), &obj, 1);
+            uint16_t live = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), state, WIRE_NONE, WIRE_NONE, 0);
+            sw_node(OP_BRNZ, 0, 0, live, WIRE_NONE, WIRE_NONE, ready);
+            SwCleanup scope;
+            sw_cleanup_begin(p, &scope);
+            sw_init_class_fields(p, cd, state, line);
+            sw_cleanup_end(p, &scope, line);
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), state, WIRE_NONE, obj, 0);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+            sw_call_import(p, cf_objc_extern("objc_sync_exit", 'i', "@"), &obj, 1);
+            sw_call_raw(p, cd->methods[mi].core, &state, 1, line);
+        } else {
+            uint16_t live = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), state, WIRE_NONE, WIRE_NONE, 0);
+            sw_node(OP_BRZ, 0, 0, live, WIRE_NONE, WIRE_NONE, ready);
+            sw_call_raw(p, cd->deinit.core, &state, 1, line);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+            uint16_t parent = sw_objc_lookup(p, "objc_getClass", "NSURLProtocol");
+            uint16_t pair = sw_stack_buffer(p, 16);
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), pair, WIRE_NONE, obj, 0);
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), pair, WIRE_NONE, parent, 8);
+            uint16_t args[] = {pair, sw_read_slot(1)};
+            sw_call_import(p, cf_objc_extern("objc_msgSendSuper", 'v', "*@"), args, 2);
+        }
+    }
+    sw_node(OP_RET, 0, 0, result, WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    sw_batch_boundary();
+}
+
+void sw_emit_url_callbacks(SwiftParser *p) {
+    IPCore *saved = p->core;
+    for (int i = 0; i < p->class_count; i++) {
+        SwClass *cd = &p->classes[i];
+        if (!cd->url_callbacks) continue;
+        for (int j = 0; j < 5; j++) sw_url_callback(p, cd, j);
+    }
+    p->core = saved;
+}
+
 void sw_session_config_set(SwiftParser *p, SwVal config, const char *field, int line) {
     const char *selector = NULL;
     uint16_t arg;
-    if (!strcmp(field, "timeoutIntervalForRequest") || !strcmp(field, "timeoutIntervalForResource")) {
+    if (!strcmp(field, "protocolClasses")) {
+        selector = "setProtocolClasses:";
+        SwVal list = sw_expr(p, 1);
+        if (list.type == SW_TYPE_NIL) arg = sw_const(0);
+        else {
+            int type = sw_array_type(p, sw_type_intern(p, SW_T_URL_PROTOCOL_CLASS, 0, 0), line);
+            list = sw_convert(p, list, type, line);
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSArray");
+            arg = sw_objc_send(p, "NSArray", "arrayWithObjects:count:", cls, list.w, 2);
+        }
+    } else if (!strcmp(field, "timeoutIntervalForRequest") || !strcmp(field, "timeoutIntervalForResource")) {
         selector = !strcmp(field, "timeoutIntervalForRequest") ? "setTimeoutIntervalForRequest:" : "setTimeoutIntervalForResource:";
         SwVal value = sw_convert(p, sw_expr(p, 1), SW_TYPE_DOUBLE, line);
         arg = sw_double_bits(p, value.w[0], 1);

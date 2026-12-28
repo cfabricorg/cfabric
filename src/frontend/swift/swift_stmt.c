@@ -33,6 +33,12 @@ static void sw_ref_change(SwiftParser *p, SwClass *cd, uint16_t obj, int retain,
     }
     uint32_t done = cf_new_label(line);
     sw_node(OP_BRZ, 0, 0, obj, WIRE_NONE, WIRE_NONE, done);
+    if (cd->url_protocol) {
+        uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, 0);
+        sw_objc_reference(p, native, retain);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        return;
+    }
     int off = cd->total_nvals * 8;
     if (p->weak_captures && !cd->nsobject) sw_ref_lock(p, obj, off, 1, line);
     uint16_t n = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, off);

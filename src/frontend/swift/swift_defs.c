@@ -2439,6 +2439,7 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
         }
         weak = sw_find_var(p, "self");
         if (!weak || !sw_is_class(p, weak->type) || p->classes[p->types[weak->type].ref].nsobject ||
+            p->classes[p->types[weak->type].ref].url_protocol ||
             !sw_managed_type(p, weak->type)) sw_die(line, "weak self requires a managed Swift class");
     }
     if (local) {
@@ -4921,12 +4922,12 @@ void sw_resolve_reference_fields(SwiftParser *p) {
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
         sw_resolve_saved_fields(p, cd->type_id, cd->fields, cd->deferred_fields, cd->nfields);
-        /* The native NSObject header occupies the first word. */
-        cd->total_nvals = cd->nsobject;
-        if (cd->nsobject) {
+        /* Reserve the NSObject header or URLProtocol native receiver. */
+        cd->total_nvals = cd->nsobject || cd->url_protocol;
+        if (cd->nsobject || cd->url_protocol) {
             char slot[48];
             snprintf(slot, sizeof(slot), "__cf_sw_objc_class_%d", cd->type_id);
-            cd->objc_class_off = sw_global_alloc(p, slot, 8, 8, (CType){.base = TY_I64});
+            cd->objc_class_off = sw_global_alloc(p, slot, cd->url_protocol ? 16 : 8, 8, (CType){.base = TY_I64});
         }
         for (int j = 0; j < cd->nfields; j++) {
             int width = sw_type_nvals(p, cd->fields[j].type);
@@ -4943,7 +4944,7 @@ void sw_resolve_reference_fields(SwiftParser *p) {
         for (int i = 0; i < p->class_count; i++) {
             SwClass *cd = &p->classes[i];
             if (cd->deinit.name[0]) continue;
-            int managed = cd->nsobject || p->track_uniqueness;
+            int managed = cd->nsobject || cd->url_protocol || p->track_uniqueness;
             for (int j = 0; !managed && j < cd->nfields; j++)
                 managed = sw_managed_type(p, cd->fields[j].type);
             if (!managed) continue;
@@ -5282,6 +5283,7 @@ void sw_class_def(SwiftParser *p) {
                 sw_die(line, "NSObject subclasses require native macOS");
             p->has_deinit = 1;
         }
+        if (cd->url_protocol) p->has_deinit = 1;
         int superclass = cd->url_protocol || cd->nsobject;
         if (superclass) sw_next(&p->lex);
         if (!superclass || sw_accept_sym(p, ","))

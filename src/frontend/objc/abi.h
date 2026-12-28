@@ -217,6 +217,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"setHTTPBody:", NULL, 'v', "@", false},
         {"HTTPMethod", NULL, '@', "", false},
         {"HTTPBody", NULL, '@', "", false},
+        {"setProtocolClasses:", NULL, 'v', "@", false},
         {"setTimeoutInterval:", NULL, 'v', "d", false},
         {"timeoutInterval", NULL, 'd', "", false},
         {"dataTaskWithRequest:", NULL, '@', "@", false},

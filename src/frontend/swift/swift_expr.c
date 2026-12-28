@@ -300,22 +300,7 @@ static uint16_t sw_make_lock(SwiftParser *p, int type, int line) {
 static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
                                     SwVal *args, unsigned nargs, int line);
 
-static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned nargs, int line) {
-    if (cd->url_protocol) sw_die(line, "URLProtocol instance construction requires Foundation runtime dispatch");
-    sw_check_class_isolation(p, cd, line);
-    SwFunc *init = cd->has_init ? &cd->init : NULL;
-    if (init && init->is_generic)
-        init = sw_generic_instantiate(p, &p->generics[init->gen_index],
-                                      args, nargs, line);
-    if (init) {
-        nargs = sw_fill_defaults(p, init, args, nargs, line);
-        if ((int)nargs != init->nparams)
-            sw_die(line, "class '%s' init expects %d arguments, got %u",
-                   cd->name, init->nparams, nargs);
-    } else if (nargs != 0) {
-        sw_die(line, "class '%s' has no init taking arguments", cd->name);
-    }
-    uint16_t obj = sw_alloc_object(p, cd, line);
+static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int line) {
     for (int i = 0; i < cd->nfields; i++) {
         if (!(cd->default_mask & (1u << i))) continue;
         /* The zero-filled object already contains the empty (base, count) pair. */
@@ -355,6 +340,25 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
         else initial = sw_const(cd->defaults[i]);
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, initial, cd->field_off[i] * 8);
     }
+}
+
+static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned nargs, int line) {
+    if (cd->url_protocol) sw_die(line, "URLProtocol instance construction requires Foundation runtime dispatch");
+    sw_check_class_isolation(p, cd, line);
+    SwFunc *init = cd->has_init ? &cd->init : NULL;
+    if (init && init->is_generic)
+        init = sw_generic_instantiate(p, &p->generics[init->gen_index],
+                                      args, nargs, line);
+    if (init) {
+        nargs = sw_fill_defaults(p, init, args, nargs, line);
+        if ((int)nargs != init->nparams)
+            sw_die(line, "class '%s' init expects %d arguments, got %u",
+                   cd->name, init->nparams, nargs);
+    } else if (nargs != 0) {
+        sw_die(line, "class '%s' has no init taking arguments", cd->name);
+    }
+    uint16_t obj = sw_alloc_object(p, cd, line);
+    sw_init_class_fields(p, cd, obj, line);
     if (init) {
         uint16_t flat[MAX_CALL_ARGS];
         unsigned nf = 0;
@@ -4264,6 +4268,13 @@ SwVal sw_primary(SwiftParser *p) {
                 if (concrete < 0) concrete = sw_type_lookup(p, tok.text, line);
                 sw_next(&look);
                 p->lex = look;
+                if (sw_is_class(p, concrete) && p->classes[p->types[concrete].ref].url_protocol &&
+                    cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
+                    SwClass *cd = &p->classes[p->types[concrete].ref];
+                    cd->url_line = line;
+                    return (SwVal){.type = sw_type_intern(p, SW_T_URL_PROTOCOL_CLASS, 0, 0),
+                                   .n = 1, .w = {sw_url_class(p, cd, line)}};
+                }
                 return (SwVal){.type = sw_type_intern(p, SW_T_METATYPE, 0, concrete),
                                .n = 1, .w = {sw_const(concrete)}};
             }
@@ -5204,6 +5215,8 @@ SwVal sw_primary(SwiftParser *p) {
             }
             if (self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
+                if (cd->url_protocol && !strcmp(tok.text, "request"))
+                    return sw_url_protocol_request(p, sw_read_slot(self->slots[0]));
                 int fi = sw_class_field_index(cd, tok.text);
                 if (fi >= 0) {
                     uint16_t obj = sw_read_slot(self->slots[0]);
@@ -8027,6 +8040,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (sw_is_class(p, v.type)) {
             SwClass *cd = &p->classes[p->types[v.type].ref];
+            if (cd->url_protocol && !strcmp(field, "request")) {
+                v = sw_url_protocol_request(p, v.w[0]);
+                continue;
+            }
             int fi = sw_class_field_index(cd, field);
             if (fi >= 0 && (sw_callable_field(p, cd->fields[fi].type) || !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))) {
                 if (v.n != 1) sw_die(line, "malformed class value");
