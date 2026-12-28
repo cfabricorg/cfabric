@@ -660,7 +660,7 @@ class Chapel(unittest.TestCase):
             cached = [*flags, "--gpu-cache=" + str(Path(d)/"native")]
             for winner, threads in (("warp", 64), ("thread", 256), ("warp", 128)):
                 times = {f"{s}-{t}": [9000]*7 for s in tuner.LANES for t in tuner.THREADS}
-                times[f"{winner}-{threads}"] = [8000]*4 + [1000000]*3
+                times[f"{winner}-{threads}"] = [8000]*6 + [1000000]
                 measure.return_value = times
                 plan = tuner.compile_projection(131, 37, features="FP16", weights="BF16",
                                                 cache_dir=d, profile_out=path, retune=True)
@@ -672,12 +672,12 @@ class Chapel(unittest.TestCase):
                     self.assertIn(f"schedule={winner} blocks={plan.blocks} threads={threads}", result.stderr)
                     self.assertIn("features=FP16 weights=BF16", result.stderr)
                 self.assertIn("cache hit", run(*cached, src).stderr)
-            # A tie must yield the same lexical winner in both implementations.
+            # A tie keeps the automatic schedule even at the largest row count.
             measure.return_value = {name: [1000]*7 for name in times}
             plan = tuner.compile_projection(2**31-1, 17, cache_dir=d, profile_out=path)
             result = run(*cached, src)
             self.assertEqual(result.stdout, plan.ptx)
-            self.assertIn("schedule=thread blocks=16777216 threads=128", result.stderr)
+            self.assertIn("schedule=warp blocks=536870912 threads=128", result.stderr)
 
             # Reject mismatched code before overwriting an existing output.
             out = Path(d)/"out.ptx"
@@ -711,6 +711,59 @@ class Chapel(unittest.TestCase):
             path.write_text("invalid")
             self.assertIn("expected JSON", run(*flags, src).stderr)
 
+    def test_cuda_paired_vector_choices(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device, \
+                mock.patch.object(tuner, "measure_projections") as measure:
+            device.return_value.identity.return_value = dict(name="Test GPU", uuid="ab"*16, sm=90, driver=12000)
+            profile = Path(d)/"vector.json"
+            base = {name: [9]*7 for name in tuner.VECTOR_SAMPLES}
+
+            def check(cols, weights, changes, expected):
+                measure.return_value = {**base, **changes}
+                plan = tuner.compile_projection(131, cols, weights=weights, retune=True,
+                                                cache_dir=d, profile_out=profile)
+                self.assertEqual((plan.schedule, plan.threads), expected)
+                result = run("--gpu=cuda", "--gpu-auto-loop", "--gpu-profile="+str(profile),
+                             EXAMPLES/"project.chpl")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, plan.ptx)
+                self.assertIn(f"schedule={plan.schedule} blocks={plan.blocks} threads={plan.threads}", result.stderr)
+                return plan.comparison
+
+            for fmt, cutoff in (("FP32", 16), ("BF16", 32), ("FP16", 32)):
+                check(cutoff, fmt, {}, ("thread", 128))
+                check(cutoff+1, fmt, {}, ("warp", 128))
+
+            # A faster but noisy block size loses to the consistent alternative.
+            # The selected warp block then beats the thread block just five times.
+            times = {"thread-64": [4]*5+[9, 12], "thread-256": [7]*6+[12],
+                     "warp-128": [8]*7, "warp-64": [6]*5+[7, 12]}
+            choice = check(16, "FP32", times, ("thread", 256))
+            self.assertEqual(choice.block_wins, {"thread-64": 5, "thread-256": 6,
+                                                 "warp-64": 6, "warp-256": 0})
+            self.assertEqual(choice.threads, {"thread": 256, "warp": 64})
+            self.assertEqual(choice.schedule_wins, {"thread": 0, "warp": 5})
+            times["warp-64"][-1] = 11
+            choice = check(16, "FP32", times, ("warp", 64))
+            self.assertEqual(choice.schedule_wins["warp"], 6)
+            args = ["project_cuda", "--rows", "131", "--cols", "16", "--profile-in", str(profile),
+                    "--cache-dir", d]
+            with mock.patch.object(sys, "argv", args), mock.patch("builtins.print") as out:
+                tuner.main()
+            result = json.loads(out.call_args.args[0])
+            self.assertEqual((result["schedule"], result["threads"]), ("warp", 64))
+            self.assertEqual(result["comparison"]["auto_schedule"], "thread")
+            self.assertEqual(result["comparison"]["block_wins"], choice.block_wins)
+            self.assertEqual(result["comparison"]["schedule_wins"], choice.schedule_wins)
+            # A tied median cannot be displaced even with six strict wins.
+            tie = [1]*3+[3]*4
+            check(16, "FP32", {"thread-128": [2]*3+[3]+[4]*3,
+                               "thread-64": tie, "warp-128": tie}, ("thread", 128))
+            # Both alternatives beat 128. Equal medians use the lexical key.
+            check(33, "BF16", {"warp-64": [6]*7, "warp-256": [6]*7}, ("warp", 256))
+
     def test_cuda_tuning_profiles(self):
         with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
             import project_cuda as tuner
@@ -732,6 +785,7 @@ class Chapel(unittest.TestCase):
             self.assertEqual((first.schedule, first.threads, first.blocks), ("warp", 64, 33))
             self.assertEqual(first.ptx, "--gpu-schedule=warp")
             self.assertEqual(first.median_us["warp-64"], 4)
+            self.assertEqual(first.comparison.schedule_wins, {"thread": 1, "warp": 6})
             export = Path(d)/"selected.json"
             reused = tune(profile_out=export)
             self.assertTrue(reused.cached)
@@ -751,6 +805,7 @@ class Chapel(unittest.TestCase):
             self.assertTrue(offline.cached)
             self.assertEqual(offline.profile_path, export)
             self.assertEqual(offline.steps, first.steps)
+            self.assertEqual(offline.comparison, first.comparison)
             self.assertFalse((Path(d)/"fresh"/"profiles").exists())
             measure.assert_called_once()
             profile, = (Path(d)/"profiles").iterdir()

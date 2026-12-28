@@ -1,5 +1,6 @@
 /* CLI-only reader for the v1 measurements in examples/chapel/project_cuda.py.
  * The build host needs neither a CUDA driver nor a Python interpreter. */
+#include "cuda_tuning.h"
 #include "lsp/json.h"
 
 typedef struct {
@@ -108,7 +109,7 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     size_t key = json_get(&j, 1, "key"), samples = json_get(&j, 1, "samples_ns");
     profile_checksum(&j, key, samples);
     if (profile_integer(&j, json_get(&j, key, "version"), INT32_MAX) != 1 ||
-        profile_integer(&j, json_get(&j, key, "trials"), INT32_MAX) != 7)
+        profile_integer(&j, json_get(&j, key, "trials"), INT32_MAX) != CH_CUDA_TRIALS)
         profile_invalid("unsupported version or trial count");
     profile_integer(&j, json_get(&j, key, "repeats"), INT32_MAX);
     profile->rows = profile_integer(&j, json_get(&j, key, "rows"), INT32_MAX);
@@ -128,38 +129,30 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     }
     if (item) profile_invalid("unexpected block sizes");
 
-    /* Compare median batch times. All batches have the same repeat count.
-     * Visit candidates in lexical order to break ties as the tuner does. */
-    const unsigned sizes[] = {128, 256, 64};
-    uint64_t best = UINT64_MAX;
+    ChCudaVectorTimes timings;
+    char hashes[2][65];
     size_t ptx = json_get(&j, key, "ptx");
     profile_object(&j, ptx, 2);
     for (int warp = 0; warp <= 1; warp++) {
         const char *schedule = warp ? "warp" : "thread";
-        char hash[65];
-        profile_hex(&j, json_get(&j, ptx, schedule), hash, 64);
+        profile_hex(&j, json_get(&j, ptx, schedule), hashes[warp], 64);
         for (int b = 0; b < 3; b++) {
             char name[16];
-            snprintf(name, sizeof(name), "%s-%u", schedule, sizes[b]);
+            snprintf(name, sizeof(name), "%s-%u", schedule, ch_cuda_threads[b]);
             size_t times = json_get(&j, samples, name);
             item = json_first(&j, times);
-            uint64_t sorted[7];
-            for (int i = 0; i < 7; i++) {
-                uint64_t ns = profile_integer(&j, item, INT64_MAX);
-                int k = i;
-                while (k && sorted[k-1] > ns) { sorted[k] = sorted[k-1]; k--; }
-                sorted[k] = ns;
+            for (int i = 0; i < CH_CUDA_TRIALS; i++) {
+                timings.ns[warp][b][i] = profile_integer(&j, item, INT64_MAX);
                 item = json_next(&j, times, item);
             }
             if (item) profile_invalid("expected seven samples");
-            if (sorted[3] < best) {
-                best = sorted[3];
-                options->schedule = warp ? CH_SCHEDULE_WARP : CH_SCHEDULE_THREAD;
-                profile->threads = sizes[b];
-                memcpy(profile->ptx, hash, sizeof(hash));
-            }
         }
     }
+    ChCudaVectorChoice choice = ch_cuda_choose_vector(&timings, profile->cols,
+                                                      strcmp(profile->weights, "FP32") != 0, true);
+    options->schedule = choice.warp ? CH_SCHEDULE_WARP : CH_SCHEDULE_THREAD;
+    profile->threads = choice.threads;
+    memcpy(profile->ptx, hashes[choice.warp], sizeof(profile->ptx));
     json_free(&j);
     options->profile_ptx = profile->ptx;
     profile_setting(options, profile->settings[0], "inputFormat", profile->features);

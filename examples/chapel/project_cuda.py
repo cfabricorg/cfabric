@@ -196,6 +196,14 @@ class ResidentProjection:
 
 
 @dataclass(frozen=True)
+class VectorComparison:
+    auto_schedule: str
+    block_wins: dict
+    threads: dict
+    schedule_wins: dict
+
+
+@dataclass(frozen=True)
 class Projection:
     gpu: Device
     rows: int
@@ -210,6 +218,8 @@ class Projection:
     profile_path: Path
     cache_dir: Optional[Path] = field(default=None, repr=False)
     _profile: Optional[_TimingProfile] = field(default=None, repr=False, compare=False)
+    comparison: Optional[VectorComparison] = None
+    _paired: bool = field(default=True, repr=False)
     batch = 1
 
     @property
@@ -487,19 +497,54 @@ def _measurements(profiles, key, kernels, names, measure, retune, profile_out, p
     return _TimingProfile(path, key, samples), cached
 
 
-def _winner(medians, repeats):
-    # Compare integer times and break ties identically after a cache hit.
-    best = min(medians, key=lambda k: (medians[k], k))
-    return best, {k: v/repeats/1000 for k, v in medians.items()}
+def auto_schedule(cols, weights):
+    """Match the compiler's --gpu-schedule=auto cutoff for project.chpl."""
+    return 'thread' if cols <= (16 if weights == 'FP32' else 32) else 'warp'
 
 
-def _vector_plan(gpu, profile, kernels, cached, root):
-    key = profile.key
-    best, times = _winner(profile.medians, key['repeats'])
+def _wins(candidate, baseline):
+    return sum(c < b for c, b in zip(candidate, baseline))
+
+
+def _choose_vector(samples, medians, auto):
+    # Each block size competes against 128 within its own schedule. Pick
+    # the lowest qualifying median, breaking ties by the profile key.
+    block_wins, threads, selected = {}, {}, {}
+    for mode in LANES:
+        base = mode+'-128'
+        eligible = [base]
+        for size in THREADS:
+            name = f'{mode}-{size}'
+            if name == base:
+                continue
+            block_wins[name] = _wins(samples[name], samples[base])
+            if block_wins[name] >= REQUIRED_WINS and medians[name] < medians[base]:
+                eligible.append(name)
+        selected[mode] = min(eligible, key=lambda k: (medians[k], k))
+        threads[mode] = int(selected[mode].split('-')[1])
+
+    # Compare the actual launches, keeping auto when a switch is inconclusive.
+    thread, warp = selected['thread'], selected['warp']
+    wins = dict(thread=_wins(samples[thread], samples[warp]),
+                warp=_wins(samples[warp], samples[thread]))
+    other = 'warp' if auto == 'thread' else 'thread'
+    switch = wins[other] >= REQUIRED_WINS and medians[selected[other]] < medians[selected[auto]]
+    return selected[other if switch else auto], VectorComparison(auto, block_wins, threads, wins)
+
+
+def _vector_plan(gpu, profile, kernels, cached, root, *, paired=True):
+    key, medians = profile.key, profile.medians
+    if paired:
+        auto = auto_schedule(key['cols'], key['weights'])
+        best, comparison = _choose_vector(profile.samples, medians, auto)
+    else:
+        best = min(medians, key=lambda k: (medians[k], k))
+        comparison = None
+    times = {k: v/key['repeats']/1000 for k, v in medians.items()}
     schedule, threads = best.split('-')
     return Projection(gpu, key['rows'], key['cols'], key['features'], key['weights'],
                       schedule, int(threads), kernels[schedule], times, cached, profile.path,
-                      root, profile)
+                      root, profile, comparison, paired)
 
 
 def _vector_spec(rows, cols, features, weights, repeats):
@@ -514,7 +559,7 @@ def _vector_spec(rows, cols, features, weights, repeats):
 def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
                        cache_dir=None, retune=False, repeats=64, compiler=ROOT/'cfabric',
                        profile_out=None, profile_in=None):
-    """Time six configurations on first use and return the fastest verified projection."""
+    """Time six configurations and select a block size and schedule from paired trials."""
     _profile_options(profile_in, profile_out, retune)
     key = _vector_spec(rows, cols, features, weights, repeats)
     gpu = Device(ordinal=device)
@@ -560,7 +605,7 @@ def _paired_threshold(median_min, thresholds, uses):
 
 def _activation_choice(samples, medians, prefix, paired):
     fused, separate = prefix+'fused', prefix+'separate'
-    wins = sum(s < f for f, s in zip(samples[fused], samples[separate]))
+    wins = _wins(samples[separate], samples[fused])
     split = medians[separate] < medians[fused] and (not paired or wins >= REQUIRED_WINS)
     return ('separate' if split else 'fused'), wins
 
@@ -976,7 +1021,7 @@ def _package_plan(path, gpu, identity, record, binaries):
     # A deployed plan contains only its winning kernels. Preserve the median
     # choice for original packages even when newer tuning would pick another.
     paired = 'selection' in record
-    if paired and (record['selection'] != 'paired-v1' or key['version'] == 1):
+    if paired and record['selection'] != 'paired-v1':
         raise ValueError('invalid packaged CUDA selection policy')
     if key['version'] == 1:
         expected = _vector_spec(key['rows'], key['cols'], key['features'], key['weights'], key['repeats'])
@@ -1003,7 +1048,7 @@ def _package_plan(path, gpu, identity, record, binaries):
     profile = _TimingProfile(path, key, samples)
     try:
         if key['version'] == 1:
-            return _vector_plan(gpu, profile, kernels, True, None)
+            return _vector_plan(gpu, profile, kernels, True, None, paired=paired)
         return _residual_plan(gpu, profile, kernels, True, None, uses, paired=paired)
     except KeyError as error:
         raise ValueError(f'missing selected PTX kernel {error}') from error
@@ -1072,7 +1117,7 @@ def save_package(path, *plans, graph=None):
     for plan in plans:
         layout = plan.comparison if isinstance(plan, ResidualProjection) else None
         record = dict(snapshot(plan), weight_uses=layout.weight_uses if layout else None)
-        if isinstance(plan, ResidualProjection) and plan._paired:
+        if plan._paired:
             record['selection'] = 'paired-v1'
         records.append(record)
     data = dict(format='cfabric-chapel-cuda-v1', plans=records, ptx=_selected_ptx(plans),
@@ -1175,7 +1220,7 @@ def main():
             plan = compile_projection(**options, features=args.features, weights=args.weights or 'FP32')
             if args.o:
                 args.o.write_text(plan.ptx)
-            extra = dict(threads=plan.threads, blocks=plan.blocks)
+            extra = dict(threads=plan.threads, blocks=plan.blocks, comparison=asdict(plan.comparison))
         if args.package_out:
             save_package(args.package_out, plan)
             extra['package'] = str(args.package_out)

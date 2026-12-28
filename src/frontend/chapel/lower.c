@@ -1,4 +1,5 @@
 #include "chapel.h"
+#include "cuda_tuning.h"
 #include "internal.h"
 #include "cfabric_ir.h"
 #include "util.h"
@@ -822,7 +823,7 @@ static Expr *cuda_row_bound(Stmt *loop, int *cutoff) {
         bound = sum->right;
         if (bound->kind != LITERAL && !(bound->kind == VARIABLE &&
             bound->symbol->id < loop->symbol->id)) return NULL;
-        *cutoff = sum->left->right->kind == PACKED_LOAD ? 32 : 16;
+        *cutoff = ch_cuda_thread_cutoff(sum->left->right->kind == PACKED_LOAD);
     }
     return bound;
 }

@@ -678,6 +678,39 @@ def native_package(tmp, path, *args, data=b'', failure=None):
     return result
 
 
+def native_vector_selection(tmp, gpu, plan):
+    path = tmp/'vector-package.json'
+    save_package(path, plan)
+    legacy = json.loads(path.read_bytes())['package']
+    record = legacy['plans'][0]
+    assert record.pop('selection') == 'paired-v1'
+    # A legacy deployment can lack the warp PTX now preferred at this width.
+    record['key']['cols'] = 17
+    record['samples_ns']['thread-256'] = [75]*5+[100, 120]
+    project_cuda._write_json(path, dict(package=legacy, checksum=project_cuda._digest(legacy)))
+    snapshot = path.read_bytes()
+    with patch('project_cuda.Device', return_value=gpu):
+        old, = project_cuda.load_package(path).plans
+    assert old.schedule == 'thread' and old.threads == 256 and old.comparison is None
+    assert native_package(tmp, path).stdout.splitlines()[1] == b'16 17 1 thread 256 row_major'
+    save_package(path, old)
+    assert path.read_bytes() == snapshot
+    record['selection'] = 'paired-v1'
+    project_cuda._write_json(path, dict(package=legacy, checksum=project_cuda._digest(legacy)))
+    native_package(tmp, path, failure=b'missing selected PTX')
+
+    profile = tmp/'vector-profile.json'
+    for trials, expected in (([75]*5+[100, 120], b'warp 128'), ([75]*6+[120], b'thread 256')):
+        record['samples_ns']['thread-256'] = trials
+        project_cuda._save(profile, record['key'], record['samples_ns'])
+        with patch('project_cuda.Device', return_value=gpu):
+            current = compile_projection(16, 17, cache_dir=tmp/'native', profile_in=profile)
+            save_package(path, current)
+            restored, = project_cuda.load_package(path).plans
+        assert restored.comparison == current.comparison
+        assert native_package(tmp, path).stdout.splitlines()[1] == b'16 17 1 ' + expected + b' row_major'
+
+
 def native_layout_selection(tmp, gpu, original):
     path = tmp/'layout-package.json'
     # Older packages contain only the median winner. Keep that PTX usable
@@ -768,11 +801,12 @@ def chapel_native_reader(tmp):
     reject(lambda p: p['plans'][1]['samples_ns']['pack'].pop(), b'timings')
     reject(lambda p: p['plans'][0]['key'].update(cols=True), b'invalid plan')
     reject(lambda p: p['plans'][0]['key']['gpu'].update(sm=80), b'invalid plan')
-    reject(lambda p: p['plans'][0].update(selection='paired-v1'), b'invalid plan')
+    reject(lambda p: p['plans'][0].update(selection='unknown'), b'invalid plan')
     reject(lambda p: p['plans'][1].update(selection='unknown'), b'invalid plan')
     with patch('project_cuda.Device', return_value=gpu), TestCase().assertRaisesRegex(ValueError, 'selection'):
         project_cuda.load_package(path)
 
+    native_vector_selection(tmp, gpu, up)
     native_layout_selection(tmp, gpu, original)
     path.write_bytes(original[:100])
     native_package(tmp, path, failure=b'JSON')
@@ -832,10 +866,31 @@ def chapel_tuning(tmp, gpu):
                     cache_dir=tmp/'tuning', repeats=2)
         first = compile_projection(**args)
         assert not first.cached and len(first.median_us) == 6
-        assert first.median_us[f'{first.schedule}-{first.threads}'] == min(first.median_us.values())
+        samples = json.loads(first.profile_path.read_bytes())['samples_ns']
+        choice = first.comparison
+        selected = {}
+        for mode in ('thread', 'warp'):
+            base = samples[mode+'-128']
+            eligible = [(sorted(base)[3], '128')]
+            for size in ('64', '256'):
+                key = mode+'-'+size
+                wins = sum(a < b for a, b in zip(samples[key], base))
+                assert choice.block_wins[key] == wins
+                if wins >= 6:
+                    eligible.append((sorted(samples[key])[3], size))
+            threads = min(eligible)[1]
+            assert choice.threads[mode] == int(threads)
+            selected[mode] = samples[mode+'-'+threads]
+        auto = 'thread' if cols <= (16 if weights == 'FP32' else 32) else 'warp'
+        other = 'warp' if auto == 'thread' else 'thread'
+        wins = sum(a < b for a, b in zip(selected[other], selected[auto]))
+        assert choice.auto_schedule == auto and choice.schedule_wins[other] == wins
+        switch = wins >= 6 and sorted(selected[other])[3] < sorted(selected[auto])[3]
+        assert first.schedule == (other if switch else auto)
+        assert first.threads == choice.threads[first.schedule]
         hit = compile_projection(**args)
         assert hit.cached and hit.gpu.ctx is None and hit.ptx == first.ptx
-        assert (hit.threads, hit.blocks) == (first.threads, first.blocks)
+        assert (hit.threads, hit.blocks, hit.comparison) == (first.threads, first.blocks, choice)
         native = compile_ptx(tmp/'profile.ptx', ROOT/'examples/chapel/project.chpl',
                              '--gpu-auto-loop', '--gpu-profile=' + str(hit.profile_path))
         assert native == hit.ptx

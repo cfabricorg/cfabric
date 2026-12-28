@@ -100,17 +100,12 @@ static bool read_samples(const Json *j, size_t samples, const char *name, uint64
     return true;
 }
 
-static uint64_t median(const Json *j, size_t samples, const char *name) {
-    uint64_t ns[CF_CUDA_GRAPH_TRIALS];
-    return read_samples(j, samples, name, ns) ? cf_package_median(ns) : 0;
-}
-
 static bool device_key(const Json *j, size_t key, CfCudaPackage *p) {
     size_t gpu = json_get(j, key, "gpu");
     char name[256], uuid[33];
     unsigned sm = dimension(j, json_get(j, gpu, "sm"));
     unsigned driver = dimension(j, json_get(j, gpu, "driver"));
-    if (!driver || !sm || fields(j, gpu) != 4 || number(j, json_get(j, key, "trials")) != 7 ||
+    if (!driver || !sm || fields(j, gpu) != 4 || number(j, json_get(j, key, "trials")) != CH_CUDA_TRIALS ||
         !text(j, json_get(j, gpu, "name"), name, sizeof(name)) ||
         !hex_id(j, json_get(j, gpu, "uuid"), uuid, 32)) return false;
     if (!p->sm) {
@@ -164,7 +159,7 @@ static CfCudaFormat format(const Json *j, size_t i) {
     return 0;
 }
 
-static bool vector(const Json *j, size_t key, size_t times, CfCudaPackage *p, CfPackagePlan *plan) {
+static bool vector(const Json *j, size_t key, size_t times, bool paired, CfCudaPackage *p, CfPackagePlan *plan) {
     static const char *const names[] = {"thread", "warp"};
     CfCudaPlan *m = &plan->info;
     size_t sizes[3], map = json_get(j, key, "ptx");
@@ -174,22 +169,17 @@ static bool vector(const Json *j, size_t key, size_t times, CfCudaPackage *p, Cf
         !array(j, json_get(j, key, "threads"), sizes, 3)) return false;
     for (unsigned i = 0; i < 3; i++)
         if (number(j, sizes[i]) != (64u << i)) return false;
-    /* Python breaks ties by the lexical order of the candidate names. */
-    unsigned threads[] = {128, 256, 64};
-    uint64_t best = UINT64_MAX;
+    ChCudaVectorTimes timings;
     for (int warp = 0; warp < 2; warp++) {
         for (int b = 0; b < 3; b++) {
             char name[16];
-            snprintf(name, sizeof(name), "%s-%u", warp ? "warp" : "thread", threads[b]);
-            uint64_t ns = median(j, times, name);
-            if (!ns) return false;
-            if (ns < best) {
-                best = ns;
-                m->threads = threads[b];
-                m->warp = warp;
-            }
+            snprintf(name, sizeof(name), "%s-%u", names[warp], ch_cuda_threads[b]);
+            if (!read_samples(j, times, name, timings.ns[warp][b])) return false;
         }
     }
+    ChCudaVectorChoice choice = ch_cuda_choose_vector(&timings, m->cols, m->weights != CF_CUDA_FP32, paired);
+    m->threads = choice.threads;
+    m->warp = choice.warp;
     m->blocks = cf_package_blocks((uint64_t)m->rows * (m->warp ? 32 : 1), m->threads);
     plan->project = find_code(j, map, m->warp ? "warp" : "thread", p);
     return plan->project != NULL;
@@ -205,10 +195,8 @@ static bool activation_choice(const Json *j, size_t times, const char *fused, co
     uint64_t split[CF_CUDA_GRAPH_TRIALS];
     if (!read_samples(j, times, fused, choice->samples) || !read_samples(j, times, separate, split))
         return false;
-    int wins = 0;
-    for (int i = 0; i < CF_CUDA_GRAPH_TRIALS; i++) wins += split[i] < choice->samples[i];
-    choice->separate = (!paired || wins >= CF_PACKAGE_REQUIRED_WINS) &&
-                       cf_package_median(split) < cf_package_median(choice->samples);
+    choice->separate = (!paired || ch_cuda_paired_wins(split, choice->samples)) &&
+                       ch_cuda_median(split) < ch_cuda_median(choice->samples);
     if (choice->separate) memcpy(choice->samples, split, sizeof(split));
     return true;
 }
@@ -249,7 +237,7 @@ static bool residual(const Json *j, size_t key, size_t times, size_t uses, unsig
             fields(j, times) != 5 || !candidates(j, map, names, 6)) return false;
         if (version == 3) {
             /* The old pack samples were collected before all projection trials. */
-            uint64_t fee = cf_package_median(pack);
+            uint64_t fee = ch_cuda_median(pack);
             for (int i = 0; i < CF_CUDA_GRAPH_TRIALS; i++) pack[i] = fee;
         }
         uint64_t threshold = cf_package_reuse_threshold(row.samples, packed.samples, pack, NULL, paired);
@@ -274,11 +262,11 @@ static bool read_plan(const Json *j, size_t record, CfCudaPackage *p, CfPackageP
     m->rows = dimension(j, json_get(j, key, "rows"));
     m->cols = dimension(j, json_get(j, key, "cols"));
     m->weights = format(j, json_get(j, key, "weights"));
-    if ((selection && (version == 1 || !equals(j, selection, "paired-v1"))) ||
+    if ((selection && !equals(j, selection, "paired-v1")) ||
         fields(j, record) != (selection ? 4u : 3u) || !m->rows || !m->cols || !m->weights ||
         !dimension(j, json_get(j, key, "repeats")) || !device_key(j, key, p) ||
         (version < 3 && !json_is(j, uses, 'n'))) return false;
-    if (version == 1) return vector(j, key, times, p, plan);
+    if (version == 1) return vector(j, key, times, selection != 0, p, plan);
     return residual(j, key, times, uses, version, selection != 0, p, plan);
 }
 
