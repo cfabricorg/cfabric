@@ -4711,10 +4711,6 @@ void sw_protocol_def(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            int prior = sw_protocol_method_index(pr, mname);
-            if (prior >= 0 && (pr->methods[prior].is_generic ||
-                (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
-                sw_die(mline, "duplicate protocol method '%s'", mname);
             if (pr->nmethods == SW_MAX_PROTO_METHODS)
                 sw_die(mline, "too many methods in protocol '%s'", pr->name);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
@@ -5308,6 +5304,8 @@ void sw_collect_extensions(SwiftParser *p) {
                 char name[sizeof(m->name)];
                 strcpy(name, m->name);
                 sw_declare_generic_protocol_requirement(p, pr, m, name, j, m->is_mutating, m->body_line);
+                if (sw_methods_find(pr->methods, j, name, m->nparams) >= 0)
+                    sw_die(m->body_line, "duplicate protocol method '%s'", name);
                 if (p->lex.pos != pr->signature_end[j]) sw_die(p->lex.line, "invalid generic requirement");
                 continue;
             }
