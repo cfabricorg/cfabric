@@ -1894,6 +1894,18 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
                        kind, name, pr->assoc_names[ai],
                        p->protocols[pr->assoc_proto[ai]].name);
         }
+        if (pr->generic_init) {
+            SwClass *cd = !strcmp(kind, "class") ? sw_class_find(p, name) : NULL;
+            SwGeneric *got = cd && cd->init.is_generic ? &p->generics[cd->init.gen_index] : NULL;
+            SwGeneric req = p->generics[pr->generic_init - 1];
+            /* A nonthrowing initializer can witness a throwing requirement. */
+            if (got && p->types[req.ret_type].kind == SW_T_EFFECT_RESULT &&
+                p->types[req.ret_type].ref == SW_THROWS && !got->has_result &&
+                p->types[got->ret_type].kind != SW_T_EFFECT_RESULT) req.ret_type = got->ret_type;
+            if (!got || memcmp(req.param_labels, got->param_labels, sizeof(req.param_labels)) ||
+                !sw_generic_requirement_matches(p, &req, got, naliases, alias_names, alias_types, line))
+                sw_die(line, "%s '%s' lacks matching generic initializer for '%s'", kind, name, pr->name);
+        }
         for (int ri = 0; ri < pr->nmethods; ri++) {
             SwFunc *req = &pr->methods[ri];
             if (req->extension_only) continue;

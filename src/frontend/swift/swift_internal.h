@@ -464,6 +464,7 @@ typedef struct {
     SwFunc methods[SW_MAX_PROTO_METHODS];
     int signature_end[SW_MAX_PROTO_METHODS];
     int main_actor, class_only;
+    int generic_init; /* one-based initializer requirement, separate from instance methods */
     int unresolved_line, decl_line, resolution, existential_line;
     int parents[SW_MAX_PROTOCOLS], nparents;
     unsigned char inherits[SW_MAX_PROTOCOLS];

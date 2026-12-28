@@ -2878,7 +2878,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               char labels[16][48], int allow_effects) {
     unsigned default_mask = 0;
     SwGeneric *generic = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
-    if (generic && (generic->owner_kind == SW_GENERIC_ACTOR || generic->static_owner))
+    if (generic && (generic->owner_kind == SW_GENERIC_ACTOR || generic->static_owner || !strcmp(generic->name, "init")))
         labels = generic->param_labels;
     int nil_defaults = generic && (generic->owner_kind == SW_GENERIC_ACTOR ||
                                    generic->owner_kind == 1 || generic->owner_kind == 2);
@@ -3287,7 +3287,8 @@ int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line) {
     SwGeneric *generic = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
     int effects = generic && (!generic->owner_kind || generic->owner_kind == SW_GENERIC_ACTOR ||
-        generic->owner_kind == 1 || generic->owner_kind == 2);
+        generic->owner_kind == 1 || generic->owner_kind == 2 ||
+        (generic->owner_kind == 5 && !strcmp(generic->name, "init")));
     return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL, NULL, effects);
 }
 
@@ -4435,6 +4436,19 @@ void sw_protocol_def(SwiftParser *p) {
             (void)sw_accept_sym(p, ";");
             continue;
         }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+            int iline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (pr->generic_init || p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "<"))
+                sw_die(iline, "expected one generic initializer requirement");
+            SwFunc requirement;
+            sw_declare_generic_protocol_requirement(p, pr, &requirement, "init", -1, 0, iline);
+            SwGeneric *init = &p->generics[requirement.gen_index];
+            if (init->has_result) sw_die(iline, "initializer requirement cannot return a value");
+            pr->generic_init = requirement.gen_index + 1;
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
         int is_mutating = 0;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
             is_mutating = 1;
@@ -4529,10 +4543,8 @@ void sw_protocol_def(SwiftParser *p) {
             prop->type = ptype;
             prop->is_settable = settable;
             (void)sw_accept_sym(p, ";");
-        } else if (p->lex.t.kind == SW_ID &&
-                   (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "init"))) {
-            sw_die(p->lex.t.line,
-                   "protocol let properties/initializers are not in the S4c subset");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "let")) {
+            sw_die(p->lex.t.line, "protocol properties require var");
         } else {
             sw_die(p->lex.t.line, "expected 'func' or 'var' in protocol '%s'", pr->name);
         }
