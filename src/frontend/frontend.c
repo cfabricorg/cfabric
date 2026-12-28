@@ -67,6 +67,7 @@ static const Language languages[] = {
     [CF_LANG_ASM]     = {"asm",        {".s"}, {"assembly"}},
     [CF_LANG_CFPERL]  = {"cfperl",     {".pl", ".pm"}, {"perl", "perl5", "miniperl"}},
     [CF_LANG_DYNAMO]  = {"dynamo",     {".dyn", ".dynamo"}, {"dynamo", "bynamo"}},
+    [CF_LANG_QASM]    = {"qasm",       {".qasm"}, {"openqasm", "openqasm2"}},
 };
 
 #define LANGUAGE_COUNT (sizeof(languages) / sizeof(*languages))
@@ -181,6 +182,7 @@ bool cf_frontend_enabled(CfLanguage language) {
     case CF_LANG_TYPED_FORTH: return CF_FRONTEND_TYPED_FORTH;
     case CF_LANG_LISP: return CF_FRONTEND_LISP;
     case CF_LANG_HOLYC: return CF_FRONTEND_HOLYC;
+    case CF_LANG_QASM: return CF_FRONTEND_QASM;
     case CF_LANG_SWIFT: return CF_FRONTEND_SWIFT;
     case CF_LANG_CFPERL: return CF_FRONTEND_CFPERL;
     case CF_LANG_RUST: return CF_FRONTEND_RUST;
@@ -320,6 +322,9 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
     case CF_LANG_MICROPYTHON:
         micro_compile(CF_LANG_PYTHON, source, path);
         return;
+#endif
+#if CF_FRONTEND_QASM
+    case CF_LANG_QASM: qasm_compile_pipeline(source, path); return;
 #endif
 #if CF_FRONTEND_ADA
     case CF_LANG_ADA: ada_compile_pipeline(source); return;

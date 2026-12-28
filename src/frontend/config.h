@@ -59,6 +59,9 @@
 #ifndef CF_FRONTEND_CPP
 #define CF_FRONTEND_CPP 1
 #endif
+#ifndef CF_FRONTEND_QASM
+#define CF_FRONTEND_QASM 0
+#endif
 #ifndef CF_LEGACY_MICRO
 #define CF_LEGACY_MICRO CF_FRONTEND_C
 #endif

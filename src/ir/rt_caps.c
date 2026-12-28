@@ -356,6 +356,29 @@ static const char s_rng_core_unit[] =
 #include "rng_core_unit.inc"
 ;
 
+static const char s_q_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *malloc(size_t);\n"
+    "void free(void *);\n"
+    "void *memset(void *, int, size_t);\n"
+    "double sin(double);\n"
+    "double cos(double);\n"
+    "double sqrt(double);\n";
+
+static const char s_q_core_unit[] =
+#include "q_core_unit.inc"
+;
+
 static const char s_hash_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -2782,6 +2805,109 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_MAP,
     },
+    [CF_RT_CAP_Q_ALLOC] = {
+        .name       = "cfrt_q_alloc",
+        .ret_base   = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_I64 }, .param_ptr = { 0 }, .nparams = 1,
+        .summary    = "Qubits: allocate an n-qubit statevector, NULL past 24 (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+        .source     = s_q_core_unit,
+    },
+    [CF_RT_CAP_Q_FREE] = {
+        .name       = "cfrt_q_free",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary    = "Qubits: release a statevector handle (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+    },
+    [CF_RT_CAP_Q_GATE1] = {
+        .name       = "cfrt_q_gate1",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_I64, TY_F64 },
+        .param_ptr  = { 1, 0, 0, 0 }, .nparams = 4,
+        .summary    = "Qubits: 1-qubit gate (H X Y Z S T Rx Ry Rz P), code + theta (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+    },
+    [CF_RT_CAP_Q_GATE2] = {
+        .name       = "cfrt_q_gate2",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_I64, TY_I64, TY_F64 },
+        .param_ptr  = { 1, 0, 0, 0, 0 }, .nparams = 5,
+        .summary    = "Qubits: 2-qubit gate (CX CZ CY SWAP CRz CP), code + theta (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+    },
+    [CF_RT_CAP_Q_GATE3] = {
+        .name       = "cfrt_q_gate3",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_I64, TY_I64, TY_I64 },
+        .param_ptr  = { 1, 0, 0, 0, 0 }, .nparams = 5,
+        .summary    = "Qubits: 3-qubit gate (CCX CSWAP) (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+    },
+    [CF_RT_CAP_Q_MEASURE] = {
+        .name       = "cfrt_q_measure",
+        .ret_base   = TY_I64,
+        .param_base = { TY_VOID, TY_I64 }, .param_ptr = { 1, 0 }, .nparams = 2,
+        .summary    = "Qubits: sample qubit, collapse and renormalize, returns 0/1 (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+    },
+    [CF_RT_CAP_Q_RESET] = {
+        .name       = "cfrt_q_reset",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64 }, .param_ptr = { 1, 0 }, .nparams = 2,
+        .summary    = "Qubits: measure and flip a qubit back to |0> (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+    },
+    [CF_RT_CAP_Q_PROB] = {
+        .name       = "cfrt_q_prob",
+        .ret_base   = TY_F64,
+        .param_base = { TY_VOID, TY_I64 }, .param_ptr = { 1, 0 }, .nparams = 2,
+        .summary    = "Qubits: marginal probability P(qubit == 1) (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+    },
+    [CF_RT_CAP_Q_RE] = {
+        .name       = "cfrt_q_re",
+        .ret_base   = TY_F64,
+        .param_base = { TY_VOID, TY_I64 }, .param_ptr = { 1, 0 }, .nparams = 2,
+        .summary    = "Qubits: real part of amplitude at basis index (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+    },
+    [CF_RT_CAP_Q_IM] = {
+        .name       = "cfrt_q_im",
+        .ret_base   = TY_F64,
+        .param_base = { TY_VOID, TY_I64 }, .param_ptr = { 1, 0 }, .nparams = 2,
+        .summary    = "Qubits: imaginary part of amplitude at basis index (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+    },
+    [CF_RT_CAP_Q_SEED] = {
+        .name       = "cfrt_q_seed",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_U64 }, .param_ptr = { 0 }, .nparams = 1,
+        .summary    = "Qubits: seed the measurement PRNG (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_Q,
+    },
     [CF_RT_CAP_UTF8_COUNT] = {
         .name       = "cfrt_utf8_count",
         .ret_base   = TY_U64,
@@ -4020,6 +4146,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_STROPS] = s_strops_core_prelude,
     [CF_RT_GROUP_BIGINT] = s_strops_core_prelude,
     [CF_RT_GROUP_RNG] = s_rng_core_prelude,
+    [CF_RT_GROUP_Q] = s_q_core_prelude,
     [CF_RT_GROUP_HASH] = s_hash_core_prelude,
     [CF_RT_GROUP_RE] = s_re_core_prelude,
     [CF_RT_GROUP_JSON] = s_json_core_prelude,

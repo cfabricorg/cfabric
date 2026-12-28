@@ -297,6 +297,17 @@ typedef enum {
     CF_RT_CAP_BUF_MAP_LEN,     /* entry count */
     CF_RT_CAP_BUF_MAP_CLEAR,   /* drop all entries */
     CF_RT_CAP_OMAP_U64_CREATE, /* ordered u64->u64 map convenience constructor */
+    CF_RT_CAP_Q_ALLOC,         /* statevector simulator: allocate n qubits */
+    CF_RT_CAP_Q_FREE,          /* release a simulator handle */
+    CF_RT_CAP_Q_GATE1,         /* single-qubit gate by code (+ angle) */
+    CF_RT_CAP_Q_GATE2,         /* two-qubit gate by code (+ angle) */
+    CF_RT_CAP_Q_GATE3,         /* three-qubit gate by code */
+    CF_RT_CAP_Q_MEASURE,       /* sample one qubit, collapse and renormalize */
+    CF_RT_CAP_Q_RESET,         /* measure and flip to |0> */
+    CF_RT_CAP_Q_PROB,          /* P(qubit == 1) without collapse */
+    CF_RT_CAP_Q_RE,            /* real part of amplitude at basis index */
+    CF_RT_CAP_Q_IM,            /* imaginary part of amplitude at basis index */
+    CF_RT_CAP_Q_SEED,          /* seed the simulator's measurement RNG */
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -344,10 +355,12 @@ enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
 #if CF_RT_HTTP
        CF_RT_GROUP_HTTP = 20,
        CF_RT_GROUP_BUF = 21,
-       CF_RT_GROUP_COUNT = 22 };
+       CF_RT_GROUP_Q = 22,
+       CF_RT_GROUP_COUNT = 23 };
 #else
        CF_RT_GROUP_BUF = 20,
-       CF_RT_GROUP_COUNT = 21 };
+       CF_RT_GROUP_Q = 21,
+       CF_RT_GROUP_COUNT = 22 };
 #endif
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name

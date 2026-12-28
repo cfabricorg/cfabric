@@ -1312,6 +1312,104 @@ int main(void) {
     return "new/push/pop/get/clear/push_bytes/free", "native"
 
 
+def case_q_core(tmp):
+    """The statevector simulator: a CORE unit written in ordinary C."""
+    src = r"""
+#include <stdio.h>
+int main(void) {
+    void *q;
+    long long i, ones = 0, agree = 0, same, extra;
+    cfrt_q_seed(12345);
+    for (i = 0; i < 100; i++) {
+        q = cfrt_q_alloc(2);
+        cfrt_q_gate1(q, 0, 0, 0.0);
+        cfrt_q_gate2(q, 0, 1, 0, 0.0);
+        {
+            long long a = cfrt_q_measure(q, 0);
+            long long b = cfrt_q_measure(q, 1);
+            if (a) ones++;
+            if (a == b) agree++;
+        }
+        cfrt_q_free(q);
+    }
+    printf("bell %d %lld\n", ones > 0 && ones < 100, agree);
+    q = cfrt_q_alloc(1);
+    cfrt_q_gate1(q, 0, 0, 0.0);
+    cfrt_q_gate1(q, 0, 0, 0.0);
+    printf("hh %.4f\n", cfrt_q_prob(q, 0));
+    cfrt_q_gate1(q, 0, 1, 0.0);
+    printf("x %.4f\n", cfrt_q_prob(q, 0));
+    cfrt_q_free(q);
+    q = cfrt_q_alloc(1);
+    cfrt_q_gate1(q, 0, 0, 0.0);
+    cfrt_q_gate1(q, 0, 8, 3.14159265358979323846);
+    cfrt_q_gate1(q, 0, 0, 0.0);
+    printf("rz %.4f\n", cfrt_q_prob(q, 0));
+    cfrt_q_free(q);
+    q = cfrt_q_alloc(1);
+    cfrt_q_gate1(q, 0, 0, 0.0);
+    cfrt_q_gate1(q, 0, 5, 0.0);
+    cfrt_q_gate1(q, 0, 0, 0.0);
+    printf("t %.4f\n", cfrt_q_prob(q, 0));
+    cfrt_q_free(q);
+    q = cfrt_q_alloc(2);
+    cfrt_q_gate1(q, 0, 1, 0.0);
+    cfrt_q_gate2(q, 0, 1, 0, 0.0);
+    printf("cx %.4f %.4f\n", cfrt_q_prob(q, 0), cfrt_q_prob(q, 1));
+    cfrt_q_free(q);
+    q = cfrt_q_alloc(2);
+    cfrt_q_gate1(q, 0, 1, 0.0);
+    cfrt_q_gate2(q, 0, 1, 3, 0.0);
+    printf("swap %.4f %.4f\n", cfrt_q_prob(q, 0), cfrt_q_prob(q, 1));
+    cfrt_q_free(q);
+    q = cfrt_q_alloc(3);
+    cfrt_q_gate1(q, 0, 1, 0.0);
+    cfrt_q_gate1(q, 1, 1, 0.0);
+    cfrt_q_gate3(q, 0, 1, 2, 0);
+    printf("ccx %.4f\n", cfrt_q_prob(q, 2));
+    cfrt_q_free(q);
+    q = cfrt_q_alloc(1);
+    cfrt_q_gate1(q, 0, 0, 0.0);
+    cfrt_q_reset(q, 0);
+    printf("reset %.4f\n", cfrt_q_prob(q, 0));
+    cfrt_q_free(q);
+    cfrt_q_seed(42);
+    q = cfrt_q_alloc(1); cfrt_q_gate1(q, 0, 0, 0.0);
+    same = cfrt_q_measure(q, 0); cfrt_q_free(q);
+    cfrt_q_seed(42);
+    q = cfrt_q_alloc(1); cfrt_q_gate1(q, 0, 0, 0.0);
+    printf("seed %d\n", same == cfrt_q_measure(q, 0));
+    cfrt_q_free(q);
+    extra = cfrt_q_alloc(12) != 0;
+    printf("bounds %d %d %d\n", cfrt_q_alloc(0) == 0, cfrt_q_alloc(25) == 0,
+           extra);
+    cfrt_q_free(cfrt_q_alloc(12));
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "q_core")
+    want = ("bell 1 100\nhh 0.0000\nx 1.0000\nrz 1.0000\nt 0.1464\n"
+            "cx 1.0000 1.0000\nswap 0.0000 1.0000\nccx 1.0000\nreset 0.0000\n"
+            "seed 1\nbounds 1 1 1")
+    assert rc == 0 and out == want, f"q core: rc={rc} out={out!r} want={want!r}"
+    return "statevector + gates + measure", "native"
+
+
+def case_q_fresh(tmp):
+    """The generated simulator unit must match src/runtime/q/q_core.c."""
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    out = os.path.join(tmp, "q_core_unit.inc")
+    source = os.path.join(ROOT, "src", "runtime", "q", "q_core.c")
+    r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    generated = open(out).read()
+    committed = open(os.path.join(ROOT, "src", "ir", "q_core_unit.inc")).read()
+    assert generated == committed, (
+        "src/ir/q_core_unit.inc is stale: python3 tools/gen_core_unit.py "
+        "src/ir/q_core_unit.inc src/runtime/q/q_core.c")
+    return "matches q_core.c", "native"
+
+
 def case_gc_core(tmp):
     """The shared tracing GC core allocates, traces, collects and stresses."""
     src = """
@@ -1394,6 +1492,10 @@ def case_list(tmp):
                  "cfrt_buf_push", "cfrt_buf_pop", "cfrt_buf_get",
                  "cfrt_buf_push_bytes"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
+    for name in ("cfrt_q_alloc", "cfrt_q_free", "cfrt_q_gate1", "cfrt_q_gate2",
+                 "cfrt_q_gate3", "cfrt_q_measure", "cfrt_q_reset",
+                 "cfrt_q_prob", "cfrt_q_seed"):
+        assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     assert re.search(r"^cf_map_insert\s+u64\(void \*, void \*, u64, void \*, void \*\)",
                      r.stdout, re.M), "cf_map_insert must include its old-value output pointer"
@@ -1448,6 +1550,8 @@ CASES = [
     ("utf8_core", case_utf8_core),
     ("ic_core", case_ic_core),
     ("buf_core", case_buf_core),
+    ("q_core", case_q_core),
+    ("q_fresh", case_q_fresh),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

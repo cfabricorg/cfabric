@@ -49,7 +49,8 @@ typedef enum {
     CF_LANG_MICROLUA,
     CF_LANG_RUBY,
     CF_LANG_OBJC,
-    CF_LANG_MICROADA
+    CF_LANG_MICROADA,
+    CF_LANG_QASM
 } CfLanguage;
 
 CfLanguage cf_frontend_extension(const char *path);
@@ -63,6 +64,7 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index);
 void cf_frontend_help_topics(void);
 void cf_frontend_compile(CfLanguage language, const char *source, const char *path);
 void ada_compile_pipeline(const char *source);
+void qasm_compile_pipeline(const char *source, const char *path);
 void ruby_compile_pipeline(const char *source, const char *path);
 void lua_compile_pipeline(const char *source, const char *path);
 void cf_assemble(const char *source, const char *path);

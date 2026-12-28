@@ -9,15 +9,15 @@ CFABRIC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 CF_RT_HTTP ?= 1
 CFLAGS  := -O2 -Wall -Wextra -std=c99 -DCF_RT_HTTP=$(CF_RT_HTTP) -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
 
-FRONTENDS ?= c chapel fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp ada
+FRONTENDS ?= c chapel fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp ada qasm
 override FRONTENDS := $(patsubst miniperl,cfperl,$(FRONTENDS))
 LEGACY_MICRO ?= $(if $(filter c,$(FRONTENDS)),1,0)
 CHECKED_C ?= $(if $(filter c,$(FRONTENDS)),1,0)
 
 ifeq ($(strip $(FRONTENDS)),)
-    $(error FRONTENDS must select at least one of c, chapel, fab, vala, v, ts, lua, ruby, tforth, lisp, swift, rust, python, holyc, cfperl, cpp, ada)
+    $(error FRONTENDS must select at least one of c, chapel, fab, vala, v, ts, lua, ruby, tforth, lisp, swift, rust, python, holyc, cfperl, cpp, ada, qasm)
 endif
-ifneq ($(filter-out c chapel fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp ada,$(FRONTENDS)),)
+ifneq ($(filter-out c chapel fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp ada qasm,$(FRONTENDS)),)
     $(error unknown frontend in FRONTENDS=$(FRONTENDS))
 endif
 ifeq ($(filter c,$(FRONTENDS)),)
@@ -43,6 +43,7 @@ FRONTEND_FLAGS := -DCF_FRONTEND_ADA=$(if $(filter ada,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_RUST=$(if $(filter rust,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_PYTHON=$(if $(filter python,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_CPP=$(if $(filter cpp,$(FRONTENDS)),1,0) \
+                  -DCF_FRONTEND_QASM=$(if $(filter qasm,$(FRONTENDS)),1,0) \
                   -DCF_LEGACY_MICRO=$(if $(filter 1,$(LEGACY_MICRO)),1,0) \
                   -DCF_FRONTEND_CHECKED_C=$(if $(filter 1,$(CHECKED_C)),1,0)
 # ts_json.c is the input of tools/gen_ts_json_unit.py: JSON reaches programs as
@@ -233,7 +234,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-soname,$(LIB_ABI) -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-rust test-rust-spec fetch-rust-spec fetch-ctrs test-ctrs test-ctrs-run-pass test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-compiler-test-suite-cpp test-cpp test-cpp-matrix test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-cfperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
+.PHONY: all lib x64 clean test test-rust test-rust-spec fetch-rust-spec fetch-ctrs test-ctrs test-ctrs-run-pass test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-compiler-test-suite-cpp test-cpp test-cpp-matrix test-vala test-v test-v-upstream test-ts test-tforth test-qasm test-qasm-oracle test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-cfperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -422,6 +423,7 @@ test: all x64
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/wren/test_wrenvm.py)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/wren/test_wren_native.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
+	$(if $(filter qasm,$(FRONTENDS)),python3 tests/frontends/qasm/test_qasm.py)
 	$(if $(filter lua,$(FRONTENDS)),python3 tests/frontends/lua/test_lua.py)
 	$(if $(filter lua,$(FRONTENDS)),python3 tests/frontends/lua/test_native.py)
 	$(if $(filter ruby,$(FRONTENDS)),python3 tests/frontends/ruby/test_ruby.py)
@@ -995,6 +997,17 @@ test-fpga-hls: all
 test-tforth: all
 	python3 tests/frontends/tforth/test_tforth.py
 
+test-qasm: all
+	$(if $(filter qasm,$(FRONTENDS)),,$(error test-qasm requires the qasm frontend in FRONTENDS))
+	python3 tests/frontends/qasm/test_qasm.py
+
+# Cross-check amplitudes against itsubaki/qasm (optional Go oracle):
+#   git clone --depth 1 https://github.com/itsubaki/qasm && (cd qasm && go build -o /tmp/qasm-go .)
+#   make test-qasm-oracle QASM_ORACLE=/tmp/qasm-go
+test-qasm-oracle: all
+	$(if $(QASM_ORACLE),,$(error set QASM_ORACLE to a built itsubaki/qasm binary))
+	QASM_ORACLE="$(QASM_ORACLE)" python3 tests/frontends/qasm/oracle_itsubaki.py
+
 test-holyc: all
 	$(if $(filter holyc,$(FRONTENDS)),,$(error test-holyc requires the HolyC frontend in FRONTENDS))
 	python3 tests/frontends/holyc/test_holyc.py
@@ -1280,6 +1293,7 @@ test-portable: all
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_dynamo.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
+	$(if $(filter qasm,$(FRONTENDS)),python3 tests/frontends/qasm/test_qasm.py)
 	$(if $(filter lua,$(FRONTENDS)),python3 tests/frontends/lua/test_lua.py)
 	$(if $(filter lua,$(FRONTENDS)),python3 tests/frontends/lua/test_native.py)
 	$(if $(filter ruby,$(FRONTENDS)),python3 tests/frontends/ruby/test_ruby.py)
