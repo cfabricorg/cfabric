@@ -1774,7 +1774,7 @@ void sw_enum_init_path(SwiftParser *p, int owner, int early) {
     unsigned scope = p->var_count;
     while (p->lex.t.kind == SW_ID) {
         SwToken tok = p->lex.t;
-        if (!strcmp(tok.text, "let") || !strcmp(tok.text, "var")) {
+        if (!strcmp(tok.text, "let") || !strcmp(tok.text, "var") || !strcmp(tok.text, "func")) {
             sw_stmt(p);
             continue;
         }
