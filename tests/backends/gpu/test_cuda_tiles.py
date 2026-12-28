@@ -43,7 +43,7 @@ class Device:
         self.sm = 10*major.value + minor.value
         self.version = version.value
 
-    def run(self, ptx, buffers, slots, blocks, threads):
+    def run(self, ptx, buffers, slots, blocks, threads, repeat=None, readback=None):
         """Pass packed array indices as tuples (buffer number, byte offset)."""
         cu = self.cu
         mod, fn = C.c_void_p(), C.c_void_p()
@@ -62,10 +62,18 @@ class Device:
                 check(cu.cuMemcpyHtoD_v2(ptr, buf, C.c_size_t(C.sizeof(buf))))
             zero = C.c_uint64()
             params = (C.c_void_p * 2)(C.addressof(allocations[-1]), C.addressof(zero))
-            check(cu.cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, None, params, None))
-            check(cu.cuCtxSynchronize())
-            for buf, ptr in zip(buffers, allocations):
-                check(cu.cuMemcpyDtoH_v2(buf, ptr, C.c_size_t(C.sizeof(buf))))
+
+            def launch(count):
+                for _ in range(count):
+                    check(cu.cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, None, params, None))
+                check(cu.cuCtxSynchronize())
+
+            launch(1)
+            if repeat:
+                repeat(launch)
+            for i in range(len(buffers)) if readback is None else readback:
+                buf = buffers[i]
+                check(cu.cuMemcpyDtoH_v2(buf, allocations[i], C.c_size_t(C.sizeof(buf))))
         finally:
             for ptr in allocations:
                 check(cu.cuMemFree_v2(ptr))

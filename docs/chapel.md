@@ -185,6 +185,21 @@ Map the projected column back through the same list. Repack only when the
 list or weights change. A reduced draft vocabulary can change acceptance.
 Keep the full target head and verify proposed IDs against the original model.
 
+Measure the conversion and the two BF16 layouts separately on CUDA device
+zero. Add `--prefill8 ../cfllm/build/prefill8.ptx` to include CFLLM's
+eight-input kernel when available.
+
+```sh
+python3 bench/chapel_cuda_tiles.py --rows 2048 12288 142742
+```
+
+The benchmark uses eight inputs of length 2,048, checks every result
+against integral dot products, then reports seven groups of launches in
+microseconds per call. Each group includes one synchronization. Allocation,
+JIT, warmup and transfers are outside the timed interval. Compare the
+saving per projection times the number of reuses with the packing cost.
+A candidate list that changes every request may have too few reuses.
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same
