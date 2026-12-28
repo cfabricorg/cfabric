@@ -1322,6 +1322,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
          * ebp/esp are reserved (frame and stack pointer).  FP slots spill
          * until x87 lowering lands. */
         int max_int_used = 0;
+        uint32_t x86_pinned = 0;
         for (uint16_t idx = 0; idx < core->num_locals; idx++) {
             uint16_t s = slot_order[idx];
             if (!slot_used[s]) continue;
@@ -1345,6 +1346,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                                           slot_first, slot_last, slot_used)) {
                     core->slots[s].phys = r;
                     core->used_callee_mask |= (1u << r);
+                    x86_pinned |= (1u << r);
                     if (k + 1 > max_int_used) max_int_used = k + 1;
                     assigned = true;
                     break;
@@ -1354,6 +1356,13 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         }
         core->num_int_flops = (uint16_t)max_int_used;
         core->num_fp_flops  = 0;
+        /* Combinational wires may use the callee-saved registers no flop
+         * pinned: the IA-32 emitter only uses eax/ecx/edx as scratch. */
+        for (int k = 0; k < 3; k++) {
+            uint8_t cand = X86_INT_PIN[k];
+            if (!(x86_pinned & (1u << cand)))
+                active_int_comb[n_active_int_comb++] = cand;
+        }
     } else if (target_arch == ARCH_OR1K && !cf_safe_getenv("CF_NO_REGALLOC")) {
         /* OpenRISC: colour integer Flip-Flops into the callee-saved file
          * r14..r31 by live interval, then hand the registers nobody pinned to
@@ -1955,6 +1964,12 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 }
             }
         }
+
+        /* IA-32: a combinational wire live across register-clobbering inline
+         * asm may not sit in a register the template can clobber. */
+        if (target_arch == ARCH_X86 && !is_fp && has_asm_stage &&
+            asm_first != UINT32_MAX && s_asmstage_pref[end_use] > s_asmstage_pref[i])
+            goto ppc_spill_only;
 
         /* 4d. Allocate from appropriate combinational register pool.  On a
          * shared GPR file an FP wire competes for the same registers as an
