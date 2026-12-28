@@ -824,7 +824,9 @@ static SwFunc *sw_select_method(SwiftParser *p, SwFunc *methods, char (*names)[1
                 cost++;
                 continue;
             }
-            if (sw_is_optional(p, want) && (have == SW_TYPE_NIL || p->types[want].inner == have))
+            if (sw_is_protocol(p, want) && sw_type_conforms(p, have, p->types[want].ref))
+                cost++;
+            else if (sw_is_optional(p, want) && (have == SW_TYPE_NIL || p->types[want].inner == have))
                 cost++;
             else if (sw_is_array(p, want) && sw_is_array(p, have)) continue;
             else if (p->types[want].kind == SW_T_VALUE_ARRAY && have == SW_TYPE_EMPTY_ARRAY) cost++;
