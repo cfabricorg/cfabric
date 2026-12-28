@@ -5938,6 +5938,9 @@ const route = 'GET /users'
 const resource = route[5..]
 struct Label { title string }
 fn main() {
+    windows := @OS != 'windows'
+    $if windows { assert !windows } $else { assert windows }
+    assert 'ÄB'.to_lower() == 'äb'
     segment := resource.to_upper()
     allowed := segment in ['USERS', 'POSTS']
     $if allowed && 'SER' in segment && segment[0..2] == 'US' {

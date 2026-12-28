@@ -16809,9 +16809,6 @@ static bool match_control(VParser *p, VJoin *join) {
 static bool comptime_flag(VParser *p, VToken name) {
     const char *platform = v_target_platform();
     CfStr flag = name.text;
-    int id = p->core ? find_local(p, flag) : -1;
-    if (id >= 0 && p->locals[id].type == VT_BOOL && p->locals[id].constant_index)
-        return g_cf.consts[p->locals[id].constant_index - 1] != 0;
     if (cf_str_eq(flag, CF_STR_LIT("test"))) return p->tests;
     if (cf_str_eq(flag, CF_STR_LIT("threads"))) {
         for (uint16_t i = 0; i < p->program->file_count; i++) {
@@ -16866,6 +16863,9 @@ static bool comptime_flag(VParser *p, VToken name) {
         return g_cf.target_arch != ARCH_WASM && strcmp(platform, "windows") != 0 && strcmp(platform, "msdos") != 0;
     int selected = v_platform_match(flag);
     if (selected >= 0) return selected;
+    int id = p->core ? find_local(p, flag) : -1;
+    if (id >= 0 && p->locals[id].type == VT_BOOL && p->locals[id].constant_index)
+        return g_cf.consts[p->locals[id].constant_index - 1] != 0;
     const VConstant *value = unqualified_constant(p, name, v_find_import(&p->program->files[p->file], flag, true));
     if (value && value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
     if (value && underlying(value->type) == VT_BOOL && !runtime_constant(value))

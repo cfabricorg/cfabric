@@ -674,10 +674,13 @@ static bool fold_string_chain(VParser *p, VStaticValue *value) {
         VStringTrim trim = string_trim_method(name);
         if (upper || lower) {
             if (has_arg) return false;
+            /* Runtime case conversion handles Unicode mappings. */
+            for (size_t i = 0; i < n; i++)
+                if ((unsigned char)s[i] >= 0x80) return false;
             uint32_t out = cf_reserve_literal(n + 1);
             for (size_t i = 0; i < n; i++) {
                 unsigned char c = g_cf.str_pool[result.value.string + i];
-                g_cf.str_pool[out + i] = c < 128 ? (upper ? toupper(c) : tolower(c)) : c;
+                g_cf.str_pool[out + i] = upper ? toupper(c) : tolower(c);
             }
             g_cf.str_pool[out + n] = 0;
             result.value.string = out;
