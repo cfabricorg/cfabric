@@ -221,11 +221,19 @@ class Chapel(unittest.TestCase):
                 self.assertNotIn("cf_i < 256u", result.stdout)
                 self.assertNotIn("cf_vec_locals[", result.stdout)
 
+    def test_integer_overflow_checks(self):
+        self.check("var a: [-3..2] int; a[-2] = 17; writeln(a[-2]);",
+                   "17", "--overflow-checks")
+        result = run("--overflow-checks", "--lang=chapel", "-e",
+                     "proc twice(n: int): int { return n*2; } writeln(twice(4611686018427387904));")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("signed integer overflow", result.stderr)
+
     def test_project_rows(self):
         src = ROOT / "examples/chapel/project.chpl"
         with tempfile.TemporaryDirectory() as directory:
             obj = Path(directory) / "projection.o"
-            for flags in ([], ["--no-simd"]):
+            for flags in ([], ["--no-simd"], ["--overflow-checks"]):
                 result = run(*flags, "--netlist", "-c", "-o", obj, src)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 if platform.machine() in ("aarch64", "arm64", "x86_64", "AMD64"):

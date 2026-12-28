@@ -426,7 +426,7 @@ static void print_usage(void) {
         "  --checked              Verify the restricted C subset before emitting code\n"
         "  --safe                 Compile untrusted source without executing it\n"
         "  --safe-root=<dir>      Allow source reads under <dir> in safe mode (repeatable)\n"
-        "  --overflow-checks      Check C integer arithmetic and conversions\n"
+        "  --overflow-checks      Check integer arithmetic and conversions in C, Chapel and TForth\n"
         "  --tforth-unsafe        Allow raw extern declarations in Typed Forth\n"
         "  --tforth-direct        Lower the supported Typed Forth subset directly\n"
         "  --parse-only           Check TypeScript syntax without loading imports or generating code\n"
