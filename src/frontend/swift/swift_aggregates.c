@@ -1960,6 +1960,11 @@ static SwVal sw_project_member(SwiftParser *p, SwVal item, int line) {
     if ((sw_is_string(p, elem) || p->types[elem].kind == SW_T_SUBSTRING) &&
         !strcmp(member.text, "count")) {
         value = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_utf8_length(p, item, 0, line)}};
+    } else if (sw_is_protocol(p, elem)) {
+        SwProtocol *pr = &p->protocols[p->types[elem].ref];
+        int pi = sw_protocol_prop_index(pr, member.text);
+        if (pi < 0) sw_die(line, "unknown protocol key path");
+        value = sw_proto_get_property(p, pr, &pr->props[pi], item, line);
     } else if (sw_is_enum(p, elem)) {
         SwEnum *en = &p->enums[p->types[elem].ref];
         int mi = sw_enum_method_index(en, member.text);
