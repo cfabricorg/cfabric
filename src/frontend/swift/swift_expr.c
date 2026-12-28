@@ -3291,6 +3291,17 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         !strcmp(p->lex.t.text, ".")) return sw_url_error_code(p, p->lex.t.line);
     if (type >= 0 && p->types[type].kind == SW_T_DURATION && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_duration(p, p->lex.t.line);
+    if (type == SW_TYPE_INT && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (!strcmp(look.t.text, "min") || !strcmp(look.t.text, "max")) {
+            int64_t limit = !strcmp(look.t.text, "max") ? INT64_MAX : INT64_MIN;
+            p->lex = look;
+            sw_next(&p->lex);
+            SwVal bound = {.type = type, .n = 1, .w = {sw_const(limit)}};
+            return sw_expr_tail(p, bound, 1, type, look.t.line);
+        }
+    }
     int target = type;
     while (sw_is_optional(p, target)) target = p->types[target].inner;
     if (sw_is_struct(p, target) && p->structs[p->types[target].ref].is_tuple &&
@@ -5781,7 +5792,7 @@ uint16_t sw_slice_count(SwiftParser *p, int drop, int line) {
     sw_expect_sym(p, "(");
     uint16_t count = sw_const(1);
     if (!drop || !sw_accept_sym(p, ")")) {
-        SwVal n = sw_expr(p, 1);
+        SwVal n = sw_typed_expr(p, SW_TYPE_INT);
         sw_expect_sym(p, ")");
         if (n.type != SW_TYPE_INT) sw_die(line, "expected Int slice count");
         count = n.w[0];
