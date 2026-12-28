@@ -739,6 +739,20 @@ probes. If graph capture fails during import, the block falls back to
 direct execution. If profiling fails during export, the error is reported
 and any previous graph profile is preserved.
 
+For the two-layer benchmark, `--profiles-out DIR` writes `up.json`,
+`down.json` and `chain.json` under `DIR/<hidden width>/` after checking
+both inputs. Use separate directories for different shapes, layouts or
+pass counts with the same hidden width. The second command loads all
+three files per width, checks both inputs again and reports the decision
+for two reuse counts. Both commands require the target CUDA device.
+
+```sh
+python3 bench/chapel_cuda_resident.py --cols 128 --rows 128 512 --repeats 8 \
+    --graph-uses 32 --profiles-out thor-profiles
+python3 bench/chapel_cuda_resident.py --cols 128 --rows 128 512 --repeats 8 \
+    --graph-uses 1 32 --profiles-in thor-profiles
+```
+
 #### Two-layer timings on Thor
 
 The [chain benchmark](../bench/chapel_cuda_resident.py) compares two

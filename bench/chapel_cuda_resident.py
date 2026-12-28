@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Time synchronous Chapel projections with changing inputs and reusable CUDA buffers."""
 import argparse
+from contextlib import contextmanager
 import ctypes as C
 import math
 from pathlib import Path
@@ -88,30 +89,31 @@ def measure_graph(layers, inputs, out, repeats):
     return samples
 
 
-def report_graph_choices(layers, inputs, out, count, uses):
+def report_graph_choices(layers, inputs, out, count, policies):
     """Use one set of timings for several expected call counts and check the results."""
     up, down = (layer.plan for layer in layers)
-    for n in uses:
-        with resident_chain(*layers, graph=AutoGraph(n)) as run:
+    for policy in policies:
+        with resident_chain(*layers, graph=policy) as run:
             for args, expected in inputs:
                 run.upload(*args)
                 run.launch(count)
                 if bytes(run.read(out)) != expected:
-                    raise RuntimeError(f'wrong output for {n} expected calls')
+                    raise RuntimeError(f'wrong output for {policy.uses} expected calls')
             cost = run.comparison
-            if cost is None:
+            if run.graph_fallback:
                 print(run.graph_fallback, file=sys.stderr)
+            if cost is None:
                 fields = ['']*6
             else:
                 fields = [cost.cached, cost.capture_us, cost.first_launch_extra_us,
                           cost.min_graph_uses or '', cost.estimated_us['direct'],
                           round(cost.estimated_us['graph'], 6)]
             print(up.rows, up.cols, up.batch, up.weights, up.layout, up.activation,
-                  up.schedule, down.schedule, count, n, 'graph' if run.graph else 'direct',
+                  up.schedule, down.schedule, count, policy.uses, 'graph' if run.graph else 'direct',
                   *fields, sep=',', flush=True)
 
 
-def compare_chain(up, down, repeats, *, graph=False, graph_uses=None):
+def compare_chain(up, down, repeats, *, graph=False, policies=None):
     rows, cols, batch = up.rows, up.cols, up.batch
     vector, w1, _ = reference_inputs(rows, cols, up.weights)
     _, w2, _ = reference_inputs(cols, rows, down.weights)
@@ -128,8 +130,8 @@ def compare_chain(up, down, repeats, *, graph=False, graph_uses=None):
         raise RuntimeError('expected distinct outputs for the two inputs')
 
     layers = (Layer(up, w1, b1), Layer(down, w2, b2, skip_from='input'))
-    if graph_uses is not None:
-        return report_graph_choices(layers, inputs, out, repeats, graph_uses)
+    if policies is not None:
+        return report_graph_choices(layers, inputs, out, repeats, policies)
     if graph:
         samples = measure_graph(layers, inputs, out, repeats)
     else:
@@ -150,6 +152,29 @@ def compare_chain(up, down, repeats, *, graph=False, graph_uses=None):
               mode, repeats, statistics.median(times), *times, sep=',', flush=True)
 
 
+@contextmanager
+def profile_options(args, rows):
+    """Publish a width's profiles only after both inputs pass verification."""
+    if args.profiles_in:
+        path = args.profiles_in/str(rows)
+        policies = [AutoGraph(n, profile_in=path/'chain.json') for n in args.graph_uses]
+        yield dict(profile_in=path/'up.json'), dict(profile_in=path/'down.json'), policies
+    elif args.profiles_out:
+        path = args.profiles_out/str(rows)
+        path.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path) as d:
+            stage = Path(d)
+            first, *others = args.graph_uses
+            policies = [AutoGraph(first, profile_out=stage/'chain.json')]
+            policies.extend(AutoGraph(n, profile_in=stage/'chain.json') for n in others)
+            yield dict(profile_out=stage/'up.json'), dict(profile_out=stage/'down.json'), policies
+            for name in ('up.json', 'down.json', 'chain.json'):
+                (stage/name).replace(path/name)
+    else:
+        policies = [AutoGraph(n) for n in args.graph_uses] if args.graph_uses else None
+        yield {}, {}, policies
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rows', type=int, nargs='+', default=[2048, 12288])
@@ -165,8 +190,15 @@ def main():
                        help='compare direct and CUDA Graph launches of the same two-layer chain')
     modes.add_argument('--graph-uses', type=int, nargs='+', metavar='N',
                        help='estimate replay costs for N calls of --repeats passes each')
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument('--profiles-out', type=Path, metavar='DIR',
+                          help='export both plan profiles and chain timings per hidden width')
+    profiles.add_argument('--profiles-in', type=Path, metavar='DIR',
+                          help='load matching plan and chain timings without tuning')
     parser.add_argument('--repeats', type=int, default=16)
     args = parser.parse_args()
+    if (args.profiles_in or args.profiles_out) and args.graph_uses is None:
+        parser.error('profile directories require --graph-uses')
     if args.graph_uses is not None:
         if args.repeats < 1 or min(args.graph_uses) < 1:
             parser.error('expected positive graph use and repeat counts')
@@ -182,13 +214,18 @@ def main():
     print(f'rows,cols,batch,weights,layout,activation,{schedules},{fields}')
     with tempfile.TemporaryDirectory() as d:
         opts = dict(weights=args.weights, packed=args.packed, activation=args.activation, cache_dir=d)
-        for rows in args.rows:
-            plan = compile_residual(rows, args.cols, args.batch, use_residual=not chain, **opts)
-            if chain:
-                down = compile_residual(args.cols, rows, args.batch, **opts)
-                compare_chain(plan, down, args.repeats, graph=args.graph, graph_uses=args.graph_uses)
-            else:
-                compare(plan, args.repeats)
+        try:
+            for rows in args.rows:
+                with profile_options(args, rows) as (up_opts, down_opts, policies):
+                    plan = compile_residual(rows, args.cols, args.batch, use_residual=not chain,
+                                            **opts, **up_opts)
+                    if chain:
+                        down = compile_residual(args.cols, rows, args.batch, **opts, **down_opts)
+                        compare_chain(plan, down, args.repeats, graph=args.graph, policies=policies)
+                    else:
+                        compare(plan, args.repeats)
+        except (OSError, RuntimeError, ValueError) as error:
+            parser.error(str(error))
 
 
 if __name__ == '__main__':

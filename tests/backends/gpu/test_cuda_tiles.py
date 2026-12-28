@@ -1,4 +1,5 @@
 """Compile offline everywhere, then exercise the available CUDA device via dlopen."""
+import csv
 import ctypes as C
 from dataclasses import replace
 import json
@@ -772,6 +773,33 @@ def chapel_chain(tmp, gpu):
     print('Chapel resident chains, input and intermediate residuals, and repeated launches passed')
 
 
+def chapel_profile_cli(tmp, gpu):
+    if not gpu or gpu.sm < 80 or not gpu.supports_graphs:
+        return
+    directory = tmp/'offline-profiles'
+    cmd = [sys.executable, ROOT/'bench/chapel_cuda_resident.py', '--cols', '32',
+           '--rows', '48', '64', '--batch', '3', '--packed', '--weights', 'FP16',
+           '--graph-uses', '1', '50', '--repeats', '2']
+
+    def invoke(*args):
+        result = subprocess.run([*cmd, *args], capture_output=True, text=True, timeout=90)
+        assert not result.returncode, result.stderr[-500:]
+        return list(csv.DictReader(result.stdout.splitlines()))
+
+    recorded = invoke('--profiles-out', directory)
+    assert len(recorded) == 4 and [r['cached'] for r in recorded] == ['False', 'True']*2
+    files = {path: path.read_bytes() for path in directory.rglob('*.json')}
+    assert len(files) == 6
+    # Each invocation uses a fresh process and an empty cache.
+    loaded = invoke('--profiles-in', directory)
+    assert loaded == [dict(r, cached='True') for r in recorded]
+    assert all(path.read_bytes() == content for path, content in files.items())
+    bad = subprocess.run([*cmd, '--profiles-in', directory, '--repeats', '3'],
+                         capture_output=True, text=True, timeout=90)
+    assert bad.returncode and 'requires count=2' in bad.stderr
+    print('Chapel graph profile export and fresh-process import passed')
+
+
 def chapel_matrix(tmp, gpu):
     pack = compile_ptx(tmp/'pack.ptx', ROOT/'examples/gpu/pack_mma.c')
     for fmt in ('bf16', 'f16'):
@@ -1016,6 +1044,7 @@ def test_cuda_tiles():
         chapel_tuning(Path(d), gpu)
         chapel_fusion_tuning(Path(d), gpu)
         chapel_chain(Path(d), gpu)
+        chapel_profile_cli(Path(d), gpu)
         chapel_matrix(Path(d), gpu)
     if gpu:
         check(cu.cuCtxGetCurrent(C.byref(after)))
