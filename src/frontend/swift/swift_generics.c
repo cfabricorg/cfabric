@@ -2330,6 +2330,7 @@ void sw_emit_generic_instance(SwiftParser *p, int idx) {
     SwFunc *f = &p->gen_inst[idx];
     int gi = p->gen_inst_generic[idx];
     SwGeneric *g = &p->generics[gi];
+    int owner_scope = p->type_scope;
     int saved_gen = p->gen_active_generic;
     int saved_types[SW_MAX_GEN_PARAMS];
     for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
@@ -2341,6 +2342,7 @@ void sw_emit_generic_instance(SwiftParser *p, int idx) {
     p->type_gen_active = -1;
     if (g->owner_kind == 1) {
         SwStruct *owner = &p->structs[g->owner_index];
+        p->type_scope = owner->type_id;
         if (owner->from_generic) {
             p->type_gen_active = owner->gen_tpl;
             for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
@@ -2348,6 +2350,7 @@ void sw_emit_generic_instance(SwiftParser *p, int idx) {
         }
     } else if (g->owner_kind == 2) {
         SwEnum *owner = &p->enums[g->owner_index];
+        p->type_scope = owner->type_id;
         if (owner->from_generic) {
             p->type_gen_active = owner->gen_tpl;
             for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
@@ -2355,6 +2358,7 @@ void sw_emit_generic_instance(SwiftParser *p, int idx) {
         }
     } else if (g->owner_kind == 3) {
         SwClass *owner = &p->classes[g->owner_index];
+        p->type_scope = owner->type_id;
         if (owner->from_generic) {
             p->type_gen_active = owner->gen_tpl;
             for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
@@ -2398,6 +2402,7 @@ void sw_emit_generic_instance(SwiftParser *p, int idx) {
     p->lex.pos = saved_lex.pos;
     p->lex.line = saved_lex.line;
     p->lex.t = saved_lex.t;
+    p->type_scope = owner_scope;
     p->gen_active_generic = saved_gen;
     for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
         p->gen_active_types[k] = saved_types[k];

@@ -308,6 +308,10 @@ SwVal sw_call_callback_raw(SwiftParser *p, uint16_t target, SwVal arg, int resul
 SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native) {
     SwVal r = sw_call_callback_raw(p, target, arg, result, line, native);
     r = sw_effect_result(p, r, p->try_mode, line);
+    /* Generic callbacks can bind their successful Void result to T. */
+    if (r.type == SW_TYPE_VOID && result >= 0 && p->types[result].kind == SW_T_EFFECT_RESULT &&
+        p->types[p->types[result].inner].kind == SW_T_UNIT)
+        r.type = p->types[result].inner;
     if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
     return r;
 }

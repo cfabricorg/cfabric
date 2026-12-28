@@ -2375,6 +2375,17 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
 }
 
 static void sw_statement_body(SwiftParser *p, int implicit_return) {
+    /* An inout shorthand parameter is also a writable binding. Present
+     * its two tokens as one name to the ordinary assignment parser. */
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "$")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_INT && look.t.value < 16) {
+            look.t.kind = SW_ID;
+            snprintf(look.t.text, sizeof(look.t.text), "$%d", (int)look.t.value);
+            if (sw_find_var(p, look.t.text) && sw_assignment_ahead(&look, 1)) p->lex = look;
+        }
+    }
     SwToken tok = p->lex.t;
     if (tok.kind == SW_ID) {
         SwLexer look = p->lex;

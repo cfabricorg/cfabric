@@ -5374,6 +5374,25 @@ SwVal sw_primary(SwiftParser *p) {
                 !strcmp(p->lex.t.text, "{")) {
                 SwStruct *sd = &p->structs[p->types[self->type].ref];
                 int mi = sw_methods_find(sd->methods, sd->nmethods, tok.text, 1);
+                if (mi >= 0 && sd->methods[mi].is_generic) {
+                    SwGeneric *g = &p->generics[sd->methods[mi].gen_index];
+                    int callback = g->ptypes[0], result = g->ret_type;
+                    if (result >= 0 && p->types[result].kind == SW_T_EFFECT_RESULT) result = p->types[result].inner;
+                    if (g->ntypes == 1 && sw_is_param(p, result) && callback >= 0 &&
+                        (p->types[callback].kind == SW_T_INOUT_CALLBACK || p->types[callback].kind == SW_T_CALLBACK) &&
+                        sw_inference_pattern(p, callback) == result) {
+                        int expected = p->expression_type;
+                        if (expected >= 0 && p->types[expected].kind == SW_T_EFFECT_RESULT)
+                            expected = p->types[expected].inner;
+                        if (expected < 0) expected = sw_type_intern(p, SW_T_UNIT, 0, 0);
+                        int type = sw_subst_type(p, callback, &expected, 1);
+                        SwCaptureUpdates updates = {0};
+                        SwVal arg = (g->escaping_mask & 1) ? sw_closure_value(p, type, line) :
+                                                           sw_argument_closure(p, type, line, &updates);
+                        SwFunc *method = sw_generic_instantiate(p, g, &arg, 1, line);
+                        return sw_invoke_value_method(p, sd->name, method, sw_read_var(p, self), &arg, 1, &updates, line);
+                    }
+                }
                 if (mi >= 0 && !sd->methods[mi].is_generic) {
                     SwFunc *method = &sd->methods[mi];
                     int type = method->ptypes[0];
