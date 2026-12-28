@@ -2848,6 +2848,18 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
         SwTransformScope *outer = p->in_locked_body, *transform = p->transform;
         SwTransformScope scope = {.core = p->core, .cleanup = p->cleanup, .first = saved,
                                   .type = SW_TYPE_INVALID, .hint = SW_TYPE_INVALID, .done = cf_new_label(line)};
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, ")")) {
+                sw_next(&look);
+                if (!strcmp(look.t.text, "->") || !strcmp(look.t.text, "in")) {
+                    p->lex = look;
+                    if (sw_accept_sym(p, "->")) scope.type = sw_parse_type(p);
+                    sw_expect_word(p, "in");
+                }
+            }
+        }
         p->in_locked_body = p->transform = &scope;
         SwVal result = sw_void_value();
         int statements = 0;
@@ -2861,7 +2873,7 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
                  sw_assignment_ahead(&p->lex, 1)))) {
                 sw_stmt(p);
             } else {
-                result = sw_expr(p, 1);
+                result = scope.type >= 0 ? sw_typed_expr(p, scope.type) : sw_expr(p, 1);
                 (void)sw_accept_sym(p, ";");
                 if (sw_accept_sym(p, "}")) break;
                 result = sw_void_value();
@@ -2879,6 +2891,7 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
             for (int j = 0; j < result.n; j++) result.w[j] = sw_read_slot(scope.slots[j]);
             sw_owned_result(p, result, line);
         } else {
+            if (scope.type >= 0) result = sw_convert(p, result, scope.type, line);
             if (result.type >= 0 && sw_managed_type(p, result.type)) {
                 sw_retain_value(p, result, line);
                 sw_owned_result(p, result, line);
