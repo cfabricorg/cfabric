@@ -1027,6 +1027,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     }
     x64_index_symbols(agg, false);
     X64Imports imports = {0};
+    int cxa_atexit_idx = -1;
 
     /* Resolve code references and pointer initializers. */
     for (uint32_t i = 0; i < agg->nref; i++) {
@@ -1036,6 +1037,10 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         if (sid >= 0) {
             r->space = agg->sym[sid].is_code ? 0 : 1;
             r->target = agg->sym[sid].offset;
+        } else if (!shared && g_cf.target_os == CF_OS_LINUX && !strcmp(r->name, "atexit")) {
+            cxa_atexit_idx = (int)x64_import_add(&imports, "__cxa_atexit");
+            r->space = 0;
+            r->target = agg->code_len;
         } else {
             r->target = x64_import_add(&imports, r->name);
         }
@@ -1047,6 +1052,10 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         if (sid >= 0) {
             p->space = agg->sym[sid].is_code ? 0 : 1;
             p->target = agg->sym[sid].offset;
+        } else if (!shared && g_cf.target_os == CF_OS_LINUX && !strcmp(p->name, "atexit")) {
+            cxa_atexit_idx = (int)x64_import_add(&imports, "__cxa_atexit");
+            p->space = 0;
+            p->target = agg->code_len;
         } else {
             fprintf(stderr, "cfabric: imported data pointer '%s' is not supported in x86-64 ELF\n",
                     p->name);
@@ -1149,7 +1158,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t interp_size = shared ? 0 : (uint32_t)strlen(interp_path) + 1;
     
     uint32_t entry_size = shared ? 0u : 192u;
-    uint32_t entry_rel = x64align(agg->code_len, 16u);
+    uint32_t entry_rel = x64align(agg->code_len + (cxa_atexit_idx >= 0 ? X64_ATEXIT_SIZE : 0), 16u);
     uint32_t stubs_rel = shared ? entry_rel : x64align(entry_rel + entry_size, 16u);
     uint32_t stub_size = nimports * 6u;
     uint32_t text_size = x64align(stubs_rel + stub_size, 16u);
@@ -1279,6 +1288,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         x64put64(file + data_off_file + exvars_off + i * 8u, initv);
     }
     uint64_t stubs_va = text_va + stubs_rel;
+    if (cxa_atexit_idx >= 0)
+        x64_elf_atexit(file + text_off, agg->code_len, stubs_rel + (uint32_t)cxa_atexit_idx * 6u);
     for (uint32_t i = 0; i < nimports; i++) {
         uint8_t *st = file + text_off + stubs_rel + (size_t)i * 6u;
         uint64_t slot_va = got_va + (uint64_t)i * 8u;

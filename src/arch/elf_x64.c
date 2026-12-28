@@ -22,6 +22,13 @@ static ExImport s_ex_imports[X64_MAX_IMPORTS];
 static X64Imports s_names;
 static uint64_t s_ex_code_va;
 static uint64_t s_ex_got_va;
+static bool s_ex_atexit;
+
+static const char *ex_import_name(const char *name) {
+    if (g_cf.target_os != CF_OS_LINUX || strcmp(name, "atexit")) return name;
+    s_ex_atexit = true;
+    return "__cxa_atexit";
+}
 
 static uint32_t ex_align(uint32_t v, uint32_t a) { return (v + a - 1u) & ~(a - 1u); }
 static void ex_put16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
@@ -29,12 +36,14 @@ static void ex_put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static void ex_put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 
 static uint64_t ex_import_va(const char *name) {
+    if (s_ex_atexit && !strcmp(name, "atexit")) return s_ex_code_va + g_cf.jit_len;
     int i = x64_import_find(&s_names, name);
     if (i < 0) cf_die(0, "ELF image: no import for '%s'", name);
     return s_ex_code_va + s_ex_imports[i].thunk_off;
 }
 
 static uint64_t ex_got_va(const char *name) {
+    if (s_ex_atexit && !strcmp(name, "atexit")) return s_ex_got_va + s_names.count * 8u;
     int i = x64_import_find(&s_names, name);
     if (i < 0) cf_die(0, "ELF image: no GOT slot for '%s'", name);
     return s_ex_got_va + (uint64_t)(uint32_t)i * 8u;
@@ -264,7 +273,8 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         return 1;
     }
     memset(s_ex_imports, 0, sizeof(s_ex_imports));
-    cf_x64_collect_imports(&s_names, NULL);
+    s_ex_atexit = false;
+    cf_x64_collect_imports(&s_names, ex_import_name);
     bool direct_entry = cf_elf_direct_entry();
     bool freebsd_entry = g_cf.target_os == CF_OS_FREEBSD;
     bool netbsd_entry = g_cf.target_os == CF_OS_NETBSD;
@@ -298,7 +308,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     bool debug_split = dw && dpath && *dpath;
 
     uint32_t code_size = g_cf.jit_len;
-    uint32_t entry_rel = ex_align(code_size, 16);
+    uint32_t entry_rel = ex_align(code_size + (s_ex_atexit ? X64_ATEXIT_SIZE : 0), 16);
     uint32_t entry_size = (netbsd_entry || openbsd_entry || dragonfly_entry) ? 192u : 80u;
     uint32_t thunks_rel = ex_align(entry_rel + entry_size, 16);
     uint32_t thunk_size = nimports * 6u;
@@ -381,7 +391,8 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         gid_dynsym[gid] = tls_local_base + ntls_locals;
         local_gids[ntls_locals++] = gid;
     }
-    uint32_t tls_got_size = x64_tls_assign_got(&layout, nimports * 8u, tls_import_base, gid_dynsym);
+    uint32_t got_slots = nimports + (s_ex_atexit ? 1u : 0u);
+    uint32_t tls_got_size = x64_tls_assign_got(&layout, got_slots * 8u, tls_import_base, gid_dynsym);
 
     uint32_t *name_off = calloc(nimports ? nimports : 1, sizeof(*name_off));
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
@@ -506,6 +517,12 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     cf_x64_patch_image_ex(code_va, globals_va, const_va, false, ex_import_va, ex_got_va);
     memcpy(file + text_off, g_cf.jit_buf, g_cf.jit_len);
     cf_fabric_exec_enable();
+    if (s_ex_atexit) {
+        int cxa = x64_import_find(&s_names, "__cxa_atexit");
+        x64_elf_atexit(file + text_off, code_size, s_ex_imports[cxa].thunk_off);
+        /* Taking &atexit must return the one-argument wrapper too. */
+        ex_put64(file + data_off_file + nimports * 8u, code_va + code_size);
+    }
     for (uint32_t i = 0; i < layout.refs.count; i++) {
         const X64TlsRel *r = &layout.refs.data[i];
         if (r->off + 7u > code_size) {

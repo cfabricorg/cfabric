@@ -584,6 +584,8 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     bool freebsd_entry = !shared && g_cf.target_os == CF_OS_FREEBSD;
     bool netbsd_entry = !shared && g_cf.target_os == CF_OS_NETBSD;
     bool openbsd_entry = !shared && g_cf.target_os == CF_OS_OPENBSD;
+    int cxa_atexit_idx = -1;
+    uint32_t atexit_off = rv64align(agg->code_len, 4u);
 
     /* Resolve extern code references to definitions in the aggregate, or to
      * libc/libdl imports filled by R_RISCV_64 GOT relocations. */
@@ -639,23 +641,13 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
             if (sid >= 0) {
                 r->space = agg->sym[sid].is_code ? 0 : 1;
                 r->target = agg->sym[sid].offset;
+            } else if (!shared && g_cf.target_os == CF_OS_LINUX && !strcmp(r->name, "atexit")) {
+                cxa_atexit_idx = (int)rv64_import_idx(&imports, &nimports, &imp_cap, "__cxa_atexit");
+                r->space = 0;
+                r->target = atexit_off;
             } else {
-                uint32_t idx = nimports;
-                for (uint32_t k = 0; k < nimports; k++)
-                    if (!imports[k].tls_ie && !imports[k].tls_gd && !imports[k].tls_desc &&
-                        !strcmp(imports[k].name, r->name)) { idx = k; break; }
-                if (idx == nimports) {
-                    if (nimports == imp_cap) {
-                        imp_cap *= 2;
-                        imports = realloc(imports, imp_cap * sizeof(*imports));
-                        if (!imports) cf_die(0, "out of memory");
-                    }
-                    memset(&imports[nimports], 0, sizeof(imports[nimports]));
-                    snprintf(imports[nimports].name, CF_IDENT_SIZE, "%s", r->name);
-                    idx = nimports++;
-                }
                 r->space = 3;
-                r->target = idx;
+                r->target = rv64_import_idx(&imports, &nimports, &imp_cap, r->name);
                 r->got = 1;
             }
         }
@@ -664,6 +656,12 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
         Rv64Ptr *p = &agg->ptr[i];
         if (p->space == 3) {
             int sid = rv64_img_lookup(agg, p->name);
+            if (sid < 0 && !shared && g_cf.target_os == CF_OS_LINUX && !strcmp(p->name, "atexit")) {
+                cxa_atexit_idx = (int)rv64_import_idx(&imports, &nimports, &imp_cap, "__cxa_atexit");
+                p->space = 0;
+                p->target = atexit_off;
+                continue;
+            }
             if (sid < 0) {
                 fprintf(stderr, "cfabric: imported data pointer '%s' is not supported in RV64 ELF\n",
                         p->name);
@@ -834,7 +832,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
         local_tls_name_off[i] = rv64_buf_cstr(&dynstr, agg->sym[local_tls_syms[i]].name);
 
     uint32_t code_size = agg->code_len;
-    uint32_t entry_rel = rv64align(code_size, 16u);
+    uint32_t entry_rel = rv64align(cxa_atexit_idx >= 0 ? atexit_off + 16u : code_size, 16u);
     uint32_t entry_size = shared ? 0u : 512u;
     uint32_t stubs_rel = shared ? entry_rel : rv64align(entry_rel + entry_size, 16u);
     uint32_t stub_size = nimports * 12u;
@@ -928,6 +926,17 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
         rv64put64(file + data_off_file + exvars_rel + i * 8u, initv);
     }
     uint64_t stubs_va = text_va + stubs_rel;
+    if (cxa_atexit_idx >= 0) {
+        /* Supply glibc's nonshared atexit wrapper. Keep fn in a0 and tail
+         * call __cxa_atexit(fn, NULL, NULL) through its regular stub. */
+        uint8_t *p = text + atexit_off;
+        uint32_t hi; int32_t lo;
+        rv64_pcrel_hi_lo((int64_t)stubs_rel + cxa_atexit_idx * 12 - (atexit_off + 8u), &hi, &lo);
+        rv64put32(p, rv64_enc_i(0, 0, 0, 11, 0x13));      /* li a1, 0 */
+        rv64put32(p + 4, rv64_enc_i(0, 0, 0, 12, 0x13));  /* li a2, 0 */
+        rv64put32(p + 8, rv64_enc_u(hi, 5, 0x17));        /* auipc t0 */
+        rv64put32(p + 12, rv64_enc_i(lo, 5, 0, 0, 0x67)); /* jr lo(t0) */
+    }
     for (uint32_t i = 0; i < nimports; i++) {
         uint64_t slot = got_va + (uint64_t)i * 8u;
         uint64_t sv = stubs_va + (uint64_t)i * 12u;

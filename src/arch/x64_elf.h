@@ -8,6 +8,18 @@
 
 typedef CF_VEC(char) X64Strings;
 
+/* glibc's atexit is normally linked from libc_nonshared.a. An executable
+ * has a null DSO handle. Keep fn in rdi and tail-call the real libc entry. */
+enum { X64_ATEXIT_SIZE = 9 };
+static inline void x64_elf_atexit(uint8_t *text, uint32_t off, uint32_t cxa_stub) {
+    uint8_t *p = text + off;
+    p[0] = 0x31; p[1] = 0xf6; /* xor esi, esi */
+    p[2] = 0x31; p[3] = 0xd2; /* xor edx, edx */
+    p[4] = 0xe9;              /* jmp __cxa_atexit */
+    uint32_t disp = cxa_stub - (off + X64_ATEXIT_SIZE);
+    memcpy(p + 5, &disp, sizeof(disp));
+}
+
 /* ELF stores 32-bit offsets. Keep them valid across buffer growth. */
 static inline uint32_t x64_string(X64Strings *table, const char *name) {
     size_t n = strlen(name) + 1;

@@ -1956,6 +1956,8 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint32_t syms = obj->symbol_count;
     int32_t *sym_import = malloc((syms ? syms : 1) * sizeof(*sym_import));
     if (!sym_import) cf_die(0, "out of memory");
+    enum { LOCAL_ATEXIT = -2 };
+    int cxa_atexit_idx = -1;
     for (uint32_t i = 0; i < syms; i++) sym_import[i] = -1;
     typedef struct { char name[CF_IDENT_SIZE]; bool stub, tls_ie, tls_gd, tls_desc; uint32_t stub_off; } ElfImport;
     ElfImport *imports = calloc(64, sizeof(*imports));
@@ -1990,12 +1992,20 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
             if (!r.r_extern || r.r_symbolnum >= syms) continue;
             uint32_t key = r.r_symbolnum;
             if (obj->symbols[key].n_sect) continue;
+            const char *nm = mx_sym_name(obj, key);
+            /* glibc supplies atexit in libc_nonshared.a. Resolve calls and
+             * address references to the same executable-local wrapper. */
+            if (!shared && g_cf.target_os == CF_OS_LINUX && !strcmp(nm, "atexit")) {
+                cxa_atexit_idx = ELF_IMPORT("__cxa_atexit", -1);
+                imports[cxa_atexit_idx].stub = true;
+                sym_import[key] = LOCAL_ATEXIT;
+                continue;
+            }
             if (si == M_DATA && r.r_type == ARM64_RELOC_UNSIGNED) {
                 fprintf(stderr, "cfabric: external data pointer imports are not supported in ELF executables\n");
                 free(sym_import); free(imports);
                 return 1;
             }
-            const char *nm = mx_sym_name(obj, key);
             if (r.r_type == CF_ARM64_RELOC_TLSIE_PAGE21 ||
                 r.r_type == CF_ARM64_RELOC_TLSIE_PAGEOFF12) {
                 int idx = ELF_IMPORT(nm, key);
@@ -2169,18 +2179,19 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         }
     }
 
-    uint32_t nstubs = 0;
+    uint32_t stub_size = 0;
     for (uint32_t i = 0; i < nimports; i++) {
         if (!imports[i].stub) continue;
-        imports[i].stub_off = nstubs * 12u;
-        nstubs++;
+        if ((int)i == cxa_atexit_idx) stub_size += 8u;
+        imports[i].stub_off = stub_size;
+        stub_size += 12u;
     }
 
     uint32_t code_size = (uint32_t)obj->sections[M_TEXT].header.size;
     uint32_t entry_rel = (code_size + 3u) & ~3u;
     uint32_t entry_size = shared ? 0u : (bsd_startup ? 256u : 48u);
     uint32_t stubs_rel = (entry_rel + entry_size + 3u) & ~3u;
-    uint32_t text_size = stubs_rel + nstubs * 12u;
+    uint32_t text_size = stubs_rel + stub_size;
     uint32_t const_size = (uint32_t)obj->sections[M_CONST].header.size;
     uint32_t data_size = (uint32_t)obj->sections[M_DATA].header.size;
     uint32_t bss_size = (uint32_t)obj->sections[M_BSS].header.size;
@@ -2373,6 +2384,10 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
                 S = sec_addr[r.r_symbolnum - 1];
             }
             int32_t imp_idx = (imp && have_sym) ? sym_import[key] : -1;
+            if (imp_idx == LOCAL_ATEXIT) {
+                S = stubs_va + imports[cxa_atexit_idx].stub_off - 8u;
+                imp = false;
+            }
             switch (r.r_type) {
             case ARM64_RELOC_UNSIGNED: {
                 uint64_t field = 0;
@@ -2602,6 +2617,12 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
         uint64_t slot = got_va + i * 8u;
         uint64_t stub_va = stubs_va + imports[i].stub_off;
         uint8_t *p = file + text_off_file + stubs_rel + imports[i].stub_off;
+        if ((int)i == cxa_atexit_idx) {
+            /* atexit(fn) falls through to __cxa_atexit(fn, NULL, NULL).
+             * Direct __cxa_atexit calls enter at the ordinary stub. */
+            mx_put32(p - 8, 0xD2800001u); /* mov x1, #0 */
+            mx_put32(p - 4, 0xD2800002u); /* mov x2, #0 */
+        }
         mx_put32(p, 0x90000000u | 16u); /* adrp x16 */
         mx_put32(p + 4, 0xF9400210u | (uint32_t)(((slot & 0xfffu) >> 3) << 10));
         mx_put32(p + 8, 0xD61F0200u); /* br x16 */

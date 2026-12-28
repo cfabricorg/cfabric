@@ -125,20 +125,41 @@ def test_native_executable(td):
             print(f"  [FAIL] native executable run: {r.returncode} {r.stdout!r} {r.stderr!r}")
             return False
     print("  [PASS] native executables run with arguments after source removal")
+    return True
 
+
+def test_atexit(td):
+    if (sys.platform, platform.machine()) not in (
+            ("linux", "aarch64"), ("linux", "x86_64"), ("linux", "riscv64"), ("darwin", "arm64")):
+        print("  [SKIP] native atexit test requires a supported host")
+        return True
+    src = os.path.join(td, "onexit.c")
     with open(src, "w") as f:
         f.write('#include <stdlib.h>\n#include <stdio.h>\n'
                 'static void done(void) { puts("done"); }\n'
-                'int main(void) { return atexit(done); }\n')
-    r = run([CF, "-o", "onexit", src], cwd=td)
-    if r.returncode != 0:
-        print(f"  [FAIL] native atexit link: {r.stderr}")
-        return False
-    r = run(["./onexit"], cwd=td)
-    if (r.returncode, r.stdout) != (0, "done\n"):
-        print(f"  [FAIL] native atexit callback: {r.returncode} {r.stdout!r} {r.stderr!r}")
-        return False
-    print("  [PASS] native atexit callbacks run after main returns")
+                'static void first(void) { puts("first"); }\n'
+                'int main(int argc, char **argv) {\n'
+                '    int (*reg)(void (*)(void)) = atexit;\n'
+                '    if (reg(done) || atexit(first)) return 1;\n'
+                '    if (argc > 1) exit(23);\n'
+                '    return 17;\n'
+                '}\n')
+    builds = [[CF, "-o", "onexit", src]]
+    if sys.platform == "linux":
+        builds += [[CF, "-c", "-o", "onexit.o", src],
+                   [CF, "--link", "-o", "onexit-linked", "onexit.o"]]
+    for cmd in builds:
+        r = run(cmd, cwd=td)
+        if r.returncode:
+            print(f"  [FAIL] native atexit build {cmd}: {r.stderr}")
+            return False
+    for app in (["./onexit", "./onexit-linked"] if sys.platform == "linux" else ["./onexit"]):
+        for args, status in (([], 17), (["exit"], 23)):
+            r = run([app, *args], cwd=td)
+            if (r.returncode, r.stdout) != (status, "first\ndone\n"):
+                print(f"  [FAIL] {app} atexit callback: {r.returncode} {r.stdout!r} {r.stderr!r}")
+                return False
+    print("  [PASS] atexit callbacks run in reverse order on return and exit")
     return True
 
 
@@ -1644,6 +1665,8 @@ def main():
         if not test_make_dependencies(td):
             fails += 1
         if not test_native_executable(td):
+            fails += 1
+        if not test_atexit(td):
             fails += 1
         if not test_native_object(td):
             fails += 1

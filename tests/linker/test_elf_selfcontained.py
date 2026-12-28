@@ -21,9 +21,11 @@ def main():
 #include <string.h>
 int g = 5;
 extern void _exit(int);
+static void done(void) { puts("done"); }
 int cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 int main(int argc, char **argv) {
     if (argc < 0) _exit(1);
+    if (atexit(done)) return 1;
     int v[3] = {3, 1, 2};
     qsort(v, 3, sizeof(int), cmp);
     char *p = malloc(16);
@@ -1021,6 +1023,8 @@ def check_target(target, want_machine, want_interp, reloc_type, source):
         got_names = {n for _, n in got_relocs}
         for want in ("printf", "malloc", "free", "qsort", "strcpy", "__libc_start_main", "_exit"):
             assert want in got_names, (want, got_names)
+        # glibc's atexit lives in libc_nonshared.a, outside the dynamic ABI.
+        assert "__cxa_atexit" in got_names and "atexit" not in got_names, got_names
         for addr, _ in got_relocs:
             v2o(addr)  # GOT slots must lie in a file-backed load segment.
 
