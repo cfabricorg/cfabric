@@ -26,6 +26,7 @@ LANES = {'thread': 1, 'warp': 32}
 THREADS = (64, 128, 256)
 TRIALS = 7
 MATRIX_THREADS = 128
+LAYOUTS = ('row_major', 'packed')
 
 
 def _encode(values, fmt):
@@ -85,17 +86,20 @@ class Projection:
         return y
 
 
-def _measure(gpu, cases, buffers, repeats, verify):
-    """Time whole launch sequences with a shared final output buffer."""
+def _time_batch(launch, repeats):
+    start = time.perf_counter_ns()
+    launch(repeats)
+    return time.perf_counter_ns() - start
+
+
+def _measure(gpu, cases, repeats, verify):
+    """Time each launch sequence with its own inputs and verify the last buffer."""
     names = list(cases)
     samples = {name: [] for name in names}
-    y = buffers[-1]
 
     def measure(launch):
         launch(repeats)
-        start = time.perf_counter_ns()
-        launch(repeats)
-        times.append(time.perf_counter_ns() - start)
+        times.append(_time_batch(launch, repeats))
 
     # Rotate first place. Driver JIT, allocation, transfers and result
     # checks stay outside the timed batch, which synchronizes only once.
@@ -103,8 +107,10 @@ def _measure(gpu, cases, buffers, repeats, verify):
         shift = trial % len(names)
         for name in names[shift:] + names[:shift]:
             times = samples[name]
+            steps, buffers = cases[name]
+            y = buffers[-1]
             C.memset(y, 255, C.sizeof(y))
-            gpu.run_sequence(cases[name], buffers, measure, readback=[len(buffers)-1])
+            gpu.run_sequence(steps, buffers, measure, readback=[len(buffers)-1])
             if not verify(y):
                 raise RuntimeError(f'incorrect {name} projection')
     return samples
@@ -113,9 +119,12 @@ def _measure(gpu, cases, buffers, repeats, verify):
 def measure_projections(gpu, cases, rows, cols, features, weights, repeats):
     """Return seven verified batch times in nanoseconds per kernel and block size."""
     x, w, expected = reference_inputs(rows, cols, weights, features)
-    steps = {f'{s}-{t}': [(ptx, _slots(rows, cols), _blocks(rows, lanes, t), t)]
-             for s, ptx, t, lanes in cases}
-    return _measure(gpu, steps, [x, w, (C.c_float*rows)()], repeats, lambda y: bytes(y) == expected)
+    buffers = [x, w, (C.c_float*rows)()]
+    launches = {}
+    for schedule, ptx, threads, lanes in cases:
+        step = (ptx, _slots(rows, cols), _blocks(rows, lanes, threads), threads)
+        launches[f'{schedule}-{threads}'] = ([step], buffers)
+    return _measure(gpu, launches, repeats, lambda y: bytes(y) == expected)
 
 
 def _weight_count(rows, cols, packed):
@@ -127,14 +136,14 @@ def _pack_grid(words):
     return _blocks(words//8, 1, MATRIX_THREADS), MATRIX_THREADS
 
 
-def _prepare_weights(gpu, pack, w, rows, cols):
+def _prepare_weights(gpu, pack, w, rows, cols, repeat=None):
     if not isinstance(w, C.c_uint16*(rows*cols)):
         raise TypeError(f'expected {rows*cols} row-major uint16 weights')
     if not pack:
         return w
     packed = (C.c_uint16*_weight_count(rows, cols, True))()
     gpu.run(pack, [w, packed], [(0, 0), (1, 0), rows, cols], *_pack_grid(len(packed)),
-            readback=[1])
+            repeat=repeat, readback=[1])
     return packed
 
 
@@ -148,12 +157,28 @@ def _residual_steps(rows, cols, batch, projection, apply=None):
     return steps
 
 
+def fusion_sources(activation, weights, layout, use_bias=True, use_residual=True):
+    """Yield the same Chapel specializations for the benchmark and the tuner."""
+    kind = '-sactivation=' + activation
+    src = HERE/'project_residual.chpl'
+    modes = LAYOUTS if layout == 'auto' else (layout,)
+    for mode in modes:
+        prefix = mode+'-' if layout == 'auto' else ''
+        tensor = '--gpu-tensor-cores=packed' if mode == 'packed' else '--gpu-tensor-cores'
+        matrix = ['--gpu-auto-loop', tensor, '-sweightFormat=' + weights,
+                  '-suseBias=' + str(use_bias).lower(), '-suseResidual=' + str(use_residual).lower()]
+        yield prefix+'fused', src, [*matrix, kind]
+        yield prefix+'projection', src, [*matrix, '-sactivation=NONE']
+    yield 'apply', HERE/'activate.chpl', ['--gpu-auto-loop', kind]
+    if layout in ('packed', 'auto'):
+        yield 'pack', ROOT/'examples/gpu/pack_mma.c', []
+
+
 def measure_fusion(gpu, kernels, rows, cols, batch, weights, activation, repeats,
                    use_bias=True, use_residual=True):
-    """Check both activation paths against the CPU and each other before caching."""
+    """Verify all activation paths and time packing separately when comparing layouts."""
     vector, w, dots = reference_inputs(rows, cols, weights)
     dots = (C.c_float*rows).from_buffer_copy(dots)
-    w = _prepare_weights(gpu, kernels.get('pack'), w, rows, cols)
     # Keep inputs exactly representable in both BF16 and FP16 for any batch.
     scales = [(2*(t % 8)-7)/64 for t in range(batch)]
     x = (C.c_float*(batch*cols))(*(s*v for s in scales for v in vector))
@@ -178,9 +203,34 @@ def measure_fusion(gpu, kernels, rows, cols, batch, weights, activation, repeats
             expected = bytes(y)
         return bytes(y) == expected
 
-    cases = {'fused': _residual_steps(rows, cols, batch, kernels['fused']),
-             'separate': _residual_steps(rows, cols, batch, kernels['projection'], kernels['apply'])}
-    return _measure(gpu, cases, [x, w, bias, skip, (C.c_float*n)()], repeats, verify)
+    cases = {}
+    output = (C.c_float*n)()
+
+    def add_layout(matrix, prefix=''):
+        buffers = [x, matrix, bias, skip, output]
+        fused = _residual_steps(rows, cols, batch, kernels[prefix+'fused'])
+        split = _residual_steps(rows, cols, batch, kernels[prefix+'projection'], kernels['apply'])
+        cases[prefix+'fused'] = (fused, buffers)
+        cases[prefix+'separate'] = (split, buffers)
+
+    if 'packed-fused' not in kernels:
+        add_layout(_prepare_weights(gpu, kernels.get('pack'), w, rows, cols))
+        return _measure(gpu, cases, repeats, verify)
+
+    # Packing happens once per weight matrix, outside the projection loop.
+    pack_times = []
+
+    def time_pack(launch):
+        launch(repeats)
+        for _ in range(TRIALS):
+            pack_times.append(_time_batch(launch, repeats))
+
+    packed = _prepare_weights(gpu, kernels['pack'], w, rows, cols, repeat=time_pack)
+    add_layout(w, 'row_major-')
+    add_layout(packed, 'packed-')
+    samples = _measure(gpu, cases, repeats, verify)
+    samples['pack'] = pack_times
+    return samples
 
 
 def _digest(obj):
@@ -345,18 +395,11 @@ def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=Fa
     if gpu.sm < 80:
         raise ValueError('CUDA Tensor Core projections require sm_80 or later')
     root = _cache_root(cache_dir)
-    flags = [compiler, '--gpu=cuda', '--gpu-auto-loop', '--gpu-cache=' + str(root/'ptx')]
-    matrix = [*flags, '--gpu-tensor-cores=packed' if packed else '--gpu-tensor-cores',
-              '-sweightFormat=' + weights, '-suseBias=' + str(use_bias).lower(),
-              '-suseResidual=' + str(use_residual).lower()]
-    src = HERE/'project_residual.chpl'
-    kind = '-sactivation=' + activation
-    kernels = dict(fused=subprocess.check_output([*matrix, kind, src], text=True),
-                   projection=subprocess.check_output([*matrix, '-sactivation=NONE', src], text=True),
-                   apply=subprocess.check_output([*flags, kind, HERE/'activate.chpl'], text=True))
-    if packed:
-        kernels['pack'] = subprocess.check_output(
-            [compiler, '--gpu=cuda', '-I'+str(ROOT/'include'), ROOT/'examples/gpu/pack_mma.c'], text=True)
+    layout = 'packed' if packed else 'row_major'
+    kernels = {}
+    for name, src, flags in fusion_sources(activation, weights, layout, use_bias, use_residual):
+        option = '--gpu-cache=' + str(root/'ptx') if src.suffix == '.chpl' else '-I'+str(ROOT/'include')
+        kernels[name] = subprocess.check_output([compiler, '--gpu=cuda', option, *flags, src], text=True)
     key = dict(version=2, gpu=gpu.identity(), rows=rows, cols=cols, batch=batch, weights=weights,
                packed=packed, activation=activation, use_bias=use_bias, use_residual=use_residual,
                threads=MATRIX_THREADS, trials=TRIALS, repeats=repeats)
