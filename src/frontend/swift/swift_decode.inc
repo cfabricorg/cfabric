@@ -166,6 +166,26 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
         return out;
     }
     json_require(obj, fail);
+    if (t.kind == SW_T_DATA) {
+        json_require(json_is_kind(p, obj, "NSString"), fail);
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSData");
+        uint16_t data = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+        uint16_t args[] = {obj, sw_const(0)};
+        data = sw_objc_send(p, NULL, "initWithBase64EncodedString:options:", data, args, 2);
+        /* A malformed string is dataCorrupted, distinct from a missing key,
+         * a null or a value of the wrong JSON type. */
+        if (p->decoding_error) {
+            uint32_t valid = cf_new_label(line);
+            sw_node(OP_BRNZ, 0, 0, data, WIRE_NONE, WIRE_NONE, valid);
+            SwVal desc = sw_string_value(p, "Invalid Base64 data", 19, line);
+            sw_write_slot(p->decoding_status, sw_corrupt_data(p, desc, line));
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, valid);
+        } else json_require(data, fail);
+        SwVal bytes = sw_native_bytes_optional(p, data, 0, line);
+        sw_objc_reference(p, data, 0);
+        return sw_optional_payload(p, bytes, line);
+    }
     if (t.kind == SW_T_URL) {
         json_require(json_is_kind(p, obj, "NSString"), fail);
         SwVal parsed = sw_parse_url_object(p, obj, line);
