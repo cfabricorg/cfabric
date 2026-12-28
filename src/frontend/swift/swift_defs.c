@@ -4822,8 +4822,27 @@ static int sw_constrained_extension(SwiftParser *p, int declare) {
 
 /* A plain extension may appear before the type it extends.
  * Replay its declarations after collecting the top-level type names. */
+static void sw_declare_extension(SwiftParser *p);
+
 void sw_extension_def(SwiftParser *p) {
     if (sw_constrained_extension(p, 1)) return;
+    /* A nested reference type may be needed for its owner's layout
+     * during declaration collection, before deferred extensions run. */
+    SwLexer saved = p->lex;
+    sw_next(&p->lex);
+    if (p->lex.t.kind == SW_ID && sw_struct_find(p, p->lex.t.text)) {
+        sw_next(&p->lex);
+        if (sw_accept_sym(p, "{")) {
+            sw_access_modifier(p);
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
+                p->lex = saved;
+                sw_declare_extension(p);
+                return;
+            }
+        }
+    }
+    p->lex = saved;
     if (p->plain_extension_count == SW_MAX_FUNCS)
         sw_die(p->lex.line, "too many extensions");
     p->plain_extensions[p->plain_extension_count++] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
@@ -5100,6 +5119,7 @@ static void sw_declare_extension(SwiftParser *p) {
         sw_expect_sym(p, "{");
         while (!sw_accept_sym(p, "}")) {
             sw_access_modifier(p);
+            if (sw_nested_class(p, 1)) continue;
             if (sw_static_member(p, sd->type_id, sd->name, 1)) continue;
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var")) {
                 sw_next(&p->lex);
