@@ -71,7 +71,13 @@ All notable changes to CFabric are recorded here. The format follows
   `cfrt_dm_amplitude_damp`, `cfrt_dm_re/im` and `cfrt_dm_linear_entropy`.
   Statevector `cfrt_q_cgate`/`cfrt_q_phase_mask` iterate the sparse subspace
   for 1-2 controls; the frontend peephole cancels/merges same-qubit 1q gates.
-  Adds `make test-qasm-itsubaki`.
+  Adds `make test-qasm-itsubaki`. `--qasm-backend=auto` probes the stabilizer
+  backend first and falls back to the statevector for non-Clifford circuits
+  (≤24 qubits; noise or `CF_QASM_STATE` forces statevector). The classical
+  layer gains runtime `int`/`float`/`bool` variables with assignments
+  (`= += -= *= /= %=`), `while` loops, variables in gate parameters and
+  conditions, block declarations, `def` classical (`int`/`float`) parameters
+  and `return;`.
 - **`cfpkg kernel` internal tools (no GNU awk/objcopy/`ld -r`/hostprogs):**
   `objcopy-strip` ELF rewriter (vdso64.so and inner vmlinux.bin strips),
   `ld-r` partial linker for composite objects, C reimplementations of

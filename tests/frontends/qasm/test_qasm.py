@@ -503,6 +503,112 @@ measure q[1] -> c[1];
             return "state/stab/dm agree; 30-qubit stab GHZ; diagnostics"
         case("backends", case_backends)
 
+        def case_auto():
+            # 30-qubit Clifford GHZ: auto must pick the stabilizer backend
+            lines = ["OPENQASM 3.0;", "qubit[30] q;", "bit[30] c;", "h q[0];"]
+            for i in range(29):
+                lines.append(f"cx q[{i}], q[{i + 1}];")
+            lines.append("c = measure q;")
+            big = tmp / "auto30.qasm"
+            big.write_text("\n".join(lines) + "\n")
+            r = run(big, ["--qasm-backend=auto"])
+            assert r.returncode == 0, r.stderr
+            bits = r.stdout.strip()[2:]
+            assert len(bits) == 30 and bits in ("0" * 30, "1" * 30), bits
+            # Non-Clifford small circuit: auto falls back to the statevector
+            ry = write("auto_ry.qasm", """
+qreg q[1]; creg c[1];
+ry(pi) q[0];
+measure q[0] -> c[0];
+""")
+            r = run(ry, ["--qasm-backend=auto"])
+            assert r.returncode == 0 and r.stdout.strip() == "c=1", r.stderr
+            # Non-Clifford above 24 qubits is rejected with a clear message
+            huge = tmp / "auto_bad30.qasm"
+            huge.write_text("OPENQASM 3.0;\nqubit[30] q;\nry(0.3) q[0];\n")
+            r = run(huge, ["--qasm-backend=auto"])
+            assert r.returncode != 0 and "not Clifford" in r.stderr, r.stderr
+            # auto + noise forces the state backend and works
+            flip = write("auto_flip.qasm", """
+qreg q[1]; creg c[1];
+x q[0];
+measure q[0] -> c[0];
+""")
+            r = run(flip, ["--qasm-backend=auto", "--qasm-noise=1.0",
+                           "--qasm-noise-model=bitflip"])
+            assert r.returncode == 0 and r.stdout.strip() == "c=0", r.stderr
+            # auto + CF_QASM_STATE selects the state backend for the dump
+            env = dict(os.environ, CF_QASM_STATE="1")
+            r = subprocess.run([str(CFABRIC), "--qasm-backend=auto", str(ry)],
+                               capture_output=True, text=True, env=env)
+            assert r.returncode == 0 and "state 0" in r.stdout, r.stderr
+            return "stab for Clifford, state fallback, noise/dump handling"
+        case("auto", case_auto)
+
+        def case_runtime_classical():
+            def qrun(name, body, want, extra=()):
+                path = tmp / name
+                path.write_text("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n" + body)
+                r = run(path, extra)
+                assert r.returncode == 0, f"{name}: {r.stderr}"
+                assert r.stdout.strip() == want, f"{name}: got {r.stdout.strip()!r}"
+
+            qrun("runtime_while.qasm", """
+qubit q; bit c;
+int n = 0;
+while (n < 3) {
+    x q;
+    n += 1;
+}
+c = measure q;
+""", "c=1")
+            qrun("runtime_assign.qasm", """
+qubit q; bit c;
+int k = 2;
+float t = pi;
+if (k == 2) { k = k * 3; }
+if (k == 6) { rx(t) q; }
+c = measure q;
+""", "c=1")
+            qrun("runtime_counter.qasm", """
+qubit q; bit c;
+int n = 0;
+while (n < 4) { n += 1; }
+if (n == 4) { x q; }
+c = measure q;
+""", "c=1")
+            qrun("runtime_reassign.qasm", """
+qubit q; bit c;
+float a = 0.0;
+a = pi;
+rx(a) q;
+c = measure q;
+""", "c=1")
+            qrun("runtime_block.qasm", """
+qubit q; bit c;
+int x = 1;
+if (x) { int y = 3; x = y; }
+if (x == 3) { x q; }
+c = measure q;
+""", "c=1")
+            qrun("def_classical.qasm", """
+def rot(qubit a, float theta) { rx(theta) a; return; }
+def twice(qubit a, float t) { rot(a, t); rot(a, t); }
+def flipk(qubit a, int k) { rx(k * pi) a; }
+qubit[2] q; bit[2] c;
+twice(q[0], pi/2);
+flipk(q[1], 1);
+c = measure q;
+""", "c=11")
+            # value returns are diagnosed
+            bad = tmp / "def_ret.qasm"
+            bad.write_text('OPENQASM 3.0;\ndef f(int x) -> int { return x; }\n'
+                           'qubit q;\n')
+            r = run(bad)
+            assert r.returncode != 0 and "return values" in r.stderr, r.stderr
+            return "while, mutable vars/assignments, blocks, def classical params"
+        case("runtime_classical", case_runtime_classical)
+
         def case_noise_flags():
             flip = write("noise_flip.qasm", """
 qreg q[1]; creg c[1];
@@ -676,9 +782,7 @@ measure q[2] -> c[1];
                   "gate g a { x a; }\ng q[0], q[1];\n", "expects 1 qubit")
             fails("recursive.qasm", "OPENQASM 2.0;\nqreg q[1];\n"
                   "gate g a { g a; }\ng q[0];\n", "too deeply")
-            fails("while.qasm", "OPENQASM 3.0;\nqubit q;\nwhile (true) { x q; }\n",
-                  "'while' is not supported")
-            return "14 rejected"
+            return "13 rejected"
         case("diagnostics", case_diag)
 
         def case_bad_opts():

@@ -2707,7 +2707,7 @@ static char *core_runtime_text(const char *input, const char *source_text, CfLan
         return rust_core_runtime_text(source);
     }
     if (lang == CF_LANG_QASM)
-        return cf_rt_core_groups_text(1u << qasm_runtime_group());
+        return cf_rt_core_groups_text(qasm_runtime_groups());
     if (lang == CF_LANG_PYTHON || lang == CF_LANG_WRENNATIVE) {
         uint32_t groups = core_runtime_groups_for_lang(lang);
         return groups ? cf_rt_core_groups_text(groups) : NULL;
@@ -2810,7 +2810,7 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
     if (lang == CF_LANG_RUST) {
         unit = rust_core_runtime_text(source);
     } else if (lang == CF_LANG_QASM) {
-        unit = cf_rt_core_groups_text(1u << qasm_runtime_group());
+        unit = cf_rt_core_groups_text(qasm_runtime_groups());
     } else if (groups) {
         unit = core_runtime_symbols_text(groups, lang == CF_LANG_TS);
         if (!unit && lang != CF_LANG_PYTHON)
@@ -6149,8 +6149,12 @@ static int run_cli(int argc, char **argv) {
         cf_rt_core_set_supported(!object || lang == CF_LANG_WRENNATIVE);
         if (lang == CF_LANG_RUST && native_jit && !(g_cf.cli_flags & CLI_EMIT_ONLY))
             cf_rt_core_prepare_group(CF_RT_GROUP_BUF, "<rust runtime>");
-        else if (lang == CF_LANG_QASM && !(g_cf.cli_flags & CLI_HOSTED))
-            cf_rt_core_prepare_group(qasm_runtime_group(), "<qasm runtime>");
+        else if (lang == CF_LANG_QASM && !(g_cf.cli_flags & CLI_HOSTED)) {
+            uint32_t qg = (uint32_t)qasm_runtime_groups();
+            int g;
+            for (g = 0; g < CF_RT_GROUP_COUNT; g++)
+                if (qg & (1u << g)) cf_rt_core_prepare_group(g, "<qasm runtime>");
+        }
         else if ((lang == CF_LANG_C || lang == CF_LANG_RUST) && !(g_cf.cli_flags & CLI_HOSTED))
             cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
 #endif

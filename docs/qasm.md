@@ -31,6 +31,7 @@ with a classical loop:
 | `--qasm-backend=state` (default) | `cfrt_q_*` | 24 | all gates; `CF_QASM_STATE` amplitude dump |
 | `--qasm-backend=stab` | `cfrt_st_*` | 1024 | Clifford only: `h x y z s sdg cx cz cy swap id`; `ctrl @` of X/Z/Y; non-Clifford gates give a diagnostic |
 | `--qasm-backend=dm` | `cfrt_dm_*` | 10 | all gates, exact density-matrix noise |
+| `--qasm-backend=auto` | probe → `stab` or `state` | 1024 / 24 | uses the stabilizer backend when the circuit is Clifford; falls back to the statevector for non-Clifford circuits ≤24 qubits and diagnoses larger ones. Noise or `CF_QASM_STATE` forces the statevector backend. |
 
 `--qasm-noise=P` (default 0) applies a channel after every primitive gate call
 on each qubit that gate touches (controls included): `--qasm-noise-model`
@@ -81,13 +82,20 @@ channels are stochastic trajectories (`cfrt_q_*`), with `dm` they are exact
   compose exactly). Single-qubit gates under controls lower to
   `cfrt_q_cgate`, phases to `cfrt_q_phase_mask`.
 - User-defined `gate` definitions may shadow built-in gate names (the
-  itsubaki `stdgates` style); `def name(qubit a, qubit[n] r) { ... }`
-  subroutines take scalar or register qubit arguments and are inlined.
-- `const <type> name = <expr>;` and `int`/`float` variable declarations
-  (compile-time evaluated) usable in parameter expressions, register sizes,
-  qubit indices and loop bounds; `if (<classical expr>) { ... }` with
-  `! && || == != < > <= >=` over classical bits/registers, or a single
-  conditional statement.
+  itsubaki `stdgates` style); `def name(qubit a, qubit[n] r, int k, float t) { ... }`
+  subroutines take qubit, qubit-register or classical parameters; `return;` is
+  accepted as a no-op (value returns are diagnosed).
+- `const <type> name = <expr>;` compile-time constants; `int`/`float`/`double`/
+  `bool`/`angle` variable declarations create runtime classical variables
+  (`long long`/`double` in the generated C) usable in gate parameters,
+  classical conditions and assignments (`=`, `+=`, `-=`, `*=`, `/=`, `%=`).
+  Declarations inside `if`/`while` blocks are hoisted; names may not shadow.
+  Compile-time values of initializers are still used for register sizes, qubit
+  indices and `for` bounds (keep those `const` or unmodified).
+- `if (<classical expr>) { ... }` with `! && || == != < > <= >=` over classical
+  bits/registers/variables, or a single conditional statement.
+- `while (<classical expr>) { ... }` emits a real C loop (runtime exit, no
+  unrolling limit).
 - `for int i in [start:end] { ... }` loops (inclusive bounds, compile-time
   unrolled; nested loops, `<<`, `**`, `int(...)`, `float(...)`, `sqrt` and
   `pow` in bounds). Loop variables work in qarg indices and parameters.
@@ -243,9 +251,13 @@ arbitrary U3); use the statevector or density-matrix groups for those.
   even if the resulting map happens to be Clifford.
 - Single-shot semantics for hybrid programs beyond `--qasm-shots`; for classical
   loops around circuits call the `cfrt_q_*` functions directly from C.
-- Classical variables and `for` loop bounds are compile-time only: there is
-  no run-time classical assignment or `while` loop, and `for` is unrolled with
-  a cap of one million iterations. All 22 circuit files in the upstream
-  itsubaki `testdata`/`svg` directories now compile and run; 11 of them
-  (those without measurements) are statevector-verified against
-  itsubaki/qasm (`--itsubaki-dir`, see below).
+- Classical values used for register sizes, qubit indices and `for` loop
+  bounds are compile-time: `for` is unrolled with a cap of one million
+  iterations, and assignments to a compile-time variable do not update the
+  extent used by sizes/bounds. `while` loops run at run time. `def` bodies
+  support gate/`def` calls, barriers, and `return;`; local variable
+  declarations/`if`/`while` inside `def` bodies are not supported (use
+  top-level or block statements). All 22 circuit files in the upstream
+  itsubaki `testdata`/`svg` directories compile and run; 11 of them (those
+  without measurements) are statevector-verified against itsubaki/qasm
+  (`--itsubaki-dir`, see below).

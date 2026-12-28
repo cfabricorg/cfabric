@@ -82,7 +82,7 @@ bool cf_frontend_option_has_arg(const char *arg) {
 }
 
 #if !CF_FRONTEND_QASM
-int qasm_runtime_group(void) { return 0; }
+int qasm_runtime_groups(void) { return 0; }
 #endif
 
 CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
@@ -167,7 +167,7 @@ void cf_frontend_help_topics(void) {
 #if CF_FRONTEND_QASM
     fprintf(stderr, "  --qasm-shots=N         Run the OpenQASM circuit N times and print a histogram\n");
     fprintf(stderr, "  --qasm-seed=N          Seed the OpenQASM measurement PRNG\n");
-    fprintf(stderr, "  --qasm-backend=B       state (default, <=24q), stab (Clifford, <=1024q) or dm (<=10q)\n");
+    fprintf(stderr, "  --qasm-backend=B       state (default, <=24q), stab (Clifford, <=1024q), dm (<=10q) or auto\n");
     fprintf(stderr, "  --qasm-noise=P         Apply a noise channel after each gate, probability 0..1\n");
     fprintf(stderr, "  --qasm-noise-model=M   depolarizing (default), bitflip or phaseflip\n");
 #endif
