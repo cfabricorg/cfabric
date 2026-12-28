@@ -977,6 +977,39 @@ class Chapel(unittest.TestCase):
             result = run("--gpu=metal", "--gpu-auto-loop", "-M", EXAMPLES, "--lang=chapel", "-e", bad)
             self.assertNotEqual(result.returncode, 0, bad)
 
+    def test_matrix_activation(self):
+        code = """
+            use CTypes; use Math;
+            export proc fused(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
+                              bias: c_ptrConst(real(32)), skip: c_ptrConst(real(32)),
+                              y: c_ptr(real(32)), rows: int(32), cols: int(32), batch: int(32)) {
+                forall row in 0..<rows {
+                    foreach t in 0..<batch {
+                        const sum = + reduce [i in 0..<cols] (x[t*cols+i] * w[row*cols+i]);
+                        const biased = sum + bias[row];
+                        const z = biased + skip[t*rows+row];
+                        y[t*rows+row] = z / (1.0:real(32) + exp(-z));
+                    }
+                }
+            }
+        """
+        for target, marker in (("cuda", "ex2.approx.f32"), ("hip", "expf("), ("metal", "metal::exp(")):
+            result = run("--gpu=" + target, "--gpu-auto-loop", "--lang=chapel", "-e", code)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(marker, result.stdout)
+            if target == "metal":
+                # Four tile widths and the scalar fallback each need both locals.
+                self.assertEqual(result.stdout.count(marker), 5)
+                self.assertEqual(result.stdout.count(" = value;"), 4)
+        for bad in (code.replace("const z", "var z"),
+                    code.replace("biased + skip", "sum + skip"),
+                    code.replace("exp(-z)", "exp(-y[t*rows+row])"),
+                    code.replace("exp(-z)", "exp(-bias[t])"),
+                    code.replace("z / (1.0:real(32) + exp(-z))", "0.0:real(32)")):
+            result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
+            self.assertNotEqual(result.returncode, 0, bad)
+            self.assertIn("forall", result.stderr)
+
     def test_batch_projection(self):
         src = ROOT / "examples/chapel/project_batch.chpl"
         code = src.read_text()

@@ -606,7 +606,7 @@ static bool grid_expr(Expr *e, Symbol *output, Symbol *iv) {
 /* Allow a named dot followed by left-associated FP32 additions. A bias
  * reads the current row and a residual reads the current output index.
  * Never fuse a read of another output or a second reduction. */
-static bool matrix_epilogue(Expr *e, Stmt *rows, Stmt *dot) {
+static bool matrix_additions(Expr *e, Stmt *rows, Symbol *input) {
     while (e->kind == BINARY && !strcmp(e->token.text, "+")) {
         Expr *a = e->right;
         if (a->kind != INDEX || a->type != F32 || !a->symbol->pointer ||
@@ -616,7 +616,26 @@ static bool matrix_epilogue(Expr *e, Stmt *rows, Stmt *dot) {
             return false;
         e = e->left;
     }
-    return e->kind == VARIABLE && e->symbol == dot->symbol;
+    return e->kind == VARIABLE && e->symbol == input;
+}
+
+/* An inline activation can reuse the accumulated value (e.g. SiLU).
+ * The only memory reads allowed are the checked additions above. */
+static bool matrix_activation(Expr *e, Stmt *rows, Symbol *input) {
+    if (e->type != F32) return false;
+    switch (e->kind) {
+    case LITERAL: return true;
+    case CAST: return e->left->kind == LITERAL;
+    case VARIABLE: return e->symbol == input;
+    case UNARY: case MATH_CALL: return matrix_activation(e->left, rows, input);
+    case BINARY:
+        if (e->right->kind == INDEX) return matrix_additions(e, rows, input);
+        /* fall through */
+    case MINIMUM: case MAXIMUM:
+        return matrix_activation(e->left, rows, input) &&
+               matrix_activation(e->right, rows, input);
+    default: return false;
+    }
 }
 
 static bool grid_matrix(Stmt *rows) {
@@ -626,16 +645,20 @@ static bool grid_matrix(Stmt *rows) {
         strcmp(batch->value->token.text, "0") || batch->high->kind != VARIABLE ||
         batch->high->type != I32 || rows->high->kind != VARIABLE || rows->high->type != I32) return false;
     Stmt *dot = batch->body, *store = dot;
-    if (dot && dot->kind == DECL) {
-        if (!dot->symbol->immutable || dot->symbol->type != F32 ||
-            dot->symbol->domain || !dot->value) return false;
-        store = dot->next;
+    Symbol *input = NULL;
+    while (store && store->kind == DECL) {
+        if (!store->symbol->immutable || store->symbol->type != F32 ||
+            store->symbol->domain || !store->value ||
+            (input && !matrix_additions(store->value, rows, input))) return false;
+        input = store->symbol;
+        store = store->next;
     }
     if (!store || store->next || store->kind != ASSIGN || strcmp(store->token.text, "=") ||
         !store->symbol->pointer || store->symbol->type != F32 ||
         !store->target || store->target->kind != INDEX ||
         !grid_index(store->target->left, batch->symbol, rows->high->symbol, rows->symbol)) return false;
-    if (dot != store && !matrix_epilogue(store->value, rows, dot)) return false;
+    if (input && (!uses_symbol(store->value, input) ||
+                  !matrix_activation(store->value, rows, input))) return false;
     Expr *sum = dot->value;
     if (sum->kind != REDUCE || sum->type != F32 || !sum->right || sum->right->kind != VARIABLE ||
         sum->right->type != I32) return false;
@@ -745,7 +768,6 @@ static void cuda_matrix(Parser *p, Stmt *rows) {
     if (!grid_matrix(rows))
         ch_error(p, rows->token, "--gpu-tensor-cores requires a batched matrix projection");
     Stmt *batch = rows->body, *dot = batch->body;
-    Stmt *store = dot->kind == DECL ? dot->next : dot;
     Expr *sum = dot->value, *x = sum->left->left, *w = sum->left->right;
     if (x->kind != INDEX || w->kind != PACKED_LOAD)
         ch_error(p, dot->token, "--gpu-tensor-cores requires FP32 activations and BF16 or FP16 weights");
@@ -776,12 +798,14 @@ static void cuda_matrix(Parser *p, Stmt *rows) {
         emit(p, "{ long long v%d=r+%d, v%d=base+pair*2+%d;\n"
                 "if (v%d<ch_batch && v%d<ch_rows) {\n", rows->symbol->id, i/2*8,
                 batch->symbol->id, i%2, batch->symbol->id, rows->symbol->id);
-        if (dot != store) emit(p, "float v%d=cf_cuda_mma_read(%d);\n", dot->symbol->id, i);
-        expr(p, store->target);
-        emit(p, " = ");
-        if (dot == store) emit(p, "cf_cuda_mma_read(%d)", i);
-        else expr(p, store->value);
-        emit(p, ";\n} }\n");
+        if (dot->kind == DECL) {
+            emit(p, "float v%d=cf_cuda_mma_read(%d);\n", dot->symbol->id, i);
+            lower_statements(p, dot->next, NULL);
+        } else {
+            expr(p, dot->target);
+            emit(p, " = cf_cuda_mma_read(%d);\n", i);
+        }
+        emit(p, "} }\n");
     }
     emit(p, "} }\nreturn;\n}\n");
 }

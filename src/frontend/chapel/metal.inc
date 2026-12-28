@@ -206,7 +206,7 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
         } else {
             emit(p, "if (!ch_lane) {\nlong v%d = base + r, v%d = ch_t + t;\n"
                     "float v%d = value;\n", iv, rows->body->symbol->id, dot->symbol->id);
-            lower_statements(p, store, NULL);
+            lower_statements(p, dot->next, NULL);
             emit(p, "}\n");
         }
         emit(p, "}\n}\n}\n}\n");
