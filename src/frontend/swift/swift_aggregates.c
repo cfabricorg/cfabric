@@ -2061,7 +2061,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int map_values = op == SW_MAP_VALUES;
     if (map_values) op = SW_MAP;
     int reverse = op == SW_LAST_INDEX || backwards;
-    int into = 0;
+    int into = 0, inline_closure = 0;
     unsigned length = 0;
     int dictionary_result = 0;
     int counting = op == SW_COUNT_WHERE;
@@ -2082,7 +2082,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
             if (!into) p->lex = saved;
         }
         SwVal initial = sw_expr(p, 1);
-        sw_expect_sym(p, ")");
+        inline_closure = sw_accept_sym(p, ",");
+        if (!inline_closure) sw_expect_sym(p, ")");
         if (initial.integer_literal && p->expression_type == SW_TYPE_DOUBLE)
             initial = sw_convert(p, initial, SW_TYPE_DOUBLE, line);
         if (into && initial.type == SW_TYPE_EMPTY_DICT) {
@@ -2101,7 +2102,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         result = sw_new_slot(p->core);
         sw_write_slot(result, initial.w[0]);
     }
-    int parens = sw_accept_sym(p, "(");
+    int parens = inline_closure || sw_accept_sym(p, "(");
     if (parens && (op == SW_FIRST_INDEX || op == SW_LAST_INDEX) && !strcmp(p->lex.t.text, "of")) {
         int elem = sw_collection_element(p, input.type);
         if (elem < 0 || input.n != 2) sw_die(line, "expected an indexed collection");
