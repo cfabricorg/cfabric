@@ -6106,10 +6106,17 @@ void sw_expect_word(SwiftParser *p, const char *word) {
 /* A compilation unit has one visibility domain. */
 /* Version-list availability is declaration metadata. Keep unavailable
  * declarations and the long form out of this path. */
-static int sw_version_attribute(SwiftParser *p) {
+static int sw_declaration_metadata(SwiftParser *p) {
     if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "@")) return 0;
     SwLexer look = p->lex;
     sw_next(&look);
+    /* The combined unit has no separate serialized inline bodies. */
+    if (look.t.kind == SW_ID && (!strcmp(look.t.text, "usableFromInline") ||
+        !strcmp(look.t.text, "inlinable") || !strcmp(look.t.text, "frozen"))) {
+        sw_next(&look);
+        p->lex = look;
+        return 1;
+    }
     if (look.t.kind != SW_ID || strcmp(look.t.text, "available")) return 0;
     sw_next(&look);
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "(")) return 0;
@@ -6136,7 +6143,7 @@ static int sw_version_attribute(SwiftParser *p) {
 }
 
 void sw_access_modifier(SwiftParser *p) {
-    while (sw_version_attribute(p)) {}
+    while (sw_declaration_metadata(p)) {}
     /* Unused call results do not produce diagnostics in CFabric. */
     int discardable = 0;
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
@@ -6218,7 +6225,7 @@ static void sw_import_notifications(SwiftParser *p) {
 int sw_native_decl(SwiftParser *p, int declare) {
     int isolated = 0, observable = 0, main_line = 0, dynamic = 0;
     while (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
-        if (sw_version_attribute(p)) continue;
+        if (sw_declaration_metadata(p)) continue;
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind != SW_ID) break;
