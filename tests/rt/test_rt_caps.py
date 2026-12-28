@@ -1449,13 +1449,66 @@ int main(void) {
     cfrt_dm_gate1(d, 0, 0, 0.0);
     printf("big %.4f %d\n", cfrt_dm_purity(d), cfrt_dm_alloc(11) == 0);
     cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(2);
+    cfrt_dm_gate1(d, 0, 0, 0.0);
+    cfrt_dm_gate2(d, 0, 1, 0, 0.0);
+    printf("re %.4f %.4f im %.4f\n", cfrt_dm_re(d, 0, 0), cfrt_dm_re(d, 0, 3),
+           cfrt_dm_im(d, 0, 3));
+    cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(2);
+    cfrt_dm_gate1(d, 0, 0, 0.0);
+    cfrt_dm_cgate(d, 1LL, 1, 1, 0.0);
+    printf("cgate %.4f %.4f\n", cfrt_dm_prob(d, 1), cfrt_dm_purity(d));
+    cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(1);
+    cfrt_dm_gate1(d, 0, 0, 0.0);
+    cfrt_dm_phase_mask(d, 1LL, 3.14159265358979323846);
+    cfrt_dm_gate1(d, 0, 0, 0.0);
+    printf("pmask %.4f\n", cfrt_dm_prob(d, 0));
+    cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(3);
+    cfrt_dm_gate1(d, 0, 1, 0.0);
+    cfrt_dm_gate1(d, 1, 1, 0.0);
+    cfrt_dm_gate3(d, 0, 1, 2, 0);
+    printf("gate3 %.4f\n", cfrt_dm_prob(d, 2));
+    cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(2);
+    cfrt_dm_gate1(d, 0, 0, 0.0);
+    cfrt_dm_gate2(d, 0, 1, 0, 0.0);
+    cfrt_dm_reset(d, 0);
+    printf("reset %.4f %.4f\n", cfrt_dm_prob(d, 0), cfrt_dm_prob(d, 1));
+    cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(1);
+    cfrt_dm_gate1(d, 0, 1, 0.0);
+    cfrt_dm_amplitude_damp(d, 0, 0.25);
+    printf("damp %.4f\n", cfrt_dm_prob(d, 0));
+    cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(1);
+    cfrt_dm_gate1(d, 0, 1, 0.0);
+    printf("dmeas %lld %.1f\n", cfrt_dm_measure(d, 0), cfrt_dm_prob(d, 0));
+    cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(1);
+    cfrt_dm_bitflip(d, 0, 0.5);
+    printf("lent %.4f %.4f\n", cfrt_dm_purity(d), cfrt_dm_linear_entropy(d));
+    cfrt_dm_free(d);
     return 0;
 }
 """
     rc, out = build(src, tmp, "dm")
     want = ("bell 0.5000 0.5000 1.0000\nidx 0.5000 0.5000\n"
             "depol 0.5000\nbitflip 0.5000 0.5000\nphaseflip 1.0000\n"
-            "big 1.0000 1")
+            "big 1.0000 1\nre 0.5000 0.5000 im 0.0000\n"
+            "cgate 0.5000 1.0000\npmask 1.0000\ngate3 1.0000\n"
+            "reset 0.0000 0.5000\ndamp 0.7500\ndmeas 1 1.0\n"
+            "lent 0.5000 0.5000")
     assert rc == 0 and out == want, f"dm core: rc={rc} out={out!r} want={want!r}"
     return "density matrix gates/channels/purity", "native"
 
@@ -1489,7 +1542,9 @@ static void check(const char *tag, void *q, void *st, int n) {
 int main(void) {
     void *q = cfrt_q_alloc(4);
     void *st = cfrt_st_alloc(4);
-    int m0, m1;
+    void *c;
+    long long smp;
+    int m0, m1, i;
     cfrt_q_gate1(q, 0, 0, 0.0); cfrt_st_gate1(st, 0, 0);
     check("h0", q, st, 4);
     cfrt_q_gate1(q, 0, 4, 0.0); cfrt_st_gate1(st, 0, 4);
@@ -1544,14 +1599,44 @@ int main(void) {
     cfrt_st_free(st);
 
     st = cfrt_st_alloc(64);
-    printf("bounds %d %d %d\n", cfrt_st_alloc(0) == 0, cfrt_st_alloc(65) == 0, st != 0);
+    printf("bounds %d %d %d\n", cfrt_st_alloc(0) == 0, cfrt_st_alloc(1025) == 0, st != 0);
+    cfrt_st_free(st);
+
+    st = cfrt_st_alloc(2);
+    cfrt_st_gate1(st, 0, 0);
+    cfrt_st_gate2(st, 0, 1, 0);
+    printf("expectbell %lld %lld %lld %lld\n",
+           (long long)cfrt_st_expect(st, 3ULL, 0ULL),
+           (long long)cfrt_st_expect(st, 0ULL, 3ULL),
+           (long long)cfrt_st_expect(st, 3ULL, 3ULL),
+           (long long)cfrt_st_expect(st, 1ULL, 2ULL));
+    cfrt_st_free(st);
+
+    st = cfrt_st_alloc(100);
+    cfrt_st_gate1(st, 0, 0);
+    for (i = 1; i < 100; i++) cfrt_st_gate2(st, i - 1, i, 0);
+    printf("ghz100 %.2f %.2f\n", cfrt_st_prob(st, 0), cfrt_st_prob(st, 99));
+    printf("expect100 %lld %lld\n", (long long)cfrt_st_expect(st, 0ULL, 3ULL),
+           (long long)cfrt_st_expect(st, 0ULL, 1ULL));
+    c = cfrt_st_clone(st);
+    m0 = (int)cfrt_st_measure(c, 0, 0);
+    m1 = 1;
+    for (i = 1; i < 100; i++) if ((int)cfrt_st_measure(c, i, 0) != m0) m1 = 0;
+    printf("clone100 %d %.2f\n", m1, cfrt_st_prob(st, 0));
+    cfrt_st_free(c);
+    smp = cfrt_st_sample(st, 1LL << 7);
+    printf("sample100 %d\n", smp == 0 || smp == (1LL << 7));
+    cfrt_st_reset(st, 0);
+    printf("streset %.0f\n", cfrt_st_prob(st, 0));
     cfrt_st_free(st);
     return 0;
 }
 """
     rc, out = build(src, tmp, "st_core")
     want = ("h0 0.0000\ncx 0.0000\ncz_swap 0.0000\ncy_sdg_y_h 0.0000\nmore 0.0000\n"
-            "ybasis 0 1\nbellx 1\nbefore 50\nbelly 1\nbounds 1 1 1")
+            "ybasis 0 1\nbellx 1\nbefore 50\nbelly 1\nbounds 1 1 1\n"
+            "expectbell 1 1 -1 0\nghz100 0.50 0.50\nexpect100 1 0\n"
+            "clone100 1 0.50\nsample100 1\nstreset 0")
     assert rc == 0 and out == want, f"stab core: rc={rc} out={out!r} want={want!r}"
     return "tableau gates + X/Y measurement", "native"
 
@@ -1674,10 +1759,14 @@ def case_list(tmp):
     for name in ("cfrt_dm_alloc", "cfrt_dm_free", "cfrt_dm_gate1", "cfrt_dm_u3",
                  "cfrt_dm_gate2", "cfrt_dm_bitflip", "cfrt_dm_phaseflip",
                  "cfrt_dm_depolarize", "cfrt_dm_prob", "cfrt_dm_prob_index",
-                 "cfrt_dm_purity"):
+                 "cfrt_dm_purity", "cfrt_dm_seed", "cfrt_dm_cgate",
+                 "cfrt_dm_phase_mask", "cfrt_dm_gate3", "cfrt_dm_reset",
+                 "cfrt_dm_amplitude_damp", "cfrt_dm_measure", "cfrt_dm_re",
+                 "cfrt_dm_im", "cfrt_dm_linear_entropy"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     for name in ("cfrt_st_alloc", "cfrt_st_free", "cfrt_st_seed", "cfrt_st_gate1",
-                 "cfrt_st_gate2", "cfrt_st_measure", "cfrt_st_prob"):
+                 "cfrt_st_gate2", "cfrt_st_measure", "cfrt_st_prob", "cfrt_st_clone",
+                 "cfrt_st_reset", "cfrt_st_sample", "cfrt_st_expect"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     assert re.search(r"^cf_map_insert\s+u64\(void \*, void \*, u64, void \*, void \*\)",

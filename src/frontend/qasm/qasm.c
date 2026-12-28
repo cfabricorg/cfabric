@@ -14,6 +14,7 @@
  */
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
+#include "ir/rt_caps.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -28,6 +29,11 @@
 
 static long long qasm_opt_shots = 1;
 static unsigned long long qasm_opt_seed = 0;
+enum { QB_STATE = 0, QB_STAB, QB_DM };
+static int qasm_opt_backend = QB_STATE;
+static double qasm_opt_noise = 0.0;
+static int qasm_opt_noise_model = 0;   /* 0 depolarize, 1 bitflip, 2 phaseflip */
+#define QASM_STAB_MAX_QUBITS 1024
 
 static const char *qopt_value(int argc, char **argv, int *index, const char *flag) {
     const char *arg = argv[*index];
@@ -37,6 +43,12 @@ static const char *qopt_value(int argc, char **argv, int *index, const char *fla
     if (arg[n] != '\0') return NULL;
     if (*index + 1 >= argc) cf_die(0, "%s requires a value", flag);
     return argv[++*index];
+}
+
+int qasm_runtime_group(void) {
+    return qasm_opt_backend == QB_STAB ? CF_RT_GROUP_STAB
+         : qasm_opt_backend == QB_DM ? CF_RT_GROUP_QDM
+         : CF_RT_GROUP_Q;
 }
 
 CfFrontendOption qasm_cli_option(int argc, char **argv, int *index) {
@@ -57,6 +69,30 @@ CfFrontendOption qasm_cli_option(int argc, char **argv, int *index) {
         if (end == v || *end != '\0')
             cf_die(0, "--qasm-seed expects an unsigned integer");
         qasm_opt_seed = val;
+        return CF_FRONTEND_HANDLED;
+    }
+    v = qopt_value(argc, argv, index, "--qasm-backend");
+    if (v) {
+        if (!strcmp(v, "state")) qasm_opt_backend = QB_STATE;
+        else if (!strcmp(v, "stab")) qasm_opt_backend = QB_STAB;
+        else if (!strcmp(v, "dm")) qasm_opt_backend = QB_DM;
+        else cf_die(0, "--qasm-backend expects state, stab or dm");
+        return CF_FRONTEND_HANDLED;
+    }
+    v = qopt_value(argc, argv, index, "--qasm-noise");
+    if (v) {
+        double d = strtod(v, &end);
+        if (end == v || *end != '\0' || d < 0.0 || d > 1.0)
+            cf_die(0, "--qasm-noise expects a probability in 0..1");
+        qasm_opt_noise = d;
+        return CF_FRONTEND_HANDLED;
+    }
+    v = qopt_value(argc, argv, index, "--qasm-noise-model");
+    if (v) {
+        if (!strcmp(v, "depolarizing")) qasm_opt_noise_model = 0;
+        else if (!strcmp(v, "bitflip")) qasm_opt_noise_model = 1;
+        else if (!strcmp(v, "phaseflip")) qasm_opt_noise_model = 2;
+        else cf_die(0, "--qasm-noise-model expects depolarizing, bitflip or phaseflip");
         return CF_FRONTEND_HANDLED;
     }
     return CF_FRONTEND_UNHANDLED;
@@ -143,16 +179,28 @@ typedef struct {
     long long total;
     int cond_used;
     int funcs_used;
+    int backend;
+    double noise;
+    int noise_model;
 } QParse;
+
+static const char *g_qasm_cur_file;
+static int g_qasm_include_depth;
+static char g_qasm_inc_paths[16][1024];
+static char *g_qasm_expand_buf;
 
 static void qdie(int line, const char *fmt, ...) __attribute__((noreturn));
 static void qdie(int line, const char *fmt, ...) {
-    char buf[512];
+    char buf[512], msg[1200];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    cf_die(line, "qasm: %s", buf);
+    if (g_qasm_cur_file && g_qasm_cur_file[0])
+        snprintf(msg, sizeof msg, "%s:%s", g_qasm_cur_file, buf);
+    else
+        snprintf(msg, sizeof msg, "%s", buf);
+    cf_die(line, "qasm: %s", msg);
 }
 
 static void qout(QParse *p, const char *fmt, ...) {
@@ -678,7 +726,12 @@ static QReg *qdeclare_reg(QParse *p, int is_q, QTok *nm, long long size) {
         r->size = size;
         r->base = p->total;
         p->total += size;
-        if (p->total > 24) qdie(nm->line, "circuit needs more than 24 qubits");
+        {
+            long long maxq = p->backend == QB_STAB ? QASM_STAB_MAX_QUBITS
+                           : p->backend == QB_DM ? 10 : 24;
+            if (p->total > maxq)
+                qdie(nm->line, "circuit needs more than %lld qubits for this backend", maxq);
+        }
         return r;
     } else {
         QReg *r;
@@ -711,37 +764,107 @@ static long long qctrl_mask(const QControls *ctrl) {
     return mask;
 }
 
+static void qemit_raw_gate1(QParse *p, const char *cond, long long q, int code,
+                            const char *theta) {
+    if (p->backend == QB_DM)
+        qemit_cond(p, cond, "cfrt_dm_gate1(__q, %lld, %d, %s);", q, code, theta);
+    else
+        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, %d, %s);", q, code, theta);
+}
+
+static void qemit_raw_u3(QParse *p, const char *cond, long long q,
+                         const char *theta, const char *phi, const char *lam) {
+    if (p->backend == QB_DM)
+        qemit_cond(p, cond, "cfrt_dm_u3(__q, %lld, %s, %s, %s);", q, theta, phi, lam);
+    else
+        qemit_cond(p, cond, "cfrt_q_u3(__q, %lld, %s, %s, %s);", q, theta, phi, lam);
+}
+
+static void qemit_raw_gate2(QParse *p, const char *cond, long long q0, long long q1,
+                            int code, const char *theta) {
+    if (p->backend == QB_DM)
+        qemit_cond(p, cond, "cfrt_dm_gate2(__q, %lld, %lld, %d, %s);", q0, q1, code, theta);
+    else
+        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, %d, %s);", q0, q1, code, theta);
+}
+
+static void qemit_raw_gate3(QParse *p, const char *cond, long long q0, long long q1,
+                            long long q2, int code) {
+    if (p->backend == QB_DM)
+        qemit_cond(p, cond, "cfrt_dm_gate3(__q, %lld, %lld, %lld, %d);", q0, q1, q2, code);
+    else
+        qemit_cond(p, cond, "cfrt_q_gate3(__q, %lld, %lld, %lld, %d);", q0, q1, q2, code);
+}
+
+static void qmeasure_expr(QParse *p, long long q, char *buf, size_t cap) {
+    if (p->backend == QB_STAB)
+        snprintf(buf, cap, "cfrt_st_measure(__q, %lld, 0)", q);
+    else if (p->backend == QB_DM)
+        snprintf(buf, cap, "cfrt_dm_measure(__q, %lld)", q);
+    else
+        snprintf(buf, cap, "cfrt_q_measure(__q, %lld)", q);
+}
+
+static void qemit_reset_q(QParse *p, const char *cond, long long q) {
+    if (p->backend == QB_STAB)
+        qemit_cond(p, cond, "cfrt_st_reset(__q, %lld);", q);
+    else if (p->backend == QB_DM)
+        qemit_cond(p, cond, "cfrt_dm_reset(__q, %lld);", q);
+    else
+        qemit_cond(p, cond, "cfrt_q_reset(__q, %lld);", q);
+}
+
+static void qemit_measure_into(QParse *p, const char *cond, const char *cname,
+                                long long idx, long long q) {
+    char call[128];
+    qmeasure_expr(p, q, call, sizeof call);
+    qemit_cond(p, cond, "__c_%s[%lld] = %s;", cname, idx, call);
+}
+
+static void qemit_measure_discard(QParse *p, const char *cond, long long q) {
+    char call[128];
+    qmeasure_expr(p, q, call, sizeof call);
+    qemit_cond(p, cond, "%s;", call);
+}
+
 static void qemit_negx(QParse *p, const char *cond, const QControls *ctrl, int forward) {
     int i;
     if (forward) {
         for (i = 0; i < ctrl->n; i++)
-            if (ctrl->neg[i])
-                qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 1, 0.0);", ctrl->q[i]);
+            if (ctrl->neg[i]) qemit_raw_gate1(p, cond, ctrl->q[i], 1, "0.0");
     } else {
         for (i = ctrl->n - 1; i >= 0; i--)
-            if (ctrl->neg[i])
-                qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 1, 0.0);", ctrl->q[i]);
+            if (ctrl->neg[i]) qemit_raw_gate1(p, cond, ctrl->q[i], 1, "0.0");
     }
 }
 
 static void qemit_phase_ctrl(QParse *p, const char *cond, const QControls *ctrl,
                              const char *angle) {
     if (ctrl->n == 0) return;    /* global phase: unobservable */
+    if (p->backend == QB_STAB) qdie(0, "internal: phase on stabilizer backend");
     qemit_negx(p, cond, ctrl, 1);
-    qemit_cond(p, cond, "cfrt_q_phase_mask(__q, %lldLL, %s);", qctrl_mask(ctrl), angle);
+    if (p->backend == QB_DM)
+        qemit_cond(p, cond, "cfrt_dm_phase_mask(__q, %lldLL, %s);", qctrl_mask(ctrl), angle);
+    else
+        qemit_cond(p, cond, "cfrt_q_phase_mask(__q, %lldLL, %s);", qctrl_mask(ctrl), angle);
     qemit_negx(p, cond, ctrl, 0);
 }
 
 /* Apply single-qubit gate `code` to target under the (possibly empty) controls. */
 static void qemit_c1(QParse *p, const char *cond, const QControls *ctrl,
                      long long target, int code, const char *theta) {
+    if (p->backend == QB_STAB) qdie(0, "internal: controlled gate on stabilizer backend");
     if (ctrl->n == 0) {
-        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, %d, %s);", target, code, theta);
+        qemit_raw_gate1(p, cond, target, code, theta);
         return;
     }
     qemit_negx(p, cond, ctrl, 1);
-    qemit_cond(p, cond, "cfrt_q_cgate(__q, %lldLL, %lld, %d, %s);",
-               qctrl_mask(ctrl), target, code, theta);
+    if (p->backend == QB_DM)
+        qemit_cond(p, cond, "cfrt_dm_cgate(__q, %lldLL, %lld, %d, %s);",
+                   qctrl_mask(ctrl), target, code, theta);
+    else
+        qemit_cond(p, cond, "cfrt_q_cgate(__q, %lldLL, %lld, %d, %s);",
+                   qctrl_mask(ctrl), target, code, theta);
     qemit_negx(p, cond, ctrl, 0);
 }
 
@@ -752,6 +875,26 @@ static void qemit_cu3(QParse *p, const char *cond, const QControls *ctrl, long l
     qemit_c1(p, cond, ctrl, target, 7, theta);
     qemit_c1(p, cond, ctrl, target, 8, phi);
     qemit_phase_ctrl(p, cond, ctrl, alpha);
+}
+
+static void qemit_noise(QParse *p, const char *cond, const QControls *ctrl,
+                        const long long *qs, int nq) {
+    const char *fn;
+    int i;
+    if (p->noise <= 0.0 || nq <= 0) return;
+    if (p->backend == QB_DM) {
+        if (p->noise_model == 1) fn = "cfrt_dm_bitflip";
+        else if (p->noise_model == 2) fn = "cfrt_dm_phaseflip";
+        else fn = "cfrt_dm_depolarize";
+    } else {
+        if (p->noise_model == 1) fn = "cfrt_q_bitflip";
+        else if (p->noise_model == 2) fn = "cfrt_q_phaseflip";
+        else fn = "cfrt_q_depolarize";
+    }
+    for (i = 0; i < ctrl->n; i++)
+        qemit_cond(p, cond, "%s(__q, %lld, %.17g);", fn, ctrl->q[i], p->noise);
+    for (i = 0; i < nq; i++)
+        qemit_cond(p, cond, "%s(__q, %lld, %.17g);", fn, qs[i], p->noise);
 }
 
 /* --- gates and definitions --------------------------------------------- */
@@ -845,10 +988,68 @@ static QArg qemit_frame_arg(QParse *p, QFrame *frame) {
     return a;
 }
 
+static void qemit_builtin_stab(QParse *p, const char *name, int line,
+                               char par[4][QASM_EXPR], int np, long long *qs, int nq,
+                               const QControls *ctrl, const char *cond) {
+    int kind = qgate_kind(name);
+    (void)par;
+    if (kind == 0) qdie(line, "unknown gate '%s'", name);
+    if (kind == 40) qdie(line, "'gphase' is not supported by --qasm-backend=stab");
+    if (kind == 9) {
+        if (np != 0 || nq != 1) qdie(line, "'%s' takes 1 qubit", name);
+        return;
+    }
+    if (kind >= 1 && kind <= 8) {
+        static const int scode[9] = {-1, 0, 1, 2, 3, 4, -1, 5, -1};
+        int sc = scode[kind];
+        if (sc < 0 || np != 0)
+            qdie(line, "'%s' is not Clifford (use --qasm-backend=state or dm)", name);
+        if (nq != 1) qdie(line, "'%s' takes 1 qubit", name);
+        if (ctrl->n == 0) {
+            qemit_cond(p, cond, "cfrt_st_gate1(__q, %lld, %d);", qs[0], sc);
+            return;
+        }
+        if (ctrl->n != 1 || ctrl->neg[0])
+            qdie(line, "controlled '%s' is not supported by --qasm-backend=stab", name);
+        if (kind == 2) {
+            qemit_cond(p, cond, "cfrt_st_gate2(__q, %lld, %lld, 0);", ctrl->q[0], qs[0]);
+            return;
+        }
+        if (kind == 4) {
+            qemit_cond(p, cond, "cfrt_st_gate2(__q, %lld, %lld, 1);", ctrl->q[0], qs[0]);
+            return;
+        }
+        if (kind == 3) {
+            qemit_cond(p, cond, "cfrt_st_gate2(__q, %lld, %lld, 3);", ctrl->q[0], qs[0]);
+            return;
+        }
+        qdie(line, "controlled '%s' is not supported by --qasm-backend=stab", name);
+    }
+    if (kind >= 20 && kind <= 25) {
+        int sc;
+        if (ctrl->n > 0)
+            qdie(line, "controlled multi-qubit gate '%s' is not supported by --qasm-backend=stab",
+                 name);
+        if (np != 0 || nq != 2) qdie(line, "'%s' takes 2 qubits", name);
+        if (kind == 20) sc = 0;
+        else if (kind == 21) sc = 1;
+        else if (kind == 22) sc = 3;
+        else if (kind == 23) sc = 2;
+        else { qdie(line, "'%s' is not Clifford (use --qasm-backend=state or dm)", name); return; }
+        qemit_cond(p, cond, "cfrt_st_gate2(__q, %lld, %lld, %d);", qs[0], qs[1], sc);
+        return;
+    }
+    qdie(line, "'%s' is not Clifford (use --qasm-backend=state or dm)", name);
+}
+
 static void qemit_builtin(QParse *p, const char *name, int line,
                           char par[4][QASM_EXPR], int np, long long *qs, int nq,
                           const QControls *ctrl, const char *cond) {
     int kind = qgate_kind(name);
+    if (p->backend == QB_STAB) {
+        qemit_builtin_stab(p, name, line, par, np, qs, nq, ctrl, cond);
+        return;
+    }
     if (kind == 40) {             /* gphase(angle) */
         if (np != 1 || nq != 0) qdie(line, "'gphase' takes 1 parameter and no qubits");
         qemit_phase_ctrl(p, cond, ctrl, par[0]);
@@ -866,31 +1067,26 @@ static void qemit_builtin(QParse *p, const char *name, int line,
                 };
                 if (np != 0) qdie(line, "'%s' takes no parameters", name);
                 if (kind == 9) return;
-                qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, %d, %s);",
-                           qs[0], g[kind].code, g[kind].theta);
+                qemit_raw_gate1(p, cond, qs[0], g[kind].code, g[kind].theta);
                 return;
             }
             if (kind >= 10 && kind <= 13) {
                 static const int code[] = {0, 6, 7, 8, 9};
                 if (np != 1) qdie(line, "'%s' takes 1 parameter", name);
-                qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, %d, %s);",
-                           qs[0], code[kind - 9], par[0]);
+                qemit_raw_gate1(p, cond, qs[0], code[kind - 9], par[0]);
                 return;
             }
             if (kind == 14) {
                 if (np != 2) qdie(line, "'%s' takes 2 parameters", name);
-                qemit_cond(p, cond, "cfrt_q_u3(__q, %lld, 1.57079632679489661923, %s, %s);",
-                           qs[0], par[0], par[1]);
+                qemit_raw_u3(p, cond, qs[0], "1.57079632679489661923", par[0], par[1]);
                 return;
             }
             if (kind == 15 || kind == 16) {
                 if (np != 3) qdie(line, "'%s' takes 3 parameters", name);
-                qemit_cond(p, cond, "cfrt_q_u3(__q, %lld, %s, %s, %s);",
-                           qs[0], par[0], par[1], par[2]);
+                qemit_raw_u3(p, cond, qs[0], par[0], par[1], par[2]);
                 return;
             }
         } else {
-            /* controlled single-qubit gate */
             if (kind >= 1 && kind <= 9) {
                 static const int code[] = {0, 0, 1, 2, 3, 4, 5, 9, 9, 0};
                 static const char *theta[] = {"0.0", "0.0", "0.0", "0.0", "0.0",
@@ -939,36 +1135,34 @@ static void qemit_builtin(QParse *p, const char *name, int line,
         if (nq != 2 || (kind >= 24 ? np != 1 : np != 0))
             qdie(line, "'%s' expects 2 qubits%s", name,
                  kind >= 24 ? " and 1 parameter" : "");
-        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, %d, %s);",
-                   qs[0], qs[1], code[kind - 19], theta);
+        qemit_raw_gate2(p, cond, qs[0], qs[1], code[kind - 19], theta);
         return;
     }
     if (kind == 26) {
         if (np != 0 || nq != 2) qdie(line, "'%s' takes 2 qubits and no parameters", name);
-        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 6, 0.0);", qs[0], qs[1]);
+        qemit_raw_gate2(p, cond, qs[0], qs[1], 6, "0.0");
         return;
     }
     if (kind == 27) {
         char alpha[QASM_EXPR * 2 + 16];
         if (np != 3 || nq != 2) qdie(line, "'%s' takes 2 qubits and 3 parameters", name);
         snprintf(alpha, sizeof alpha, "(((%s)+(%s))/2.0)", par[1], par[2]);
-        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 4, %s);", qs[0], qs[1], par[2]);
-        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 7, %s);", qs[0], qs[1], par[0]);
-        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 4, %s);", qs[0], qs[1], par[1]);
-        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 9, %s);", qs[0], alpha);
+        qemit_raw_gate2(p, cond, qs[0], qs[1], 4, par[2]);
+        qemit_raw_gate2(p, cond, qs[0], qs[1], 7, par[0]);
+        qemit_raw_gate2(p, cond, qs[0], qs[1], 4, par[1]);
+        qemit_raw_gate1(p, cond, qs[0], 9, alpha);
         return;
     }
     if (kind == 30 || kind == 31) {
         if (np != 0 || nq != 3) qdie(line, "'%s' takes 3 qubits and no parameters", name);
-        qemit_cond(p, cond, "cfrt_q_gate3(__q, %lld, %lld, %lld, %d);",
-                   qs[0], qs[1], qs[2], kind == 30 ? 0 : 1);
+        qemit_raw_gate3(p, cond, qs[0], qs[1], qs[2], kind == 30 ? 0 : 1);
         return;
     }
     if (kind == 32) {
         if (np != 0 || nq != 3) qdie(line, "'%s' takes 3 qubits and no parameters", name);
-        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 0, 0.0);", qs[2]);
-        qemit_cond(p, cond, "cfrt_q_gate3(__q, %lld, %lld, %lld, 0);", qs[0], qs[1], qs[2]);
-        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 0, 0.0);", qs[2]);
+        qemit_raw_gate1(p, cond, qs[2], 0, "0.0");
+        qemit_raw_gate3(p, cond, qs[0], qs[1], qs[2], 0);
+        qemit_raw_gate1(p, cond, qs[2], 0, "0.0");
         return;
     }
     qdie(line, "unknown gate '%s'", name);
@@ -1081,6 +1275,7 @@ static void qemit_call(QParse *p, const char *name, int line,
             qemit_body(p, g->body_start, g->body_end, &fr, &sub, &ctrl, cond, depth + 1);
         } else {
             qemit_builtin(p, name, line, par, np, qs, nq, &ctrl, cond);
+            qemit_noise(p, cond, &ctrl, qs, nq);
         }
     }
 }
@@ -1174,22 +1369,20 @@ static void qparse_measure_stmt(QParse *p, const char *cond) {
                 qdie(cid.line, "classical bit index %lld out of range", ci);
             if (a.size != 1)
                 qdie(cid.line, "cannot measure %lld qubits into one classical bit", a.size);
-            qemit_cond(p, cond, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
-                       cr->name, ci, a.base);
+            qemit_measure_into(p, cond, cr->name, ci, a.base);
         } else {
             qexpect(p, ";");
             if (a.size != cr->size)
                 qdie(cid.line, "classical register '%s' has %lld bits, qubits have %lld",
                      cr->name, cr->size, a.size);
             for (k = 0; k < cr->size; k++)
-                qemit_cond(p, cond, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
-                           cr->name, k, a.base + k);
+                qemit_measure_into(p, cond, cr->name, k, a.base + k);
         }
     } else {
         long long k;
         qexpect(p, ";");
         for (k = 0; k < a.size; k++)
-            qemit_cond(p, cond, "cfrt_q_measure(__q, %lld);", a.base + k);
+            qemit_measure_discard(p, cond, a.base + k);
     }
 }
 
@@ -1200,7 +1393,7 @@ static void qparse_reset_stmt(QParse *p, const char *cond) {
     a = qqubit_arg(p);
     qexpect(p, ";");
     for (k = 0; k < a.size; k++)
-        qemit_cond(p, cond, "cfrt_q_reset(__q, %lld);", a.base + k);
+        qemit_reset_q(p, cond, a.base + k);
 }
 
 static void qparse_call_stmt(QParse *p, const char *cond) {
@@ -1632,8 +1825,7 @@ static void qparse_stmt(QParse *p) {
                      p->src + nm.off, size, a.size);
             r = qdeclare_reg(p, 0, &nm, size);
             for (k = 0; k < size; k++)
-                qemit_cond(p, NULL, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
-                           r->name, k, a.base + k);
+                qemit_measure_into(p, NULL, r->name, k, a.base + k);
             return;
         }
         qexpect(p, ";");
@@ -1658,8 +1850,7 @@ static void qparse_stmt(QParse *p) {
             qdie(id.line, "classical register '%s' has %lld bits, qubits have %lld",
                  r->name, r->size, a.size);
         for (k = 0; k < r->size; k++)
-            qemit_cond(p, NULL, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
-                       r->name, k, a.base + k);
+            qemit_measure_into(p, NULL, r->name, k, a.base + k);
         return;
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "gate")) {
@@ -1726,6 +1917,303 @@ static void qemit_state_dump(QParse *p, const char *indent) {
          indent, p->total);
 }
 
+static void qx_append(char **out, size_t *len, size_t *cap, const char *data, size_t n) {
+    if (*len + n + 1 > *cap) {
+        size_t nc = *cap ? *cap * 2 : 4096;
+        while (nc < *len + n + 1) nc *= 2;
+        *out = realloc(*out, nc);
+        if (!*out) cf_die(0, "qasm: out of memory");
+        *cap = nc;
+    }
+    memcpy(*out + *len, data, n);
+    *len += n;
+    (*out)[*len] = '\0';
+}
+
+static char *qx_read(const char *path, long *out_size) {
+    FILE *f = fopen(path, "rb");
+    long sz;
+    char *buf;
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    sz = ftell(f);
+    if (sz < 0 || sz > 4 * 1024 * 1024) { fclose(f); return NULL; }
+    rewind(f);
+    buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return NULL; }
+    if (sz > 0 && fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        fclose(f); free(buf); return NULL;
+    }
+    buf[sz] = '\0';
+    fclose(f);
+    if (out_size) *out_size = sz;
+    return buf;
+}
+
+/* Splice user include files textually before lexing, so gate/def bodies keep
+ * stable token indices. stdgates.inc and qelib1.inc stay as no-op statements
+ * (the built-in gate table already covers them). */
+static void qx_expand(const char *src, const char *base_path, int depth,
+                      char **out, size_t *olen, size_t *ocap) {
+    size_t i = 0, n = strlen(src);
+    int line = 1;
+    while (i < n) {
+        char c = src[i];
+        if (c == '\n') { line++; qx_append(out, olen, ocap, &src[i], 1); i++; continue; }
+        if (c == '/' && i + 1 < n && src[i + 1] == '/') {
+            size_t st = i;
+            while (i < n && src[i] != '\n') i++;
+            qx_append(out, olen, ocap, src + st, i - st);
+            continue;
+        }
+        if (c == '/' && i + 1 < n && src[i + 1] == '*') {
+            size_t st = i;
+            i += 2;
+            while (i + 1 < n && !(src[i] == '*' && src[i + 1] == '/')) {
+                if (src[i] == '\n') line++;
+                i++;
+            }
+            if (i + 1 < n) i += 2; else i = n;
+            qx_append(out, olen, ocap, src + st, i - st);
+            continue;
+        }
+        if (c == '"') {
+            size_t st = i++;
+            while (i < n && src[i] != '"') {
+                if (src[i] == '\\' && i + 1 < n) i++;
+                if (src[i] == '\n') line++;
+                i++;
+            }
+            if (i < n) i++;
+            qx_append(out, olen, ocap, src + st, i - st);
+            continue;
+        }
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_') {
+            size_t st = i;
+            while (i < n && ((src[i] >= 'A' && src[i] <= 'Z') ||
+                             (src[i] >= 'a' && src[i] <= 'z') ||
+                             (src[i] >= '0' && src[i] <= '9') || src[i] == '_'))
+                i++;
+            if (i - st == 7 && memcmp(src + st, "include", 7) == 0) {
+                size_t j = i;
+                while (j < n && (src[j] == ' ' || src[j] == '\t')) j++;
+                if (j < n && src[j] == '"') {
+                    size_t fn_start = ++j;
+                    while (j < n && src[j] != '"' && src[j] != '\n') j++;
+                    if (j < n && src[j] == '"') {
+                        size_t fn_len = j - fn_start;
+                        size_t k = ++j;
+                        while (k < n && (src[k] == ' ' || src[k] == '\t')) k++;
+                        if (k < n && src[k] == ';' && fn_len < 512) {
+                            char name[512], path[1024], dir[1024];
+                            char *content = NULL;
+                            int q;
+                            memcpy(name, src + fn_start, fn_len);
+                            name[fn_len] = '\0';
+                            if (!strcmp(name, "stdgates.inc") || !strcmp(name, "qelib1.inc")) {
+                                qx_append(out, olen, ocap, src + st, k + 1 - st);
+                                i = k + 1;
+                                continue;
+                            }
+                            if (name[0] == '/') {
+                                snprintf(path, sizeof path, "%s", name);
+                            } else {
+                                const char *slash = base_path ? strrchr(base_path, '/') : NULL;
+                                if (slash) {
+                                    size_t dn = (size_t)(slash - base_path);
+                                    if (dn >= sizeof dir) dn = sizeof dir - 1;
+                                    memcpy(dir, base_path, dn);
+                                    dir[dn] = '\0';
+                                    snprintf(path, sizeof path, "%s/%s", dir, name);
+                                } else {
+                                    snprintf(path, sizeof path, "%s", name);
+                                }
+                            }
+                            content = qx_read(path, NULL);
+                            if (!content && name[0] != '/' && strcmp(path, name) != 0) {
+                                content = qx_read(name, NULL);
+                                if (content) snprintf(path, sizeof path, "%s", name);
+                            }
+                            if (!content)
+                                cf_die(line, "qasm: %s: cannot open include '%s'",
+                                       base_path ? base_path : "<input>", name);
+                            if (depth >= 16) {
+                                free(content);
+                                cf_die(line, "qasm: include nesting too deep");
+                            }
+                            for (q = 0; q < depth; q++)
+                                if (!strcmp(g_qasm_inc_paths[q], path)) {
+                                    free(content);
+                                    cf_die(line, "qasm: include cycle: %s", path);
+                                }
+                            snprintf(g_qasm_inc_paths[depth], sizeof g_qasm_inc_paths[0], "%s", path);
+                            qx_expand(content, path, depth + 1, out, olen, ocap);
+                            free(content);
+                            qx_append(out, olen, ocap, "\n", 1);
+                            i = k + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            qx_append(out, olen, ocap, src + st, i - st);
+            continue;
+        }
+        qx_append(out, olen, ocap, &c, 1);
+        i++;
+    }
+}
+
+/* --- emission peephole: merge/cancel adjacent single-qubit gates ---------- */
+
+#define FB_MAX_PENDING 64
+#define FB_THETA_CAP 2048
+
+typedef struct {
+    int active;
+    long long q;
+    int code;
+    char theta[FB_THETA_CAP];
+} FbPending;
+
+typedef struct {
+    char *buf;
+    size_t len, cap;
+} FbOut;
+
+static void fb_put(FbOut *o, const char *s, size_t n) {
+    if (o->len + n + 1 > o->cap) {
+        size_t nc = o->cap ? o->cap * 2 : 4096;
+        while (nc < o->len + n + 1) nc *= 2;
+        o->buf = realloc(o->buf, nc);
+        if (!o->buf) cf_die(0, "qasm: out of memory");
+        o->cap = nc;
+    }
+    memcpy(o->buf + o->len, s, n);
+    o->len += n;
+    o->buf[o->len] = '\0';
+}
+
+static void fb_puts(FbOut *o, const char *s) { fb_put(o, s, strlen(s)); }
+
+static void fb_flush_one(FbOut *o, FbPending *g, int backend) {
+    char line[FB_THETA_CAP + 128];
+    if (!g->active) return;
+    snprintf(line, sizeof line, "    %s(__q, %lld, %d, %s);\n",
+             backend == QB_DM ? "cfrt_dm_gate1" : "cfrt_q_gate1",
+             g->q, g->code, g->theta);
+    fb_puts(o, line);
+    g->active = 0;
+}
+
+static void fb_flush_all(FbOut *o, FbPending *pend, int np, int backend) {
+    int i;
+    for (i = 0; i < np; i++) fb_flush_one(o, &pend[i], backend);
+}
+
+static char *qasm_fuse_body(const char *body, int backend) {
+    const char *prefix = backend == QB_DM ? "    cfrt_dm_gate1(__q, "
+                                          : "    cfrt_q_gate1(__q, ";
+    size_t plen = strlen(prefix);
+    FbOut out = {0, 0, 0};
+    FbPending pend[FB_MAX_PENDING];
+    int np = 0, i;
+    const char *line = body;
+    memset(pend, 0, sizeof pend);
+    while (line && *line) {
+        const char *nl = strchr(line, '\n');
+        size_t llen = nl ? (size_t)(nl - line + 1) : strlen(line);
+        int matched = 0;
+        if (llen > plen && strncmp(line, prefix, plen) == 0) {
+            char *end;
+            long long q = strtoll(line + plen, &end, 10);
+            if (end && *end == ',' && end[1] == ' ') {
+                end += 2;
+                long code = strtol(end, &end, 10);
+                if (*end == ',' && end[1] == ' ') {
+                    const char *ts = end + 2;
+                    size_t tail = 3;      /* ");\n" or ");" */
+                    size_t bodylen = llen;
+                    if (bodylen >= 2 && line[bodylen - 2] == ')' &&
+                        line[bodylen - 1] == ';') tail = 2;
+                    else if (bodylen >= 3 && line[bodylen - 3] == ')' &&
+                             line[bodylen - 2] == ';' && line[bodylen - 1] == '\n') tail = 3;
+                    else tail = 0;
+                    if (tail && (size_t)((line + bodylen - tail) - ts) < FB_THETA_CAP) {
+                        size_t tlen = (size_t)((line + bodylen - tail) - ts);
+                        char th[FB_THETA_CAP];
+                        memcpy(th, ts, tlen);
+                        th[tlen] = '\0';
+                        matched = 1;
+                        {
+                            int idx = -1;
+                            for (i = 0; i < np; i++)
+                                if (pend[i].active && pend[i].q == q) { idx = i; break; }
+                            if (idx < 0) {
+                                if (np >= FB_MAX_PENDING) {
+                                    fb_puts(&out, line);
+                                } else {
+                                    pend[np].active = 1;
+                                    pend[np].q = q;
+                                    pend[np].code = (int)code;
+                                    snprintf(pend[np].theta, FB_THETA_CAP, "%s", th);
+                                    np++;
+                                }
+                            } else {
+                                FbPending *g = &pend[idx];
+                                int merged = 0;
+                                if (g->code == (int)code) {
+                                    if (code == 6 || code == 7 || code == 8 || code == 9) {
+                                        char nt[FB_THETA_CAP];
+                                        int m = snprintf(nt, sizeof nt, "((%s)+(%s))",
+                                                         g->theta, th);
+                                        if (m > 0 && (size_t)m < sizeof nt) {
+                                            memcpy(g->theta, nt, (size_t)m + 1);
+                                            merged = 1;
+                                        }
+                                    } else if (code >= 0 && code <= 3) {
+                                        g->active = 0;   /* self-inverse */
+                                        merged = 1;
+                                    } else if (code == 4 &&
+                                               !strcmp(g->theta, "0.0") && !strcmp(th, "0.0")) {
+                                        g->code = 3;     /* S*S = Z */
+                                        snprintf(g->theta, FB_THETA_CAP, "0.0");
+                                        merged = 1;
+                                    } else if (code == 5 &&
+                                               !strcmp(g->theta, "0.0") && !strcmp(th, "0.0")) {
+                                        g->code = 4;     /* T*T = S */
+                                        snprintf(g->theta, FB_THETA_CAP, "0.0");
+                                        merged = 1;
+                                    }
+                                }
+                                if (!merged) {
+                                    fb_flush_one(&out, g, backend);
+                                    if (np >= FB_MAX_PENDING) {
+                                        fb_puts(&out, line);
+                                    } else {
+                                        pend[np].active = 1;
+                                        pend[np].q = q;
+                                        pend[np].code = (int)code;
+                                        snprintf(pend[np].theta, FB_THETA_CAP, "%s", th);
+                                        np++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!matched) {
+            fb_flush_all(&out, pend, np, backend);
+            fb_put(&out, line, llen);
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    fb_flush_all(&out, pend, np, backend);
+    return out.buf;
+}
+
 void qasm_compile_pipeline(const char *source, const char *path) {
     QParse p;
     char *gen = NULL;
@@ -1738,14 +2226,35 @@ void qasm_compile_pipeline(const char *source, const char *path) {
     (void)path;
     memset(&p, 0, sizeof p);
     p.src = source;
+    p.backend = qasm_opt_backend;
+    p.noise = qasm_opt_noise;
+    p.noise_model = qasm_opt_noise_model;
+    g_qasm_include_depth = 0;
+    g_qasm_cur_file = path;
+    if (p.backend == QB_STAB && p.noise > 0.0)
+        cf_die(0, "--qasm-noise is not supported by --qasm-backend=stab");
+    if (p.backend != QB_STATE && getenv("CF_QASM_STATE"))
+        cf_die(0, "CF_QASM_STATE requires --qasm-backend=state");
+    {
+        size_t elen = 0, ecap = 0;
+        char *expanded = NULL;
+        qx_expand(source, path, 0, &expanded, &elen, &ecap);
+        p.src = expanded ? expanded : "";
+        g_qasm_expand_buf = expanded;
+    }
     qlex(&p);
     while (qtok(&p)->kind != Q_EOF) qparse_stmt(&p);
+    g_qasm_cur_file = NULL;
     if (p.total < 1) qdie(1, "program declares no qubits");
     need_val = p.cond_used || (shots > 1 && p.ncreg > 0);
 
     body = p.out;
     blen = p.olen;
     p.out = NULL; p.olen = 0; p.ocap = 0;
+    if (body && p.backend != QB_STAB) {
+        char *fused = qasm_fuse_body(body, p.backend);
+        if (fused) { free(body); body = fused; blen = strlen(fused); }
+    }
     qout(&p, "/* generated by the cfabric qasm frontend */\n");
     qout(&p, "#include <stdio.h>\n");
     qout(&p, "#include <stdlib.h>\n");
@@ -1757,76 +2266,86 @@ void qasm_compile_pipeline(const char *source, const char *path) {
         qout(&p, "    return v;\n}\n");
     }
     qout(&p, "int main(void) {\n");
-    if (seed) qout(&p, "    cfrt_q_seed(%lluULL);\n", seed);
-    if (shots == 1) {
-        qout(&p, "    void *__q = cfrt_q_alloc(%lld);\n", p.total);
-        qemit_creg_init(&p, "");
-        if (blen) qappend(&p, body);
-        for (i = 0; i < p.ncreg; i++) {
-            qout(&p, "    printf(\"%s=\");\n", p.cregs[i].name);
-            qout(&p, "    { long long __i; for (__i = %lld - 1; __i >= 0; __i--) "
-                     "printf(\"%%d\", (int)(__c_%s[__i] & 1)); }\n",
-                 p.cregs[i].size, p.cregs[i].name);
-            qout(&p, "    printf(\"\\n\");\n");
-        }
-        if (getenv("CF_QASM_STATE")) qemit_state_dump(&p, "");
-        qout(&p, "    cfrt_q_free(__q);\n");
-    } else {
-        for (i = 0; i < p.ncreg; i++) {
-            qout(&p, "    unsigned long long *__seen_%s = (unsigned long long *)"
-                     "malloc(sizeof(unsigned long long) * %lld);\n",
-                 p.cregs[i].name, shots);
-            qout(&p, "    long long *__cnt_%s = (long long *)malloc(sizeof(long long) * %lld);\n",
-                 p.cregs[i].name, shots);
-            qout(&p, "    long long __ns_%s = 0;\n", p.cregs[i].name);
-        }
-        qout(&p, "    long long __shot;\n");
-        qout(&p, "    for (__shot = 0; __shot < %lld; __shot++) {\n", shots);
-        qout(&p, "        void *__q = cfrt_q_alloc(%lld);\n", p.total);
-        qemit_creg_init(&p, "    ");
-        if (blen) {
-            const char *s = body;
-            while (*s) {
-                const char *e = strchr(s, '\n');
-                size_t len = e ? (size_t)(e - s + 1) : strlen(s);
-                qout(&p, "    %.*s", (int)len, s);
-                s += len;
+    {
+        const char *alloc_fn = p.backend == QB_STAB ? "cfrt_st_alloc"
+                              : p.backend == QB_DM ? "cfrt_dm_alloc" : "cfrt_q_alloc";
+        const char *free_fn = p.backend == QB_STAB ? "cfrt_st_free"
+                             : p.backend == QB_DM ? "cfrt_dm_free" : "cfrt_q_free";
+        const char *seed_fn = p.backend == QB_STAB ? "cfrt_st_seed"
+                             : p.backend == QB_DM ? "cfrt_dm_seed" : "cfrt_q_seed";
+        if (seed) qout(&p, "    %s(%lluULL);\n", seed_fn, seed);
+        if (shots == 1) {
+            qout(&p, "    void *__q = %s(%lld);\n", alloc_fn, p.total);
+            qemit_creg_init(&p, "");
+            if (blen) qappend(&p, body);
+            for (i = 0; i < p.ncreg; i++) {
+                qout(&p, "    printf(\"%s=\");\n", p.cregs[i].name);
+                qout(&p, "    { long long __i; for (__i = %lld - 1; __i >= 0; __i--) "
+                         "printf(\"%%d\", (int)(__c_%s[__i] & 1)); }\n",
+                     p.cregs[i].size, p.cregs[i].name);
+                qout(&p, "    printf(\"\\n\");\n");
             }
-        }
-        if (getenv("CF_QASM_STATE")) qemit_state_dump(&p, "    ");
-        for (i = 0; i < p.ncreg; i++) {
-            qout(&p, "        { unsigned long long __k = __qasm_val(__c_%s, %lld); "
-                     "long long __j;\n",
-                 p.cregs[i].name, p.cregs[i].size);
-            qout(&p, "          for (__j = 0; __j < __ns_%s; __j++) "
-                     "if (__seen_%s[__j] == __k) break;\n",
-                 p.cregs[i].name, p.cregs[i].name);
-            qout(&p, "          if (__j == __ns_%s) { __seen_%s[__ns_%s] = __k; "
-                     "__cnt_%s[__ns_%s] = 0; __ns_%s++; }\n",
-                 p.cregs[i].name, p.cregs[i].name, p.cregs[i].name,
-                 p.cregs[i].name, p.cregs[i].name, p.cregs[i].name);
-            qout(&p, "          __cnt_%s[__j]++; }\n", p.cregs[i].name);
-        }
-        qout(&p, "        cfrt_q_free(__q);\n");
-        qout(&p, "    }\n");
-        for (i = 0; i < p.ncreg; i++) {
-            qout(&p, "    { long long __k, __i;\n");
-            qout(&p, "      for (__k = 0; __k < __ns_%s; __k++) {\n", p.cregs[i].name);
-            qout(&p, "          printf(\"%s=\");\n", p.cregs[i].name);
-            qout(&p, "          for (__i = %lld - 1; __i >= 0; __i--) "
-                     "printf(\"%%d\", (int)((__seen_%s[__k] >> __i) & 1ULL));\n",
-                 p.cregs[i].size, p.cregs[i].name);
-            qout(&p, "          printf(\" %%lld/%%lld\\n\", __cnt_%s[__k], %lldLL);\n",
-                 p.cregs[i].name, shots);
-            qout(&p, "      }\n");
-            qout(&p, "      free(__seen_%s); free(__cnt_%s); }\n",
-                 p.cregs[i].name, p.cregs[i].name);
+            if (getenv("CF_QASM_STATE")) qemit_state_dump(&p, "");
+            qout(&p, "    %s(__q);\n", free_fn);
+        } else {
+            for (i = 0; i < p.ncreg; i++) {
+                qout(&p, "    unsigned long long *__seen_%s = (unsigned long long *)"
+                         "malloc(sizeof(unsigned long long) * %lld);\n",
+                     p.cregs[i].name, shots);
+                qout(&p, "    long long *__cnt_%s = (long long *)malloc(sizeof(long long) * %lld);\n",
+                     p.cregs[i].name, shots);
+                qout(&p, "    long long __ns_%s = 0;\n", p.cregs[i].name);
+            }
+            qout(&p, "    long long __shot;\n");
+            qout(&p, "    for (__shot = 0; __shot < %lld; __shot++) {\n", shots);
+            qout(&p, "        void *__q = %s(%lld);\n", alloc_fn, p.total);
+            qemit_creg_init(&p, "    ");
+            if (blen) {
+                const char *bs = body;
+                while (*bs) {
+                    const char *be = strchr(bs, '\n');
+                    size_t len = be ? (size_t)(be - bs + 1) : strlen(bs);
+                    qout(&p, "    %.*s", (int)len, bs);
+                    bs += len;
+                }
+            }
+            if (getenv("CF_QASM_STATE")) qemit_state_dump(&p, "    ");
+            for (i = 0; i < p.ncreg; i++) {
+                qout(&p, "        { unsigned long long __k = __qasm_val(__c_%s, %lld); "
+                         "long long __j;\n",
+                     p.cregs[i].name, p.cregs[i].size);
+                qout(&p, "          for (__j = 0; __j < __ns_%s; __j++) "
+                         "if (__seen_%s[__j] == __k) break;\n",
+                     p.cregs[i].name, p.cregs[i].name);
+                qout(&p, "          if (__j == __ns_%s) { __seen_%s[__ns_%s] = __k; "
+                         "__cnt_%s[__ns_%s] = 0; __ns_%s++; }\n",
+                     p.cregs[i].name, p.cregs[i].name, p.cregs[i].name,
+                     p.cregs[i].name, p.cregs[i].name, p.cregs[i].name);
+                qout(&p, "          __cnt_%s[__j]++; }\n", p.cregs[i].name);
+            }
+            qout(&p, "        %s(__q);\n", free_fn);
+            qout(&p, "    }\n");
+            for (i = 0; i < p.ncreg; i++) {
+                qout(&p, "    { long long __k, __i;\n");
+                qout(&p, "      for (__k = 0; __k < __ns_%s; __k++) {\n", p.cregs[i].name);
+                qout(&p, "          printf(\"%s=\");\n", p.cregs[i].name);
+                qout(&p, "          for (__i = %lld - 1; __i >= 0; __i--) "
+                         "printf(\"%%d\", (int)((__seen_%s[__k] >> __i) & 1ULL));\n",
+                     p.cregs[i].size, p.cregs[i].name);
+                qout(&p, "          printf(\" %%lld/%%lld\\n\", __cnt_%s[__k], %lldLL);\n",
+                     p.cregs[i].name, shots);
+                qout(&p, "      }\n");
+                qout(&p, "      free(__seen_%s); free(__cnt_%s); }\n",
+                     p.cregs[i].name, p.cregs[i].name);
+            }
         }
     }
     qout(&p, "    return 0;\n}\n");
     gen = p.out;
     free(body);
     free(p.t);
+    free(g_qasm_expand_buf);
+    g_qasm_expand_buf = NULL;
     if (getenv("CF_QASM_DUMP_C")) fputs(gen, stderr);
     cf_frontend_compile(CF_LANG_C, gen, path);
     free(gen);

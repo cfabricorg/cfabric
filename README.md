@@ -34,6 +34,10 @@ Graham's 1987 Juggler, and the TIGR rasteriser.*
   evaluator that synthesizes, …) are emitted on demand as netlist nodes, so a
   program that calls one needs no header, runtime library or link step
   ([`docs/rt-runtime.md`](docs/rt-runtime.md), `--rt-list`).
+- **Run quantum circuits.** An OpenQASM 2/3 subset (`.qasm` / `--lang=qasm`)
+  lowers to three embedded CORE runtimes: statevector (≤24 qubits), density
+  matrix (≤10, exact noise) and Clifford stabilizer (≤1024 qubits) — see
+  [`docs/qasm.md`](docs/qasm.md).
 
 ## Learn more about the languages it speaks
 

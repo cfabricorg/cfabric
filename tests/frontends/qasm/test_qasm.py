@@ -464,6 +464,127 @@ measure q;
             return f"32-qubit GHZ, outcome {m.group(1)}"
         case("stabilizer", case_stabilizer_example)
 
+        def case_backends():
+            det = write("backend_det.qasm", """
+qreg q[2]; creg c[2];
+x q[0];
+h q[1]; h q[1];
+cx q[0], q[1];
+measure q[0] -> c[0];
+measure q[1] -> c[1];
+""")
+            for b in ("state", "stab", "dm"):
+                r = run(det, [f"--qasm-backend={b}"])
+                assert r.returncode == 0, f"{b}: {r.stderr}"
+                assert r.stdout.strip() == "c=11", f"{b}: got {r.stdout.strip()!r}"
+            # 30-qubit GHZ only via the stabilizer backend
+            lines = ["OPENQASM 3.0;", "include \"stdgates.inc\";", "qubit[30] q;",
+                     "bit[30] c;", "h q[0];"]
+            for i in range(29):
+                lines.append(f"cx q[{i}], q[{i + 1}];")
+            lines.append("c = measure q;")
+            big = tmp / "ghz30.qasm"
+            big.write_text("\n".join(lines) + "\n")
+            r = run(big, ["--qasm-backend=stab"])
+            assert r.returncode == 0, r.stderr
+            bits = r.stdout.strip()[2:]
+            assert len(bits) == 30 and bits in ("0" * 30, "1" * 30), bits
+            # diagnostics for backend limits and non-Clifford gates
+            ry = write("bad_stab.qasm", "qreg q[1];\nry(pi/3) q[0];\n")
+            r = run(ry, ["--qasm-backend=stab"])
+            assert r.returncode != 0 and "not Clifford" in r.stderr, r.stderr
+            r = run(write("dm_cap.qasm", "OPENQASM 3.0;\nqubit[11] q;\n"),
+                    ["--qasm-backend=dm"])
+            assert r.returncode != 0 and "more than 10 qubits" in r.stderr, r.stderr
+            r = run(det, ["--qasm-backend=stab", "--qasm-noise=0.1"])
+            assert r.returncode != 0 and "--qasm-noise" in r.stderr, r.stderr
+            r = run(det, ["--qasm-backend=dm", "--qasm-noise=1.5"])
+            assert r.returncode != 0 and "--qasm-noise" in r.stderr, r.stderr
+            return "state/stab/dm agree; 30-qubit stab GHZ; diagnostics"
+        case("backends", case_backends)
+
+        def case_noise_flags():
+            flip = write("noise_flip.qasm", """
+qreg q[1]; creg c[1];
+x q[0];
+measure q[0] -> c[0];
+""")
+            for b in ("state", "dm"):
+                r = run(flip, [f"--qasm-backend={b}", "--qasm-noise=1.0",
+                               "--qasm-noise-model=bitflip"])
+                assert r.returncode == 0, r.stderr
+                assert r.stdout.strip() == "c=0", f"{b} noise: {r.stdout.strip()!r}"
+            r = run(flip, ["--qasm-backend=dm", "--qasm-noise=0.5",
+                           "--qasm-noise-model=bitflip", "--qasm-shots=400",
+                           "--qasm-seed=5"])
+            assert r.returncode == 0, r.stderr
+            seen = {}
+            for line in r.stdout.splitlines():
+                parts = line.split()
+                bits = parts[0][2:]
+                cnt, shots = parts[1].split("/")
+                assert shots == "400"
+                seen[bits] = int(cnt)
+            assert sum(seen.values()) == 400 and len(seen) == 2, seen
+            return "bit-flip noise after gates (state trajectories + dm exact)"
+        case("noise_flags", case_noise_flags)
+
+        def case_includes():
+            inc = tmp / "inc"
+            inc.mkdir(exist_ok=True)
+            (inc / "lib2.qasm").write_text("def flip(qubit a) { x a; }\n")
+            (inc / "lib.qasm").write_text(
+                'const int K = 1;\n'
+                'gate myx a { U(pi, 0, pi) a; gphase(-pi/2); }\n'
+                'include "lib2.qasm";\n')
+            mainp = inc / "main.qasm"
+            mainp.write_text(
+                "OPENQASM 3.0;\n"
+                'include "stdgates.inc";\n'
+                'include "lib.qasm";\n'
+                "qubit[2] q;\nbit[2] c;\nmyx q[0];\nflip q[1];\nc = measure q;\n")
+            r = run(mainp)
+            assert r.returncode == 0, r.stderr
+            assert r.stdout.strip() == "c=11", r.stdout
+            bad = inc / "bad.qasm"
+            bad.write_text('OPENQASM 2.0;\ninclude "missing_inc.qasm";\n')
+            r = run(bad)
+            assert r.returncode != 0 and "cannot open include" in r.stderr, r.stderr
+            (inc / "a.qasm").write_text('include "b.qasm";\n')
+            (inc / "b.qasm").write_text('include "a.qasm";\n')
+            r = run(inc / "a.qasm")
+            assert r.returncode != 0 and "include cycle" in r.stderr, r.stderr
+            return "relative, nested, cyclic and missing includes"
+        case("includes", case_includes)
+
+        def case_fusion():
+            path = write("fuse.qasm", """
+qreg q[2]; creg c[2];
+h q[0]; h q[0];
+x q[1]; x q[1];
+h q[0];
+rz(pi/2) q[0];
+rz(pi/2) q[0];
+h q[0];
+measure q[0] -> c[0];
+measure q[1] -> c[1];
+""")
+            env = dict(os.environ, CF_QASM_DUMP_C="1")
+            r = subprocess.run([str(CFABRIC), str(path)], capture_output=True,
+                               text=True, env=env)
+            assert r.returncode == 0, r.stderr
+            assert r.stdout.strip() == "c=01", r.stdout
+            gen = r.stderr
+            assert gen.count("cfrt_q_gate1") <= 3, \
+                f"expected fusion to leave <=3 gate1 calls: {gen.count('cfrt_q_gate1')}"
+            assert "((" in gen, "Rz(pi/2)+Rz(pi/2) should merge into one call"
+            r2 = subprocess.run([str(CFABRIC), "--qasm-backend=dm", str(path)],
+                                capture_output=True, text=True, env=env)
+            assert r2.returncode == 0 and r2.stdout.strip() == "c=01", r2.stdout
+            assert r2.stderr.count("cfrt_dm_gate1") <= 3, r2.stderr.count("cfrt_dm_gate1")
+            return "H H / X X cancel, Rz merge, dm path too"
+        case("fusion", case_fusion)
+
         def case_teleport1():
             qasm_run("teleport1.qasm", """
 qreg q[3]; creg c[2];

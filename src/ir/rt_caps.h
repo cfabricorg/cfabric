@@ -326,13 +326,27 @@ typedef enum {
     CF_RT_CAP_DM_PROB,         /* P(qubit == 1) from the diagonal */
     CF_RT_CAP_DM_PROB_INDEX,   /* diagonal population of a basis state */
     CF_RT_CAP_DM_PURITY,       /* Tr(rho^2) */
-    CF_RT_CAP_ST_ALLOC,        /* stabilizer simulator: allocate n Clifford qubits (<=64) */
+    CF_RT_CAP_DM_SEED,         /* seed the density-matrix measurement RNG */
+    CF_RT_CAP_DM_CGATE,        /* controlled 1-qubit gate on the density matrix */
+    CF_RT_CAP_DM_PHASE_MASK,   /* masked phase unitary on the density matrix */
+    CF_RT_CAP_DM_GATE3,        /* 3-qubit gate (CCX, CSWAP) */
+    CF_RT_CAP_DM_RESET,        /* trace out and re-prepare |0> */
+    CF_RT_CAP_DM_AMPLITUDE_DAMP, /* amplitude-damping channel */
+    CF_RT_CAP_DM_MEASURE,      /* projective Z measurement, sample and collapse */
+    CF_RT_CAP_DM_RE,           /* real part of rho[i][j] */
+    CF_RT_CAP_DM_IM,           /* imaginary part of rho[i][j] */
+    CF_RT_CAP_DM_LINEAR_ENTROPY, /* 1 - Tr(rho^2) */
+    CF_RT_CAP_ST_ALLOC,        /* stabilizer simulator: allocate n Clifford qubits (<=1024) */
     CF_RT_CAP_ST_FREE,         /* release a stabilizer handle */
     CF_RT_CAP_ST_SEED,         /* seed the stabilizer measurement RNG */
     CF_RT_CAP_ST_GATE1,        /* Clifford 1-qubit gate by code (H X Y Z S SDG) */
     CF_RT_CAP_ST_GATE2,        /* Clifford 2-qubit gate by code (CX CZ SWAP CY) */
     CF_RT_CAP_ST_MEASURE,      /* measure qubit in Z/X/Y basis, collapse */
     CF_RT_CAP_ST_PROB,         /* P(qubit == 1): 0, 1/2 or 1 */
+    CF_RT_CAP_ST_CLONE,        /* copy a stabilizer handle */
+    CF_RT_CAP_ST_RESET,        /* measure Z and flip back to |0> */
+    CF_RT_CAP_ST_SAMPLE,       /* non-destructive sampling of qubits 0..62 */
+    CF_RT_CAP_ST_EXPECT,       /* Pauli expectation on qubits 0..63 */
 
     CF_RT_CAP_COUNT
 } CfRtCap;

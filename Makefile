@@ -264,7 +264,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-soname,$(LIB_ABI) -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-rust test-rust-spec fetch-rust-spec fetch-ctrs test-ctrs test-ctrs-run-pass test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-compiler-test-suite-cpp test-cpp test-cpp-matrix test-vala test-v test-v-upstream test-ts test-tforth test-qasm test-qasm-oracle test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-cfperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
+.PHONY: all lib x64 clean test test-rust test-rust-spec fetch-rust-spec fetch-ctrs test-ctrs test-ctrs-run-pass test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-compiler-test-suite-cpp test-cpp test-cpp-matrix test-vala test-v test-v-upstream test-ts test-tforth test-qasm test-qasm-oracle test-qasm-itsubaki test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-cfperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -1047,8 +1047,15 @@ test-qasm: all
 #   git clone --depth 1 https://github.com/itsubaki/qasm && (cd qasm && go build -o /tmp/qasm-go .)
 #   make test-qasm-oracle QASM_ORACLE=/tmp/qasm-go
 test-qasm-oracle: all
-	$(if $(QASM_ORACLE),,$(error set QASM_ORACLE to a built itsubaki/qasm binary))
+	@test -n "$(QASM_ORACLE)" || { echo "set QASM_ORACLE to a built itsubaki/qasm binary" >&2; exit 1; }
 	QASM_ORACLE="$(QASM_ORACLE)" python3 tests/frontends/qasm/oracle_itsubaki.py
+
+# Run the unmodified upstream itsubaki testdata/svg files (optional checkout):
+#   make test-qasm-itsubaki QASM_ORACLE=/tmp/qasm-go ITSIBAKI_DIR=/tmp/qasm-src
+test-qasm-itsubaki: all
+	@test -n "$(QASM_ORACLE)" || { echo "set QASM_ORACLE to a built itsubaki/qasm binary" >&2; exit 1; }
+	@test -n "$(ITSUBAKI_DIR)" || { echo "set ITSUBAKI_DIR to an itsubaki/qasm checkout" >&2; exit 1; }
+	QASM_ORACLE="$(QASM_ORACLE)" python3 tests/frontends/qasm/oracle_itsubaki.py --itsubaki-dir "$(ITSUBAKI_DIR)"
 
 test-holyc: all
 	$(if $(filter holyc,$(FRONTENDS)),,$(error test-holyc requires the HolyC frontend in FRONTENDS))

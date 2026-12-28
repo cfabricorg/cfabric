@@ -22,6 +22,28 @@ with a classical loop:
 ./cfabric examples/q/qaoa.c   # p=1 QAOA for triangle Max-Cut, exact <cut> ~ 2
 ```
 
+## Backends and noise
+
+`.qasm` compiles to one of three embedded runtimes:
+
+| Flag | Runtime | Qubit cap | Gates / notes |
+| :--- | :--- | :--- | :--- |
+| `--qasm-backend=state` (default) | `cfrt_q_*` | 24 | all gates; `CF_QASM_STATE` amplitude dump |
+| `--qasm-backend=stab` | `cfrt_st_*` | 1024 | Clifford only: `h x y z s sdg cx cz cy swap id`; `ctrl @` of X/Z/Y; non-Clifford gates give a diagnostic |
+| `--qasm-backend=dm` | `cfrt_dm_*` | 10 | all gates, exact density-matrix noise |
+
+`--qasm-noise=P` (default 0) applies a channel after every primitive gate call
+on each qubit that gate touches (controls included): `--qasm-noise-model`
+selects `depolarizing` (default), `bitflip` or `phaseflip`. With `state` the
+channels are stochastic trajectories (`cfrt_q_*`), with `dm` they are exact
+(`cfrt_dm_*`); `stab` rejects noise and `CF_QASM_STATE` requires `state`.
+
+```sh
+./cfabric --qasm-backend=stab examples/qasm/ghz.qasm        # Clifford path
+./cfabric --qasm-backend=dm --qasm-noise=0.05 examples/qasm/bell.qasm
+./cfabric --qasm-backend=stab --qasm-shots=200 examples/qasm/grover2.qasm
+```
+
 ## Shots and seeding
 
 - `--qasm-shots=N` (1..10,000,000, default 1) runs the circuit `N` times and
@@ -34,11 +56,15 @@ with a classical loop:
 
 ## Language subset
 
-- `OPENQASM 2.0;` / `OPENQASM 3.0;`, `include "...";` (ignored), `barrier`.
+- `OPENQASM 2.0;` / `OPENQASM 3.0;`, `include "file";`, `barrier`.
+- `include "lib.qasm";` is resolved relative to the including file's directory
+  (then the working directory), recursively with a depth cap of 16 and cycle
+  detection; missing files are an error. `stdgates.inc` and `qelib1.inc` are
+  built-in no-ops (their gates are already in the built-in table).
 - `qreg name[n];`, `creg name[n];`, or OpenQASM 3 declarations
   `qubit[n] name;` / `qubit name;` and `bit[n] name;` / `bit name;` /
-  `bit name = measure q[i];` (multiple registers, up to 24 qubits and 64-bit
-  classical registers).
+  `bit name = measure q[i];` (multiple registers; quantum cap depends on
+  `--qasm-backend`, classical registers up to 64 bits).
 - `measure q[i] -> c[j];`, `measure q -> c;`, `measure q;` (discard),
   `c = measure q;`, `reset q[i];`, `reset q;`,
   `if (creg == N) <gate|measure|reset>;`.
@@ -127,13 +153,28 @@ exact Pauli blends:
 | `cfrt_dm_prob(h, q)` | `P(qubit == 1)` from the diagonal |
 | `cfrt_dm_prob_index(h, i)` | diagonal population of basis state `i` |
 | `cfrt_dm_purity(h)` | `Tr(rho^2)` |
+| `cfrt_dm_seed(u64)` | seed the projective measurement RNG |
+| `cfrt_dm_cgate(h, mask, target, code, theta)` | 1-qubit gate on target when all mask bits are 1 |
+| `cfrt_dm_phase_mask(h, mask, theta)` | masked phase unitary `U rho U^dagger` |
+| `cfrt_dm_gate3(h, q0, q1, q2, code)` | 0 CCX, 1 CSWAP |
+| `cfrt_dm_reset(h, q)` | trace out qubit `q` and re-prepare `|0>` |
+| `cfrt_dm_amplitude_damp(h, q, gamma)` | amplitude-damping channel with rate `gamma` |
+| `cfrt_dm_measure(h, q)` | sample and collapse a projective Z measurement; returns 0/1 |
+| `cfrt_dm_re(h, i, j)`, `cfrt_dm_im(h, i, j)` | entry `rho[i][j]` |
+| `cfrt_dm_linear_entropy(h)` | `1 - Tr(rho^2)` |
 
 `examples/q/bitflip_code_dm.c` runs the same repetition code exactly and prints
 raw `0.142625` / logical `0.007250` for `p = 0.05` (matching `1-(1-p)^3` and
 `3p^2-2p^3` to the printed digits), plus the purity after the channels.
 
 2-qubit and 3-qubit gates iterate only the `2^(n-2)` / `2^(n-3)` amplitudes
-they touch. The catalog is available to any frontend that mentions the names;
+they touch; `cfrt_q_cgate` and `cfrt_q_phase_mask` use the sparse `N/4` / `N/8`
+subspace for one or two controls (`N/2` / `N/4` for phases) and scan only for
+three or more. The `.qasm` frontend also has a peephole pass on the emitted
+body that cancels self-inverse single-qubit pairs (`H H`, `X X`, `Y Y`, `Z Z`),
+merges same-axis rotations (`Rx/Ry/Rz/P` with equal codes, `S S → Z`,
+`T T → S`) on the same qubit while no other gate touches it, for `state` and
+`dm`. The catalog is available to any frontend that mentions the names;
 `--rt-list` lists them. It is a CORE capability: native link step only (JIT,
 `--exe`, `--link`), not `-c` or `--verilog`.
 
@@ -153,6 +194,8 @@ make test-qasm-oracle QASM_ORACLE=/tmp/qasm-go
 # regenerate the golden file:
 QASM_ORACLE=/tmp/qasm-go python3 tests/frontends/qasm/oracle_itsubaki.py --write-golden tests/frontends/qasm/oracle_golden.json
 # run the unmodified upstream testdata files (statevector comparison):
+make test-qasm-itsubaki QASM_ORACLE=/tmp/qasm-go ITSIBAKI_DIR=/tmp/qasm-src
+# or directly:
 QASM_ORACLE=/tmp/qasm-go python3 tests/frontends/qasm/oracle_itsubaki.py --itsubaki-dir /tmp/qasm-src
 ```
 
@@ -163,32 +206,41 @@ with the 3-qubit bit-flip code; it always prints `out=1`.
 ## Stabilizer backend
 
 A third native runtime group `CF_RT_GROUP_STAB`
-(`src/runtime/q/stab_core.c`, ≤64 qubits) simulates Clifford circuits with an
-Aaronson–Gottesman tableau. Cost is polynomial in the qubit count, so 32- or
-64-qubit Clifford circuits run and sample instantly where the statevector
-would need terabytes.
+(`src/runtime/q/stab_core.c`, ≤1024 qubits) simulates Clifford circuits with an
+Aaronson–Gottesman tableau over multi-word bitvectors. Cost is polynomial in
+the qubit count, so 32-, 100- or 1024-qubit Clifford circuits run and sample
+where the statevector would need terabytes.
 
 | Function | Meaning |
 | :--- | :--- |
-| `void *cfrt_st_alloc(i64 n)` / `cfrt_st_free(h)` | 1..64 Clifford qubits |
+| `void *cfrt_st_alloc(i64 n)` / `cfrt_st_free(h)` | 1..1024 Clifford qubits |
+| `void *cfrt_st_clone(h)` | copy a handle (for shot sampling) |
 | `cfrt_st_seed(u64)` | seed measurement outcomes |
 | `cfrt_st_gate1(h, q, code)` | 0 H, 1 X, 2 Y, 3 Z, 4 S, 5 SDG |
 | `cfrt_st_gate2(h, q0, q1, code)` | 0 CX, 1 CZ, 2 SWAP, 3 CY |
 | `cfrt_st_measure(h, q, basis)` | measure and collapse in basis 0 Z, 1 X, 2 Y; returns 0/1 |
+| `cfrt_st_reset(h, q)` | measure Z and flip back to `|0>` |
 | `cfrt_st_prob(h, q)` | `P(qubit == 1)`: 0, 0.5 or 1, no collapse |
+| `cfrt_st_sample(h, mask)` | sample qubits 0..62 without modifying the state (returns bits in place) |
+| `cfrt_st_expect(h, xmask, zmask)` | Pauli expectation on qubits 0..63: +1, -1 or 0 |
 
 `examples/q/ghz_stabilizer.c` builds and measures a 32-qubit GHZ state
-(`P = 0.50` for qubit 0 and qubit 31, then all 32 measurements agree). The
-stabilizer runtime has no noise channels and no non-Clifford gates (T, Rx, Ry,
-Rz, arbitrary U3); use the statevector or density-matrix groups for those.
+(`P = 0.50` for qubit 0 and qubit 31, then all 32 measurements agree). For
+shots of wider states clone the handle and measure the clone. The stabilizer
+runtime has no noise channels and no non-Clifford gates (T, Rx, Ry, Rz,
+arbitrary U3); use the statevector or density-matrix groups for those.
 
 ## Limits
 
 - 24 qubits (256 MB statevector) for `cfrt_q_*`, 10 qubits for exact
-  density-matrix `cfrt_dm_*`, 64 qubits for Clifford-only `cfrt_st_*`;
+  density-matrix `cfrt_dm_*`, 1024 qubits for Clifford-only `cfrt_st_*`;
   statevector noise is stochastic trajectories
   (`cfrt_q_bitflip`/`phaseflip`/`depolarize`), density-matrix noise is exact
-  (`cfrt_dm_*`).
+  (`cfrt_dm_*`). `cfrt_st_sample` and `cfrt_st_expect` cover qubits 0..62 and
+  0..63 respectively; for wider states clone and measure.
+- `--qasm-backend=stab` requires direct Clifford gates; a user-defined
+  `gate` that expands to `U`+`gphase` is (correctly) rejected as non-Clifford
+  even if the resulting map happens to be Clifford.
 - Single-shot semantics for hybrid programs beyond `--qasm-shots`; for classical
   loops around circuits call the `cfrt_q_*` functions directly from C.
 - Classical variables and `for` loop bounds are compile-time only: there is

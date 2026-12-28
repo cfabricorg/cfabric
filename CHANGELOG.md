@@ -59,6 +59,19 @@ All notable changes to CFabric are recorded here. The format follows
   `cfrt_st_gate1` (H X Y Z S SDG), `cfrt_st_gate2` (CX CZ SWAP CY),
   `cfrt_st_measure` (Z/X/Y basis) and `cfrt_st_prob`;
   `examples/q/ghz_stabilizer.c` builds and measures a 32-qubit GHZ state.
+  `.qasm` gains `--qasm-backend=state|stab|dm`, `--qasm-noise=P` and
+  `--qasm-noise-model=depolarizing|bitflip|phaseflip` (noise after every
+  primitive gate on the touched qubits), plus recursive `include` file
+  resolution relative to the including file/cwd with cycle/depth checks.
+  Stabilizer support grows to multi-word 1024-qubit tableaux with
+  `cfrt_st_clone`, `cfrt_st_reset`, `cfrt_st_sample` (0..62 bits without
+  collapse) and `cfrt_st_expect` (Pauli expectation on 0..63). Density matrix
+  gains `cfrt_dm_seed`, `cfrt_dm_measure`, `cfrt_dm_cgate`,
+  `cfrt_dm_phase_mask`, `cfrt_dm_gate3` (CCX/CSWAP), `cfrt_dm_reset`,
+  `cfrt_dm_amplitude_damp`, `cfrt_dm_re/im` and `cfrt_dm_linear_entropy`.
+  Statevector `cfrt_q_cgate`/`cfrt_q_phase_mask` iterate the sparse subspace
+  for 1-2 controls; the frontend peephole cancels/merges same-qubit 1q gates.
+  Adds `make test-qasm-itsubaki`.
 - **`cfpkg kernel` internal tools (no GNU awk/objcopy/`ld -r`/hostprogs):**
   `objcopy-strip` ELF rewriter (vdso64.so and inner vmlinux.bin strips),
   `ld-r` partial linker for composite objects, C reimplementations of

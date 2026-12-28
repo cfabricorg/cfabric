@@ -319,16 +319,63 @@ void cfrt_q_gate3(void *h, long long q0, long long q1, long long q2, long long c
     }
 }
 
+static int cfq_popc(long long v) {
+    int c = 0;
+    while (v) { v &= v - 1; c++; }
+    return c;
+}
+
 void cfrt_q_cgate(void *h, long long mask, long long q, long long code, double theta) {
     CfQState *s = (CfQState *)h;
     double m[8], *v;
-    long long N, bit, i;
+    long long N, bit, i, j;
+    int pc, c1 = -1, c2 = -1;
     if (!s || q < 0 || q >= s->n) return;
     bit = 1LL << q;
     if (mask & bit) return;
     v = s->amp;
     N = 1LL << s->n;
     cfq_matrix((int)code, theta, m);
+    pc = cfq_popc(mask);
+    for (i = 0; i < s->n && (c1 < 0 || c2 < 0); i++) {
+        if (mask & (1LL << i)) {
+            if (c1 < 0) c1 = (int)i;
+            else if (c2 < 0) c2 = (int)i;
+        }
+    }
+    if (pc == 1) {
+        /* one control + target: visit only the N/4 pairs where control=1 */
+        int p0 = c1 < (int)q ? c1 : (int)q;
+        int p1 = c1 < (int)q ? (int)q : c1;
+        long long count = N >> 2;
+        for (j = 0; j < count; j++) {
+            long long base = cfq_deposit2(j, p0, p1) | (1LL << c1);
+            cfq_apply_pair(v, base, base | bit, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
+        }
+        return;
+    }
+    if (pc == 2) {
+        /* two controls + target: only N/8 base states */
+        int pos[3], a, b;
+        long long count = N >> 3;
+        pos[0] = c1; pos[1] = c2; pos[2] = (int)q;
+        for (a = 0; a < 2; a++)
+            for (b = a + 1; b < 3; b++)
+                if (pos[a] > pos[b]) { int t = pos[a]; pos[a] = pos[b]; pos[b] = t; }
+        for (j = 0; j < count; j++) {
+            long long base = cfq_deposit3(j, pos[0], pos[1], pos[2]) | mask;
+            cfq_apply_pair(v, base, base | bit, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
+        }
+        return;
+    }
+    if (pc == 0) {
+        long long step = bit, base, k;
+        for (base = 0; base < N; base += step << 1)
+            for (k = 0; k < step; k++)
+                cfq_apply_pair(v, base + k, base + k + step,
+                               m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
+        return;
+    }
     for (i = 0; i < N; i++) {
         if ((i & bit) == 0 && (i & mask) == mask)
             cfq_apply_pair(v, i, i | bit, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
@@ -337,12 +384,40 @@ void cfrt_q_cgate(void *h, long long mask, long long q, long long code, double t
 
 void cfrt_q_phase_mask(void *h, long long mask, double theta) {
     CfQState *s = (CfQState *)h;
-    long long N, i;
+    long long N, i, j;
     double c, sn;
+    int pc;
     if (!s) return;
     N = 1LL << s->n;
     c = cos(theta);
     sn = sin(theta);
+    pc = cfq_popc(mask);
+    if (pc == 0) {
+        for (i = 0; i < N; i++) cfq_mul(s->amp + 2 * i, c, sn);
+        return;
+    }
+    if (pc == 1) {
+        int p = 0;
+        long long bit;
+        while (!(mask & (1LL << p))) p++;
+        bit = 1LL << p;
+        for (i = 0; i < N; i += bit << 1)
+            for (j = 0; j < bit; j++)
+                cfq_mul(s->amp + 2 * (i + bit + j), c, sn);
+        return;
+    }
+    if (pc == 2) {
+        int p0 = -1, p1 = -1;
+        long long count;
+        for (p0 = 0; p0 < s->n; p0++) if (mask & (1LL << p0)) break;
+        for (p1 = p0 + 1; p1 < s->n; p1++) if (mask & (1LL << p1)) break;
+        count = N >> 2;
+        for (j = 0; j < count; j++) {
+            long long idx = cfq_deposit2(j, p0, p1) | mask;
+            cfq_mul(s->amp + 2 * idx, c, sn);
+        }
+        return;
+    }
     for (i = 0; i < N; i++)
         if ((i & mask) == mask) cfq_mul(s->amp + 2 * i, c, sn);
 }
