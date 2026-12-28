@@ -35,8 +35,9 @@ struct Symbol {
     int id;
     Type type;
     bool immutable, procedure, exported, borrowed, query, pointer, alias;
-    bool intrinsic, inline_proc;
+    bool intrinsic, inline_proc, param_result;
     Expr *inline_body;
+    struct Generic *generic;
     Module *imported;
     Symbol *conversion;  /* Packed storage interpretation for host bindings. */
     Expr *param;
@@ -94,7 +95,8 @@ typedef struct {
     int reduce_id;
     Expr *packed_weight; /* matched weight load in the CUDA scalar fallback */
     struct Page *pages;
-    Stmt *functions, *main;
+    Stmt *functions, *last_function, *main;
+    unsigned specializations;
     char *code;
     size_t used, capacity;
 } Parser;
@@ -105,6 +107,9 @@ void ch_error(Parser *p, Lexeme t, const char *fmt, ...)
     __attribute__((noreturn, format(printf, 3, 4)));
 const char *ch_module_source(Parser *p, Lexeme name, Module *module);
 void ch_scan(Parser *p);
+static inline Scanner ch_position(Parser *p) {
+    return (Scanner){p->cursor, p->line_start, p->line, p->token};
+}
 Scanner ch_switch_source(Parser *p, const char *source);
 void ch_restore_source(Parser *p, Scanner saved);
 Expr *ch_eval(Parser *p, Expr *e, Type type);

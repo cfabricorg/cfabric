@@ -65,6 +65,99 @@ class Chapel(unittest.TestCase):
         self.reject("proc main() { config param a = 0; }", "config")
         self.reject("param n = 3; n = 4;", "cannot modify")
 
+    def test_param_specializations(self):
+        src = """
+            config param width = 3;
+            proc times(x: int, param n: int): int {
+                if n == 4 then return x + x + x + x;
+                else return x * n;
+            }
+            writeln(times(8, width));
+            writeln(times(7, 4));
+            writeln(times(2, 1+2));
+        """
+        result = self.check(src, "24\n28\n6", "--netlist")
+        cores = re.findall(r"=== IP Core: ch_proc.*?(?==== IP Core:|\Z)", result.stderr, re.S)
+        self.assertEqual(len(cores), 2)
+        for core in cores:
+            self.assertNotIn("slot=1", core)
+        self.check(src, "40\n28\n6", "-swidth=5")
+        self.check("""
+            proc width() param { return 16; }
+            proc twice(param n: int) param { return n * 2; }
+            proc copy(param bits, x: int(bits)): int(bits) { return x; }
+            proc offset(x: int, param n: int = twice(width())) { return x+n; }
+            param size = twice(width());
+            writeln(copy(size, 9)); writeln(copy(64, 10));
+            writeln(offset(8)); writeln(offset(8, 3));
+        """, "9\n10\n40\n11")
+
+    def test_generic_arguments(self):
+        self.check("""
+            proc scale(type T, x: T, param k) { return (k:T) * x; }
+            proc doubleIt(x) { return x + x; }
+            proc recur(param n, x: int) {
+                if n == 0 then return x;
+                else return recur(n-1, doubleIt(x));
+            }
+            writeln(scale(int, 4, 3));
+            writeln(scale(real(32), 0.25:real(32), 7));
+            writeln(doubleIt(0.75)); writeln(doubleIt(9));
+            writeln(recur(4, 5));
+        """, "12\n1.75\n1.5\n18\n80")
+        self.check("""
+            proc setValue(ref a: [?D] int, param k, x: int) { a[k] = x; }
+            var a: [0..<3] int;
+            setValue(a, 2, 7); setValue(a, 0, 3); writeln(+ reduce a);
+        """, "10")
+        for code, message in [
+            ("proc f(param n) { return n; } var x = 1; writeln(f(x));", "compile-time value"),
+            ("proc f(param n: bool) { return n; } writeln(f(1));", "incompatible"),
+            ("proc f(param n) { return n; } writeln(f());", "compile-time value"),
+            ("proc f(param n) { return f(n); } writeln(f(1));", "recursive specialization"),
+            ("export proc f(param n: int) { return n; }", "concrete entry"),
+            ("proc f(x: int) param { return x; }", "compile-time arguments"),
+            ("proc f(type T, x:T) {return x;} writeln(f(int, 0.5));", "narrowing"),
+            ("proc f(param n, x:int) {return x;} writeln(f(3, 1 2));", "unexpected token"),
+        ]:
+            self.reject(code, message)
+
+    def test_generic_module_and_reduction(self):
+        with tempfile.TemporaryDirectory() as d:
+            config = Path(d) / "Scale.chpl"
+            config.write_text("""module Scale {
+                param k = 3;
+                inline proc multiply(param enabled, x) {
+                    if enabled then return x*k;
+                    else return x;
+                }
+            }""")
+            self.check("""
+                use Scale only multiply;
+                proc main() {
+                    const k = 77;
+                    writeln(+ reduce [i in 0..<4] multiply(true, i));
+                    writeln(multiply(false, k));
+                }
+            """, "18\n77", "-M", d)
+        src = """use CTypes;
+            extern proc __builtin_cfabric_bf16(bits: uint(16)): real(32);
+            inline proc read(type T, param packed: bool, v: T): real(32) {
+                if packed then return __builtin_cfabric_bf16(v); else return v;
+            }
+            export proc dot(x: c_ptrConst(real(32)), w: c_ptrConst(uint(16)),
+                            y: c_ptr(real(32)), n: int(32)) {
+                forall r in 0..<n {
+                    y[r] = + reduce [i in 0..<32]
+                        (read(real(32), false, x[i]) * read(uint(16), true, w[r*32+i]));
+                }
+            }
+        """
+        for target, marker in [("metal", "// cf_arg in w bf16"), ("cuda", "shfl.sync.bfly")]:
+            result = run("--gpu=" + target, "--gpu-auto-loop", "--lang=chapel", "-e", src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(marker, result.stdout)
+
     def test_param_branches(self):
         src = """
             config param width = 8;

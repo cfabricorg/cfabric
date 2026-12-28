@@ -119,7 +119,7 @@ void ch_scan(Parser *p) {
 
 /* Nested sources share the parser's arena and visible bindings. */
 Scanner ch_switch_source(Parser *p, const char *source) {
-    Scanner saved = {p->cursor, p->line_start, p->line, p->token};
+    Scanner saved = ch_position(p);
     p->cursor = p->line_start = source;
     p->line = 1;
     ch_scan(p);

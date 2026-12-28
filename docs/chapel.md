@@ -57,7 +57,7 @@ loops. Use `--parallel=N` to enable CFabric's automatic CPU loop dispatch.
 Only eligible loops are outlined. Check actual dispatch in diagnostics.
 This is not a general implementation of task intents or a race detector.
 
-General modules, overloads, general generics, slicing, user-defined iterators,
+General modules, overloads, generic constraints, slicing, user-defined iterators,
 `coforall`, synchronization variables, distributed locales and general GPU placement
 remain open. Full Chapel compatibility and numerical parity across targets
 have not been established.
@@ -120,6 +120,33 @@ once. Imports are private to the importing module. Cycles and conflicting
 names are errors. These modules support parameters, types, inline helpers and the two
 packed conversion externs. General module initialization is unsupported.
 The main file can have one explicit module wrapper.
+
+### Procedure specialization
+
+Use a `param` formal when a helper needs a compile-time value. A `type`
+formal accepts a type or alias. Untyped scalar arguments specialize by
+type and still receive their values at runtime. A later formal can refer
+to an earlier parameter or type.
+
+```chapel
+config param useScale = true;
+inline proc scale(type T, x: T, param enabled: bool = true): T {
+    if enabled then return x + x;
+    else return x;
+}
+proc twice(param n: int) param { return n * 2; }
+param width = twice(16);
+writeln(scale(int, width, useScale));
+```
+
+The example prints 64 by default and 32 with `-suseScale=false`.
+Each call resolves in the helper's declaration scope. Within one compilation,
+equivalent parameter expressions and the same argument types reuse a
+specialization. Only runtime arguments appear in its generated signature.
+A procedure returning `param` takes only compile-time arguments and must
+reduce to one constant return expression. Use positional arguments.
+Trailing parameter defaults are supported. Keep `main` and exported entry
+points concrete, and use inline helpers within GPU expressions.
 
 ### Inline helpers
 

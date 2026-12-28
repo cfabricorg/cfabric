@@ -1,0 +1,165 @@
+/* Capture a generic procedure's definition environment. Its signature and
+ * body are resolved only when a call supplies the missing values or types. */
+typedef enum { RUNTIME_ARG, PARAM_ARG, TYPE_ARG, INFERRED_ARG } FormalKind;
+
+typedef struct Formal {
+    FormalKind kind;
+    Lexeme name;
+    struct Formal *next;
+} Formal;
+
+typedef struct Instance {
+    Actual *key;
+    Symbol *fn;
+    struct Instance *next;
+} Instance;
+
+typedef struct Generic {
+    Symbol *definition;
+    Module *module;
+    bool ctypes, math;
+    Scanner signature;
+    Formal *formals;
+    Instance *instances;
+} Generic;
+
+static void procedure(Parser *p, bool exported, bool inline_proc) {
+    Lexeme name = identifier(p);
+    Symbol *fn = bind(p, name, UNKNOWN, true);
+    fn->procedure = true;
+    fn->inline_proc = inline_proc;
+    fn->exported = exported;
+    Scanner signature = ch_position(p);
+    bool generic = false;
+    Formal *formals = NULL, **tail = &formals;
+    expect(p, "(");
+    if (!take(p, ")")) {
+        do {
+            Formal *f = ch_alloc(p, sizeof(*f));
+            *tail = f;
+            tail = &f->next;
+            if (take(p, "param")) f->kind = PARAM_ARG;
+            else if (take(p, "type")) f->kind = TYPE_ARG;
+            else {
+                take(p, "const");
+                take(p, "ref");
+            }
+            f->name = identifier(p);
+            if (take(p, ":")) {
+                if (f->kind == TYPE_ARG) ch_error(p, f->name, "unsupported type constraint");
+                skip_expr(p);
+            } else if (f->kind == RUNTIME_ARG) f->kind = INFERRED_ARG;
+            if (f->kind == PARAM_ARG && take(p, "=")) skip_expr(p);
+            if (f->kind != RUNTIME_ARG) generic = true;
+        } while (take(p, ","));
+        expect(p, ")");
+    }
+    if (!generic) {
+        ch_restore_source(p, signature);
+        define_procedure(p, fn, NULL);
+        return;
+    }
+    if (exported || !strcmp(name.text, "main"))
+        ch_error(p, name, "generic procedure requires a concrete entry point");
+    Generic *g = fn->generic = ch_alloc(p, sizeof(*g));
+    g->definition = fn;
+    g->formals = formals;
+    g->signature = signature;
+    g->module = p->module;
+    g->ctypes = p->ctypes;
+    g->math = p->math;
+    fn->param_result = take(p, "param");
+    if (take(p, ":")) skip_expr(p);
+    if (take(p, "do")) skip_statement(p);
+    else if (at(p, "{")) skip_group(p);
+    else ch_error(p, p->token, "expected generic procedure body");
+}
+
+/* Only types and canonical parameter literals participate in the key.
+ * Inferred runtime values can differ between calls to the same instance. */
+static bool same_arguments(Formal *f, Actual *a, Actual *b) {
+    for (; f; f = f->next, a = a->next, b = b->next) {
+        if (a->type != b->type) return false;
+        if (f->kind == PARAM_ARG && a->value &&
+            strcmp(a->value->token.text, b->value->token.text)) return false;
+    }
+    return true;
+}
+
+static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
+    Actual *args = NULL, **tail = &args;
+    for (Formal *f = g->formals; f; f = f->next) {
+        Actual *a = ch_alloc(p, sizeof(*a));
+        *tail = a;
+        tail = &a->next;
+        if (at(p, ")")) {
+            if (f->kind == PARAM_ARG) continue; /* Check default in definition scope. */
+            ch_error(p, p->token, "missing argument '%s'", f->name.text);
+        }
+        if (f != g->formals) expect(p, ",");
+        a->start = ch_position(p);
+        if (f->kind == PARAM_ARG) {
+            Expr *e = expression(p, 1);
+            if (!constant(e))
+                ch_error(p, e->token, "expected a compile-time value for param '%s'", f->name.text);
+            a->type = e->type;
+            a->value = ch_eval(p, e, e->type);
+        } else if (f->kind == TYPE_ARG) {
+            a->type = type_expr(p);
+        } else {
+            *runtime = a;
+            runtime = &a->next_runtime;
+            if (f->kind == INFERRED_ARG) {
+                a->value = expression(p, 1);
+                a->type = a->value->type;
+            } else skip_expr(p);
+        }
+    }
+    expect(p, ")");
+    for (Instance *i = g->instances; i; i = i->next) {
+        if (!same_arguments(g->formals, args, i->key)) continue;
+        if (!i->fn) ch_error(p, g->definition->name, "recursive specialization of '%s'", g->definition->name.text);
+        return i->fn;
+    }
+    if (++p->specializations > 4096)
+        ch_error(p, g->definition->name, "procedure specialization limit exceeded");
+    Instance *i = ch_alloc(p, sizeof(*i));
+    i->key = args;
+    i->next = g->instances;
+    g->instances = i;
+
+    /* Resolve in declaration order, outside any caller loop or reduction.
+     * Keep the shared arena, generated functions and symbol counter live. */
+    Scanner resume = ch_position(p);
+    Symbol *symbols = p->symbols, *function = p->function;
+    Module *module = p->module;
+    Symbol *promotion = p->promotion, *reduction = p->reduction;
+    bool reducing = p->reducing, ctypes = p->ctypes, math = p->math;
+    int capture = p->forall_scope;
+    p->symbols = g->definition;
+    p->module = g->module;
+    p->ctypes = g->ctypes;
+    p->math = g->math;
+    p->promotion = p->reduction = NULL;
+    p->reducing = false;
+    p->forall_scope = 0;
+    ch_restore_source(p, g->signature);
+    Symbol *fn = ch_alloc(p, sizeof(*fn));
+    fn->id = ++p->next_id;
+    fn->name = g->definition->name;
+    fn->procedure = true;
+    fn->inline_proc = g->definition->inline_proc;
+    define_procedure(p, fn, args);
+    i->fn = fn;
+    ch_restore_source(p, resume);
+    p->symbols = symbols;
+    p->function = function;
+    p->module = module;
+    p->promotion = promotion;
+    p->reduction = reduction;
+    p->reducing = reducing;
+    p->forall_scope = capture;
+    p->ctypes = ctypes;
+    p->math = math;
+    return fn;
+}

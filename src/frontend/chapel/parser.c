@@ -134,17 +134,40 @@ static Expr *substitute(Parser *p, Expr *body, Symbol *formal, Expr *actual) {
     return e;
 }
 
+/* Generic calls collect compile-time arguments first. Save the source
+ * positions of typed arguments until their formal types are known. */
+typedef struct Actual {
+    Scanner start;
+    Type type;
+    Expr *value;
+    struct Actual *next, *next_runtime;
+} Actual;
+
+static Symbol *specialize(Parser *p, struct Generic *generic, Actual **runtime);
+
 static Expr *call(Parser *p, Symbol *s) {
+    expect(p, "(");
+    Actual *runtime = NULL;
+    bool generic = s->generic != NULL;
+    if (generic) s = specialize(p, s->generic, &runtime);
+    if (s->param_result) {
+        if (!generic) expect(p, ")");
+        if (!s->param) ch_error(p, s->name, "recursive parameter procedure");
+        return node(p, LITERAL, s->param->token, s->param->type, NULL, NULL);
+    }
+    Scanner resume = ch_position(p);
     if (s->inline_proc && !s->inline_body) ch_error(p, s->name, "recursive inline procedure");
     Expr *e = node(p, CALL, s->name, s->type, NULL, NULL);
     e->symbol = s;
-    expect(p, "(");
     Expr **tail = &e->left;
     Domain *actual = NULL;
     for (Symbol *arg = s->params; arg; arg = arg->next_param) {
-        if (arg != s->params) expect(p, ",");
+        if (generic) ch_restore_source(p, runtime->start);
+        else if (arg != s->params) expect(p, ",");
         if (arg->view) ch_error(p, arg->name, "view exports require a host descriptor");
-        if (arg->pointer) {
+        if (runtime && runtime->value) {
+            *tail = runtime->value;
+        } else if (arg->pointer) {
             Lexeme t = identifier(p);
             Symbol *a = lookup(p, t);
             if (a->view || !a->pointer || a->type != arg->type || (a->immutable && !arg->immutable))
@@ -178,9 +201,15 @@ static Expr *call(Parser *p, Symbol *s) {
                 *tail = node(p, CAST, (*tail)->token, arg->type, *tail, NULL);
         }
         if (s->inline_proc) check_inline_value(p, *tail);
+        if (runtime) {
+            if (!runtime->value && !at(p, ",") && !at(p, ")"))
+                ch_error(p, p->token, "unexpected token in argument to '%s'", s->name.text);
+            runtime = runtime->next_runtime;
+        }
         tail = &(*tail)->next;
     }
-    expect(p, ")");
+    if (generic) ch_restore_source(p, resume);
+    else expect(p, ")");
     if (s->inline_proc) {
         Expr *value = substitute(p, s->inline_body, s->params, e->left);
         check_inline_value(p, value);
@@ -451,12 +480,12 @@ static Expr *primary(Parser *p) {
         value->symbol = s;
         return value;
     }
-    if (s->param)
+    if (s->param && !s->procedure)
         return node(p, LITERAL, s->param->token, s->type, NULL, NULL);
     if (s->type == U16)
         ch_error(p, t, "uint(16) storage requires a packed conversion");
     if (s->procedure) {
-        if (!s->inline_proc && (p->promotion || p->reducing))
+        if (!s->inline_proc && !s->param_result && (p->promotion || p->reducing))
             ch_error(p, t, "unsupported procedure call in promoted expression");
         return call(p, s);
     }
@@ -740,7 +769,7 @@ static Stmt *statement(Parser *p) {
             }
         } else {
             Symbol *sym = lookup(p, identifier(p));
-            if (sym->intrinsic || sym->inline_proc)
+            if (sym->intrinsic || sym->inline_proc || sym->param_result)
                 ch_error(p, s->token, "expected inline or packed conversion in expression");
             if (sym->procedure) {
                 s->kind = CALL_STMT;
@@ -780,13 +809,17 @@ static bool returns(Stmt *s) {
     return false;
 }
 
-static Stmt *procedure(Parser *p, bool exported, bool inline_proc) {
+static void add_function(Parser *p, Stmt *fn) {
+    if (p->last_function) p->last_function->next = fn;
+    else p->functions = fn;
+    p->last_function = fn;
+}
+
+static void define_procedure(Parser *p, Symbol *fn, Actual *args) {
+    Lexeme name = fn->name;
+    bool exported = fn->exported, inline_proc = fn->inline_proc;
     int scope = p->scope;
-    Lexeme name = identifier(p);
-    Symbol *fn = bind(p, name, UNKNOWN, true);
-    fn->procedure = true;
-    fn->inline_proc = inline_proc;
-    fn->exported = exported;
+    Symbol *saved = p->symbols;
     p->function = fn;
     p->scope = p->next_id;
     Stmt *s = ch_alloc(p, sizeof(*s));
@@ -798,9 +831,40 @@ static Stmt *procedure(Parser *p, bool exported, bool inline_proc) {
     Domain *query = NULL;
     if (!take(p, ")")) {
         do {
+            Actual *actual = args;
+            if (args) args = args->next;
+            if (take(p, "param")) {
+                Lexeme arg = identifier(p);
+                Type type = take(p, ":") ? parse_type(p) : UNKNOWN;
+                Expr *value = actual->value;
+                if (take(p, "=")) {
+                    if (value) skip_expr(p);
+                    else value = expression(p, 1);
+                }
+                if (!value || !constant(value))
+                    ch_error(p, arg, "expected a compile-time value for param '%s'", arg.text);
+                if (!type) type = value->type;
+                if (value->kind != LITERAL) value = ch_eval(p, value, value->type);
+                check_value(p, type, value);
+                if (value->type != type) value = ch_eval(p, value, type);
+                bind(p, arg, type, true)->param = value;
+                continue;
+            }
+            if (take(p, "type")) {
+                Lexeme arg = identifier(p);
+                bind(p, arg, actual->type, true)->alias = true;
+                continue;
+            }
             bool readonly = take(p, "const");
             bool ref = take(p, "ref");
             Lexeme arg = identifier(p);
+            if (actual && !at(p, ":")) {
+                if (ref || !actual->value || actual->type <= VOID_TYPE)
+                    ch_error(p, arg, "expected a scalar generic argument");
+                *next = bind(p, arg, actual->type, true);
+                next = &(*next)->next_param;
+                continue;
+            }
             expect(p, ":");
             Domain *shape = NULL;
             bool defines = false;
@@ -865,12 +929,20 @@ static Stmt *procedure(Parser *p, bool exported, bool inline_proc) {
         } while (take(p, ","));
         expect(p, ")");
     }
+    fn->param_result = take(p, "param");
+    if (fn->param_result && (fn->params || fn->exported))
+        ch_error(p, name, "parameter procedure requires compile-time arguments and cannot be exported");
     if (take(p, ":")) fn->type = parse_type(p);
     s->body = body(p, take(p, "do"));
     if (!fn->type) fn->type = VOID_TYPE;
     if (fn->type != VOID_TYPE && !returns(s->body))
         ch_error(p, name, "procedure may finish without returning a value");
-    if (inline_proc) {
+    if (fn->param_result) {
+        Stmt *ret = s->body;
+        if (!ret || ret->next || ret->kind != RETURN_STMT || !ret->value || !constant(ret->value))
+            ch_error(p, name, "expected a single param return expression");
+        fn->param = ch_eval(p, ret->value, fn->type);
+    } else if (inline_proc) {
         Stmt *ret = s->body;
         if (!ret || ret->next || ret->kind != RETURN_STMT || !ret->value)
             ch_error(p, name, "inline helper requires a single return expression");
@@ -878,12 +950,13 @@ static Stmt *procedure(Parser *p, bool exported, bool inline_proc) {
         fn->inline_body = ret->value;
         if (fn->type != ret->value->type)
             fn->inline_body = node(p, CAST, name, fn->type, ret->value, NULL);
-    }
-    p->symbols = fn;
+    } else add_function(p, s);
+    p->symbols = saved;
     p->function = NULL;
     p->scope = scope;
-    return s;
 }
+
+#include "specialize.inc"
 
 static bool config_declaration(Parser *p);
 
@@ -943,8 +1016,10 @@ static void import_symbol(Parser *p, Module *m, Symbol *s) {
     local->intrinsic = s->intrinsic;
     local->procedure = s->procedure;
     local->inline_proc = s->inline_proc;
+    local->param_result = s->param_result;
     local->inline_body = s->inline_body;
     local->params = s->params;
+    local->generic = s->generic;
     local->imported = m;
 }
 
@@ -1007,7 +1082,7 @@ static bool config_declaration(Parser *p) {
 
 void ch_parse(Parser *p) {
     ch_scan(p);
-    Stmt **fn = &p->functions, **main = &p->main;
+    Stmt **main = &p->main;
     bool wrapped = take(p, "module");
     if (wrapped) {
         identifier(p);
@@ -1019,8 +1094,7 @@ void ch_parse(Parser *p) {
         if (exported || at(p, "proc")) {
             expect(p, "proc");
             if (p->main) ch_error(p, p->token, "declare procedures before module statements");
-            *fn = procedure(p, exported, false);
-            fn = &(*fn)->next;
+            procedure(p, exported, false);
         } else {
             *main = statement(p);
             while (*main) main = &(*main)->next;
