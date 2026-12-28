@@ -294,16 +294,20 @@ static VValue binding_record(VParser *p, const VComptimeField *binding, int at) 
 static VValue schema_value(VParser *p, const VComptimeField *binding) {
     const VRecord *schema = binding->schema;
     VValue value = default_value(p, schema->type);
-    VToken argument = binding->attribute.argument;
-    if (argument.kind) {
-        if (!schema->field_count || argument.kind == '(')
-            cf_die(argument.line, "V: expected a single positional attribute argument");
-        const VField *first = &schema->fields[0];
+    VFieldAttribute attr = binding->attribute;
+    for (uint32_t i = 0; i < (attr.group_count ? attr.group_count : 1); i++) {
+        VFieldAttribute part = i ? field_attributes.data[attr.group_start + i] : attr;
+        VToken argument = part.argument;
+        if (!argument.kind) continue;
+        int index = part.key.len ? field_index(schema, part.key) : (int)i;
+        if (index < 0 || (uint32_t)index >= schema->field_count)
+            cf_die(argument.line, "V: invalid argument for attribute '%s'", schema->name);
+        const VField *field = &schema->fields[index];
         VLexer resume = p->lex;
         p->lex = (VLexer){.token = argument, .next = argument.text.ptr + argument.text.len};
-        VValue item = typed_expression(p, 1, first->type);
+        VValue item = typed_expression(p, 1, field->type);
         p->lex = resume;
-        store_field(p, value, first, coerce(p, first->type, item, argument.line, false));
+        store_field(p, value, field, coerce(p, field->type, item, argument.line, false));
     }
     return value;
 }
@@ -311,7 +315,19 @@ static VValue schema_value(VParser *p, const VComptimeField *binding) {
 static VValue comptime_field_value(VParser *p, VToken name) {
     const VComptimeField *binding = find_comptime_binding(p, name.text);
     if (!binding) return (VValue){0};
-    if (binding->schema && kind(p) == '.') return schema_value(p, binding);
+    if (binding->schema && kind(p) == '.') {
+        VValue value = schema_value(p, binding);
+        VLexer selector = p->lex;
+        v_advance(&selector);
+        int index = field_index(binding->schema, selector.token.text);
+        if (index < 0) return value;
+        v_advance(&selector);
+        if (selector.token.kind == '(') return binding_record(p, binding, name.line);
+        /* Schema metadata is visible across modules, including fields
+         * which are private when accessed on an ordinary instance. */
+        p->lex = selector;
+        return load_field(p, value, &binding->schema->fields[index]);
+    }
     if (binding->attribute.name.len || kind(p) != '.') return binding_record(p, binding, name.line);
     VLexer member = p->lex;
     v_advance(&member);
@@ -794,6 +810,21 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
     if (binding && kind(p) == '.') {
         VLexer member = p->lex;
         v_advance(&member);
+        if (binding->schema && field_index(binding->schema, member.token.text) >= 0) {
+            int index = field_index(binding->schema, member.token.text);
+            VFieldAttribute attr = binding->attribute;
+            for (uint32_t i = 0; i < (attr.group_count ? attr.group_count : 1); i++) {
+                VFieldAttribute part = i ? field_attributes.data[attr.group_start + i] : attr;
+                if (!part.argument.kind || (part.key.len ? !cf_str_eq(part.key, member.token.text) : i != (uint32_t)index))
+                    continue;
+                VToken arg = part.argument;
+                p->lex = (VLexer){.token = arg, .next = arg.text.ptr + arg.text.len};
+                VStaticValue value = comptime_scalar(p);
+                p->lex = member;
+                v_advance(&p->lex);
+                return comptime_scalar_condition(p, value);
+            }
+        }
         if (binding->enum_type && cf_str_eq(member.token.text, CF_STR_LIT("value"))) {
             p->lex = member;
             v_advance(&p->lex);
@@ -1161,6 +1192,19 @@ static bool comptime_field_loop(VParser *p) {
                 if (cf_str_eq(subject, bindings->params.names[i])) id = (int)bindings->callback_sources[i] - 1;
         } else if (!bound_type(p, subject)) {
             id = find_function(p, current_module(p), subject, VT_VOID);
+            if (id < 0) {
+                int module = v_find_import(&p->program->files[p->file], subject, false);
+                if (module >= 0) {
+                    VLexer member = p->lex;
+                    v_advance(&member);
+                    v_advance(&member);
+                    id = find_function(p, module, member.token.text, VT_VOID);
+                    if (id >= 0) {
+                        if (!functions[id].public) cf_die(member.token.line, "V: function is private");
+                        p->lex = member;
+                    }
+                }
+            }
         }
         if (id >= 0) function = &functions[id];
     }
@@ -1244,7 +1288,14 @@ static bool comptime_field_loop(VParser *p) {
                 (method->receiver != type && method->receiver != underlying(type))) continue;
             binding.method = method;
         } else if (record) binding.field = &record->fields[i];
-        else if (attributes) binding.attribute = field_attributes.data[first + i];
+        else if (attributes) {
+            binding.attribute = field_attributes.data[first + i];
+            if (binding.attribute.group_count > 1) {
+                VRecord *schema = find_record(binding.attribute.module, binding.attribute.name);
+                if (schema && attribute_matches(binding.attribute, schema->type))
+                    i += binding.attribute.group_count - 1;
+            }
+        }
         else binding.enum_member = enum_members.data[first + i];
         p->lex = body;
         if (!binding.outer) {

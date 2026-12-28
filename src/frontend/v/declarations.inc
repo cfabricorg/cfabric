@@ -174,6 +174,7 @@ static VAttributes declaration_attributes(VParser *p) {
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("deprecated"))) {
                 attrs.deprecated.present = true;
                 if (take(p, ':')) attrs.deprecated.message = attribute_string(p);
+                else if (kind(p) == '(') argument = attribute_arguments(p);
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("deprecated_after"))) {
                 attrs.deprecated.deadline = deprecation_date(p, attribute.line);
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("c"))) {
@@ -198,6 +199,7 @@ static VAttributes declaration_attributes(VParser *p) {
                        cf_str_eq(attribute.text, CF_STR_LIT("minify")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("type")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("json")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("name")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("doc")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("footer")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("attrs")) ||

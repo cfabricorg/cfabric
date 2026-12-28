@@ -33,7 +33,6 @@ struct VComptimeFrame {
 
 static CF_VEC(VComptimeFunction) comptime_functions;
 static CF_VEC(VComputedType) computed_types;
-static CF_VEC(char *) generated_field_names;
 
 static VComptimeLocal *find_comptime_local(VComptimeFrame *frame, CfStr name) {
     for (unsigned i = frame->count; i > 0; i--) {

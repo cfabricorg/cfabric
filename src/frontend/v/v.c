@@ -337,6 +337,7 @@ typedef struct {
     VType type;
     bool shared, public, mutable, embedded, inline_array, array_binding, required, borrowed_record, reference_parameter;
     bool volatile_cell, atomic_cell, has_default, reference, unsafe_call, interface_field, sized_string, reflected_write, captured_cell;
+    bool declared_uint; /* uint shares storage with usize. */
     bool packed_int; /* C fields and internal 32-bit metadata exposed as V int. */
     VScalar initial;
 } VField;
@@ -344,6 +345,8 @@ typedef struct {
 typedef struct {
     CfStr name;
     VToken argument, quoted;
+    CfStr key;
+    uint32_t group_start, group_count;
     uint16_t module;
     uint32_t literal_plus_one;
 } VFieldAttribute;
@@ -480,6 +483,7 @@ static CF_VEC(VTypeBindings) type_bindings;
 static CF_VEC(VArrayType) arrays;
 static CF_VEC(VNamedType) named_types;
 static CF_VEC(VFieldAttribute) field_attributes;
+static CF_VEC(char *) generated_field_names;
 static CF_VEC(VField) closure_captures;
 typedef struct {
     const char *site;
@@ -1891,6 +1895,7 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
     bool reference = array_type(field->type) || record_type(single_pointer_target(field->type));
     VValue value = {.type = field->type, .wire = wire,
                     .writable = reference && base.writable && field->mutable};
+    if (field->declared_uint) value.numeric_spelling = CF_STR_LIT("uint");
     if (base.writable && field->mutable && alias_type(field->type) && uses_mutable_cell(field->type)) {
         value.scalar_address = record_at(p, base, VT_POINTER, field->offset).wire + 1;
         value.writable = true;
@@ -16949,6 +16954,11 @@ static VValue parse_typeof_name(VParser *p, int at) {
     if (function_address && callback_type(single_pointer_target(type))) type = single_pointer_target(type);
     if (function_address && callback_type(type) && cf_str_eq(property.text, CF_STR_LIT("name")))
         return format_string(p, "&%s", (VValue[4]){[3] = callback_string(p, type, at)}, 4, at);
+    if (simple && type == VT_USIZE && cf_str_eq(property.text, CF_STR_LIT("name"))) {
+        int local = find_local(p, first.text);
+        if (local >= 0 && cf_str_eq(p->locals[local].numeric_spelling, CF_STR_LIT("uint")))
+            return string_constant(p, "uint");
+    }
     if (cast && builtin_type(first) == type && cf_str_eq(property.text, CF_STR_LIT("name")))
         return literal(p, v_store_string_text(first.text, at));
     return reflected_property(p, type, property);
@@ -17001,12 +17011,26 @@ static bool guarded_comptime_condition(VParser *p, int min_prec, VSchemaGuard *g
     for (int prec; (prec = kind(p) == V_OR ? 1 : kind(p) == V_AND ? 2 : 0) >= min_prec;) {
         v_advance(&p->lex);
         VSchemaGuard right = {0};
+        bool evaluate = value == (prec == 2);
+        const VComptimeField *outer = p->comptime_field;
+        VComptimeField narrowed;
+        if (evaluate && guard->binding) {
+            narrowed = *guard->binding;
+            narrowed.schema = guard->schema;
+            narrowed.outer = outer;
+            p->comptime_field = &narrowed;
+        }
         bool rhs = guarded_comptime_condition(p, prec + 1, &right);
+        p->comptime_field = outer;
         value = prec == 1 ? value || rhs : value && rhs;
-        /* Both operands must establish the guard on a successful AND or
-         * a failed OR. The other outcomes do not imply either operand. */
-        if (value != (prec == 2)) *guard = (VSchemaGuard){0};
-        else if (right.binding || right.types) *guard = right;
+        /* Schema guards record a concrete match, even for a negated test.
+         * A short-circuited operand cannot contribute a new binding. */
+        if (evaluate && right.binding && right.binding != &narrowed) {
+            guard->binding = right.binding;
+            guard->schema = right.schema;
+        }
+        if (value != (prec == 2)) guard->types = 0;
+        else if (right.types) guard->types = right.types;
     }
     p->depth--;
     return value;
@@ -19994,14 +20018,70 @@ static VToken metadata_argument(VParser *p) {
     return argument;
 }
 
-static void add_metadata(VParser *p, VMemberAttributes *attributes, VToken attr, VToken argument) {
+static void append_metadata(VParser *p, VMemberAttributes *attributes, VToken attr, VToken argument) {
     if (!attributes->count) attributes->start = (uint32_t)field_attributes.count;
     bool quoted = attr.kind == V_STRING || attr.kind == V_RAWSTRING;
     if (field_attributes.count == UINT32_MAX) cf_die(attr.line, "V: too many field attributes");
     VFieldAttribute *data = V_RESERVE(field_attributes, field_attributes.count + 1, attr.line, "V: cannot collect field attributes");
-    data[field_attributes.count++] = (VFieldAttribute){.name = attr.text, .module = current_module(p), .argument = argument,
+    uint16_t module = current_module(p);
+    const char *dot = quoted ? NULL : memchr(attr.text.ptr, '.', attr.text.len);
+    if (dot) {
+        int imported = v_find_import(&p->program->files[p->file], cf_str_between(attr.text.ptr, dot), false);
+        if (imported >= 0) {
+            module = (uint16_t)imported;
+            attr.text = cf_str_between(dot + 1, attr.text.ptr + attr.text.len);
+        }
+    }
+    data[field_attributes.count++] = (VFieldAttribute){.name = attr.text, .module = module, .argument = argument,
         .quoted = quoted ? attr : (VToken){.text = {0}}};
     attributes->count++;
+}
+
+/* Runtime reflection exposes one entry per argument. Keep their range
+ * on the first entry so schema guards can bind the original call. */
+static void add_metadata(VParser *p, VMemberAttributes *attributes, VToken attr, VToken argument) {
+    if (argument.kind != '(') {
+        append_metadata(p, attributes, attr, argument);
+        return;
+    }
+    VLexer resume = p->lex;
+    p->lex = (VLexer){.token = argument, .next = argument.text.ptr + 1};
+    v_advance(&p->lex);
+    uint32_t start = (uint32_t)field_attributes.count;
+    append_metadata(p, attributes, attr, (VToken){0});
+    unsigned position = 0;
+    while (kind(p) != ')') {
+        CfStr key = {0};
+        if (kind(p) == V_NAME && peek(p) == ':') {
+            key = token(p).text;
+            v_advance(&p->lex);
+            v_advance(&p->lex);
+        }
+        VToken item = metadata_argument(p);
+        if (!position && (!key.len || (cf_str_eq(attr.text, CF_STR_LIT("deprecated")) &&
+                                       cf_str_eq(key, CF_STR_LIT("msg"))))) {
+            field_attributes.data[start].argument = item;
+        } else {
+            char index[16];
+            if (!key.len) snprintf(index, sizeof(index), "%u", position);
+            CfStr suffix = key.len ? key : cf_str_cstr(index);
+            size_t size = attr.text.len + suffix.len + 2;
+            char *label = malloc(size);
+            if (!label) cf_die(attr.line, "V: cannot allocate attribute name");
+            snprintf(label, size, "%.*s_%.*s", CF_STR_FMT(attr.text), CF_STR_FMT(suffix));
+            char **names = V_RESERVE(generated_field_names, generated_field_names.count + 1,
+                                     attr.line, "V: cannot collect attribute names");
+            names[generated_field_names.count++] = label;
+            append_metadata(p, attributes, (VToken){cf_str_cstr(label), V_NAME, attr.line}, item);
+        }
+        field_attributes.data[field_attributes.count - 1].key = key;
+        position++;
+        if (!take(p, ',')) break;
+    }
+    expect(p, ')', "')' after attribute arguments");
+    field_attributes.data[start].group_start = start;
+    field_attributes.data[start].group_count = (uint32_t)field_attributes.count - start;
+    p->lex = resume;
 }
 
 static bool qualified_attribute(VParser *p, VToken *name) {
@@ -20297,7 +20377,8 @@ static void layout_fields(VParser *p, VRecord *record) {
                 field.text = cf_str_cstr(nested->name + 2);
         }
         named_fields |= !embedded;
-        VField member = {.type = type, .shared = shared, .atomic_cell = atomic_cell, .public = field_public || (embedded && nested && nested->public), .mutable = field_mutable || embedded,
+        VField member = {.type = type, .declared_uint = type == VT_USIZE && cf_str_eq(spelling, CF_STR_LIT("uint")),
+                         .shared = shared, .atomic_cell = atomic_cell, .public = field_public || (embedded && nested && nested->public), .mutable = field_mutable || embedded,
                          .embedded = embedded && !record->is_union, .name = field.text, .volatile_cell = volatile_field};
         if (take(p, '=')) {
             if (record->is_union && !record->union_default) {
