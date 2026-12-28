@@ -194,6 +194,25 @@ class Chapel(unittest.TestCase):
         self.assertNotEqual(ambiguous.returncode, 0)
         self.assertIn("--gpu-kernel", ambiguous.stderr)
 
+    def test_device_math(self):
+        src = """use CTypes;
+            use Math;
+            export proc activation(x: c_ptrConst(real(32)), out: c_ptr(real(32)), n: int(32)) {
+                forall i in 0..<n {
+                    const z = x[i] / 4.0:real(32);
+                    out[i] = z / (1.0:real(32) + exp(-z));
+                }
+            }"""
+        for target, op in (("cuda", "ex2.approx.f32"), ("hip", "= expf("), ("metal", "= metal::exp(")):
+            result = run("--gpu=" + target, "--gpu-auto-loop", "--lang=chapel", "-e", src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(op, result.stdout)
+            if target != "cuda":
+                self.assertIn("cf_locals[2] = cf_args[2]", result.stdout)
+                self.assertNotIn("cf_args[3]", result.stdout)
+                self.assertNotIn("cf_i < 256u", result.stdout)
+                self.assertNotIn("cf_vec_locals[", result.stdout)
+
     def test_project_rows(self):
         src = ROOT / "examples/chapel/project.chpl"
         with tempfile.TemporaryDirectory() as directory:

@@ -155,7 +155,7 @@ static bool is_puts_call(const Node *n) {
     return n->op == OP_EXTERN_CALL && strcmp(g_cf.externs[n->imm].name, "puts") == 0;
 }
 
-static bool emit_metal_math(uint32_t idx, const Node *n, const char *name) {
+static bool emit_device_math(uint32_t idx, const Node *n, const char *name) {
     static const char *const unary[] = {
         "acos", "asin", "atan", "ceil", "cos", "cosh", "exp", "exp2", "floor",
         "log", "log2", "log10", "round", "sin", "sinh", "sqrt", "tan", "tanh", "trunc",
@@ -166,8 +166,9 @@ static bool emit_metal_math(uint32_t idx, const Node *n, const char *name) {
         return true;
     }
     if (n->aux == 3 && is_f32((uint16_t)idx) && strcmp(name, "fmaf") == 0) {
-        gpu_printf("  r%u = metal::fma(cf_bits_f32((uint)cf_call_args[0]), "
-                   "cf_bits_f32((uint)cf_call_args[1]), cf_bits_f32((uint)cf_call_args[2]));\n", idx);
+        gpu_printf("  r%u = %s(cf_bits_f32((uint)cf_call_args[0]), "
+                   "cf_bits_f32((uint)cf_call_args[1]), cf_bits_f32((uint)cf_call_args[2]));\n",
+                   idx, s_hip ? "fmaf" : "metal::fma");
         return true;
     }
     size_t len = strlen(name);
@@ -185,7 +186,8 @@ static bool emit_metal_math(uint32_t idx, const Node *n, const char *name) {
     for (size_t i = 0; i < count; i++) {
         const char *fn = names[i];
         if (strlen(fn) != len - 1 || strncmp(name, fn, len - 1) != 0) continue;
-        gpu_printf("  r%u = metal::%s(cf_bits_f32((uint)cf_call_args[0])", idx, fn);
+        gpu_printf("  r%u = %s%s(cf_bits_f32((uint)cf_call_args[0])",
+                   idx, s_hip ? "" : "metal::", s_hip ? name : fn);
         if (n->aux == 2) gpu_printf(", cf_bits_f32((uint)cf_call_args[1])");
         gpu_printf(");\n");
         return true;
@@ -1015,7 +1017,7 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
             emit_ptx_printf_call(idx, n->aux);
             return;
         }
-        if (s_msl && emit_metal_math(idx, n, ef->name)) return;
+        if (s_c && emit_device_math(idx, n, ef->name)) return;
         if (s_msl && !s_persistent && is_puts_call(n)) {
             gpu_printf("  r%u = (uint64_t)cf_puts(cf_stdout, cf_call_args[8]);\n", idx);
             return;
@@ -1557,14 +1559,19 @@ static void emit_core(const IPCore *core) {
                     gpu_printf("  CfVec r%u = {{0, 0}};\n", i);
                 else gpu_printf("  %s r%u = 0;\n", c_type((uint16_t)i), i);
             }
-        gpu_printf("  uint64_t cf_locals[512] = {0};\n");
-        if (s_c)
-            gpu_printf("  CfVec cf_vec_locals[512] = {};\n");
-        if (s_c) {
-            gpu_printf("  uint64_t cf_call_args[16] = {0};\n");
-            gpu_printf("  uint cf_sp = 0;\n");
-            gpu_printf("  for (uint cf_i = 0; cf_i < 256u; cf_i++) cf_locals[cf_i] = cf_args[cf_i];\n");
-        }
+        /* Only the declared parameters are inputs. Avoid copying 256
+         * argument slots per thread and reserving vector slots in scalar
+         * kernels. Keep the shared call-frame layout for device calls. */
+        unsigned slots = has_calls ? MAX_LOCALS : core->num_locals;
+        if (slots < s_num_params) slots = s_num_params;
+        if (!slots) slots = 1;
+        gpu_printf("  uint64_t cf_locals[%u] = {0};\n", slots);
+        if (s_vec_count)
+            gpu_printf("  CfVec cf_vec_locals[%u] = {};\n", slots);
+        gpu_printf("  uint64_t cf_call_args[16] = {0};\n");
+        gpu_printf("  uint cf_sp = 0;\n");
+        for (unsigned i = 0; i < s_num_params; i++)
+            gpu_printf("  cf_locals[%u] = cf_args[%u];\n", i, i);
         /* Structured C has no usable device-side goto: lower the netlist to a
          * pc switch, with each node as a case. Branches assign pc instead. */
         if (s_c) gpu_printf("  uint pc = %u;\n  for (;;) {\n    switch (pc) {\n", begin);
