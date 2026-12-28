@@ -1465,7 +1465,7 @@ void sw_actor_dispatch_begin(SwiftParser *p) {
                 field->actor_field = 1;
                 field->type = ac->fields[i].type;
                 field->is_var = !ac->fields[i].is_let;
-                field->owns_refs = sw_is_class(p, field->type) && sw_managed_type(p, field->type);
+                field->owns_refs = sw_managed_type(p, field->type);
                 field->n = sw_type_nvals(p, field->type);
                 if (field->n > SW_MAX_WIRES)
                     sw_die(0, "actor field '%s.%s' exceeds the wire limit", ac->name, ac->fields[i].name);
@@ -1802,7 +1802,8 @@ void sw_actor_dispatch_end(SwiftParser *p) {
             for (int i = 0; i < ac->nfields; i++) {
                 SwVar *field = &ac->inst[k].state[i];
                 if (!field->owns_refs) continue;
-                SwVal empty = {.type = field->type, .n = 1, .w = {sw_const(0)}};
+                SwVal empty = {.type = field->type, .n = field->n};
+                for (int j = 0; j < field->n; j++) empty.w[j] = sw_const(0);
                 sw_store_binding(p, sw_read_var(p, field), empty, ac->deferred_fields[i].line);
             }
         }
