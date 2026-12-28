@@ -1057,18 +1057,17 @@ static SwVal sw_invoke_value_method(SwiftParser *p, const char *type_name, SwFun
     if ((m->is_getter || p->types[type_id].kind == SW_T_VALUE_ARRAY) && self.lv_var && !self.lv_var->is_var &&
         !(p->in_mutating_method && !strcmp(self.lv_var->name, "self")))
         sw_die(line, m->is_getter ? "mutating getter requires a mutable receiver" : "mutating array method requires a mutable receiver");
-    if (!self.lv_var)
+    if (!self.lv_var && !self.lv_mem)
         sw_die(line, "mutating method '%s.%s' requires a variable or field receiver",
                type_name, m->name);
     if (self.lv_off < 0 || self.lv_off + self_n > SW_MAX_WIRES)
         sw_die(line, "mutating method receiver is out of bounds");
     uint16_t buf = sw_call_raw(p, m->core, flat, nf, line);
     uint8_t aux = MEM_AUX(MEM_I64, 0) | MEM_AUX_RESULT;
-    for (int j = 0; j < self_n; j++) {
-        uint16_t updated = sw_node(OP_MEM_LD, FLAG_PURE, aux, buf, WIRE_NONE,
-                                   WIRE_NONE, j * 8);
-        sw_write_slot(self.lv_var->slots[self.lv_off + j], updated);
-    }
+    SwVal updated = {.type = type_id, .n = self_n};
+    for (int j = 0; j < self_n; j++)
+        updated.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, aux, buf, WIRE_NONE,
+                               WIRE_NONE, j * 8);
     int ret_n = sw_type_nvals(p, m->ret_type);
     if (ret_n > SW_MAX_WIRES)
         sw_die(line, "mutating method return exceeds the wire limit");
@@ -1079,6 +1078,10 @@ static SwVal sw_invoke_value_method(SwiftParser *p, const char *type_name, SwFun
     for (int j = 0; j < ret_n; j++)
         out.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, aux, buf, WIRE_NONE,
                            WIRE_NONE, (self_n + j) * 8);
+    /* Read the entire return buffer before a field release can issue another call. */
+    if (self.lv_mem) sw_store_binding(p, self, updated, line);
+    else for (int j = 0; j < self_n; j++)
+        sw_write_slot(self.lv_var->slots[self.lv_off + j], updated.w[j]);
     out = sw_effect_result(p, out, p->try_mode, line);
     if (out.type >= 0) sw_detach_return(p, out.type, &out, line);
     return out;
