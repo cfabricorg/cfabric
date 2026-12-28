@@ -9042,11 +9042,18 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         left = sw_convert(p, left, single ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE, line);
         right = sw_convert(p, right, single ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE, line);
     }
+    /* BinaryInteger comparisons don't narrow either operand. All supported
+     * widths except UInt64 fit the sign-extended Int representation. */
+    int mixed = !is_arith && left.type != right.type &&
+        (left.type == SW_TYPE_INT || sw_fixed_integer(p, left.type)) &&
+        (right.type == SW_TYPE_INT || sw_fixed_integer(p, right.type));
+    int wide_left = mixed && p->types[left.type].kind == SW_T_UINT64;
+    int wide_right = mixed && p->types[right.type].kind == SW_T_UINT64;
     int signed32 = (left.type >= 0 && p->types[left.type].kind == SW_T_INT32) ||
                    (right.type >= 0 && p->types[right.type].kind == SW_T_INT32);
     int signed64 = (left.type >= 0 && p->types[left.type].kind == SW_T_INT64) ||
                    (right.type >= 0 && p->types[right.type].kind == SW_T_INT64);
-    if (signed32 || signed64) {
+    if (!mixed && (signed32 || signed64)) {
         int type = sw_type_intern(p, signed32 ? SW_T_INT32 : SW_T_INT64, 0, 0);
         left = sw_convert(p, left, type, line);
         right = sw_convert(p, right, type, line);
@@ -9056,7 +9063,9 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                            p->types[left.type].kind == SW_T_UINT32)) unsigned_type = left.type;
     if (right.type >= 0 && (p->types[right.type].kind == SW_T_UINT64 || p->types[right.type].kind == SW_T_UINT8 ||
                            p->types[right.type].kind == SW_T_UINT32)) unsigned_type = right.type;
-    if (unsigned_type >= 0) {
+    if (mixed) {
+        if (!wide_left && !wide_right) unsigned_type = -1;
+    } else if (unsigned_type >= 0) {
         left = sw_convert(p, left, unsigned_type, line);
         right = sw_convert(p, right, unsigned_type, line);
     }
@@ -9111,6 +9120,12 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
             else cc = CC_HS;
         }
         r.w[0] = sw_node(fp ? OP_FCMP : OP_CMP, FLAG_PURE | FLAG_BOOL, cc, lw, rw, WIRE_NONE, 0);
+        if (wide_left || wide_right) {
+            uint16_t negative = sw_compare(CC_LT, wide_left ? rw : lw, sw_const(0));
+            int ordered = wide_left ? (cc == CC_HI || cc == CC_HS) : (cc == CC_LO || cc == CC_LS);
+            r.w[0] = sw_node(OP_MUX, FLAG_PURE | FLAG_BOOL, 0, sw_const(ordered || cc == CC_NE),
+                             r.w[0], negative, 0);
+        }
     }
     if (is_arith && signed64) r.type = left.type;
     if (is_arith && signed32) return sw_checked_integer(p, r, SW_T_INT32, line);
