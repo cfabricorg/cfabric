@@ -6224,11 +6224,21 @@ static SwVal sw_array_window(SwiftParser *p, SwVal v, const char *field, int lin
     int elem = range || data || sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
     if (sw_managed_type(p, elem)) sw_die(line, "managed slice elements are unsupported");
     int drop = field[0] == 'd';
-    uint16_t count = sw_slice_count(p, drop, line);
+    int predicate = !strcmp(field, "drop");
+    if (!range && !data && !strcmp(field, "prefix")) {
+        SwLexer look = p->lex;
+        if (!strcmp(look.t.text, "(")) sw_next(&look);
+        predicate = !strcmp(look.t.text, "while") || !strcmp(p->lex.t.text, "{");
+    }
+    uint16_t count;
+    if (predicate) {
+        SwVal source = v.n == 3 ? sw_rebase_slice(p, v, line) : v;
+        count = sw_array_transform(p, source, SW_PREFIX_COUNT, line).w[0];
+    } else count = sw_slice_count(p, drop, line);
     uint16_t start = range ? v.w[0] : v.n == 3 ? v.w[2] : sw_const(0), end = v.w[1];
     uint16_t length = sw_node(OP_SUB, FLAG_PURE, 0, end, start, WIRE_NONE, 0);
     count = sw_node(OP_MUX, FLAG_PURE, 0, count, length, sw_compare(CC_LO, count, length), 0);
-    if (!strcmp(field, "dropFirst"))
+    if (!strcmp(field, "dropFirst") || !strcmp(field, "drop"))
         start = sw_node(OP_ADD, FLAG_PURE, 0, start, count, WIRE_NONE, 0);
     else if (!strcmp(field, "dropLast"))
         end = sw_node(OP_SUB, FLAG_PURE, 0, end, count, WIRE_NONE, 0);
@@ -7190,7 +7200,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                             p->types[v.type].kind == SW_T_VALUE_SLICE ||
                             (sw_is_range(p, v.type) && !p->types[v.type].inner && p->types[v.type].ref == SW_TYPE_INT)) &&
             (!strcmp(field, "dropFirst") || !strcmp(field, "dropLast") ||
-             !strcmp(field, "prefix") || !strcmp(field, "suffix"))) {
+             !strcmp(field, "prefix") || !strcmp(field, "suffix") ||
+             (!strcmp(field, "drop") && !sw_is_range(p, v.type) && p->types[v.type].kind != SW_T_DATA))) {
             v = sw_array_window(p, v, field, line);
             continue;
         }

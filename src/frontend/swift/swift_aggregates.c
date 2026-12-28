@@ -2065,7 +2065,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     unsigned length = 0;
     int dictionary_result = 0;
     int counting = op == SW_COUNT_WHERE;
-    int all = op == SW_ALL_SATISFY;
+    int prefix = op == SW_PREFIX_COUNT;
+    int all = op == SW_ALL_SATISFY || prefix;
     int search = op == SW_LAST_INDEX || op == SW_FIRST_INDEX || all;
     int accumulator = SW_TYPE_INVALID;
     unsigned result = 0;
@@ -2110,7 +2111,10 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_expect_sym(p, ")");
         return sw_index_of(p, input, needle, reverse, line);
     }
-    if (parens && (counting || (search && !all) || op == SW_REMOVE_WHERE)) {
+    if (parens && prefix) {
+        sw_expect_word(p, "while");
+        sw_expect_sym(p, ":");
+    } else if (parens && (counting || (search && !all) || op == SW_REMOVE_WHERE)) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "where")) sw_die(line, "expected where:");
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
@@ -2308,6 +2312,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         if (counting || op == SW_REDUCE)
             return (SwVal){.type = counting ? SW_TYPE_INT : accumulator, .n = 1, .w = {sw_read_slot(result)}};
         uint16_t pos = sw_read_slot(index);
+        if (prefix) return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {pos}};
         if (all) {
             uint16_t passed = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, pos, input.w[1], WIRE_NONE, 0);
             return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {passed}};
