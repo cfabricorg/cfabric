@@ -7,6 +7,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+from unittest import TestCase
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / 'cfabric'
@@ -30,6 +32,46 @@ def compile_ptx(path, source, *flags):
     return ptx
 
 
+def session_lifetime():
+    # Check allocation and cleanup even on hosts without a CUDA driver.
+    cu = Mock()
+    for fn in ('cuInit cuDeviceGet cuDeviceComputeCapability cuDriverGetVersion '
+               'cuDevicePrimaryCtxRetain cuCtxPushCurrent_v2 cuCtxPopCurrent_v2 '
+               'cuMemAlloc_v2 cuMemFree_v2 cuMemcpyHtoD_v2 cuMemcpyDtoH_v2 cuModuleLoadData '
+               'cuModuleUnload cuModuleGetFunction cuLaunchKernel cuCtxSynchronize').split():
+        getattr(cu, fn).return_value = 0
+    gpu = Device(cu)
+    test = TestCase()
+    data = (C.c_int*4)()
+    steps = [('kernel', [(0, 0), (1, 0)], 1, 32)]
+    with gpu.session() as session:
+        x, y = session.upload(data), session.empty(type(data))
+        launch = session.prepare(steps, [x, y])
+        launch(3)
+        x.write(data)
+        launch()
+        y.read(data)
+        assert cu.cuMemAlloc_v2.call_count == 3  # x, y and argument slots
+        assert cu.cuModuleLoadData.call_count == 1
+        assert cu.cuMemcpyHtoD_v2.call_count == 3
+        assert cu.cuMemcpyDtoH_v2.call_count == 1
+        assert cu.cuLaunchKernel.call_count == 4 and cu.cuCtxSynchronize.call_count == 2
+        with test.assertRaises(TypeError):
+            x.write((C.c_int*3)())
+        with test.assertRaises(ValueError):
+            launch(0)
+    for op in (launch, lambda: x.write(data), lambda: y.read(data), lambda: session.upload(data)):
+        with test.assertRaisesRegex(RuntimeError, 'closed'):
+            op()
+    # Failure loading the second entry must release the first entry and its arguments.
+    cu.cuModuleGetFunction.side_effect = [0, 42]
+    with test.assertRaisesRegex(RuntimeError, 'driver error 42'):
+        gpu.run_sequence(steps*2, [data, data])
+    assert cu.cuMemFree_v2.call_count == cu.cuMemAlloc_v2.call_count == 6
+    assert cu.cuModuleUnload.call_count == cu.cuModuleLoadData.call_count == 3
+    assert cu.cuCtxPopCurrent_v2.call_count == cu.cuCtxPushCurrent_v2.call_count == 2
+
+
 def launch_sequence(tmp, gpu):
     add = compile_ptx(tmp/'add.ptx', """#include "cf_cuda.h"
         void add(int *x, int *tmp, int n) {
@@ -51,6 +93,13 @@ def launch_sequence(tmp, gpu):
     # One initial pass and two repeats, each computing (x + 1) * 2.
     assert list(data) == [8*i + 14 for i in range(64)]
     assert not any(scratch)
+    with gpu.session() as session:
+        x = session.empty(type(data))
+        launch = session.prepare(steps, [x, session.empty(type(scratch))])
+        for offset in (10, -20):
+            x.write((C.c_int*64)(*(i+offset for i in range(64))))
+            launch(2)
+            assert list(x.read(data)) == [4*(i+offset)+6 for i in range(64)]
 
 
 def blackwell(tmp, gpu):
@@ -461,6 +510,7 @@ def verification(tmp, gpu):
 
 
 def test_cuda_tiles():
+    session_lifetime()
     try:
         cu = C.CDLL('libcuda.so.1')
     except OSError:
