@@ -249,9 +249,58 @@ static void range_loop(Parser *p, Stmt *s) {
     emit(p, "}}\n");
 }
 
+static bool uses_symbol(const Expr *e, const Symbol *sym) {
+    return e && (e->symbol == sym || uses_symbol(e->left, sym) || uses_symbol(e->right, sym));
+}
+
+/* Independent sums with a common bound can share both the warp walk and
+ * repeated read-only inputs. Limit live accumulators and keep each lane's
+ * accumulation order. grid_expr has excluded writes, calls and arrays. */
+static Stmt *cuda_sum_group(Parser *p, Stmt *first) {
+    if (first->kind != DECL || first->symbol->type != F32 || first->value->kind != REDUCE) return first;
+    Expr *bound = first->value->right;
+    bool literal = bound->kind == LITERAL;
+    if (literal) {
+        if (strtoll(bound->token.text, NULL, 10) > INT64_MAX - 31) return first;
+    } else if (bound->kind != VARIABLE || bound->type != I32) return first;
+    Stmt *last = first;
+    for (int n = 1; n < 4; n++) {
+        Stmt *s = last->next;
+        if (!s || s->kind != DECL || s->symbol->type != F32 || s->value->kind != REDUCE) break;
+        Expr *other = s->value->right;
+        if (other->kind != bound->kind || (literal ?
+            strcmp(other->token.text, bound->token.text) : other->symbol != bound->symbol)) break;
+        bool dependent = false;
+        for (Stmt *prev = first; prev != s; prev = prev->next)
+            if (uses_symbol(s->value, prev->symbol)) dependent = true;
+        if (dependent) break;
+        last = s;
+    }
+    if (last == first) return first;
+    for (Stmt *s = first; s != last->next; s = s->next)
+        emit(p, "float v%d = 0;\n", s->symbol->id);
+    emit(p, "for (long long ch_i = ch_lane; ch_i < ");
+    expr(p, bound);
+    emit(p, "; ch_i += ch_width) {\n");
+    for (Stmt *s = first; s != last->next; s = s->next) {
+        emit(p, "long long v%d = ch_i; v%d += ", s->value->symbol->id, s->symbol->id);
+        expr(p, s->value->left);
+        emit(p, ";\n");
+    }
+    emit(p, "}\nif (ch_width == 32) {\n");
+    for (Stmt *s = first; s != last->next; s = s->next)
+        emit(p, "v%d = cf_cuda_warp_sum(v%d);\n", s->symbol->id, s->symbol->id);
+    emit(p, "}\n");
+    return last;
+}
+
 static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
     Stmt *first = s;
     for (; s; s = s->next) {
+        if (warp_store) {
+            Stmt *last = cuda_sum_group(p, s);
+            if (last != s) { s = last; continue; }
+        }
         Symbol *sym = s->symbol;
         /* Evaluate reductions before using the scalar result, including
          * before releasing any live arrays at an early return. */
