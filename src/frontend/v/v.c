@@ -3379,7 +3379,24 @@ static uint16_t float_compare(VParser *p, uint8_t cc, VValue a, VValue b) {
 
 static VValue collection_length(VParser *p, VValue value, int at);
 
+/* Encoded as offset + 1 so the first entry in the literal pool is valid. */
+static uint32_t known_string(VParser *p, VValue value) {
+    if (value.type != VT_STRING || value.wire == WIRE_NONE) return 0;
+    const Node *node = &g_cf.nodes[value.wire];
+    if (node->op == OP_STR_ADDR) return node->imm + 1;
+    return value.string_binding && value.string_binding != V_STRING_MEMBER ?
+        p->locals[value.string_binding - 1].literal_path : 0;
+}
+
 static VValue compare(VParser *p, uint8_t cc, VValue a, VValue b) {
+    if (cc == CC_EQ || cc == CC_NE) {
+        uint32_t x = known_string(p, a), y = known_string(p, b);
+        if (x && y) return constant(p, VT_BOOL, (literal_order(x - 1, y - 1) == 0) == (cc == CC_EQ));
+        if (a.type == VT_INT && b.type == VT_INT && g_cf.nodes[a.wire].op == OP_CONST &&
+            g_cf.nodes[b.wire].op == OP_CONST)
+            return constant(p, VT_BOOL, (g_cf.consts[g_cf.nodes[a.wire].imm] ==
+                                         g_cf.consts[g_cf.nodes[b.wire].imm]) == (cc == CC_EQ));
+    }
     a.type = underlying(a.type);
     b.type = underlying(b.type);
     if (floating(a.type)) return (VValue){.type = VT_BOOL, .wire = float_compare(p, cc, a, b)};
@@ -11447,9 +11464,9 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
            (!receiving && kind(p) == V_OR_BLOCK) || (kind(p) == '?' && option_type(value.type)) ||
            (kind(p) == '!' && result_type(value.type))) {
         if (token(p).text.ptr == p->assignment_selector) return value;
-        if (kind(p) == '.' && !p->lex.newline_before && value.type == VT_STRING && value.string_binding &&
-            value.string_binding != V_STRING_MEMBER && p->locals[value.string_binding - 1].literal_path) {
-            VStaticValue text = {.type = VT_STRING, .value.string = p->locals[value.string_binding - 1].literal_path - 1};
+        uint32_t source = known_string(p, value);
+        if ((kind(p) == '.' || kind(p) == '[') && !p->lex.newline_before && source) {
+            VStaticValue text = {.type = VT_STRING, .value.string = source - 1};
             if (fold_string_chain(p, &text)) {
                 value = lower_static_value(p, text);
                 continue;
@@ -13064,6 +13081,26 @@ static VValue expression(VParser *p, int min_prec) {
             lhs = compare(p, tok.kind == V_IS ? CC_EQ : CC_NE, error_tag(p, lhs), constant(p, VT_INT, 0));
             continue;
         }
+        if ((tok.kind == V_IN || tok.kind == V_NOT_IN) && lhs.type == VT_STRING && kind(p) == '[') {
+            uint32_t key = known_string(p, lhs);
+            VLexer items = p->lex;
+            v_advance(&items);
+            bool match = false;
+            while (key && (items.token.kind == V_STRING || items.token.kind == V_RAWSTRING)) {
+                match |= !literal_order(key - 1, store_v_literal(items.token));
+                v_advance(&items);
+                if (items.token.kind != ',') break;
+                v_advance(&items);
+            }
+            if (key && items.token.kind == ']' && peek(p) != ']') {
+                v_advance(&items);
+                if (ends_expression(items.token.kind) || items.token.kind == V_AND || items.token.kind == V_OR) {
+                    p->lex = items;
+                    lhs = constant(p, VT_BOOL, match != (tok.kind == V_NOT_IN));
+                    continue;
+                }
+            }
+        }
         if ((tok.kind == V_IN || tok.kind == V_NOT_IN) && sum_type(lhs.type) && kind(p) == '[') {
             VLexer look = p->lex;
             v_advance(&look);
@@ -13149,7 +13186,9 @@ static VValue expression(VParser *p, int min_prec) {
             /* Lookup is left-first. The most recent guard wins when
              * two interface checks refer to the same payload. */
             uint32_t fact = join_narrowing(and ? rhs.narrow_if_true : rhs.narrow_if_false, left, tok.line);
-            lhs = read_slot(p, VT_BOOL, result);
+            if (g_cf.nodes[lhs.wire].op == OP_CONST && g_cf.nodes[rhs.wire].op == OP_CONST)
+                lhs = g_cf.consts[g_cf.nodes[lhs.wire].imm] == and ? rhs : lhs;
+            else lhs = read_slot(p, VT_BOOL, result);
             if (and) lhs.narrow_if_true = fact;
             else lhs.narrow_if_false = member_only_facts(fact, tok.line);
             continue;
@@ -16770,6 +16809,9 @@ static bool match_control(VParser *p, VJoin *join) {
 static bool comptime_flag(VParser *p, VToken name) {
     const char *platform = v_target_platform();
     CfStr flag = name.text;
+    int id = p->core ? find_local(p, flag) : -1;
+    if (id >= 0 && p->locals[id].type == VT_BOOL && p->locals[id].constant_index)
+        return g_cf.consts[p->locals[id].constant_index - 1] != 0;
     if (cf_str_eq(flag, CF_STR_LIT("test"))) return p->tests;
     if (cf_str_eq(flag, CF_STR_LIT("threads"))) {
         for (uint16_t i = 0; i < p->program->file_count; i++) {
@@ -17075,7 +17117,12 @@ static bool guarded_comptime_condition(VParser *p, int min_prec, VSchemaGuard *g
         free(package);
     } else {
         VToken flag = expect(p, V_NAME, "a compile-time flag");
-        if (kind(p) == V_IS || kind(p) == V_NOT_IS || kind(p) == '.' || kind(p) == V_IN ||
+        int local = p->core && (kind(p) == '[' || kind(p) == V_IN || kind(p) == V_NOT_IN) ?
+                    find_local(p, flag.text) : -1;
+        if (local >= 0 && p->locals[local].literal_path)
+            value = comptime_scalar_condition(p, (VStaticValue){.type = VT_STRING,
+                .value.string = p->locals[local].literal_path - 1});
+        else if (kind(p) == V_IS || kind(p) == V_NOT_IS || kind(p) == '.' || kind(p) == V_IN ||
             kind(p) == V_NOT_IN || (kind(p) == '[' && cf_str_eq(flag.text, CF_STR_LIT("typeof"))))
             value = comptime_type_condition(p, flag, guard);
         else

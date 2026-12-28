@@ -337,9 +337,17 @@ static VValue comptime_field_value(VParser *p, VToken name) {
         p->lex = selector;
         return load_field(p, value, &binding->schema->fields[index]);
     }
-    if (binding->attribute.name.len || kind(p) != '.') return binding_record(p, binding, name.line);
+    if (kind(p) != '.') return binding_record(p, binding, name.line);
     VLexer member = p->lex;
     v_advance(&member);
+    if (binding->attribute.name.len) {
+        if (!cf_str_eq(member.token.text, CF_STR_LIT("name"))) return binding_record(p, binding, name.line);
+        p->lex = member;
+        v_advance(&p->lex);
+        VFieldAttribute attr = binding->attribute;
+        return literal(p, attr.quoted.kind ? field_attribute_literal(&attr, name.line) :
+                          v_store_string_text(attr.name, name.line));
+    }
     if (cf_str_eq(member.token.text, CF_STR_LIT("str"))) return binding_record(p, binding, name.line);
     p->lex = member;
     return binding_property(p, binding, expect(p, V_NAME, "a compile-time field property"));
@@ -607,7 +615,29 @@ static VStaticValue comptime_scalar(VParser *p) {
 static bool fold_string_chain(VParser *p, VStaticValue *value) {
     VLexer cursor = p->lex;
     VStaticValue result = *value;
-    while (cursor.token.kind == '.' && result.type == VT_STRING) {
+    while ((cursor.token.kind == '.' || cursor.token.kind == '[') && result.type == VT_STRING) {
+        if (cursor.token.kind == '[') {
+            if (binary_literal_size(result.value.string)) return false;
+            size_t n = strlen(g_cf.str_pool + result.value.string), lo = 0, hi = n;
+            v_advance(&cursor);
+            if (cursor.token.kind == V_INTEGER) {
+                lo = signed_integer_literal(cursor.token, false, VT_INT);
+                v_advance(&cursor);
+            }
+            if (cursor.token.kind != V_RANGE) return false;
+            v_advance(&cursor);
+            if (cursor.token.kind == V_INTEGER) {
+                hi = signed_integer_literal(cursor.token, false, VT_INT);
+                v_advance(&cursor);
+            }
+            if (cursor.token.kind != ']' || lo > hi || hi > n) return false;
+            v_advance(&cursor);
+            uint32_t out = cf_reserve_literal(hi - lo + 1);
+            memcpy(g_cf.str_pool + out, g_cf.str_pool + result.value.string + lo, hi - lo);
+            g_cf.str_pool[out + hi - lo] = 0;
+            result.value.string = out;
+            continue;
+        }
         v_advance(&cursor);
         VToken method = cursor.token;
         CfStr name = method.text;
@@ -623,8 +653,14 @@ static bool fold_string_chain(VParser *p, VStaticValue *value) {
         uint32_t argument = 0;
         bool has_arg = cursor.token.kind != ')';
         if (has_arg) {
-            if (cursor.token.kind != V_STRING && cursor.token.kind != V_RAWSTRING) return false;
-            argument = store_v_literal(cursor.token);
+            if (cursor.token.kind == V_NAME && p->core) {
+                int id = find_local(p, cursor.token.text);
+                if (id < 0 || !p->locals[id].literal_path) return false;
+                argument = p->locals[id].literal_path - 1;
+            } else {
+                if (cursor.token.kind != V_STRING && cursor.token.kind != V_RAWSTRING) return false;
+                argument = store_v_literal(cursor.token);
+            }
             if (binary_literal_size(argument)) return false;
             v_advance(&cursor);
         }
@@ -647,7 +683,9 @@ static bool fold_string_chain(VParser *p, VStaticValue *value) {
             result.value.string = out;
             continue;
         }
-        if (trim) {
+        if (has_arg && cf_str_eq(name, CF_STR_LIT("trim_string_left"))) {
+            if (m <= n && !memcmp(s, arg, m)) begin = m;
+        } else if (trim) {
             if (has_arg == !!(trim & V_TRIM_SPACE)) return false;
             const char *set = has_arg ? arg : " \t\n\v\f\r";
             if (trim & V_TRIM_LEFT) while (begin < end && strchr(set, s[begin])) begin++;
@@ -699,6 +737,22 @@ static bool comptime_scalar_condition(VParser *p, VStaticValue lhs) {
     if (lhs.type == VT_STRING && (kind(p) == V_IN || kind(p) == V_NOT_IN)) {
         bool negate = kind(p) == V_NOT_IN;
         v_advance(&p->lex);
+        if (take(p, '[')) {
+            bool found = false;
+            while (!take(p, ']')) {
+                VStaticValue item = comptime_scalar(p);
+                if (item.type != VT_STRING) cf_die(line(p), "V: expected a string in membership list");
+                found |= !literal_order(lhs.value.string, item.value.string);
+                if (!take(p, ',') && kind(p) != ']') cf_die(line(p), "V: expected ',' or ']'");
+            }
+            return found != negate;
+        }
+        if (kind(p) == V_NAME && p->core && find_local(p, token(p).text) >= 0 && peek(p) != '.') {
+            VStaticValue haystack = comptime_scalar(p);
+            if (haystack.type != VT_STRING || binary_literal_size(haystack.value.string) ||
+                binary_literal_size(lhs.value.string)) cf_die(line(p), "V: expected compile-time text");
+            return (strstr(g_cf.str_pool + haystack.value.string, g_cf.str_pool + lhs.value.string) != NULL) != negate;
+        }
         VToken name = expect(p, V_NAME, "a compile-time member");
         const VComptimeField *binding = find_comptime_binding(p, name.text);
         expect(p, '.', "'.' before attrs");
@@ -708,7 +762,7 @@ static bool comptime_scalar_condition(VParser *p, VStaticValue lhs) {
             cf_die(member.line, "V: expected member attributes");
         return attribute_contains(binding_attributes(binding), lhs.value.string, name.line) != negate;
     }
-    if (lhs.type == VT_STRING && kind(p) == '.') fold_string_chain(p, &lhs);
+    if (lhs.type == VT_STRING && (kind(p) == '.' || kind(p) == '[')) fold_string_chain(p, &lhs);
     VToken op = token(p);
     if (!static_comparison(op.kind)) {
         if (lhs.type != VT_BOOL) cf_die(op.line, "V: expected a compile-time comparison");

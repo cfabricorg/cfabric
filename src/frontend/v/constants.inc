@@ -1592,9 +1592,21 @@ static void register_constant(VParser *p, bool public, bool markused) {
     bool folded = false;
     VLexer expression = p->lex;
     VStaticValue path_literal;
+    const VConstant *source = kind(p) == V_NAME && (peek(p) == '.' || peek(p) == '[') ?
+                              find_constant(current_module(p), token(p).text) : NULL;
     if (literal_join_path(p, &path_literal)) {
         set_static_constant(&entry, path_literal);
         folded = true;
+    } else if (source && source->type == VT_STRING && !runtime_constant(source)) {
+        VStaticValue text = {.type = VT_STRING, .value = source->value};
+        v_advance(&p->lex);
+        if (fold_string_chain(p, &text) && ends_expression(kind(p))) {
+            set_static_constant(&entry, text);
+            folded = true;
+        } else {
+            entry.expression = expression;
+            skip_initializer_suffix(p, name.line);
+        }
     } else if ((kind(p) == V_STRING || kind(p) == V_RAWSTRING) && peek(p) == '.') {
         VLexer suffix = p->lex;
         v_advance(&suffix);
