@@ -4144,16 +4144,15 @@ static void sw_resolve_extensions(SwiftParser *p) {
 /* Reserve a core immediately but leave the signature untouched until the
  * parameter and result types have complete layouts across all files. */
 static void sw_defer_class_member(SwiftParser *p, SwFunc *m, const char *name, int line) {
-    if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many class methods");
-    sw_store_callable(m, name, g_cf.core_count++, NULL, NULL, 0, 0, 0);
+    int generic = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<");
+    if (!generic && g_cf.core_count >= MAX_CORES) sw_die(line, "too many class methods");
+    sw_store_callable(m, name, generic ? 0 : g_cf.core_count++, NULL, NULL, 0, 0, 0);
+    m->is_generic = generic;
     m->body_pos = p->lex.pos;
     m->body_line = p->lex.line;
     m->body_tok = p->lex.t;
-    sw_skip_parameters(p);
-    while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
-        sw_next(&p->lex);
-    sw_skip_block(p);
-    (void)sw_accept_sym(p, ";");
+    if (!generic) sw_skip_parameters(p);
+    sw_parse_generic_skip(p);
 }
 
 static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
@@ -4163,7 +4162,7 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
     p->type_scope = cd->type_id;
     for (int i = cd->has_init ? -1 : 0; i < cd->nmethods; i++) {
         SwFunc *m = i < 0 ? &cd->init : &cd->methods[i];
-        if (m->is_generic || m->is_getter) continue;
+        if (m->is_getter) continue;
         p->lex.pos = m->body_pos;
         p->lex.line = m->body_line;
         p->lex.t = m->body_tok;
@@ -4171,6 +4170,16 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         int allowed = p->inout_allowed;
         int initializer = !strcmp(m->name, "init");
         char (*labels)[48] = i < 0 ? cd->init_labels : cd->method_labels[i];
+        if (m->is_generic) {
+            char name[48];
+            cf_str_copy(name, sizeof(name), m->name);
+            int convenience = m->is_convenience;
+            sw_declare_generic_method(p, m, name, 3, (int)(cd - p->classes), i, 0, m->body_line);
+            SwGeneric *g = &p->generics[m->gen_index];
+            m->is_convenience = g->is_convenience = convenience;
+            if (initializer) memcpy(labels, g->param_labels, sizeof(cd->init_labels));
+            continue;
+        }
         p->inout_allowed = initializer ? 0 : 2;
         m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
                                      m->body_line, m, labels, 1);
@@ -5965,14 +5974,6 @@ void sw_class_def(SwiftParser *p) {
             SwFunc *init = index < 0 ? &cd->init : &cd->methods[index];
             cd->has_init = 1;
             sw_next(&p->lex);
-            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-                sw_declare_generic_method(p, init, "init", 3, (int)(cd - p->classes), index, 0, iline);
-                init->is_convenience = convenience;
-                p->generics[init->gen_index].is_convenience = convenience;
-                memcpy(index < 0 ? cd->init_labels : cd->method_labels[index],
-                       p->generics[init->gen_index].param_labels, sizeof(cd->init_labels));
-                continue;
-            }
             sw_defer_class_member(p, init, "init", iline);
             init->is_convenience = convenience;
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
@@ -5989,12 +5990,6 @@ void sw_class_def(SwiftParser *p) {
                 sw_die(mline, "duplicate method '%s'", mname);
             if (cd->nmethods == SW_MAX_CLASS_METHODS)
                 sw_die(mline, "too many methods in class '%s'", cd->name);
-            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-                SwFunc *m = &cd->methods[cd->nmethods++];
-                sw_declare_generic_method(p, m, mname, 3, (int)(cd - p->classes),
-                                          cd->nmethods - 1, 0, mline);
-                continue;
-            }
             sw_defer_class_member(p, &cd->methods[cd->nmethods++], mname, mline);
         } else {
             sw_die(p->lex.t.line,
