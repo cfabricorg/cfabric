@@ -4718,6 +4718,13 @@ static VValue load_element(VParser *p, VValue list, VValue index) {
     return value;
 }
 
+static bool fixed_matrix(VType type) {
+    VArrayType outer = array_of(type);
+    if (!outer.length || !array_type(outer.element)) return false;
+    VArrayType row = array_of(outer.element);
+    return row.length && !borrows_array(row.element);
+}
+
 static VValue transfer_array(VParser *p, VValue source, VValue owner, VRecordOperation operation, bool binding) {
     VType element = array_of(source.type).element;
     VValue length = array_length(p, source), capacity = array_capacity(p, source);
@@ -4762,13 +4769,40 @@ static VValue transfer_array(VParser *p, VValue source, VValue owner, VRecordOpe
         native_call(p, "memcpy", VT_POINTER, args, 3, 3);
         mark(p, copied);
     } else {
+        /* Preserve row descriptors for V indexing, but give fixed rows
+         * a single contiguous payload for element pointers and C interop. */
+        VValue matrix = {0};
+        uint32_t row_bytes = 0, payload = 0;
+        if (fixed_matrix(source.type)) {
+            VArrayType row = array_of(element);
+            uint32_t rows = array_of(source.type).length;
+            uint32_t alignment = storage_alignment(row.element);
+            uint64_t bytes = (uint64_t)row.length * element_stride(row.element);
+            if (bytes + V_ARRAY_HEADER > (INT32_MAX - alignment) / rows)
+                cf_die(line(p), "V: fixed matrix is too large");
+            row_bytes = (uint32_t)bytes;
+            payload = align_size(rows * V_ARRAY_HEADER, alignment);
+            matrix = allocate_linked(p, owner, constant(p, VT_USIZE, payload + rows * row_bytes),
+                                     alignment, "cannot allocate V matrix");
+        }
         uint16_t counter = slot(p);
         uint32_t head = label(p), finish = label(p);
         write_slot(p, counter, constant(p, VT_INT, 0));
         mark(p, head);
         VValue index = read_slot(p, VT_INT, counter);
         branch(p, OP_BRNZ, compare(p, CC_GE, index, length).wire, finish);
-        VValue item = copy_array_value(p, load_element(p, source, index), owner, operation);
+        VValue input = load_element(p, source, index);
+        VValue item;
+        if (matrix.type) {
+            uint16_t offset = op(p, OP_MUL, index.wire, constant(p, VT_USIZE, V_ARRAY_HEADER).wire);
+            item = (VValue){.type = element, .wire = op(p, OP_ADD, matrix.wire, offset)};
+            VValue cells = record_at(p, matrix, VT_POINTER, payload);
+            uint16_t start = op(p, OP_MUL, index.wire, constant(p, VT_USIZE, row_bytes).wire);
+            cells.wire = op(p, OP_ADD, cells.wire, start);
+            init_array(p, item, cells.wire, constant(p, VT_INT, array_of(element).length));
+            store_field(p, item, &array_data_owner, owner);
+            copy_bytes(p, cells, (VValue){.type = VT_POINTER, .wire = array_data(p, input)}, row_bytes);
+        } else item = copy_array_value(p, input, owner, operation);
         VValue dest = {.type = VT_POINTER, .wire = offset_elements(p, data.wire, index, element)};
         store_field(p, dest, &(VField){.type = element}, item);
         write_slot(p, counter, int_op(p, OP_ADD, index, constant(p, VT_INT, 1)));
@@ -12558,6 +12592,7 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
         if (!p->unsafe) cf_die(at, "V: casting an array reference to an element pointer requires unsafe");
         guard_or_panic(p, value.wire, "cannot cast a nil array reference to an element pointer");
         value.type = source_array;
+        if (fixed_matrix(source_array)) value = load_element(p, value, constant(p, VT_INT, 0));
         VValue result = {.type = reference, .wire = array_data(p, value)};
         if (array_of(source_array).element == VT_BYTE && byte_buffer_pointer(reference))
             result.buffer_capacity = array_capacity(p, value).wire + 1;
@@ -15707,8 +15742,15 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
                     if (gated) subscript = relative_index(p, collection_bound(p, subscript, name.line), array_length(p, base));
                     check_index_bounds(p, base, subscript, name.line);
                     VType element = array_of(base.type).element;
-                    base = element_address(p, base, subscript);
-                    storage = (VField){.type = element, .mutable = true};
+                    if (fixed_matrix(base.type) && (kind(p) == '=' || kind(p) == ',')) {
+                        /* Replacing a row must preserve the address of its cells. */
+                        VValue row = load_element(p, base, subscript);
+                        base = (VValue){.type = VT_POINTER, .wire = array_data(p, row)};
+                        storage = (VField){.type = element, .mutable = true, .inline_array = true};
+                    } else {
+                        base = element_address(p, base, subscript);
+                        storage = (VField){.type = element, .mutable = true};
+                    }
                     continue;
                 }
                 expect(p, '.', "'.' before assigned field");

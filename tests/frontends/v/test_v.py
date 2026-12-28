@@ -6964,6 +6964,22 @@ fn main() {
 """)
 
 
+def test_fixed_matrix_storage():
+    run(CFABRIC, "--lang=v", "-e", """
+fn main() {
+    mut rows := [[1, 2]!, [3, 4]!]!
+    unsafe {
+        ptr := &int(&rows)
+        assert ptr[2] == 3
+        rows[1][0] = 9
+        assert ptr[2] == 9
+        rows[1] = [10, 11]!
+        assert ptr[3] == 11
+    }
+}
+""")
+
+
 def test_pointer_inference_and_comparisons():
     run(CFABRIC, "--lang=v", "-e", """
 fn C.strlen(&i8) uint
@@ -8617,6 +8633,7 @@ def main():
     test_program_arguments()
     test_voidptr_argument_storage()
     test_inline_fields_and_reference_membership()
+    test_fixed_matrix_storage()
     test_pointer_inference_and_comparisons()
     test_instrumentation_attributes()
     test_conditional_functions()
