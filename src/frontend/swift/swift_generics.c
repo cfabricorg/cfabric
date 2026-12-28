@@ -501,6 +501,8 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
     /* Nested field specialization must not publish into our cache slot. */
     int iid = p->gen_type_inst_count++;
     p->gen_type_inst_tpl[iid] = -1;
+    p->gen_type_inst_nargs[iid] = nargs;
+    memcpy(p->gen_type_inst_args[iid], args, nargs * sizeof(*args));
     char tname[48];
     if (snprintf(tname, sizeof(tname), "%s__g%d", gt->name, iid) >= (int)sizeof(tname))
         sw_die(line, "generic type name too long");
@@ -549,6 +551,9 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
             off += fn;
         }
         sd->total_nvals = off;
+        /* Self is safe in method signatures once the value layout is known. */
+        p->gen_type_inst_tpl[iid] = tpl;
+        p->gen_type_inst_type[iid] = sd->type_id;
         sd->decl_line = gt->line;
         for (int i = 0; i < sd->nproto; i++) {
             const char *name = p->protocols[sd->protos[i]].name;
@@ -625,6 +630,9 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                 if (off > en->payload_nvals) en->payload_nvals = off;
             }
         }
+        /* Self is safe in method signatures once the value layout is known. */
+        p->gen_type_inst_tpl[iid] = tpl;
+        p->gen_type_inst_type[iid] = en->type_id;
         if (gt->nmethods > SW_MAX_METHODS)
             sw_die(line, "too many methods in generic type '%s'", gt->name);
         for (int i = 0; i < gt->nmethods; i++) {
@@ -661,8 +669,6 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         /* Class references have a fixed layout. Publish identity before
          * substituting the class's own name into field and init signatures. */
         p->gen_type_inst_tpl[iid] = tpl;
-        p->gen_type_inst_nargs[iid] = nargs;
-        memcpy(p->gen_type_inst_args[iid], args, nargs * sizeof(*args));
         p->gen_type_inst_type[iid] = cd->type_id;
         cd->nproto = gt->nproto;
         for (int i = 0; i < gt->nproto; i++) cd->protos[i] = gt->protos[i];
@@ -735,11 +741,6 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         sw_die(line, "internal: unknown generic type kind");
     }
 
-    p->gen_type_inst_tpl[iid] = tpl;
-    p->gen_type_inst_nargs[iid] = nargs;
-    for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
-        p->gen_type_inst_args[iid][k] = k < nargs ? args[k] : 0;
-    p->gen_type_inst_type[iid] = type_id;
     p->gen_type_build_count--;
     return type_id;
 }

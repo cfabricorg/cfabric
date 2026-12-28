@@ -1620,7 +1620,8 @@ int sw_parse_base_type(SwiftParser *p) {
             resolved = 1;
         }
         if (!resolved) {
-            SwGenericType *gt = sw_gen_type_find(p, name);
+            SwGenericType *gt = !strcmp(name, "Self") && p->generic_type_decl >= 0
+                ? &p->gen_types[p->generic_type_decl] : sw_gen_type_find(p, name);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
                 if (!gt)
                     sw_die(line, "'%s' is not a generic type", name);
@@ -1648,8 +1649,8 @@ int sw_parse_base_type(SwiftParser *p) {
                 t = dependent ? sw_type_intern(p, SW_T_APPLICATION, (int)(gt - p->gen_types),
                                                sw_callback_parameters(p, args, nargs) - 1)
                               : sw_instantiate_generic_type(p, gt, args, nargs, line);
-            } else if (gt && p->generic_type_decl == (int)(gt - p->gen_types) && gt->kind == 3) {
-                /* A class name in its own signature means the current specialization. */
+            } else if (gt && p->generic_type_decl == (int)(gt - p->gen_types)) {
+                /* Self or the bare type name in its own signature means the current specialization. */
                 int args[SW_MAX_GEN_PARAMS];
                 for (int i = 0; i < gt->ntypes; i++) args[i] = sw_type_intern(p, SW_T_PARAM, i, 0);
                 t = sw_type_intern(p, SW_T_APPLICATION, p->generic_type_decl,
