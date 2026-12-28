@@ -195,9 +195,21 @@ bool v_spawn_native_c(const char *source, const char *object, VCCJob *job) {
     size_t flag_count, pkg_count;
     char *const *flags = v_source_cflags(&flag_count);
     char *const *pkg_flags = cf_pkg_config_cflags(g_cf.packages, &pkg_count);
-    char **args = calloc(16 + includes * 2 + defines + flag_count + pkg_count, sizeof(*args));
+    char **args = calloc(20 + includes * 2 + defines + flag_count + pkg_count, sizeof(*args));
     if (!args) cf_die(0, "cannot allocate V C header compiler arguments");
     size_t argc = c_driver_args(args, true);
+#ifdef __APPLE__
+    /* Generated probes have a .c extension even when the imported headers
+     * depend on Objective-C declarations from Apple frameworks. */
+    if (!v_c_compiler) {
+        for (size_t i = 0; i < flag_count; i++) {
+            if (strcmp(flags[i], "-fobjc-arc")) continue;
+            args[argc++] = "-x";
+            args[argc++] = "objective-c";
+            break;
+        }
+    }
+#endif
     for (size_t i = 0; i < includes; i++) {
         args[argc++] = "-I";
         args[argc++] = g_cf.inc_dirs[i];
@@ -749,9 +761,8 @@ bool v_probe_c_record(const uint16_t *files, size_t file_count, CfStr name, bool
 typedef struct {
     const uint16_t *files;
     size_t count;
-    CfStr name;
-    uint64_t *bits;
-    bool *is_unsigned;
+    VCInteger *values;
+    size_t length;
 } VCIntegerProbe;
 
 static bool write_c_integer(FILE *out, void *data) {
@@ -759,21 +770,35 @@ static bool write_c_integer(FILE *out, void *data) {
     standard_headers(out);
     for (size_t i = 0; i < probe->count; i++)
         if (!write_directives(out, probe->files[i])) return false;
-    fprintf(out, "#define CFABRIC_V_PROBE_VALUE ((%.*s) | 0)\n", CF_STR_FMT(probe->name));
     if (!cf_c_probe_begin(out)) return false;
-    for (unsigned shift = 0; shift < 64; shift += 8)
-        fprintf(out, "(((uint64_t)CFABRIC_V_PROBE_VALUE >> %u) & 255),\n", shift);
-    return fputs("((__typeof__(CFABRIC_V_PROBE_VALUE))-1 > (__typeof__(CFABRIC_V_PROBE_VALUE))0),\n"
-                 "0,0,0};\n", out) != EOF;
+    for (size_t i = 0; i < probe->length; i++) {
+        fprintf(out, "\n#define CFABRIC_V_PROBE_VALUE ((%.*s) | 0)\n", CF_STR_FMT(probe->values[i].name));
+        for (unsigned shift = 0; shift < 64; shift += 8)
+            fprintf(out, "(((uint64_t)CFABRIC_V_PROBE_VALUE >> %u) & 255),\n", shift);
+        fputs("((__typeof__(CFABRIC_V_PROBE_VALUE))-1 > (__typeof__(CFABRIC_V_PROBE_VALUE))0),\n"
+              "0,0,0,\n#undef CFABRIC_V_PROBE_VALUE\n", out);
+    }
+    return fputs("};\n", out) != EOF;
 }
 
 static bool read_c_integer(FILE *in, void *data) {
     VCIntegerProbe *probe = data;
-    uint32_t low, high, sign;
-    if (!cf_c_probe_u32(in, &low) || !cf_c_probe_u32(in, &high) || !cf_c_probe_u32(in, &sign)) return false;
-    *probe->bits = (uint64_t)high << 32 | low;
-    *probe->is_unsigned = sign != 0;
+    for (size_t i = 0; i < probe->length; i++) {
+        uint32_t low, high, sign;
+        if (!cf_c_probe_u32(in, &low) || !cf_c_probe_u32(in, &high) || !cf_c_probe_u32(in, &sign)) return false;
+        probe->values[i].bits = (uint64_t)high << 32 | low;
+        probe->values[i].is_unsigned = sign != 0;
+    }
     return true;
+}
+
+bool v_probe_c_integers(const uint16_t *files, size_t count, VCInteger *values, size_t length) {
+    for (size_t i = 0; i < count; i++) {
+        if (!directive_lists[files[i]].head) continue;
+        VCIntegerProbe probe = {files, count, values, length};
+        return cf_c_probe(&probe, write_c_integer, read_c_integer, v_compile_native_c);
+    }
+    return false;
 }
 
 /* Textual fallback for C integer constants when the host-cc probe cannot
@@ -1108,11 +1133,11 @@ static bool scan_header_file(const char *path, CfStr name, uint64_t *bits, bool 
 }
 
 bool v_probe_c_integer(const VProgram *program, const uint16_t *files, size_t count, CfStr name, uint64_t *bits, bool *is_unsigned) {
-    for (size_t i = 0; i < count; i++) {
-        if (!directive_lists[files[i]].head) continue;
-        VCIntegerProbe probe = {files, count, name, bits, is_unsigned};
-        if (cf_c_probe(&probe, write_c_integer, read_c_integer, v_compile_native_c)) return true;
-        break;
+    VCInteger value = {.name = name};
+    if (v_probe_c_integers(files, count, &value, 1)) {
+        *bits = value.bits;
+        *is_unsigned = value.is_unsigned;
+        return true;
     }
     /* Probe failed (e.g. freestanding headers clash with the host C
      * library): scan the included headers textually for the constant. */
