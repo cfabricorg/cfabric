@@ -104,6 +104,7 @@ typedef struct {
     unsigned inline_nodes;
     Intent *intents;
     int forall_scope;
+    Expr *view_extent;
     Symbol *reduction, *promotion;
     bool metal, arrays, reducing, ctypes, math, math_used;
     bool min_used[F64 + 1], max_used[F64 + 1];

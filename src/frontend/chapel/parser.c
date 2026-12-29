@@ -223,6 +223,41 @@ static Expr *call(Parser *p, Symbol *s) {
     return e;
 }
 
+/* A full axis of an exported descriptor supplies an implicit reduction
+ * index. Reuse the indexed IR so SIMD and GPU matching see the same dot. */
+static Expr *view_element(Parser *p, Symbol *s, Expr *e) {
+    bool bracket = take(p, "[");
+    if (!bracket && s->view->rank != 1) ch_error(p, e->token, "expected rank-one view operand");
+    int retained = 0;
+    for (int i = 0; i < s->view->rank; i++) {
+        if (i) expect(p, ",");
+        Expr *index;
+        if (!bracket || take(p, "..")) {
+            if (++retained > 1) ch_error(p, e->token, "expected one full axis in view reduction");
+            Expr *extent = s->view->hi[i];
+            if (!p->reduction) {
+                p->reduction = ch_alloc(p, sizeof(Symbol));
+                p->reduction->id = ++p->next_id;
+                p->reduction->type = I64;
+                p->reduction->immutable = true;
+                p->view_extent = extent;
+            }
+            if (!p->view_extent || p->view_extent->symbol != extent->symbol)
+                ch_error(p, e->token, "view reduction requires a common extent");
+            index = node(p, VARIABLE, e->token, I64, NULL, NULL);
+            index->symbol = p->reduction;
+        } else {
+            index = expression(p, 1);
+            check_value(p, I64, index);
+        }
+        if (i) e->right = index;
+        else e->left = index;
+    }
+    if (bracket) expect(p, "]");
+    e->kind = INDEX;
+    return e;
+}
+
 static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
     if (s->domain && take(p, ".")) {
         expect(p, "size");
@@ -234,6 +269,7 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
     Expr *e = node(p, VARIABLE, t, s->type, NULL, NULL);
     e->symbol = s;
     if (s->pointer) {
+        if (p->reducing && s->view) return view_element(p, s, e);
         expect(p, "[");
         e->kind = INDEX;
         e->left = expression(p, 1);
@@ -257,6 +293,7 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
     }
     if (p->promotion) conform(p, p->promotion, s, false);
     else if (p->reducing) {
+        if (p->view_extent) ch_error(p, t, "view reduction requires a common extent");
         if (!p->reduction) p->reduction = s;
         conform(p, p->reduction, s, false);
     } else if (!s->slice || !lhs) ch_error(p, t, "expected array indices");
@@ -434,7 +471,8 @@ static Expr *primary(Parser *p) {
             p->reducing = false;
             if (!p->reduction || (logical ? arg->type != BOOL : arg->type < I32))
                 ch_error(p, t, "expected compatible array reduction");
-            Expr *r = node(p, REDUCE, t, arg->type, arg, NULL);
+            Expr *r = node(p, REDUCE, t, arg->type, arg, p->view_extent);
+            p->view_extent = NULL;
             r->symbol = p->reduction;
             p->reduction = NULL;
             return r;

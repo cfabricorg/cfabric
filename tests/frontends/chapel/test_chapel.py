@@ -2059,7 +2059,12 @@ class Chapel(unittest.TestCase):
             self.assertIn(op, result.stdout)
         self.assertIn("// cf_arg in w f32 rows cols", result.stdout)
         self.reject(src.read_text().replace("const ref w", "ref w"), "const ref")
-        self.reject(src.read_text().replace("w[row, i]", "w[i]"), "expected")
+        self.reject(src.read_text().replace("w[row, ..]", "w[row]"), "expected")
+        self.reject(src.read_text().replace("w[row, ..]", "w[.., row]"), "common extent")
+        indexed = src.read_text().replace("(x * w[row, ..])", "[i in 0..<cols] x[i] * w[row, i]")
+        for target in ("cuda", "metal"):
+            opts = ["--gpu="+target, "--gpu-auto-loop"]
+            self.assertEqual(run(*opts, src).stdout, run(*opts, "--lang=chapel", "-e", indexed).stdout)
         with tempfile.TemporaryDirectory() as d:
             obj = Path(d) / "views.o"
             result = run("--netlist", "-c", "-o", obj, src)

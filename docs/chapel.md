@@ -80,6 +80,12 @@ forall row in 0..<3 do y[row] = + reduce (w[row, ..] * x);
 writeln(+ reduce y);  // 18
 ```
 
+For exported strided inputs, use one whole vector or one retained
+axis in a reduction. [project_views.chpl](../examples/chapel/project_views.chpl)
+uses `+ reduce (x * w[row, ..])`. Both operands use the same extent
+argument. The compiler lowers this directly to the indexed reduction,
+including on GPU targets. The caller supplies element offsets and strides.
+
 Selectors are evaluated once. Views borrow the original allocation and
 do not own or free it. The reduction reads both inputs directly.
 A whole-slice assignment that might overwrite an input snapshots its
