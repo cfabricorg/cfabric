@@ -31,10 +31,10 @@ int cf_metal_launch(const char *source, uint64_t *args, unsigned nargs,
 
 int cf_metal_launch_profile(const char *source, uint64_t *args, unsigned nargs,
                             unsigned char *globals, size_t globals_bytes,
-                            unsigned blocks, unsigned threads,
-                            double *compile_ms, double *launch_ms) {
+                            unsigned grid, unsigned group_size,
+                            CfMetalLaunchProfile *profile) {
     (void)source; (void)args; (void)nargs; (void)globals; (void)globals_bytes;
-    (void)blocks; (void)threads; (void)compile_ms; (void)launch_ms;
+    (void)grid; (void)group_size; (void)profile;
     return metal_unavailable();
 }
 
