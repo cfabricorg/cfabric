@@ -997,6 +997,21 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             statements(p, s->body);
             emit(p, "}\n");
             break;
+        case READ_STMT:
+            if (sym->type == I32)
+                emit(p, "if (scanf(\"%%d\", &v%d) != 1) { printf(\"Chapel readln failed\\n\"); exit(1); }\n", sym->id);
+            else if (sym->type == I64)
+                emit(p, "if (scanf(\"%%lld\", &v%d) != 1) { printf(\"Chapel readln failed\\n\"); exit(1); }\n", sym->id);
+            else if (sym->type == F32)
+                emit(p, "if (scanf(\"%%f\", &v%d) != 1) { printf(\"Chapel readln failed\\n\"); exit(1); }\n", sym->id);
+            else if (sym->type == F64)
+                emit(p, "if (scanf(\"%%lf\", &v%d) != 1) { printf(\"Chapel readln failed\\n\"); exit(1); }\n", sym->id);
+            else if (sym->type == BOOL)
+                emit(p, "{ int ch_read = 0; if (scanf(\"%%d\", &ch_read) != 1) { printf(\"Chapel readln failed\\n\"); exit(1); } v%d = ch_read != 0; }\n", sym->id);
+            else
+                emit(p, "{ char *ch_buf = (char *)malloc(1024); if (!ch_buf) { printf(\"Chapel allocation failed\\n\"); exit(1); } "
+                        "ch_buf[0] = 0; if (scanf(\" %%1023[^\\n]\", ch_buf) != 1) ch_buf[0] = 0; v%d = ch_buf; }\n", sym->id);
+            break;
         case HALT_STMT:
             emit(p, "{ const char *ch_halt = ");
             if (value) expr(p, value);
@@ -1501,10 +1516,11 @@ void ch_lower(Parser *p) {
                           "extern float roundf(float); extern double round(double);\n"
                           "extern float truncf(float); extern double trunc(double);\n"
                           "extern long long llabs(long long);\n");
+    if (p->read_used) emit(p, "extern int scanf(const char *, ...);\n");
     if (p->halt_used) emit(p, "extern long write(int, const void *, unsigned long);\n"
         "extern unsigned long strlen(const char *);\n");
     unsigned str_ops = p->str_ops;
-    bool str_malloc = (str_ops & (STR_CAT | STR_STRIP | STR_TOSTR)) != 0;
+    bool str_malloc = (str_ops & (STR_CAT | STR_STRIP | STR_TOSTR)) != 0 || p->read_used;
     bool str_length = (str_ops & (STR_LEN | STR_CAT | STR_INDEX | STR_FIND | STR_COUNT |
                                   STR_STRIP | STR_STARTS | STR_ENDS | STR_TOSTR)) != 0;
     if (str_length) emit(p, "extern unsigned long strlen(const char *);\n");

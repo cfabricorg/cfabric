@@ -991,7 +991,10 @@ static Domain *named_domain(Parser *p) {
     for (Symbol *s = p->symbols; s; s = s->previous) {
         if (!at(p, s->name.text)) continue;
         if (s->type != UNKNOWN || !s->domain) return NULL;
+        /* `D.low` and friends are range bounds, not a bare domain. */
+        Scanner saved = ch_position(p);
         pop(p);
+        if (at(p, ".")) { ch_restore_source(p, saved); return NULL; }
         return s->domain;
     }
     return NULL;
@@ -1921,6 +1924,18 @@ static Stmt *parse_statement(Parser *p) {
                 } while (take(p, ","));
                 expect(p, ")");
             }
+        } else if (take(p, "readln")) {
+            s->kind = READ_STMT;
+            p->read_used = true;
+            expect(p, "(");
+            Lexeme name = identifier(p);
+            Symbol *v = lookup(p, name);
+            if (v->immutable || v->domain || v->pointer || v->is_tuple || v->procedure ||
+                (v->type != I32 && v->type != I64 && v->type != F32 && v->type != F64 &&
+                 v->type != BOOL && v->type != STRING))
+                ch_error(p, name, "readln requires a mutable scalar variable");
+            s->symbol = v;
+            expect(p, ")");
         } else if (take(p, "halt")) {
             s->kind = HALT_STMT;
             p->halt_used = true;
@@ -2357,7 +2372,8 @@ static bool config_declaration(Parser *p, Stmt **out) {
         conversion->intrinsic = true;
     } else if (take(p, "use")) {
         if (take(p, "CTypes")) p->ctypes = true;
-        else if (take(p, "Types")) { /* available by default */ }
+        else if (take(p, "Types") || take(p, "IO") || take(p, "Sort") || take(p, "Random") ||
+                 take(p, "Time") || take(p, "Memory") || take(p, "String")) { /* accepted */ }
         else if (take(p, "GPU")) p->gpu_module = true;
         else if (take(p, "Math")) p->math = p->math_used = true;
         else {

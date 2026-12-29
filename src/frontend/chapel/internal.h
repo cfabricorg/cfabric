@@ -77,7 +77,7 @@ typedef struct Intent {
 
 typedef enum { DECL, ASSIGN, OUTPUT, IF_STMT, WHILE_STMT, FOR_STMT,
                BLOCK, ON_GPU, REINDEX, CHECK_SHAPE, LOCATE, SHARED_ARRAY, SYNC_THREADS, PROCEDURE, RETURN_STMT, CALL_STMT,
-               BREAK_STMT, CONTINUE_STMT, SELECT_STMT, HALT_STMT } StmtKind;
+               BREAK_STMT, CONTINUE_STMT, SELECT_STMT, HALT_STMT, READ_STMT } StmtKind;
 struct Stmt {
     StmtKind kind;
     Lexeme token;
@@ -122,7 +122,7 @@ typedef struct {
     Expr *view_extent;
     Symbol *reduction, *promotion;
     bool infer_array, gpu_module;
-    bool metal, arrays, reducing, ctypes, math, math_used, pow_used, strings, halt_used;
+    bool metal, arrays, reducing, ctypes, math, math_used, pow_used, strings, halt_used, read_used;
     unsigned str_ops;
     int loop_depth;
     bool loop_parallel;
