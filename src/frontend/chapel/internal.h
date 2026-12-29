@@ -41,7 +41,7 @@ struct Symbol {
     struct Generic *generic;
     Module *imported;
     Symbol *conversion;  /* Packed storage interpretation for host bindings. */
-    Expr *param;
+    Expr *param, *default_value;
     Domain *domain;      /* Named domain or array shape. */
     Domain *view;        /* Exported zero-based view with element strides. */
     bool shared, stack_storage;
@@ -55,13 +55,13 @@ struct Symbol {
     Symbol *previous, *params, *next_param, *next_array;
 };
 
-typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, STRING_LENGTH, ARRAY_LITERAL, MAXIMUM, MINIMUM, REDUCE } ExprKind;
+typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, STRING_LENGTH, ARRAY_LITERAL, TERNARY, MAXIMUM, MINIMUM, REDUCE } ExprKind;
 struct Expr {
     ExprKind kind;
     Lexeme token;
     Type type;
     Symbol *symbol;
-    Expr *left, *right, *next;
+    Expr *left, *right, *next, *cond;
     int depth, ordinal;
 };
 
@@ -79,7 +79,7 @@ struct Stmt {
     Lexeme token;
     Symbol *symbol;
     Expr *value, *high, *count, *step;
-    bool inclusive, newline, post;
+    bool inclusive, newline, post, chars;
     Domain *domain;
     Symbol *indices[MAX_RANK];
     const char *accumulate;

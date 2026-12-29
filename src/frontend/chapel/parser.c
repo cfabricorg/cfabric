@@ -156,6 +156,15 @@ typedef struct Actual {
 
 static Symbol *specialize(Parser *p, struct Generic *generic, Actual **runtime);
 
+static bool uses_formal(Expr *e, Symbol *params) {
+    if (!e) return false;
+    if (e->kind == VARIABLE)
+        for (Symbol *a = params; a; a = a->next_param)
+            if (e->symbol == a) return true;
+    return uses_formal(e->left, params) || uses_formal(e->right, params) ||
+           uses_formal(e->cond, params) || uses_formal(e->next, params);
+}
+
 static Expr *call(Parser *p, Symbol *s) {
     expect(p, "(");
     Actual *runtime = NULL;
@@ -174,7 +183,16 @@ static Expr *call(Parser *p, Symbol *s) {
     Symbol *actual = NULL;
     for (Symbol *arg = s->params; arg; arg = arg->next_param) {
         if (generic) ch_restore_source(p, runtime->start);
-        else if (arg != s->params) expect(p, ",");
+        else if (arg != s->params && !take(p, ",")) {
+            if (!arg->default_value) expect(p, ",");
+        }
+        if (!generic && arg->default_value && at(p, ")")) {
+            if (uses_formal(arg->default_value, s->params))
+                ch_error(p, arg->name, "default argument cannot reference another formal");
+            *tail = arg->default_value;
+            tail = &(*tail)->next;
+            continue;
+        }
         if (arg->view) ch_error(p, arg->name, "view exports require a host descriptor");
         if (runtime && runtime->value) {
             *tail = runtime->value;
@@ -488,15 +506,27 @@ static Expr *type_predicate(Parser *p) {
 static Expr *primary(Parser *p) {
     Lexeme t = p->token;
     if (take(p, "if")) {
-        bool test = param_condition(p, expression(p, 1));
+        Expr *test = expression(p, 1);
+        check_value(p, BOOL, test);
         expect(p, "then");
-        Expr *value = NULL;
-        if (test) value = expression(p, 1);
-        else skip_expr(p);
+        if (constant(test)) {
+            bool value = param_condition(p, test);
+            Expr *chosen = NULL;
+            if (value) chosen = expression(p, 1);
+            else skip_expr(p);
+            expect(p, "else");
+            if (!value) return expression(p, 1);
+            skip_expr(p);
+            return chosen;
+        }
+        Expr *a = expression(p, 1);
         expect(p, "else");
-        if (!test) return expression(p, 1);
-        skip_expr(p);
-        return value;
+        Expr *b = expression(p, 1);
+        if (a->type != b->type || a->type <= VOID_TYPE)
+            ch_error(p, t, "conditional branches must share one type");
+        Expr *e = node(p, TERNARY, t, a->type, a, b);
+        e->cond = test;
+        return e;
     }
     if (take(p, "(")) {
         Expr *e = expression(p, 1);
@@ -1043,6 +1073,12 @@ static void loop(Parser *p, Stmt *s) {
         }
         expect(p, ")");
         s->domain = inputs[0]->domain;
+    } else if (find_symbol(p, p->token) && find_symbol(p, p->token)->type == STRING &&
+               !find_symbol(p, p->token)->procedure) {
+        Symbol *str = lookup(p, identifier(p));
+        s->chars = true;
+        s->value = node(p, VARIABLE, s->token, STRING, NULL, NULL);
+        s->value->symbol = str;
     } else if (take(p, "{")) {
         s->domain = domain_literal(p);
         expect(p, "}");
@@ -1108,7 +1144,8 @@ static void loop(Parser *p, Stmt *s) {
     }
     for (int i = 0; i < count; i++) {
         Symbol *a = inputs[i];
-        Symbol *iv = bind(p, names[i], a && a->type ? a->type : I64, !a || !a->type || a->immutable);
+        Symbol *iv = s->chars ? bind(p, names[i], STRING, true)
+                              : bind(p, names[i], a && a->type ? a->type : I64, !a || !a->type || a->immutable);
         if (yield) yield->symbol = iv;
         else if (!i) s->symbol = iv;
         if (a) {
@@ -1534,6 +1571,13 @@ static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
             (*next)->domain = shape;
             (*next)->borrowed = ref;
             (*next)->query = defines;
+            if (take(p, "=")) {
+                if (args || shape)
+                    ch_error(p, arg, "default argument requires a concrete scalar formal");
+                Expr *value = expression(p, 1);
+                check_value(p, type, value);
+                (*next)->default_value = value;
+            }
             next = &(*next)->next_param;
         } while (take(p, ","));
         expect(p, ")");
@@ -1577,7 +1621,7 @@ static void procedure_body(Parser *p, Symbol *fn) {
 
 #include "specialize.inc"
 
-static bool config_declaration(Parser *p);
+static bool config_declaration(Parser *p, Stmt **out);
 
 static Module *load_module(Parser *p, Lexeme name) {
     for (Module *m = p->modules; m; m = m->next) {
@@ -1609,7 +1653,7 @@ static Module *load_module(Parser *p, Lexeme name) {
         expect(p, name.text);
         expect(p, "{");
     }
-    while (config_declaration(p)) {}
+    while (config_declaration(p, NULL)) {}
     if (wrapped) expect(p, "}");
     if (p->token.kind != END)
         ch_error(p, p->token, "expected a configuration declaration or inline procedure");
@@ -1710,7 +1754,7 @@ void chapel_tune_space(const char *source, const char *path, const ChapelOptions
     ch_destroy(&p);
 }
 
-static bool config_declaration(Parser *p) {
+static bool config_declaration(Parser *p, Stmt **out) {
     if (at(p, "@")) {
         Scanner saved = ch_position(p);
         pop(p);
@@ -1725,7 +1769,13 @@ static bool config_declaration(Parser *p) {
         expect(p, ";");
     } else if (take(p, "type")) {
         type_alias(p, config);
-    } else if (config) ch_error(p, p->token, "expected config param or config type");
+    } else if (config && (at(p, "const") || at(p, "var"))) {
+        if (!out) ch_error(p, p->token, "config constants require module scope");
+        Stmt *decl = ch_alloc(p, sizeof(*decl));
+        declaration(p, decl, true);
+        expect(p, ";");
+        *out = decl;
+    } else if (config) ch_error(p, p->token, "expected config param, const or type");
     else if (take(p, "inline")) {
         expect(p, "proc");
         procedure(p, false, true);
@@ -1768,7 +1818,11 @@ void ch_parse(Parser *p) {
         expect(p, "{");
     }
     while (p->token.kind != END && !(wrapped && at(p, "}"))) {
-        if (config_declaration(p)) continue;
+        Stmt *cfg = NULL;
+        if (config_declaration(p, &cfg)) {
+            if (cfg) { *main = cfg; while (*main) main = &(*main)->next; }
+            continue;
+        }
         if (take(p, "iter")) { iterator_decl(p); continue; }
         bool exported = take(p, "export");
         if (exported || at(p, "proc")) {

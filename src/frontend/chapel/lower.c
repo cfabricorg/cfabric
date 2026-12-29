@@ -434,6 +434,15 @@ static void expr(Parser *p, Expr *e) {
     }
     case ARRAY_LITERAL:
         ch_error(p, e->token, "array literal requires an array assignment");
+    case TERNARY:
+        emit(p, "((");
+        expr(p, e->cond);
+        emit(p, ") ? (");
+        expr(p, e->left);
+        emit(p, ") : (");
+        expr(p, e->right);
+        emit(p, "))");
+        break;
     case REDUCE:
         ch_error(p, e->token, "unsupported nested reduction expression");
     case MAXIMUM:
@@ -520,6 +529,17 @@ static void block(Parser *p, Stmt *s) {
 }
 
 static void range_loop(Parser *p, Stmt *s) {
+    if (s->chars) {
+        int id = s->symbol->id;
+        emit(p, "{ const char *ch_s%d = ", id);
+        expr(p, s->value);
+        emit(p, ";\nfor (unsigned long ch_i%d = 0; ch_s%d[ch_i%d]; ch_i%d++) {\n"
+                "char ch_b%d[2] = { ch_s%d[ch_i%d], 0 };\nconst char *v%d = ch_b%d;\n",
+             id, id, id, id, id, id, id, id, id);
+        statements(p, s->body);
+        emit(p, "}}\n");
+        return;
+    }
     if (s->symbol->element_of) {
         int id = s->symbol->id;
         /* Preserve the checked int extent on rank-one zip loops. The
