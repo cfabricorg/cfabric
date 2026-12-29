@@ -69,6 +69,7 @@ enum ArmRelocKind {
 typedef struct {
     uint32_t offset;
     uint32_t target;
+    int32_t addend;
     uint8_t reg;
     uint8_t kind;
 } ArmReloc;
@@ -382,7 +383,7 @@ static void reserve_relocations(uint32_t required) {
 
 static void a_reloc(uint32_t rd, enum ArmRelocKind kind, uint32_t target) {
     reserve_relocations(s_reloc_count + 1);
-    s_relocs[s_reloc_count++] = (ArmReloc){s_off, target, (uint8_t)rd, (uint8_t)kind};
+    s_relocs[s_reloc_count++] = (ArmReloc){s_off, target, 0, (uint8_t)rd, (uint8_t)kind};
 
     /* Reserve the same instruction widths as the linker expressions below.
      * Internal branch and literal-pool displacements stay valid as written. */
@@ -409,7 +410,8 @@ static void a_reloc(uint32_t rd, enum ArmRelocKind kind, uint32_t target) {
     emit32(0x91000000u | (rd << 5) | rd); /* replaced by add or ldr */
 }
 
-static uint32_t global_id_at_offset(uint32_t offset) {
+static uint32_t global_id_at_offset(uint32_t offset, int32_t *addend) {
+    if (addend) *addend = 0;
     uint32_t lo = 0, hi = g_cf.global_count;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
@@ -421,6 +423,17 @@ static uint32_t global_id_at_offset(uint32_t offset) {
      * so globals[] is not always strictly ordered by data_off. */
     for (uint32_t i = 0; i < g_cf.global_count; i++) {
         if (g_cf.globals[i].data_off == offset) return i;
+    }
+    /* Object references may point inside a global (e.g. a field of a
+     * synthesized static aggregate); relocate against the containing object
+     * and carry the interior displacement as an addend. */
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *gv = &g_cf.globals[i];
+        if (gv->byte_size && offset >= gv->data_off &&
+            offset - gv->data_off < gv->byte_size) {
+            if (addend) *addend = (int32_t)(offset - gv->data_off);
+            return i;
+        }
     }
     cf_die(0, "ARM64 object: no global at offset %u", offset);
 }
@@ -2425,10 +2438,12 @@ static void emit_one_core_arm64(IPCore *core) {
             if (gn->op == OP_GLOB_ADDR && !(gn->flags & FLAG_DEAD)) {
                 uint32_t width = cf_mem_width(MEM_AUX_KIND(kn->aux));
                 if (object) {
-                    uint32_t gid = global_id_at_offset((uint32_t)gn->imm);
+                    int32_t addend = 0;
+                    uint32_t gid = global_id_at_offset((uint32_t)gn->imm, &addend);
                     const GlobalVar *gv = &g_cf.globals[gid];
                     uint32_t align = gv->alignment ? (uint32_t)gv->alignment : cf_type_align(gv->type);
-                    if (!gv->thread_local && (gv->is_static || gv->visibility > VIS_DEFAULT) &&
+                    if (addend == 0 && !gv->thread_local &&
+                        (gv->is_static || gv->visibility > VIS_DEFAULT) &&
                         align >= width) {
                         s_glob_fold_gid[kn->in0] = gid;
                         s_glob_fold_gid[k] = gid;
@@ -3602,7 +3617,10 @@ static void emit_one_core_arm64(IPCore *core) {
             if (fold_glob && s_glob_fold_gid[i] != UINT32_MAX) break; /* folded into MEM_LD/ST */
             uint32_t rd = dst_int_reg(n, 8);
             if (object) {
-                a_reloc(rd, RELOC_GLOBAL, global_id_at_offset((uint32_t)n->imm));
+                int32_t addend = 0;
+                uint32_t gid = global_id_at_offset((uint32_t)n->imm, &addend);
+                a_reloc(rd, RELOC_GLOBAL, gid);
+                s_relocs[s_reloc_count - 1].addend = addend;
             } else if (g_cf.cli_flags & CLI_HOSTED_EXE) {
                 a_reloc(rd, RELOC_DATA, (uint32_t)n->imm);
             } else if (is_bm) {
@@ -5068,7 +5086,7 @@ typedef struct {
 
 static ArmSymbolRef arm_reloc_symbol(const ArmReloc *addr, char local[32], bool *got) {
     unsigned id = addr->target;
-    ArmSymbolRef target = { .prefix = "" };
+    ArmSymbolRef target = { .prefix = "", .addend = addr->addend };
     *got = true;
     switch (addr->kind) {
     case RELOC_CALL:

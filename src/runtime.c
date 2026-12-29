@@ -1446,6 +1446,7 @@ static int link_trace_enabled(void) {
 }
 
 void cf_link_add_sym(const char *name, int is_code, uint32_t value, uint32_t body_value) {
+    ensure_link_state();
     /* Dropping the symbol here used to be silent: the program's own definition
      * never entered the table, so a later reference fell through to the host
      * dlsym() and bound to whatever same-named libc/Host symbol existed -- or
@@ -1474,6 +1475,7 @@ static uint32_t link_hash(const char *s) {
  * emit, interleaved with the per-TU cf_link_add_sym() calls, so the index is
  * built lazily rather than at insert time. */
 static void link_index_sync(void) {
+    ensure_link_state();
     if (link_state->sym_indexed == link_state->sym_count) return;
     for (uint32_t i = link_state->sym_indexed; i < link_state->sym_count; i++) {
         uint32_t b = link_hash(link_state->syms[i].name) & (CF_LINK_HASH_BUCKETS - 1);
@@ -1484,12 +1486,13 @@ static void link_index_sync(void) {
 }
 
 void cf_link_definition(const char *path, int strong) {
+    ensure_link_state();
     CfLinkSym *sym = &link_state->syms[link_state->sym_count - 1];
     sym->path = path;
     sym->strong = strong;
 }
 
-int cf_link_strong(uint32_t index) { return link_state->syms[index].strong; }
+int cf_link_strong(uint32_t index) { ensure_link_state(); return link_state->syms[index].strong; }
 
 /* Check the merged table after worker mappings have been released. */
 void cf_link_check_definitions(void) {
@@ -1523,6 +1526,7 @@ static int link_find(const char *name, int code_only) {
  * reference to a symbol that nothing has defined yet. CORE capabilities are
  * compiled from that signal, so they cost nothing when unused. */
 int cf_link_reloc_pending(const char *name) {
+    if (!link_state) return 0;
     for (uint32_t i = 0; i < link_state->reloc_count; i++)
         if (strcmp(link_state->relocs[i].name, name) == 0) return 1;
     return 0;
@@ -1560,6 +1564,7 @@ void *cf_link_lookup_body(const char *name) {
 }
 
 void cf_link_record_reloc(uint32_t patch_off, const char *name) {
+    ensure_link_state();
     if (link_state->reloc_count >= CF_LINK_MAX_RELOCS) {
         cf_die(0, "link: too many relocations (max %d)", CF_LINK_MAX_RELOCS);
     }
@@ -1572,13 +1577,15 @@ void cf_link_record_reloc(uint32_t patch_off, const char *name) {
  * forked worker's symbols and relocations.  The structs themselves stay private
  * to this file. */
 bool cf_link_symbol_selected(uint32_t i) {
+    ensure_link_state();
     return i < link_state->sym_count && link_find(link_state->syms[i].name, 0) == (int)i;
 }
 
-uint32_t cf_link_sym_count(void) { return link_state->sym_count; }
+uint32_t cf_link_sym_count(void) { ensure_link_state(); return link_state->sym_count; }
 
 void cf_link_sym_get(uint32_t i, char *name, size_t cap,
                      int *is_code, uint32_t *value, uint32_t *body_value) {
+    ensure_link_state();
     if (i >= link_state->sym_count) { name[0] = '\0'; return; }
     const CfLinkSym *sy = &link_state->syms[i];
     size_t n = strlen(sy->name);
@@ -1591,6 +1598,7 @@ void cf_link_sym_get(uint32_t i, char *name, size_t cap,
 }
 
 void cf_link_reloc_get(uint32_t i, uint32_t *patch_off, char *name, size_t cap) {
+    ensure_link_state();
     if (i >= link_state->reloc_count) { name[0] = '\0'; if (patch_off) *patch_off = 0; return; }
     const CfLinkReloc *r = &link_state->relocs[i];
     size_t n = strlen(r->name);
@@ -1601,6 +1609,7 @@ void cf_link_reloc_get(uint32_t i, uint32_t *patch_off, char *name, size_t cap) 
 }
 
 void cf_link_note_init(uint32_t jit_off) {
+    ensure_link_state();
     /* One entry per TU that has a global-initializer core.  Skipping one left
      * that TU's globals zero-initialised with no diagnostic. */
     if (link_state->init_count >= CF_LINK_MAX_INITS)
@@ -1623,7 +1632,7 @@ static void link_patch_mov64(uint32_t off, uint64_t addr) {
 /* Set while cf_link_finalize() is patching: the host fallback must be available
  * then, even though the link is still active. */
 
-int cf_link_resolving(void) { return link_state->resolving; }
+int cf_link_resolving(void) { return link_state ? link_state->resolving : 0; }
 
 static void link_error(const char *format, const char *name, int previous) {
     char message[sizeof(g_cf.last_err)];
@@ -1723,11 +1732,12 @@ int cf_link_finalize(void) {
 }
 
 void cf_link_run_inits(void) {
+    ensure_link_state();
     for (uint32_t i = 0; i < link_state->init_count; i++) {
         void (*fn)(void) = (void (*)(void))(void *)(link_state->code + link_state->inits[i]);
         fn();
     }
 }
 
-uint32_t cf_link_init_count(void) { return link_state->init_count; }
-uint32_t cf_link_init_at(uint32_t i) { return i < link_state->init_count ? link_state->inits[i] : 0u; }
+uint32_t cf_link_init_count(void) { ensure_link_state(); return link_state->init_count; }
+uint32_t cf_link_init_at(uint32_t i) { ensure_link_state(); return i < link_state->init_count ? link_state->inits[i] : 0u; }
