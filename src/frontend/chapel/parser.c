@@ -606,7 +606,19 @@ static Expr *primary(Parser *p) {
         if (take(p, "reduce")) {
             bool logical = *t.text == '&' || *t.text == '|';
             if (p->reducing || p->promotion) ch_error(p, t, "nested reduction is unsupported");
-            if (take(p, "[")) {
+            bool comprehension = false;
+            if (at(p, "[")) {
+                Scanner bracket = ch_position(p);
+                pop(p);
+                if (p->token.kind == IDENT) {
+                    Scanner after = ch_position(p);
+                    pop(p);
+                    comprehension = at(p, "in");
+                    if (comprehension) ch_restore_source(p, after);
+                }
+                if (!comprehension) ch_restore_source(p, bracket);
+            }
+            if (comprehension) {
                 Lexeme index = identifier(p);
                 expect(p, "in");
                 expect(p, "0");
@@ -629,8 +641,18 @@ static Expr *primary(Parser *p) {
                 return r;
             }
             p->reducing = true;
-            Expr *arg = expression(p, 7);
+            Expr *arg = expression(p, 11);
             p->reducing = false;
+            if (arg->kind == ARRAY_LITERAL && !p->reduction && arg->left && constant(arg->left)) {
+                Expr *acc = NULL;
+                for (Expr *item = arg->left; item; item = item->next) {
+                    if (!constant(item) || item->type != arg->left->type)
+                        ch_error(p, item->token, "expected constant reduction elements");
+                    if (!acc) acc = item;
+                    else acc = node(p, BINARY, t, arg->left->type, acc, item);
+                }
+                return ch_eval(p, acc, arg->left->type);
+            }
             if (!p->reduction || (logical ? arg->type != BOOL : arg->type < I32))
                 ch_error(p, t, "expected compatible array reduction");
             Expr *r = node(p, REDUCE, t, arg->type, arg, p->view_extent);
@@ -653,7 +675,19 @@ static Expr *primary(Parser *p) {
     if (t.kind == STRING_LIT) {
         pop(p);
         p->strings = true;
-        return node(p, LITERAL, t, STRING, NULL, NULL);
+        Expr *literal = node(p, LITERAL, t, STRING, NULL, NULL);
+        if (take(p, ".")) {
+            if (!take(p, "size"))
+                ch_error(p, p->token, "unsupported string property");
+            return node(p, STRING_LENGTH, t, I64, literal, NULL);
+        }
+        if (take(p, "[")) {
+            Expr *index = expression(p, 1);
+            check_value(p, I64, index);
+            expect(p, "]");
+            return node(p, STRING_INDEX, t, STRING, literal, index);
+        }
+        return literal;
     }
     if (t.kind == INTEGER || t.kind == REAL) {
         pop(p);
