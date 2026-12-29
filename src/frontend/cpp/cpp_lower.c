@@ -3652,7 +3652,8 @@ static bool io_redir_active;
 #define FMT_LEFT 64
 #define FMT_BOOLALPHA 128
 static int32_t cur_fmt_off = -1;
-static struct { char key[160]; int32_t goff; bool init_done; } fmt_slots[64];
+/* key holds "l:<off>:<name>" with name up to 191 bytes + NUL */
+static struct { char key[256]; int32_t goff; bool init_done; } fmt_slots[64];
 static int n_fmt_slots;
 
 static int32_t fmt_slot_for_key(const char *key, int line) {
@@ -3694,7 +3695,7 @@ static int32_t fmt_slot_for_expr(CppExpr *head, int line) {
     while (head && head->kind == CE_BIN &&
            (head->op == TOP_LSHIFT || head->op == TOP_RSHIFT))
         head = head->a;
-    char key[160];
+    char key[256];
     if (head && (head->kind == CE_IDENT || head->kind == CE_SCOPE_IDENT)) {
         CppVar *v = var_lookup_scoped(head->name);
         if (v && v->is_global)
@@ -9489,7 +9490,7 @@ static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
             uint16_t cntw = load_at(stack_addr(cnt_off), &u64t, 0);
             uint16_t ne9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, cntw, const_int(0), 0);
             node(OP_BRZ, 0, 0, ne9, WIRE_NONE, (int32_t)done_lab);
-            uint16_t curw;
+            uint16_t curw = 0; /* only read in the range_form branch below */
             uint16_t temp;
             if (range_form) {
                 curw = load_at(stack_addr(cur_off), &u64t, 0);
@@ -16980,7 +16981,7 @@ static CppValue lower_call(CppExpr *e) {
                         const char *wn9 = ie9->name;
                         if (wn9[0] == ':' && wn9[1] == ':') wn9 += 2;
                         for (int gi9 = 0; gi9 < TU->nglobal && !is_glob9; gi9++) {
-                            char full9[384];
+                            char full9[512]; /* ns[256] + "::" + name[128] */
                             if (TU->globals[gi9].ns[0])
                                 snprintf(full9, sizeof(full9), "%s::%s", TU->globals[gi9].ns, TU->globals[gi9].name);
                             else
