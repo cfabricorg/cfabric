@@ -702,6 +702,26 @@ static void declaration(Parser *p, Stmt *s, bool config) {
     Symbol *operand = NULL;
     const char *scan = NULL;
     if (take(p, "=")) {
+        if (p->gpu_module && take(p, "createSharedArray")) {
+            if (first || param || type || !p->forall_scope)
+                ch_error(p, name, "expected a GPU loop shared array declaration");
+            expect(p, "(");
+            Type elem = parse_type(p);
+            if (elem < I32) ch_error(p, name, "expected numeric shared elements");
+            expect(p, ",");
+            Expr *n = expression(p, 1);
+            if (!constant(n) || (n->type != I32 && n->type != I64))
+                ch_error(p, n->token, "shared array size must be an integer param");
+            long long count = strtoll(ch_eval(p, n, I64)->token.text, NULL, 10);
+            int bytes = elem == I32 || elem == F32 ? 4 : 8;
+            if (count < 1 || count > 16384 / bytes) ch_error(p, name, "expected 1..16384 shared bytes");
+            expect(p, ")");
+            s->kind = SHARED_ARRAY;
+            s->symbol = bind(p, name, elem, false);
+            s->symbol->pointer = s->symbol->shared = true;
+            s->value = ch_index_param(p, name, bytes * count);
+            return;
+        }
         if (first) ch_error(p, name, "expected a single initialized declaration");
         if (!type && take(p, "{")) {
             if (!immutable || first) ch_error(p, name, "only single constant domains are supported");
@@ -1058,7 +1078,11 @@ static Stmt *parse_statement(Parser *p) {
         s->body = body(p, single);
         if (s->kind == IF_STMT && take(p, "else")) s->other = body(p, true);
     } else {
-        if (location_decl(p, s)) { /* parsed both scalar bindings */ }
+        if (p->gpu_module && take(p, "syncThreads")) {
+            expect(p, "(");
+            expect(p, ")");
+            s->kind = SYNC_THREADS;
+        } else if (location_decl(p, s)) { /* parsed both scalar bindings */ }
         else if (at(p, "var") || at(p, "const") || at(p, "param")) declaration(p, s, false);
         else if (take(p, "writeln")) {
             s->kind = OUTPUT;
@@ -1320,8 +1344,8 @@ static Module *load_module(Parser *p, Lexeme name) {
     Module *parent = p->module;
     Symbol *saved = p->symbols;
     int scope = p->scope;
-    bool ctypes = p->ctypes, math = p->math;
-    p->ctypes = p->math = false;
+    bool ctypes = p->ctypes, math = p->math, gpu = p->gpu_module;
+    p->ctypes = p->math = p->gpu_module = false;
     p->symbols = NULL;
     p->scope = p->next_id;
     p->module = m;
@@ -1338,6 +1362,7 @@ static Module *load_module(Parser *p, Lexeme name) {
     m->symbols = p->symbols;
     m->loading = false;
     ch_restore_source(p, scanner);
+    p->gpu_module = gpu;
     p->module = parent;
     p->ctypes = ctypes;
     p->math = math;
@@ -1468,7 +1493,7 @@ static bool config_declaration(Parser *p) {
         conversion->intrinsic = true;
     } else if (take(p, "use")) {
         if (take(p, "CTypes")) p->ctypes = true;
-        else if (take(p, "GPU")) { /* GPU loop attributes are compiler-resolved. */ }
+        else if (take(p, "GPU")) p->gpu_module = true;
         else if (take(p, "Math")) p->math = p->math_used = true;
         else {
             use_module(p);

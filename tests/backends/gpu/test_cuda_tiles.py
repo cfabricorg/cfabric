@@ -945,6 +945,21 @@ def chapel_vector_cli(tmp):
             assert not row['unrolled_thread_64_ns0'] and not row['fresh_unrolled_us']
 
 
+def chapel_shared_grid(tmp, gpu):
+    for width in (64, 128):
+        ptx = compile_ptx(tmp/'shared.ptx', ROOT/'examples/chapel/shared_delta.chpl',
+                          '--gpu-auto-loop', f'-swidth={width}')
+        if gpu:
+            for blocks in (1, 2, 7):
+                n = width*3+9
+                x = (C.c_float*n)(*range(n))
+                y = (C.c_float*n)()
+                gpu.run(ptx, [x, y], [(0, 0), (1, 0), n], blocks, width)
+                assert list(y) == [i % width for i in range(n)]
+    if gpu:
+        print('Chapel block scratch, uniform barriers and partial tiles passed')
+
+
 def chapel_rectangular_grid(tmp, gpu):
     ptx = compile_ptx(tmp/'transpose.ptx', ROOT/'examples/chapel/transpose.chpl', '--gpu-auto-loop')
     if not gpu:
@@ -1703,6 +1718,7 @@ def test_cuda_tiles():
         nvfp4_matrix(Path(d), gpu)
         chapel_formats(Path(d), gpu)
         chapel_schedule(Path(d), gpu)
+        chapel_shared_grid(Path(d), gpu)
         chapel_rectangular_grid(Path(d), gpu)
         native_compiler_tuning(Path(d), gpu)
         chapel_tuning(Path(d), gpu)

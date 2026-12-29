@@ -670,6 +670,21 @@ class Chapel(unittest.TestCase):
             self.assertIn("invalid GPU attribute", run(*flags, f"-sthreads={n}", "-e", code).stderr)
         self.reject(code.replace("itersPerThread(3)", "blockSize(3)"), "duplicate GPU")
 
+    def test_block_shared_memory(self):
+        src = EXAMPLES / "shared_delta.chpl"
+        flags = ["--gpu=cuda", "--gpu-auto-loop"]
+        result = run(*flags, "-swidth=128", src)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cf_scratch[512]", result.stdout)
+        self.assertEqual(result.stdout.count("bar.sync"), 2)
+        code = src.read_text()
+        for bad, msg in ((code.replace("syncThreads();", ""), "syncThreads"),
+                         (code.replace("@gpu.blockSize(width)", ""), "fixed @gpu.blockSize"),
+                         (code.replace("real(32), width", "real(32), n"), "integer param")):
+            result = run(*flags, "--lang=chapel", "-e", bad)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(msg, result.stderr)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

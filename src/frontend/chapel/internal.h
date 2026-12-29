@@ -43,6 +43,7 @@ struct Symbol {
     Expr *param;
     Domain *domain;      /* Named domain or array shape. */
     Domain *view;        /* Exported zero-based input with element strides. */
+    bool shared;
     bool strided;       /* The formal can receive noncontiguous storage. */
     Symbol *slice;       /* Parent of an allocation-free rectangular view. */
     Expr *fixed[MAX_RANK];
@@ -70,7 +71,7 @@ typedef struct Intent {
 } Intent;
 
 typedef enum { DECL, ASSIGN, OUTPUT, IF_STMT, WHILE_STMT, FOR_STMT,
-               BLOCK, CHECK_SHAPE, LOCATE, PROCEDURE, RETURN_STMT, CALL_STMT } StmtKind;
+               BLOCK, CHECK_SHAPE, LOCATE, SHARED_ARRAY, SYNC_THREADS, PROCEDURE, RETURN_STMT, CALL_STMT } StmtKind;
 struct Stmt {
     StmtKind kind;
     Lexeme token;
@@ -107,7 +108,7 @@ typedef struct {
     int forall_scope;
     Expr *view_extent;
     Symbol *reduction, *promotion;
-    bool infer_array;
+    bool infer_array, gpu_module;
     bool metal, arrays, reducing, ctypes, math, math_used;
     bool min_used[F64 + 1], max_used[F64 + 1];
     int reduce_id;

@@ -459,6 +459,19 @@ for each variant. Version 7 profiles record these sizes in kernel order.
 Offline replay verifies the selected PTX and the block requirement.
 CPU builds use ordinary loop semantics.
 
+### CUDA block shared memory
+
+[shared_delta.chpl](../examples/chapel/shared_delta.chpl) uses the upstream
+`GPU` module's `createSharedArray(real(32), width)` and `syncThreads()`.
+CFabric currently accepts one numeric shared array of up to 16 KiB, one
+shared store per active thread, a block barrier and one output store per
+active thread. Use a fixed `@gpu.blockSize`. The grid advances by whole
+blocks and synchronizes again before reusing scratch. Inactive threads
+reach both barriers, including in the partial final block. Only read
+elements initialized by active threads and keep all indices in bounds.
+Divergent barriers and combining this path with warp reductions or
+tuning are unsupported.
+
 ### Rectangular GPU loops
 
 [transpose.chpl](../examples/chapel/transpose.chpl) shows a two-dimensional

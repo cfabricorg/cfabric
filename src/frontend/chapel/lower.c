@@ -547,6 +547,8 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             value = &result;
         }
         switch (s->kind) {
+        case SHARED_ARRAY: case SYNC_THREADS:
+            ch_error(p, s->token, "shared memory and barriers require a supported CUDA block loop");
         case LOCATE: {
             Symbol *a = s->indices[1];
             int id = sym->id, loc = s->indices[0]->id, d = a->domain->id;
@@ -687,7 +689,7 @@ static bool grid_expr(Expr *e, Symbol *output, Symbol *iv) {
     case INDEX:
         if (e->symbol == output)
             return e->left->kind == VARIABLE && e->left->symbol == iv && !e->right;
-        return e->symbol->pointer && e->symbol->immutable &&
+        return e->symbol->pointer && (e->symbol->immutable || e->symbol->shared) &&
                grid_expr(e->left, output, iv) && grid_expr(e->right, output, iv);
     case REDUCE:
         return e->right && grid_expr(e->left, output, iv) && grid_expr(e->right, output, iv);
@@ -772,6 +774,48 @@ static bool grid_local(Stmt *s) {
 
 #include "rect_grid.inc"
 
+/* A uniform block loop keeps barriers outside the tail predicate, even
+ * when only one thread owns an element of the last block. */
+static void check_shared_grid(Parser *p, Stmt *loop) {
+    Stmt *alloc = loop->body, *put = alloc->next, *sync = put ? put->next : NULL;
+    Stmt *out = sync ? sync->next : NULL;
+    if (g_cf.target_arch != ARCH_CUDA || !loop->block_size || loop->iterations || p->options->tuning ||
+        p->options->schedule || g_cf.gpu_tensor_cores)
+        ch_error(p, loop->token, "shared arrays require CUDA and a fixed @gpu.blockSize");
+    if (!put || put->kind != ASSIGN || put->symbol != alloc->symbol || strcmp(put->token.text, "=") ||
+        !sync || sync->kind != SYNC_THREADS || !out || out->next || out->kind != ASSIGN ||
+        !out->symbol->pointer || out->symbol->shared || strcmp(out->token.text, "=") ||
+        out->target->left->kind != VARIABLE || out->target->left->symbol != loop->symbol ||
+        !grid_expr(put->target->left, NULL, loop->symbol) || !grid_expr(put->value, NULL, loop->symbol) ||
+        !grid_expr(out->value, NULL, loop->symbol) || put->value->kind == REDUCE || out->value->kind == REDUCE ||
+        uses_symbol(put->value, alloc->symbol) || uses_symbol(put->target->left, alloc->symbol))
+        ch_error(p, loop->token, "expected shared store, syncThreads() and one output[i] assignment");
+}
+
+static void shared_grid(Parser *p, Stmt *loop) {
+    Stmt *alloc = loop->body, *put = alloc->next, *out = put->next->next;
+    const char *type = ctype(p, alloc->symbol->type);
+    int iv = loop->symbol->id;
+    emit(p, "%s *v%d = (%s *)cf_cuda_shared_bytes(%s);\n", type, alloc->symbol->id, type,
+         alloc->value->token.text);
+    emit(p, "long long ch_end = ");
+    expr(p, loop->high);
+    emit(p, ";\nlong long lane = cf_cuda_thread();\n"
+            "long long base = (long long)__cf_tid() - lane;\n"
+            "long long step = __cf_grid_threads();\n"
+            "while (base < ch_end) {\n"
+            "long long v%d = base + lane;\n"
+            "if (lane < ch_end-base) { ", iv);
+    expr(p, put->target);
+    emit(p, " = ");
+    expr(p, put->value);
+    emit(p, "; }\ncf_cuda_barrier();\nif (lane < ch_end-base) { ");
+    expr(p, out->target);
+    emit(p, " = ");
+    expr(p, out->value);
+    emit(p, "; }\ncf_cuda_barrier();\nif (step >= ch_end-base) break; base += step; }\n");
+}
+
 static Stmt *grid_function(Parser *p) {
     if (!cf_target_gpu() || !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)) return NULL;
     if (g_cf.cli_flags & (CLI_GPU_PERSIST | CLI_GPU_RUN))
@@ -811,6 +855,10 @@ static Stmt *grid_function(Parser *p) {
         (loop->high->kind != VARIABLE && loop->high->kind != LITERAL))
         ch_error(p, entry->token, "expected a single forall i in 0..<n in a void GPU export");
 
+    if (loop->body && loop->body->kind == SHARED_ARRAY) {
+        check_shared_grid(p, loop);
+        return entry;
+    }
     if (grid_matrix(loop)) return entry;
 
     /* Only a single thread may own a read-modify-write element. Keep
@@ -942,6 +990,7 @@ static Expr *cuda_row_bound(Stmt *loop, int *cutoff) {
 }
 
 static void grid_loop(Parser *p, Stmt *loop) {
+    if (loop->body->kind == SHARED_ARRAY) { shared_grid(p, loop); return; }
     if (loop->domain) { rectangular_loop(p, loop); return; }
     if (g_cf.gpu_tensor_cores) cuda_matrix(p, loop);
     int iv = loop->symbol->id;
@@ -1026,7 +1075,9 @@ void ch_lower(Parser *p) {
     if (grid) emit(p, "extern unsigned long long __cf_tid(void); "
                       "extern unsigned long long __cf_grid_threads(void);\n");
     if (grid && g_cf.target_arch == ARCH_CUDA)
-        emit(p, "extern unsigned cf_cuda_block_size(void); extern unsigned cf_cuda_lane(void); "
+        emit(p, "extern void *cf_cuda_shared_bytes(unsigned long long); extern unsigned cf_cuda_thread(void); "
+                "extern void cf_cuda_barrier(void); "
+                "extern unsigned cf_cuda_block_size(void); extern unsigned cf_cuda_lane(void); "
                 "extern float cf_cuda_warp_sum(float);\n");
     if (grid && g_cf.gpu_tensor_cores)
         emit(p, "extern void cf_cuda_mma_zero(void); extern float cf_cuda_mma_read(unsigned);\n"
