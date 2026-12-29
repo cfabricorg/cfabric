@@ -195,7 +195,8 @@ static bool lower_name_base_is(const char *name, size_t len,
 /* String-like values share the (data pointer, byte length) layout. */
 static bool lower_name_is_string_like(const char *name, size_t len) {
     return lower_name_base_is(name, len, "String") ||
-           lower_name_base_is(name, len, "OsString");
+           lower_name_base_is(name, len, "OsString") ||
+           lower_name_base_is(name, len, "PathBuf");
 }
 static bool lower_struct_is_string_like(const RsStructDef *sd) {
     return sd && lower_name_is_string_like(sd->name, sd->name_len);
@@ -811,6 +812,9 @@ static Value zero_value(Lower *l, Type t);
 #define ITER_FLAG_INCL 4
 #define ITER_FLAG_BACKINIT 8
 #define ITER_FLAG_OPEN 16
+#define ITER_FLAG_TERMINATOR 32
+#define ITER_FLAG_INCLUSIVE 64
+#define ITER_FLAG_LINES 128
 
 #include "lower_numeric.inc"
 #include "lower_calls.inc"

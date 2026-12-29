@@ -4235,9 +4235,9 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                     return RS_TY_SLICE;
                 }
                 if (RS_STR_EQ(res.mangled, res.mlen, "PathBuf")) {
-                    int ssid = rs_find_struct(p->mod, "String", 6);
-                    if (ssid >= 0) {
-                        if (out_struct_id) *out_struct_id = ssid;
+                    int pbsid = rs_find_struct(p->mod, "PathBuf", 7);
+                    if (pbsid >= 0) {
+                        if (out_struct_id) *out_struct_id = pbsid;
                         return RS_TY_STRUCT;
                     }
                 }
@@ -4267,6 +4267,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                     (RS_STR_EQ(res.mangled, res.mlen, "Vec")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "String")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "OsString")) ||
+                    (RS_STR_EQ(res.mangled, res.mlen, "PathBuf")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Utf8Error")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "FromUtf8Error")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Arc")) ||
@@ -22266,7 +22267,8 @@ static void register_prelude_struct(RsModule *mod, const char *name,
     if (tp_count >= 3)
         sd.type_params[2] = prelude_type_param("S", true);
     bool string_layout = RS_STR_EQ(name, len, "String") ||
-                         RS_STR_EQ(name, len, "OsString");
+                         RS_STR_EQ(name, len, "OsString") ||
+                         RS_STR_EQ(name, len, "PathBuf");
     sd.field_count = string_layout ? 2 : 1;
     sd.fields = (RsStructField *)rs_alloc(&mod->arena, sizeof(RsStructField) * sd.field_count);
     memset(sd.fields, 0, sizeof(RsStructField) * sd.field_count);
@@ -22427,6 +22429,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "Vec", 1);
         register_prelude_struct(mod, "String", 0);
         register_prelude_struct(mod, "OsString", 0);
+        register_prelude_struct(mod, "PathBuf", 0);
         register_prelude_utf8_error_types(mod);
         if (rs_find_struct(mod, "RangeFull", 9) < 0) {
             RsStructDef sd;

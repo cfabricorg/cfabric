@@ -210,6 +210,22 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         Wire actual = get(l, ai).w;
         Type elem = type(idf->base_elem_type, idf->base_elem_sid);
         Type tt = type(idf->item_type, idf->item_sid);
+        const RsIterDef *enb = (idf->base1 >= 0 &&
+                                (size_t)idf->base1 < l->mod->iter_count)
+                                   ? &l->mod->iters[idf->base1] : NULL;
+        Type etup = type(RS_TY_TUPLE, idf->item_sid);
+        Layout etl = layout(l, etup);
+        Wire edst = frame(l, etup);
+        if (enb && enb->kind != RS_ITER_SLICE) {
+            Value ev2 = iter_index_item(l, idf->base1, inner, actual);
+            put(l, edst, (int)etl.offsets[0],
+                value(scalar(RS_TY_USIZE), actual));
+            const RsTupleDef *etd = &l->mod->tuples[idf->item_sid];
+            Type e1t = etd->count >= 2 ? tuple_elem_type(etd, 1)
+                                       : scalar(RS_TY_INFER);
+            put(l, edst, (int)etl.offsets[1], convert(l, e1t, ev2));
+            return value(etup, edst);
+        }
         Value ev;
         if (idf->item_sid >= 0 &&
             (size_t)idf->item_sid < l->mod->tuple_count &&

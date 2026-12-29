@@ -2735,6 +2735,10 @@ static Wire float_const_wire(Type t, double v) {
     return node(OP_CONST, FLAG_PURE | flags(t), 0, WIRE_NONE, WIRE_NONE,
                 WIRE_NONE, cf_add_const(bits));
 }
+static Wire char_between(Wire x, int lo, int hi) {
+    return op2(OP_AND, cmp(CC_GE, x, num(lo)), cmp(CC_LE, x, num(hi)));
+}
+
 static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
     Type t = a.type;
     /* Clone on aggregate receivers (tuples, arrays, structs via a
@@ -2743,7 +2747,9 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
     if (named(e->u.method_call.name, e->u.method_call.name_len, "clone") &&
         (record(l, t) || pair(t)))
         return a;
-    if (e->type == RS_TY_ENUM && RS_STR_PREFIX(e->u.method_call.name, e->u.method_call.name_len, "to_")) {
+    if (e->type == RS_TY_ENUM &&
+        RS_STR_PREFIX(e->u.method_call.name, e->u.method_call.name_len, "to_") &&
+        !named(e->u.method_call.name, e->u.method_call.name_len, "to_digit")) {
         Type rt = expr_type(e);
         if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
             (size_t)rt.id < l->mod->enum_count) {
@@ -2774,6 +2780,115 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
     }
     unsigned bits = wide(t) ? 128 : width(t);
     Wire x = a.w, w;
+    if (t.kind == RS_TY_CHAR) {
+        size_t cac = e->u.method_call.args.count;
+        if (cac == 0 && (named(name, len, "to_ascii_uppercase") ||
+                         named(name, len, "to_ascii_lowercase"))) {
+            Wire lo = char_between(x, 'a', 'z');
+            Wire hi = char_between(x, 'A', 'Z');
+            Wire up = named(name, len, "to_ascii_uppercase");
+            Wire from = up ? lo : hi;
+            Wire delta = num(up ? 32 : 32);
+            Wire nx = mux(from, up ? op2(OP_SUB, x, delta)
+                                   : op2(OP_ADD, x, delta), x);
+            return value(expr_type(e), nx);
+        }
+        if (cac == 0 && named(name, len, "len_utf8")) {
+            Wire n = mux(cmp(CC_LT, x, num(0x80)), num(1),
+                         mux(cmp(CC_LT, x, num(0x800)), num(2),
+                             mux(cmp(CC_LT, x, num(0x10000)), num(3), num(4))));
+            return value(scalar(RS_TY_USIZE), n);
+        }
+        if (cac == 0 && named(name, len, "len_utf16"))
+            return value(scalar(RS_TY_USIZE),
+                         mux(cmp(CC_LT, x, num(0x10000)), num(1), num(2)));
+        Wire digit = char_between(x, '0', '9');
+        Wire lower = char_between(x, 'a', 'z');
+        Wire upper = char_between(x, 'A', 'Z');
+        Wire alpha = op2(OP_OR, lower, upper);
+        Wire ws = op2(OP_OR, x, num(0));
+        (void)ws;
+        Wire pred = num(0);
+        if (named(name, len, "is_ascii_digit") ||
+            named(name, len, "is_numeric"))
+            pred = digit;
+        else if (named(name, len, "is_ascii_alphabetic") ||
+                 named(name, len, "is_alphabetic"))
+            pred = alpha;
+        else if (named(name, len, "is_ascii_alphanumeric") ||
+                 named(name, len, "is_alphanumeric"))
+            pred = op2(OP_OR, digit, alpha);
+        else if (named(name, len, "is_ascii_lowercase") ||
+                 named(name, len, "is_lowercase"))
+            pred = lower;
+        else if (named(name, len, "is_ascii_uppercase") ||
+                 named(name, len, "is_uppercase"))
+            pred = upper;
+        else if (named(name, len, "is_ascii_hexdigit")) {
+            Wire hx = op2(OP_OR, char_between(x, 'A', 'F'),
+                          char_between(x, 'a', 'f'));
+            pred = op2(OP_OR, digit, hx);
+        } else if (named(name, len, "is_ascii_whitespace") ||
+                   named(name, len, "is_whitespace")) {
+            Wire sp = op2(OP_OR,
+                          cmp(CC_EQ, x, num(32)),
+                          op2(OP_OR, char_between(x, 9, 13),
+                              cmp(CC_EQ, x, num(0x85))));
+            pred = sp;
+        } else if (named(name, len, "is_ascii_control") ||
+                   named(name, len, "is_control")) {
+            pred = op2(OP_OR, cmp(CC_LT, x, num(32)),
+                       cmp(CC_EQ, x, num(127)));
+        } else if (named(name, len, "is_ascii_graphic")) {
+            pred = char_between(x, 33, 126);
+        } else if (named(name, len, "is_ascii_printable")) {
+            pred = char_between(x, 32, 126);
+        } else if (named(name, len, "is_ascii_punctuation")) {
+            Wire p1 = char_between(x, 33, 47);
+            Wire p2 = char_between(x, 58, 64);
+            Wire p3 = char_between(x, 91, 96);
+            Wire p4 = char_between(x, 123, 126);
+            pred = op2(OP_OR, op2(OP_OR, p1, p2), op2(OP_OR, p3, p4));
+        } else if (named(name, len, "is_ascii")) {
+            pred = cmp(CC_LT, x, num(128));
+        } else if (cac == 1 && (named(name, len, "is_digit") ||
+                                named(name, len, "to_digit"))) {
+            Wire radix = convert(l, scalar(RS_TY_U32), args[0]).w;
+            Wire dval = mux(digit, op2(OP_SUB, x, num('0')),
+                         mux(lower,
+                             op2(OP_ADD, op2(OP_SUB, x, num('a')), num(10)),
+                             op2(OP_ADD, op2(OP_SUB, x, num('A')), num(10))));
+            Wire valid = op2(OP_AND, op2(OP_OR, digit, alpha),
+                             cmp(CC_LT, dval, radix));
+            if (named(name, len, "is_digit"))
+                return value(scalar(RS_TY_BOOL), valid);
+            Type rt = expr_type(e);
+            const RsEnumDef *red = (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+                                    (size_t)rt.id < l->mod->enum_count)
+                                       ? &l->mod->enums[rt.id] : NULL;
+            if (!red) return default_value(l, rt);
+            int sv = rs_find_enum_variant(red, "Some", 4);
+            int nv = rs_find_enum_variant(red, "None", 4);
+            if (sv < 0 || nv < 0) return default_value(l, rt);
+            Wire dest = frame(l, rt);
+            Layout rl = layout(l, rt);
+            unsigned some_lbl = label(), done = label();
+            branch(OP_BRNZ, valid, some_lbl);
+            tag_store(l, dest, rt, num(nv));
+            jump(done);
+            mark(some_lbl);
+            tag_store(l, dest, rt, num(sv));
+            Type pt = variant_type(&red->variants[sv]);
+            put(l, dest, (int)rl.offsets[0],
+                convert(l, pt, value(scalar(RS_TY_U32), dval)));
+            mark(done);
+            return value(rt, dest);
+        }
+        if (pred != num(0) || named(name, len, "is_ascii_digit"))
+            return value(scalar(RS_TY_BOOL), pred);
+        if (len > 3 && memcmp(name, "is_", 3) == 0)
+            return value(scalar(RS_TY_BOOL), num(0));
+    }
     if (named(name, len, "unwrap_or_else") ||
         named(name, len, "unwrap_or_default"))
         return a;

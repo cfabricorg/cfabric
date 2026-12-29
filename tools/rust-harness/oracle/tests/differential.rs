@@ -321,6 +321,54 @@ fn main() {
     for p in "a,b,c".splitn(2, ',') { print!("[{}]", p); }
     print!(".");
 }"#,
+        r#"use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+fn main() {
+    let mut p = PathBuf::from("a/b");
+    p.push("c");
+    let q = Path::new("x/y").join("z");
+    let r = PathBuf::from("/tmp/a.txt");
+    let mut s = r.clone();
+    s.set_extension("md");
+    print!("{:?} {:?} {:?} {:?} ", p.display(), q.display(), r.file_name(), r.extension());
+    print!("{:?} {:?} {:?} ", r.parent(), s.display(), r.with_extension("rs").display());
+    print!("{:?} {:?} ", Path::new("a/b/").file_name(), Path::new("/a/").parent());
+    let mut u = PathBuf::from("a/b/c");
+    print!("{} {:?} ", u.pop(), u.display());
+    print!("{:?} {:?} {:?} ", "hello".find('l'), "hello".split_once('l'),
+           "hello".strip_prefix('h'));
+    print!("{:?} {:?} ", "a\nb\r\nc\n".lines().collect::<Vec<_>>(),
+           "a,b,".split_inclusive(',').collect::<Vec<_>>());
+    print!("{:?} {:?} ", "a,b,".split_terminator(',').collect::<Vec<_>>(),
+           "a\nb\n".lines().rev().collect::<Vec<_>>());
+    print!("{:?} {} ", "abαβ".chars().rev().collect::<Vec<_>>(),
+           "a1b2".chars().filter(|c| c.is_ascii_digit()).collect::<String>());
+    print!("{:?} {:?} {} {} ", '7'.to_digit(10), 'f'.to_digit(16),
+           'a'.to_ascii_uppercase(), 'é'.len_utf8());
+    let v = [1, 2, 3, 4, 5];
+    print!("{:?} {:?} ", v.rchunks(2).collect::<Vec<_>>(),
+           v.chunks(2).rev().collect::<Vec<_>>());
+    let mut z = [3, 1, 2];
+    z.sort();
+    z.swap(0, 2);
+    z.reverse();
+    print!("{:?} {:?} {:?} ", z, z.first(), z.get(1..3));
+    let mut c = vec![1, 2, 3, 4];
+    for ch in c.chunks_mut(2) { ch[0] += 10; }
+    print!("{:?} ", c);
+    let o: Option<i32> = None;
+    print!("{:?} {:?} ", o.or(Some(3)), o.or_else(|| Some(8)));
+    print!("{:?} {:?} ", vec![1, 2, 3, 4].into_iter().reduce(|a, b| a + b),
+           (1..5).reduce(|a, b| a + b));
+    let mut m: HashMap<i32, i32> = HashMap::new();
+    m.insert(1, 10);
+    m.entry(1).and_modify(|x| *x += 1).or_insert(0);
+    m.entry(2).or_insert_with(|| 5);
+    m.entry(3).or_default();
+    print!("{:?} {:?} {:?} ", m.get(&1), m.get(&2), m.get(&3));
+    print!("{:>4} {:04} {:.2}", 5, 5, 3.14159);
+}
+"#,
         r#"trait State {
     fn request_review(self: Box<Self>) -> Box<dyn State>;
     fn content(&self) -> &str { "" }

@@ -94,8 +94,9 @@ Known gaps surfaced by ctrs, in rough order of impact:
   `FromUtf8Error` preserves bytes for `as_bytes`/`into_bytes`/`utf8_error`.
 - `std::env::vars`/`vars_os` iteration, `var_os` with a distinct `OsString`
   type, `OsString::to_string_lossy`, fully-qualified std type paths such as
-  `std::collections::HashMap::<K, V>::new()`, and `std::process::Command`
-  output capture now work and are checked against rustc in the oracle suite.
+  `std::collections::HashMap::<K, V>::new()`, `Path`/`PathBuf` path
+  manipulation helpers, and `std::process::Command` output capture now work
+  and are checked against rustc in the oracle suite.
 - `BTreeMap` uses runtime ordering modes so debug, ordinal access, and
   `iter`/`keys`/`values`/`into_iter` sort string, scalar integer, scalar
   aggregate, and custom `Ord` key types like rustc; bounded/unbounded ranges,
@@ -235,14 +236,19 @@ implementation:
   `&str` receivers.
 - `HashMap` supports `get`/`insert`/`len`, `entry(key).or_insert(value)`,
   indexing, and compact `Debug` output (`{...}`).
-- `String::chars`, UTF-8 slicing, `split_whitespace()`, `split`/`rsplit`,
-  `splitn`/`rsplitn`, and `split_once`/`rsplit_once` iteration/indexing are
+- `String::chars`, UTF-8 slicing, `lines`, `split_whitespace()`,
+  `split`/`rsplit`/`splitn`/`rsplitn`, `split_terminator`/`rsplit_terminator`,
+  `split_inclusive`, and `split_once`/`rsplit_once` iteration/indexing are
   modeled for book idioms; iterator adaptors include `map`, `filter`,
-  `copied`, `rev`, `step_by`, `zip`, `chain`, `take`, `skip`, `sum`, and
-  `collect`, and slice `windows`/`chunks`/`chunks_exact`/`rchunks` yield
-  real slice iterators. String helpers (`find`/`rfind`, `strip_prefix`,
-  `replace`, case conversion, pattern trimming, `repeat`) use the same
-  runtime UTF-8/byte semantics as rustc.
+  `copied`, `rev`, `step_by`, `zip`, `chain`, `take`, `skip`, `reduce`, `sum`,
+  and `collect`, and slice/array `windows`/`chunks`/`chunks_exact`/`rchunks`/
+  `chunks_mut`/`rchunks_exact` yield real slice iterators with reverse
+  support. String helpers (`find`/`rfind`, `strip_prefix`, `replace`, case
+  conversion, pattern trimming, `repeat`, char-pattern variants, and
+  `chars().collect::<String>()`) follow rustc UTF-8/byte semantics. Common
+  numeric/char predicates (`is_ascii_*`, `is_digit`, `to_digit`, ASCII case
+  conversion, `len_utf8`/`len_utf16`) and format width/alignment/zero-padding
+  and float precision (`{:04}`, `{:>4}`, `{:.2}`) are supported.
 
 The three new `cf_rust_*` helpers are mirrored in the embedded native runtime
 in `src/main.c`, pre-bound in `src/runtime.c`, and listed as Rust runtime
@@ -401,8 +407,10 @@ Book-suite implementation limits:
   strings, scalar integers/aggregates, and concrete custom `Ord` methods.
   Generic comparator impls remain partial.
 - `fs::read_to_string`/`read`/`write`/`remove_file`, `stdin().read_line()`,
-  `Path`/`PathBuf` existence checks, and `String::trim*` are targeted
-  intrinsics; `PathBuf` supports only basic construction/joining rather than
-  full path manipulation, and they do not imply general async I/O support.
+  `Path`/`PathBuf` operations (`new`/`from`/`push`/`pop`/`join`/`display`/
+  `as_path`/`file_name`/`extension`/`parent`/`with_extension`/`set_extension`/
+  `is_absolute`/`to_path_buf`/existence checks), and `String::trim*` are
+  targeted intrinsics; path component iteration and OS-string path variants
+  remain partial, and they do not imply general async I/O support.
 - `Send` rejection is targeted at moved smart-pointer wrapper captures during
   `thread::spawn`; there is no full auto-trait `Send`/`Sync` solver.

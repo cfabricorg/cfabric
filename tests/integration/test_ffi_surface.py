@@ -48,6 +48,8 @@ RUNTIME_INTRINSICS = {
     "cf_rust_str_find", "cf_rust_str_split_next", "cf_rust_str_matches_at", "cf_rust_str_replace", "cf_rust_str_case",
     "cf_rust_str_trim_pat",
     "cf_rust_fs_write", "cf_rust_fs_remove", "cf_rust_path_exists",
+    "cf_rust_path_part", "cf_rust_path_join", "cf_rust_path_with_extension",
+    "cf_rust_path_pop_len",
     "cf_rust_read_line", "cf_rust_collect_range", "cf_rust_fmt_f64",
     "cf_rust_fmt_f32", "cf_rust_panic",
 }

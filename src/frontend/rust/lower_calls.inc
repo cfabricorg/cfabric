@@ -2149,6 +2149,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             long named_idx = -1;
             char spec_kind = 0;
             bool is_placeholder = false;
+            size_t spec_beg = 0, spec_len = 0;
             if (s[i] == '{') {
                 size_t sj = i + 1;
                 long ix = -1;
@@ -2175,12 +2176,14 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                 }
                 if (sj < n && s[sj] == ':') {
                     sj++;
+                    spec_beg = sj;
                     while (sj < n && s[sj] != '}') {
                         char sc = s[sj];
                         if (sc == '?' || sc == 'x' || sc == 'X' || sc == 'o' || sc == 'b')
                             spec_kind = sc;
                         sj++;
                     }
+                    spec_len = sj - spec_beg;
                 }
                 if (sj < n && s[sj] == '}') {
                     is_placeholder = true;
@@ -2227,6 +2230,176 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                 }
                 Value v = argvals[use_argi];
                 Type at = expr_type(args->items[use_argi]);
+                char sp_align = 0;
+                char sp_fill = 0;
+                (void)sp_fill;
+                bool sp_zero = false;
+                long sp_width = -1;
+                long sp_prec = -1;
+                bool sp_has = false;
+                if (spec_len > 0) {
+                    size_t se = spec_len;
+                    if (spec_kind && se > 0 &&
+                        s[spec_beg + se - 1] == spec_kind)
+                        se--;
+                    size_t si = 0;
+                    if (se >= 2 &&
+                        (s[spec_beg + 1] == '<' || s[spec_beg + 1] == '>' ||
+                         s[spec_beg + 1] == '^')) {
+                        sp_fill = s[spec_beg];
+                        sp_align = s[spec_beg + 1];
+                        si = 2;
+                    } else if (se >= 1 &&
+                               (s[spec_beg] == '<' || s[spec_beg] == '>' ||
+                                s[spec_beg] == '^')) {
+                        sp_align = s[spec_beg];
+                        si = 1;
+                    }
+                    while (si < se &&
+                           (s[spec_beg + si] == '+' || s[spec_beg + si] == '-' ||
+                            s[spec_beg + si] == '#'))
+                        si++;
+                    if (si < se && s[spec_beg + si] == '0') {
+                        sp_zero = true;
+                        si++;
+                    }
+                    if (si < se && s[spec_beg + si] >= '0' &&
+                        s[spec_beg + si] <= '9') {
+                        sp_width = 0;
+                        while (si < se && s[spec_beg + si] >= '0' &&
+                               s[spec_beg + si] <= '9') {
+                            sp_width = sp_width * 10 + (s[spec_beg + si] - '0');
+                            si++;
+                        }
+                    }
+                    if (si < se && s[spec_beg + si] == '.') {
+                        si++;
+                        sp_prec = 0;
+                        while (si < se && s[spec_beg + si] >= '0' &&
+                               s[spec_beg + si] <= '9') {
+                            sp_prec = sp_prec * 10 + (s[spec_beg + si] - '0');
+                            si++;
+                        }
+                    }
+                    sp_has = (sp_align != 0 || sp_zero ||
+                              sp_width >= 0 || sp_prec >= 0);
+                }
+                int fmt_ki = spec_kind;
+                (void)fmt_ki;
+                if (sp_has && spec_kind != '?' && spec_kind != 'b') {
+                    /* printf-backed width/precision path for scalar/string values */
+                    Value pv = v;
+                    if (pv.type.kind == RS_TY_PTR && pv.hi == WIRE_NONE &&
+                        pv.type.id >= 0 &&
+                        (size_t)pv.type.id < l->mod->ptr_count) {
+                        const RsPtrDef *pd = &l->mod->ptrs[pv.type.id];
+                        if (pd->elem_type == RS_TY_STRUCT &&
+                            pd->elem_struct_id >= 0 &&
+                            (size_t)pd->elem_struct_id < l->mod->struct_count &&
+                            lower_struct_is_string_like(
+                                &l->mod->structs[pd->elem_struct_id]))
+                            pv = fetch(l, type(RS_TY_STRUCT, pd->elem_struct_id),
+                                       pv.w, 0);
+                        else if (pd->elem_type >= RS_TY_BOOL &&
+                                 pd->elem_type <= RS_TY_F64 &&
+                                 pd->elem_type != RS_TY_U8)
+                            pv = fetch(l, scalar(pd->elem_type), pv.w, 0);
+                    }
+                    bool pstr = false;
+                    Wire pdata = WIRE_NONE, pdlen = WIRE_NONE;
+                    if (pv.type.kind == RS_TY_STRUCT && pv.type.id >= 0 &&
+                        (size_t)pv.type.id < l->mod->struct_count &&
+                        lower_struct_is_string_like(
+                            &l->mod->structs[pv.type.id])) {
+                        pdata = load(scalar(RS_TY_PTR), pv.w, 0);
+                        pdlen = load(scalar(RS_TY_USIZE), pv.w, 8);
+                        pstr = true;
+                    } else if (pv.type.kind == RS_TY_SLICE) {
+                        pdata = pv.w;
+                        pdlen = pv.hi != WIRE_NONE ? pv.hi : num(0);
+                        pstr = true;
+                    } else if (pv.type.kind == RS_TY_PTR && pv.hi != WIRE_NONE) {
+                        pdata = pv.w;
+                        pdlen = pv.hi;
+                        pstr = true;
+                    } else if (pv.type.kind == RS_TY_BOOL) {
+                        pdata = mux(pv.w, literal("true", 4),
+                                    literal("false", 5));
+                        pdlen = mux(pv.w, num(4), num(5));
+                        pstr = true;
+                    } else if (pv.type.kind == RS_TY_CHAR) {
+                        Wire cbuf = stack_bytes(l, 4, 1);
+                        Type cp[2] = { scalar(RS_TY_U32), scalar(RS_TY_PTR) };
+                        Wire ca2[2] = { convert(l, scalar(RS_TY_U32), pv).w, cbuf };
+                        Wire cn = call(l, true,
+                                       runtime_cfrt_fn(l, "cf_rust_char_encode",
+                                                       scalar(RS_TY_I32), cp, 2),
+                                       scalar(RS_TY_I32), ca2, 2);
+                        pdata = cbuf;
+                        pdlen = convert(l, scalar(RS_TY_USIZE),
+                                        value(scalar(RS_TY_I32), cn)).w;
+                        pstr = true;
+                    }
+                    if (pstr || (pv.type.kind >= RS_TY_I8 &&
+                                 pv.type.kind <= RS_TY_F64)) {
+                        char cfmt[48];
+                        size_t cl = 0;
+                        cfmt[cl++] = '%';
+                        if (sp_align == '<') cfmt[cl++] = '-';
+                        if (sp_zero && !pstr && sp_align != '<')
+                            cfmt[cl++] = '0';
+                        if (sp_width >= 0) {
+                            cl += (size_t)snprintf(cfmt + cl, sizeof(cfmt) - cl,
+                                                   "%ld", sp_width);
+                        }
+                        if (pstr) {
+                            cfmt[cl++] = '.';
+                            cfmt[cl++] = '*';
+                            cfmt[cl++] = 's';
+                        } else if (fp(pv.type)) {
+                            if (sp_prec >= 0) {
+                                cfmt[cl++] = '.';
+                                cl += (size_t)snprintf(cfmt + cl, sizeof(cfmt) - cl,
+                                                       "%ld", sp_prec);
+                                cfmt[cl++] = 'f';
+                            } else {
+                                cfmt[cl++] = 'g';
+                            }
+                        } else {
+                            cfmt[cl++] = 'l';
+                            cfmt[cl++] = 'l';
+                            cfmt[cl++] = (spec_kind == 'x' || spec_kind == 'X' ||
+                                          spec_kind == 'o')
+                                             ? spec_kind
+                                             : (uns(pv.type) ? 'u' : 'd');
+                        }
+                        cfmt[cl] = 0;
+                        Wire tbuf = stack_bytes(l, 1024, 8);
+                        Wire tp[8];
+                        unsigned tn = 0;
+                        tp[tn++] = tbuf;
+                        tp[tn++] = num(1024);
+                        tp[tn++] = literal(cfmt, cl);
+                        if (pstr) {
+                            Wire plen9 = sp_prec >= 0
+                                ? num((int64_t)sp_prec)
+                                : convert(l, scalar(RS_TY_I32),
+                                          value(scalar(RS_TY_USIZE), pdlen)).w;
+                            tp[tn++] = plen9;
+                            tp[tn++] = pdata;
+                        } else if (fp(pv.type)) {
+                            tp[tn++] = convert(l, scalar(RS_TY_F64), pv).w;
+                        } else {
+                            tp[tn++] = convert(l, scalar(RS_TY_I64), pv).w;
+                        }
+                        Wire pn = call(l, true, runtime("snprintf", true),
+                                       scalar(RS_TY_I32), tp, tn);
+                        fmt_append_range_grow(l, &buf, capw9, &pos, tbuf,
+                                              convert(l, scalar(RS_TY_USIZE), value(scalar(RS_TY_I32), pn)).w);
+                        i = spec_close;
+                        continue;
+                    }
+                }
                 if (v.type.kind == RS_TY_CHAR) {
                     if (spec_kind == '?')
                         debug_append_char(l, v.w, buf, &pos);

@@ -1522,6 +1522,147 @@ int cf_rust_path_exists(const char *path, size_t pathlen, int kind) {
     if (kind == 1) return isdir ? 0 : 1;
     return 1;
 }
+int cf_rust_path_part(const char *s, size_t len, int kind,
+                       size_t *out_start, size_t *out_end) {
+    if (!s) len = 0;
+    if (kind == 0 || kind == 2) {
+        size_t end = len;
+        while (end > 0 && s[end - 1] == '/') end--;
+        if (end == 0) return 0;
+        size_t start = end;
+        while (start > 0 && s[start - 1] != '/') start--;
+        size_t clen = end - start;
+        if ((clen == 1 && s[start] == '.') ||
+            (clen == 2 && s[start] == '.' && s[start + 1] == '.'))
+            return 0;
+        if (kind == 0) {
+            if (out_start) *out_start = start;
+            if (out_end) *out_end = end;
+            return 1;
+        }
+        size_t dot = end;
+        for (size_t i = end; i > start; i--) {
+            if (s[i - 1] == '.') { dot = i - 1; break; }
+        }
+        if (dot == end || dot == start) return 0;
+        if (out_start) *out_start = dot + 1;
+        if (out_end) *out_end = end;
+        return 1;
+    }
+    if (len == 0) return 0;
+    size_t end = len;
+    while (end > 0 && s[end - 1] == '/') end--;
+    if (end == 0) return 0;
+    size_t start = end;
+    while (start > 0 && s[start - 1] != '/') start--;
+    if (start == 0) {
+        if (out_start) *out_start = 0;
+        if (out_end) *out_end = 0;
+        return 1;
+    }
+    size_t plen = start;
+    while (plen > 1 && s[plen - 1] == '/') plen--;
+    if (out_start) *out_start = 0;
+    if (out_end) *out_end = plen;
+    return 1;
+}
+char *cf_rust_path_join(const char *a, size_t alen, const char *b,
+                        size_t blen, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!a) alen = 0;
+    if (!b) blen = 0;
+    size_t total;
+    int sep = 0;
+    if (blen > 0 && b[0] == '/') {
+        total = blen;
+    } else if (alen == 0) {
+        total = blen;
+    } else {
+        sep = a[alen - 1] != '/';
+        total = alen + (size_t)sep + blen;
+    }
+    char *out = (char *)malloc(total + 1);
+    if (!out) return 0;
+    size_t o = 0;
+    if (blen > 0 && b[0] == '/') {
+        memcpy(out, b, blen);
+        o = blen;
+    } else if (alen == 0) {
+        if (blen) memcpy(out, b, blen);
+        o = blen;
+    } else {
+        memcpy(out, a, alen);
+        o = alen;
+        if (sep) out[o++] = '/';
+        if (blen) memcpy(out + o, b, blen);
+        o += blen;
+    }
+    out[o] = 0;
+    if (out_len) *out_len = o;
+    return out;
+}
+char *cf_rust_path_with_extension(const char *s, size_t len,
+                                  const char *ext, size_t elen,
+                                  size_t *out_len, int *ok) {
+    if (ok) *ok = 0;
+    if (out_len) *out_len = len;
+    if (!s) len = 0;
+    if (!ext) elen = 0;
+    size_t end = len;
+    while (end > 0 && s[end - 1] == '/') end--;
+    int has_name = 0;
+    size_t start = 0, base_end = len;
+    if (end > 0) {
+        start = end;
+        while (start > 0 && s[start - 1] != '/') start--;
+        size_t clen = end - start;
+        if (!((clen == 1 && s[start] == '.') ||
+              (clen == 2 && s[start] == '.' && s[start + 1] == '.'))) {
+            has_name = 1;
+            size_t dot = end;
+            for (size_t i = end; i > start; i--) {
+                if (s[i - 1] == '.') { dot = i - 1; break; }
+            }
+            base_end = (dot < end && dot > start) ? dot : end;
+        }
+    }
+    size_t newlen = has_name ? base_end + (elen ? elen + 1 : 0) : len;
+    char *out = (char *)malloc(newlen + 1);
+    if (!out) return 0;
+    if (!has_name) {
+        if (len) memcpy(out, s, len);
+        out[len] = 0;
+        if (out_len) *out_len = len;
+        return out;
+    }
+    if (base_end) memcpy(out, s, base_end);
+    size_t o = base_end;
+    if (elen) {
+        out[o++] = '.';
+        memcpy(out + o, ext, elen);
+        o += elen;
+    }
+    out[o] = 0;
+    if (out_len) *out_len = o;
+    if (ok) *ok = 1;
+    return out;
+}
+int cf_rust_path_pop_len(const char *s, size_t len, size_t *out_len) {
+    if (out_len) *out_len = len;
+    if (!s || len == 0) return 0;
+    size_t end = len;
+    while (end > 0 && s[end - 1] == '/') end--;
+    if (end == 0) return 0;
+    size_t start = end;
+    while (start > 0 && s[start - 1] != '/') start--;
+    size_t plen = 0;
+    if (start > 0) {
+        plen = start;
+        while (plen > 1 && s[plen - 1] == '/') plen--;
+    }
+    if (out_len) *out_len = plen;
+    return 1;
+}
 long cf_rust_read_line(void *strp) {
     if (!strp) return -1;
     char *line = NULL;
@@ -1836,6 +1977,10 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_rust_fs_write") == 0) return (void *)(uintptr_t)&cf_rust_fs_write;
     if (strcmp(name, "cf_rust_fs_remove") == 0) return (void *)(uintptr_t)&cf_rust_fs_remove;
     if (strcmp(name, "cf_rust_path_exists") == 0) return (void *)(uintptr_t)&cf_rust_path_exists;
+    if (strcmp(name, "cf_rust_path_part") == 0) return (void *)(uintptr_t)&cf_rust_path_part;
+    if (strcmp(name, "cf_rust_path_join") == 0) return (void *)(uintptr_t)&cf_rust_path_join;
+    if (strcmp(name, "cf_rust_path_with_extension") == 0) return (void *)(uintptr_t)&cf_rust_path_with_extension;
+    if (strcmp(name, "cf_rust_path_pop_len") == 0) return (void *)(uintptr_t)&cf_rust_path_pop_len;
     if (strcmp(name, "cf_rust_str_next_word") == 0) return (void *)(uintptr_t)&cf_rust_str_next_word;
     if (strcmp(name, "cf_rust_str_count_words") == 0) return (void *)(uintptr_t)&cf_rust_str_count_words;
     if (strcmp(name, "cf_rust_debug_escape_char") == 0) return (void *)(uintptr_t)&cf_rust_debug_escape_char;
