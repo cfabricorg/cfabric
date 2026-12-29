@@ -1264,6 +1264,11 @@ static void loop(Parser *p, Stmt *s) {
         s->zip_domains = synthetic;
         s->zip_components = components;
         s->zip_count = count;
+    } else if (p->token.kind == STRING_LIT) {
+        Lexeme literal = pop(p);
+        p->strings = true;
+        s->chars = true;
+        s->value = node(p, LITERAL, literal, STRING, NULL, NULL);
     } else if (find_symbol(p, p->token) && find_symbol(p, p->token)->type == STRING &&
                !find_symbol(p, p->token)->procedure) {
         Symbol *str = lookup(p, identifier(p));

@@ -2763,5 +2763,100 @@ class Chapel(unittest.TestCase):
                 subprocess.run([binary], check=True, timeout=10)
 
 
+    def test_standard_basics(self):
+        self.check("""
+            writeln("Hello, World!");
+            writeln(2 ** 10, " ", -2 ** 2, " ", 2 ** 3 ** 2);
+            writeln(7 / 2, " ", 7 % 2, " ", 6 & 3, " ", 6 | 3, " ", 1 << 4, " ", ~0);
+            writeln(3.7: int, " ", true && false, " ", false || true);
+        """, "Hello, World!\n1024 -4 512\n3 1 2 7 16 -1\n3 false true")
+        self.check("""
+            writeln(1, " and ", 2);
+            write("no newline");
+            writeln();
+            var s = 0;
+            for i in 1..10 {
+                if i > 5 then break;
+                if i == 3 then continue;
+                s += i;
+            }
+            var j = 0;
+            do j += 1; while j < 4;
+            writeln(s, " ", j);
+        """, "1 and 2\nno newline\n12 4")
+        self.check("""
+            for i in 0..#3 do write(i, " ");
+            writeln();
+            for i in 1..9 by 2 do write(i, " ");
+            writeln();
+            for i in 5..1 by -1 do write("x");
+            writeln("done");
+        """, "0 1 2 \n1 3 5 7 9 \ndone")
+        self.check("""
+            proc classify(n: int): int {
+                select n {
+                    when 1 do return -1;
+                    when 2, 3 do return 5;
+                    otherwise do return 0;
+                }
+            }
+            writeln(classify(1), " ", classify(3), " ", classify(9));
+        """, "-1 5 0")
+        self.check("""
+            proc add(a: int, b: int = 5): int do return a + b;
+            writeln(add(1), " ", add(1, 2));
+            config const n = 4;
+            var total = 0;
+            for i in 1..n do total += i;
+            writeln(total);
+            var x = 3, y = 4;
+            (x, y) = (y, x);
+            writeln(x, " ", y);
+        """, "6 3\n10\n4 3")
+        self.check("""
+            var name = "world";
+            writeln("hello, " + name + "!", " ", name.size);
+            writeln(name == "world", " ", name[0], " ", "abc".size);
+            proc greet(who: string): string do return "hi " + who;
+            writeln(greet("bob"));
+            var count = 0;
+            for c in "hello" do if c == "l" then count += 1;
+            writeln(count);
+        """, "hello, world! 5\ntrue w 3\nhi bob\n2")
+        self.check("""
+            var A: [1..4] int = [10, 20, 30, 40];
+            writeln(A);
+            writeln(A.size, " ", A.domain.low, " ", A.domain.high);
+            var B = [i * i for i in 0..4];
+            writeln(B);
+            var C: [0..<4] int = A * 2;
+            writeln(+ reduce C, " ", max reduce A);
+        """, "10 20 30 40\n4 1 4\n0 1 4 9 16\n200 40")
+        self.check("""
+            var t = (10, "two");
+            writeln(t(0), " ", t(1));
+            var (a, b) = (7, 8);
+            writeln(a + b);
+            var A: [1..3] int = [1, 2, 3];
+            for (i, x) in zip(1..3, A) do write(i, ":", x, " ");
+            writeln();
+            writeln(+ reduce [1, 2, 3, 4], " ", && reduce [true, true]);
+        """, "10 two\n15\n1:1 2:2 3:3 \n10 true")
+        self.check("""
+            proc sum(const ref x: [?D] int): int {
+                if D.low == 1 then return + reduce x;
+                return -1;
+            }
+            var A: [1..3] int = [4, 5, 6];
+            writeln(sum(A));
+            use Math;
+            writeln(abs(-4.5), " ", floor(2.7), " ", ceil(2.1), " ", pow(2.0, 3.0));
+            proc bump(ref v: int) { v += 1; }
+            var k = 41;
+            bump(k);
+            writeln(k);
+        """, "15\n4.5 2 3 8\n42")
+
+
 if __name__ == "__main__":
     unittest.main()
