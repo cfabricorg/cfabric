@@ -296,12 +296,22 @@ static Expr *view_element(Parser *p, Symbol *s, Expr *e) {
 }
 
 static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
-    if (s->type == STRING && !s->domain && take(p, ".")) {
-        if (!take(p, "size"))
-            ch_error(p, p->token, "unsupported string property");
-        Expr *str = node(p, VARIABLE, t, STRING, NULL, NULL);
-        str->symbol = s;
-        return node(p, STRING_LENGTH, t, I64, str, NULL);
+    if (s->type == STRING && !s->domain) {
+        if (take(p, ".")) {
+            if (!take(p, "size"))
+                ch_error(p, p->token, "unsupported string property");
+            Expr *str = node(p, VARIABLE, t, STRING, NULL, NULL);
+            str->symbol = s;
+            return node(p, STRING_LENGTH, t, I64, str, NULL);
+        }
+        if (take(p, "[")) {
+            Expr *index = expression(p, 1);
+            check_value(p, I64, index);
+            expect(p, "]");
+            Expr *str = node(p, VARIABLE, t, STRING, NULL, NULL);
+            str->symbol = s;
+            return node(p, STRING_INDEX, t, STRING, str, index);
+        }
     }
     if (s->domain && take(p, ".")) {
         expect(p, "size");

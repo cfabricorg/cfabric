@@ -366,6 +366,13 @@ static void expr(Parser *p, Expr *e) {
     case ARRAY_SIZE:
         emit(p, "size%d", e->symbol->domain->id);
         break;
+    case STRING_INDEX:
+        emit(p, "ch_strat(");
+        expr(p, e->left);
+        emit(p, ", ");
+        expr(p, e->right);
+        emit(p, ")");
+        break;
     case STRING_LENGTH:
         emit(p, "(long long)strlen(");
         expr(p, e->left);
@@ -1364,6 +1371,15 @@ void ch_lower(Parser *p) {
         "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
         "  memcpy(r, a, na); memcpy(r + na, b, nb + 1);\n"
         "  return r;\n"
+        "}\n"
+        "static const char *ch_strat(const char *s, long long i) {\n"
+        "  static char ring[64][2];\n"
+        "  static unsigned slot = 0;\n"
+        "  unsigned long n = strlen(s);\n"
+        "  if (i < 0 || (unsigned long)i >= n) { printf(\"Chapel string index out of bounds\\n\"); exit(1); }\n"
+        "  slot = (slot + 1) & 63;\n"
+        "  ring[slot][0] = s[i]; ring[slot][1] = 0;\n"
+        "  return ring[slot];\n"
         "}\n");
     if (p->pow_used) emit(p, "extern float powf(float, float); extern double pow(double, double);\n"
         "static inline long long ch_pow_ll(long long a, long long b) {\n"
