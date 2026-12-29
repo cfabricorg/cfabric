@@ -502,8 +502,8 @@ The GPU driver remains responsible for compiling and loading the result.
 
 Select a void export with a single `forall i in 0..<n`, optional scalar
 locals and one or more `output[i] = expression` stores to distinct or
-repeated outputs. Each thread owns one loop index, so the stores stay
-disjoint and keep source order. A private `var` can accumulate results
+repeated outputs, optionally inside runtime `if` statements. Each thread
+owns one loop index, so the stores stay disjoint and keep source order. A private `var` can accumulate results
 across unrolled iterations and resets for each output. Assignments to
 captured scalars are rejected. Use a one-dimensional launch, disjoint
 device buffers and validated extents. A CUDA elementwise loop may read
