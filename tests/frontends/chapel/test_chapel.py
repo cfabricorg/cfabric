@@ -2603,6 +2603,33 @@ class Chapel(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             if backend == "cuda":
                 self.assertEqual(result.stdout.count("st.global.u32"), 2)
+        guarded = """use CTypes;
+            export proc scale(x: c_ptrConst(real(32)), y: c_ptr(real(32)),
+                              z: c_ptr(real(32)), n: int(32)) {
+                forall i in 0..<n {
+                    const a = x[i] * 2.0:real(32);
+                    if a > 0.0:real(32) {
+                        y[i] = a;
+                    } else {
+                        y[i] = 0.0:real(32);
+                    }
+                    z[i] = a + x[i];
+                }
+            }"""
+        for backend in ("cuda", "metal", "hip"):
+            result = run("--gpu=" + backend, "--gpu-auto-loop", "--lang=chapel", "-e", guarded)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if backend == "cuda":
+                self.assertEqual(result.stdout.count("st.global.u32"), 2)
+        only = """use CTypes;
+            export proc scale(x: c_ptrConst(real(32)), y: c_ptr(real(32)), n: int(32)) {
+                forall i in 0..<n {
+                    if x[i] > 0.0:real(32) then y[i] = x[i];
+                }
+            }"""
+        result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", only)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("st.global.u32", result.stdout)
         # Reading another lane's output remains invalid.
         cross = src.replace("z[i] = a + x[i];", "z[i] = y[i+1] + x[i];")
         result = run("--gpu=cuda", *opts, cross)

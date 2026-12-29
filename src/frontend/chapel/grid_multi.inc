@@ -1,6 +1,7 @@
 /* A GPU forall may own several independent output elements per iteration.
  * Every thread still owns one loop index, so writes stay disjoint and
- * consecutive stores keep their source order. */
+ * consecutive stores keep their source order. Conditional statements keep
+ * their predicates inside that same per-index ownership. */
 
 enum { MAX_GRID_OUTPUTS = 8 };
 
@@ -45,22 +46,57 @@ static bool grid_multi_target(Stmt *s, Stmt *loop) {
     return !s->target->right;
 }
 
+static bool grid_multi_collect(Stmt *body, Stmt *loop, Symbol **outputs,
+                               int *count, int *stores, bool *conditional) {
+    for (Stmt *s = body; s; s = s->next) {
+        if (grid_local(s)) continue;
+        if (s->kind == IF_STMT) {
+            *conditional = true;
+            if (!grid_multi_collect(s->body, loop, outputs, count, stores, conditional) ||
+                !grid_multi_collect(s->other, loop, outputs, count, stores, conditional))
+                return false;
+            continue;
+        }
+        if (!grid_multi_target(s, loop)) return false;
+        if (!grid_listed(s->symbol, outputs, *count)) {
+            if (*count == MAX_GRID_OUTPUTS) return false;
+            outputs[(*count)++] = s->symbol;
+        }
+        (*stores)++;
+    }
+    return true;
+}
+
+static bool grid_multi_check(Stmt *body, Symbol **outputs, int count, Symbol *iv,
+                             bool inplace) {
+    for (Stmt *s = body; s; s = s->next) {
+        if (s->value && !grid_multi_expr(s->value, outputs, count, iv, inplace))
+            return false;
+        if (s->kind == IF_STMT &&
+            (!grid_multi_check(s->body, outputs, count, iv, inplace) ||
+             !grid_multi_check(s->other, outputs, count, iv, inplace)))
+            return false;
+    }
+    return true;
+}
+
+/* Leave the existing single-store path unchanged so its reduction and
+ * in-place handling stay specialized. Claim multi-store bodies, branches
+ * and statements the old path rejects after the first store. */
+static bool grid_multi_simple(Stmt *body) {
+    Stmt *s = body;
+    while (s && grid_local(s)) s = s->next;
+    return s && s->kind == ASSIGN && !s->next;
+}
+
 static bool grid_multi_loop(Stmt *loop) {
     Symbol *outputs[MAX_GRID_OUTPUTS];
     int count = 0, stores = 0;
-    for (Stmt *s = loop->body; s; s = s->next) {
-        if (grid_local(s)) continue;
-        if (!grid_multi_target(s, loop)) return false;
-        if (!grid_listed(s->symbol, outputs, count)) {
-            if (count == MAX_GRID_OUTPUTS) return false;
-            outputs[count++] = s->symbol;
-        }
-        stores++;
-    }
-    if (stores < 2) return false;
+    bool conditional = false;
+    if (!grid_multi_collect(loop->body, loop, outputs, &count, &stores, &conditional))
+        return false;
+    if (!stores || (!conditional && grid_multi_simple(loop->body) && stores == 1))
+        return false;
     bool inplace = g_cf.target_arch == ARCH_CUDA;
-    for (Stmt *s = loop->body; s; s = s->next)
-        if (s->value && !grid_multi_expr(s->value, outputs, count, loop->symbol, inplace))
-            return false;
-    return true;
+    return grid_multi_check(loop->body, outputs, count, loop->symbol, inplace);
 }
