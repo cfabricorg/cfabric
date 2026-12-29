@@ -2314,13 +2314,13 @@ static TokRange tok_strip_parens(TokRange r) {
     return r;
 }
 
-/* Position of the only `kind` token outside parentheses, or r.e. */
+/* Position of the only `kind` token outside parentheses and subscripts, or r.e. */
 static uint32_t tok_find_top(TokRange r, uint16_t kind) {
     uint32_t found = r.e, depth = 0;
     for (uint32_t p = r.s; p < r.e; p++) {
         uint16_t k = g_cf.tokens[p].kind;
-        if (k == TOK_LPAREN) depth++;
-        else if (k == TOK_RPAREN) { if (depth) depth--; }
+        if (k == TOK_LPAREN || k == TOK_LBRACK) depth++;
+        else if (k == TOK_RPAREN || k == TOK_RBRACK) { if (depth) depth--; }
         else if (k == kind && !depth) {
             if (found != r.e) return r.e;
             found = p;
@@ -2463,36 +2463,57 @@ static uint16_t emit_simd_row_base(const SimdRow *row) {
 }
 
 /* C, Fab and Chapel reach this matcher with different parenthesization. */
+static bool match_scaled_input(TokRange term, CfStr iv, LocalVar *iv_loc, LocalVar *bound,
+                               uint16_t type, SimdRow *row, LocalVar **scale) {
+    term = tok_strip_parens(term);
+    uint32_t mul = tok_find_top(term, TOK_STAR);
+    if (mul == term.e) return false;
+    TokRange factor = tok_strip_parens((TokRange){term.s, mul});
+    return factor.e == factor.s + 1 && g_cf.tokens[factor.s].kind == TOK_IDENT &&
+           match_simd_row((TokRange){mul + 1, term.e}, iv, iv_loc, bound, row) &&
+           row->arr.base_ty == type &&
+           simd_scalar_local(tok_name(&g_cf.tokens[factor.s]), iv_loc, bound, type, scale) &&
+           (*scale)->global_idx < 0 && !(*scale)->type.volatile_quals && !(*scale)->type.atomic_level;
+}
+
 static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
                            CfStr iv_name, LocalVar *iv_loc, bool bound_is_const,
                            int64_t bound_c, LocalVar *bound_loc) {
     uint32_t assign = tok_find_top((TokRange){start, end}, TOK_PLUSEQ);
     if (assign == end) assign = tok_find_top((TokRange){start, end}, TOK_ASSIGN);
     if (assign == end) return false;
-    TokRange rhs = tok_strip_parens((TokRange){assign + 1, end});
-    uint32_t mul = tok_find_top(rhs, TOK_STAR);
-    if (mul == rhs.e) return false;
-    TokRange factor = tok_strip_parens((TokRange){rhs.s, mul});
-    if (factor.e != factor.s + 1 || g_cf.tokens[factor.s].kind != TOK_IDENT) return false;
-
     SimdRow y, x;
-    LocalVar *scale;
+    LocalVar *scale, *decay = NULL;
     if (!match_simd_row((TokRange){start, assign}, iv_name, iv_loc, bound_loc, &y) ||
-        !match_simd_row((TokRange){mul + 1, rhs.e}, iv_name, iv_loc, bound_loc, &x) ||
-        y.arr.base_ty != x.arr.base_ty || (y.arr.base_ty != TY_F32 && y.arr.base_ty != TY_F64) ||
-        !simd_scalar_local(tok_name(&g_cf.tokens[factor.s]), iv_loc, bound_loc, y.arr.base_ty, &scale) ||
-        scale->global_idx >= 0 || scale->type.volatile_quals || scale->type.atomic_level ||
+        (y.arr.base_ty != TY_F32 && y.arr.base_ty != TY_F64) ||
         !sum_register(iv_loc) || (!bound_is_const && !sum_register(bound_loc))) return false;
+
+    TokRange rhs = tok_strip_parens((TokRange){assign + 1, end});
+    uint32_t plus = tok_find_top(rhs, TOK_PLUS);
+    if (plus != rhs.e) {
+        /* The first term must read the exact destination row, including
+         * its offset. Different rows need a third base and alias check. */
+        SimdRow old;
+        if (g_cf.tokens[assign].kind != TOK_ASSIGN ||
+            !match_scaled_input((TokRange){rhs.s, plus}, iv_name, iv_loc, bound_loc,
+                                y.arr.base_ty, &old, &decay) ||
+            old.arr.is_glob != y.arr.is_glob || old.arr.on_stack != y.arr.on_stack ||
+            old.arr.id != y.arr.id || old.offset != y.offset || old.literal_offset != y.literal_offset)
+            return false;
+        rhs.s = plus + 1;
+    }
+    if (!match_scaled_input(rhs, iv_name, iv_loc, bound_loc, y.arr.base_ty, &x, &scale)) return false;
 
     int step = simd_step_elems(bound_is_const, bound_c, y.arr.lanes, 2);
     CfIrAxpy op = {0};
     op.kind = y.arr.vec_kind;
-    op.overwrite = g_cf.tokens[assign].kind == TOK_ASSIGN;
+    op.overwrite = !decay && g_cf.tokens[assign].kind == TOK_ASSIGN;
     op.chunks = step / y.arr.lanes;
     op.dst_slot = alloc_temp_int_slot();
     op.src_slot = alloc_temp_int_slot();
     op.end_slot = alloc_temp_int_slot();
     op.scale_slot = alloc_temp_vec_slot();
+    if (decay) op.dst_scale_slot = alloc_temp_vec_slot();
     op.loop = alloc_label();
     uint32_t tail = alloc_label(), done = alloc_label();
 
@@ -2508,6 +2529,7 @@ static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
     if (!(y.arr.is_glob && x.arr.is_glob && y.arr.id != x.arr.id))
         emit_simd_alias_guard(op.dst, op.src, op.chunks * 16, tail);
     op.scale = read_flop(scale->slot);
+    op.dst_scale = decay ? read_flop(decay->slot) : WIRE_NONE;
     flush_and_invalidate_flops();
     cf_ir_emit_axpy(&op, emit_node);
 

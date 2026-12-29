@@ -1385,7 +1385,7 @@ static void synth_stmt_value(ExprVal *value) {
              * is cheaper than the equivalent unrolled scalar bodies.  Without
              * this ordering a 3-trip integrator loop - the shape that dominates
              * N-body kernels - is always unrolled and never vectorised. */
-            /* 34 covers a braced FP pair. Chapel adds a conversion in a packed row. */
+            /* Allow a braced, fully parenthesized pair of scaled rows with offsets. */
             bool simd_iv = iv_ok && (bound_is_const || bound_is_var);
             if (!simd_iv && is_unsigned_simd_count(iv_loc, bound_is_const, bound_c, bound_loc))
                 simd_iv = !has_jump && !has_nested && !(s_par_body && s_par_body->narrays) &&
@@ -1396,7 +1396,7 @@ static void synth_stmt_value(ExprVal *value) {
             bool row_temp = body_pos < in_s && in_s < in_e &&
                 (g_cf.tokens[in_s].kind == TOK_KW_FLOAT || g_cf.tokens[in_s].kind == TOK_KW_DOUBLE);
             if (simd_iv && !has_branch && !has_ctrl && !has_call && (!has_decl || row_temp) &&
-                body_len <= (row_temp ? 35u : 34u) &&
+                body_len <= (row_temp ? 35u : 40u) &&
                 step_is_const && step_c == 1) {
                 if (try_synth_simd_for(in_s, in_e, body_pos, iv_name, iv_loc,
                                        bound_is_const, bound_c, bound_loc)) {
