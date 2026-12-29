@@ -76,6 +76,15 @@ static uint16_t node3(uint8_t op, uint8_t flags, uint8_t aux,
     return id;
 }
 
+/* OP_ARG nodes default to a fixed (non-variadic) argument.  Backends read
+ * next != UINT16_MAX as a variadic argument index; leaving it at zero made
+ * Darwin spill every C++ call argument to the stack. */
+static uint16_t arg_node(uint8_t flags, uint8_t reg, uint16_t wire, int32_t size) {
+    uint16_t a = node(OP_ARG, flags, reg, wire, WIRE_NONE, size);
+    if (a != WIRE_NONE) g_cf.nodes[a].next = UINT16_MAX;
+    return a;
+}
+
 static uint16_t const_int(int64_t v) {
     if (noemit > 0) return WIRE_NONE;
     return node(OP_CONST, FLAG_PURE | (v >= 0 ? FLAG_NONNEG : 0), 0,
@@ -1982,9 +1991,9 @@ static uint16_t emit_call(uint8_t op, int async_id, const CppType *ret_type,
         } else {
             reg = gp++;
         }
-        uint16_t a = node(OP_ARG, flags, reg, arg_wires[i], WIRE_NONE,
-                          (int32_t)cpp_type_size(&arg_types[i]));
-        g_cf.nodes[a].next = (uint16_t)(variadic && i >= fixed ? i - fixed : UINT16_MAX);
+        uint16_t a = arg_node(flags, reg, arg_wires[i], (int32_t)cpp_type_size(&arg_types[i]));
+        if (a != WIRE_NONE && variadic && i >= fixed)
+            g_cf.nodes[a].next = (uint16_t)(i - fixed);
     }
     uint8_t rflags = type_is_float(ret_type) ? FLAG_FLOAT : 0;
     if (ret_type->base == TY_F32 && type_is_float(ret_type)) rflags |= FLAG_F32;
@@ -4958,8 +4967,7 @@ static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
             } else {
                 rg = gp++;
             }
-            node(OP_ARG, fl, rg, wires[i], WIRE_NONE,
-                 (int32_t)cpp_type_size(&types[i]));
+            arg_node(fl, rg, wires[i], (int32_t)cpp_type_size(&types[i]));
         }
         CppType rt2 = ret;
         if (ret_by_value_struct(fn)) rt2 = cpp_type_scalar(TY_VOID);
@@ -6077,7 +6085,7 @@ static uint16_t fn_emit_tail(CppFnSig *sig, uint16_t fnw, uint16_t *wires,
         } else {
             rg = gp++;
         }
-        node(OP_ARG, fl, rg, wires[i], WIRE_NONE, (int32_t)cpp_type_size(&types[i]));
+        arg_node(fl, rg, wires[i], (int32_t)cpp_type_size(&types[i]));
     }
     bool ret_struct = sig->ret.struct_id >= 0 && sig->ret.ptr == 0 &&
                       sig->ret.ndims == 0 && !sig->ret.is_ref;
@@ -6325,7 +6333,7 @@ static void emit_function_destroy(uint16_t addr, int line) {
         CppFunction *th = &TU->fns[fn_destroy_thunks[i]];
         uint16_t fnw = node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
                             (int32_t)th->core);
-        node(OP_ARG, 0, 0, data, WIRE_NONE, 8);
+        arg_node(0, 0, data, 8);
         uint16_t cw = node(OP_CALL_IND, 0, 1, fnw, WIRE_NONE, 0);
         g_cf.nodes[cw].next = 0;
         if (core) core->has_calls = true;
@@ -6466,8 +6474,8 @@ static void function_deep_copy_into(uint16_t addr, uint16_t srcaddr, int line) {
         CppFunction *th = &TU->fns[fn_copy_thunks[i]];
         uint16_t fnw = node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
                             (int32_t)th->core);
-        node(OP_ARG, 0, 0, blk, WIRE_NONE, 8);
-        node(OP_ARG, 0, 1, sdata, WIRE_NONE, 8);
+        arg_node(0, 0, blk, 8);
+        arg_node(0, 1, sdata, 8);
         uint16_t cw = node(OP_CALL_IND, 0, 2, fnw, WIRE_NONE, 0);
         g_cf.nodes[cw].next = 0;
         if (core) core->has_calls = true;
@@ -16632,8 +16640,7 @@ static CppValue lower_call(CppExpr *e) {
                 } else {
                     rg = gp++;
                 }
-                node(OP_ARG, fl, rg, wires[i], WIRE_NONE,
-                     (int32_t)cpp_type_size(&types[i]));
+                arg_node(fl, rg, wires[i], (int32_t)cpp_type_size(&types[i]));
             }
             CppType rt2 = sig->ret;
             if (ret_struct) rt2 = cpp_type_scalar(TY_VOID);
