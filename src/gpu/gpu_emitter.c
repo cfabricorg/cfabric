@@ -216,7 +216,11 @@ static void emit_metal_string_pool(void) {
     gpu_printf("template <typename T> static inline T cf_load_at(uint64_t a) {\n");
     if (g_cf.str_used)
         gpu_printf("  if (a & CF_STRING_TAG) return *(constant T *)(cf_strings + (a & ~CF_STRING_TAG));\n");
-    gpu_printf("  return *(CF_DEVICE volatile T *)a;\n}\n\n");
+    gpu_printf("  return *(CF_DEVICE volatile T *)a;\n}\n\n"
+               "template <typename T> static inline T cf_load(uint64_t a) {\n");
+    if (g_cf.str_used)
+        gpu_printf("  if (a & CF_STRING_TAG) return *(constant T *)(cf_strings + (a & ~CF_STRING_TAG));\n");
+    gpu_printf("  return *(CF_DEVICE T *)a;\n}\n\n");
 }
 
 static void mark_printf_args(uint32_t idx, uint32_t begin, const char *core) {
@@ -927,7 +931,8 @@ static void emit_node(uint32_t idx, const Node *n, const char *core, const uint8
             } else {
                 const char *ct = mk == MEM_F64 ? "uint64_t" : mk == MEM_F32 && !is_fp((uint16_t)idx)
                                  ? "uint32_t" : mem_ctype(mk);
-                gpu_printf("  r%u = cf_load_at<%s>(%s);\n", idx, ct, addr);
+                gpu_printf("  r%u = %s<%s>(%s);\n", idx,
+                           cf_mem_is_volatile(n) ? "cf_load_at" : "cf_load", ct, addr);
             }
         }
         return;
@@ -955,7 +960,8 @@ static void emit_node(uint32_t idx, const Node *n, const char *core, const uint8
             } else {
                 const char *ct = mk == MEM_F64 ? "uint64_t" : mk == MEM_F32 && !is_fp(n->in2)
                                  ? "uint32_t" : mem_ctype(mk);
-                gpu_printf("  *(CF_DEVICE volatile %s *)%s = (%s)%s;\n", ct, addr, ct, v);
+                gpu_printf("  *(CF_DEVICE %s%s *)%s = (%s)%s;\n",
+                           cf_mem_is_volatile(n) ? "volatile " : "", ct, addr, ct, v);
             }
         }
         return;

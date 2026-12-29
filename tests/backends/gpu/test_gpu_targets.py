@@ -126,6 +126,20 @@ def main():
         print(f"         rc={r.returncode} out={r.stdout[:200]!r} err={r.stderr[:200]!r}")
         fails += 1
 
+    normal = run([CF, "--gpu=metal", "-e",
+                  "float f(float *p, float v) { *p = *p + v; return *p; }"])
+    volatile = run([CF, "--gpu=metal", "-e",
+                    "float f(volatile float *p, float v) { *p = *p + v; return *p; }"])
+    ok = (normal.returncode == 0 and "cf_load<float>" in normal.stdout and
+          "*(CF_DEVICE float *)" in normal.stdout and
+          "cf_load_at<float>" not in normal.stdout and
+          volatile.returncode == 0 and "cf_load_at<float>" in volatile.stdout and
+          "*(CF_DEVICE volatile float *)" in volatile.stdout)
+    print(f"  [{'PASS' if ok else 'FAIL'}] Metal keeps ordinary loads non-volatile and preserves volatile")
+    if not ok:
+        print(f"         normal={normal.stderr[:200]!r} volatile={volatile.stderr[:200]!r}")
+        fails += 1
+
     literal = run([CF, "--gpu=metal", "-e", HELLO])
     formatted = run([CF, "--gpu=metal", "-e",
                      '#include <stdio.h>\nint main(void) { return printf("%d", 42); }'])
