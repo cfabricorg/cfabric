@@ -152,7 +152,9 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
     if (t.kind == SW_T_OPTIONAL) {
         uint32_t done = cf_new_label(line);
         unsigned slots[SW_MAX_WIRES];
-        for (int j = 0; j < out.n; j++) {
+        slots[0] = sw_new_slot(p->core);
+        sw_write_slot(slots[0], sw_const(0));
+        for (int j = 1; j < out.n; j++) {
             slots[j] = sw_new_slot(p->core);
             sw_write_slot(slots[j], sw_const(0));
         }
@@ -383,9 +385,11 @@ static SwVal json_keyed_result(SwiftParser *p, uint16_t obj, int type, SwEnumCas
     unsigned slots[SW_MAX_WIRES];
     uint32_t fail = cf_new_label(line), done = cf_new_label(line);
     SwVal value = json_read_object(p, obj, type, fail, line);
-    for (int j = 0; j < out.n; j++) {
+    slots[0] = sw_new_slot(p->core);
+    sw_write_slot(slots[0], sw_const(1));
+    for (int j = 1; j < out.n; j++) {
         slots[j] = sw_new_slot(p->core);
-        sw_write_slot(slots[j], j ? value.w[j - 1] : sw_const(1));
+        sw_write_slot(slots[j], value.w[j - 1]);
     }
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);

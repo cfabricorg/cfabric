@@ -142,6 +142,10 @@ static bool accept(int kind) {
 static bool is_ident(const char *s) {
     return cur()->kind == TOP_IDENT && !strcmp(cur()->text, s);
 }
+static void copy_ident(char *dst, size_t cap, const CppTok *tok) {
+    if (tok->slen >= cap) cpp_die(tok->line, "identifier too long");
+    memcpy(dst, tok->text, tok->slen + 1);
+}
 static bool accept_ident(const char *s) {
     if (is_ident(s)) { advance(); return true; }
     return false;
@@ -2579,15 +2583,17 @@ static int make_smart_ptr_struct(const char *kind, CppType elem) {
 }
 static int make_smart_ptr_struct_dl(const char *kind, CppType elem, const CppType *deleter) {
     bool has_dl = deleter && deleter->struct_id >= 0;
-    char k1[256], name[320];
+    char k1[256], name[sizeof(P->structs[0].name)];
+    int len;
     elem_key(&elem, k1, sizeof(k1));
     if (has_dl) {
         char k2[256];
         elem_key(deleter, k2, sizeof(k2));
-        snprintf(name, sizeof(name), "__cf_%s_%s_d%s", kind, k1, k2);
+        len = snprintf(name, sizeof(name), "__cf_%s_%s_d%s", kind, k1, k2);
     } else {
-        snprintf(name, sizeof(name), "__cf_%s_%s", kind, k1);
+        len = snprintf(name, sizeof(name), "__cf_%s_%s", kind, k1);
     }
+    if (len < 0 || (size_t)len >= sizeof(name)) cpp_die(0, "smart pointer type name too long");
     int existing = cpp_struct_find(P, name);
     if (existing >= 0) return existing;
     CppStruct *s = struct_new(name, false);
@@ -7098,10 +7104,7 @@ static bool ctad_global_decay_type(CppExpr *e, CppType *out) {
     if (want[0] == ':' && want[1] == ':') want += 2;
     for (int i = 0; i < P->nglobal; i++) {
         CppGlobal *g = &P->globals[i];
-        char full[384];
-        if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
-        else snprintf(full, sizeof(full), "%s", g->name);
-        if (strcmp(full, want) && strcmp(g->name, want)) continue;
+        if (strcmp(g->name, want) && !cpp_name_matches(want, g->ns, g->name)) continue;
         CppType t = g->type;
         if (t.ndims > 0 && addr_of) {
             t.ptr++;
@@ -9646,8 +9649,8 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     snprintf(bn9, sizeof(bn9), "%s", P->structs[base.struct_id].name);
                     char *lt9 = strchr(bn9, '<');
                     if (lt9) *lt9 = '\0';
-                    char qn9[512];
-                    snprintf(qn9, sizeof(qn9), "%s::%s", bn9, tok_at(1)->text);
+                    char qn9[sizeof(bn9) + sizeof(tok_at(1)->text) + 1];
+                    cpp_qualify(qn9, sizeof(qn9), bn9, tok_at(1)->text);
                     CppTypedef *ntd9 = typedef_find_qname(qn9);
                     if (!ntd9) {
                         for (int ti9 = P->ntypedef - 1; ti9 >= 0; ti9--)
@@ -10817,13 +10820,12 @@ static bool try_parse_range_for(CppStmt *s, int line) {
     if (cur()->kind == TOP_LBRACK && tok_at(1)->kind != TOP_LBRACK) {
         /* structured binding range-for: for (auto&& [k, v] : container) */
         advance();
-        char sbnames9[64][128];
+        const CppTok *sbnames9[64];
         int nn9 = 0;
         for (;;) {
             if (cur()->kind != TOP_IDENT) { tok_seek(save); return false; }
             if (nn9 >= 64) cpp_die(line, "too many structured bindings");
-            snprintf(sbnames9[nn9], sizeof(sbnames9[0]), "%s", cur()->text);
-            nn9++;
+            sbnames9[nn9++] = cur();
             advance();
             if (!accept(TOP_COMMA)) break;
         }
@@ -10846,7 +10848,7 @@ static bool try_parse_range_for(CppStmt *s, int line) {
         for (int bi9 = 0; bi9 < nn9; bi9++) {
             CppDeclarator *cd9 = &decl->decls[1 + bi9];
             memset(cd9, 0, sizeof(*cd9));
-            snprintf(cd9->name, sizeof(cd9->name), "%s", sbnames9[bi9]);
+            copy_ident(cd9->name, sizeof(cd9->name), sbnames9[bi9]);
             cd9->type = type;
             cd9->is_ref = type.is_ref;
             cd9->nctor_args = -1;
@@ -11994,8 +11996,7 @@ static void parse_tu_items(bool in_block) {
                             if (accept(TOP_LAND)) { ir9 = true; irk9 = 2; }
                             else if (accept(TOP_AMP)) { ir9 = true; irk9 = 1; }
                             if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
-                                snprintf(tmpl.param_names[pi], sizeof(tmpl.param_names[0]),
-                                         "%s", cur()->text);
+                                copy_ident(tmpl.param_names[pi], sizeof(tmpl.param_names[0]), cur());
                                 advance();
                                 tpl_name_done9 = true;
                             }

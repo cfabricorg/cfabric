@@ -306,8 +306,9 @@ static uint32_t pe_scan_data_sections(const uint8_t *data, uint32_t size,
             if (gap < best_gap) { best_gap = gap; best = i; }
         }
         runs[best].raw_end = runs[best + 1].raw_end;
-        memmove(&runs[best + 1], &runs[best + 2],
-                (size_t)(nruns - best - 2) * sizeof(*runs));
+        if (best + 2 < nruns)
+            memmove(&runs[best + 1], &runs[best + 2],
+                    (size_t)(nruns - best - 2) * sizeof(*runs));
         nruns--;
     }
 
@@ -830,7 +831,7 @@ int cf_pe_x64_write(const char *path, bool linked) {
     write_section_header(sec + 40, ".rdata", rdata_size, s_string_rva, rdata_raw, rdata_raw_off, 0x40000040);
     uint32_t dat_raw_cur = data_raw_off;
     for (uint32_t i = 0; i < ndsec; i++) {
-        char nm[9];
+        char nm[16]; /* ".data" plus a decimal uint32_t and the terminator */
         if (i == 0) snprintf(nm, sizeof(nm), ".data");
         else snprintf(nm, sizeof(nm), ".data%u", i);
         uint32_t rs = align_up(dsecs[i].raw_size, PE_FILE_ALIGN);

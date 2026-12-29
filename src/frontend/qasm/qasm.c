@@ -1652,8 +1652,7 @@ static void qstore_numeric_var(QParse *p, QTok nm, const char *type) {
     qexpect(p, ";");
     c = &p->consts[p->nconsts++];
     qtok_str(p, &nm, c->name, sizeof c->name);
-    strncpy(c->expr, expr, QASM_EXPR - 1);
-    c->expr[QASM_EXPR - 1] = '\0';
+    memcpy(c->expr, expr, (size_t)n + 1);
     c->val = val;
     c->is_int = !strcmp(type, "int") || !strcmp(type, "uint") || !strcmp(type, "bool");
     c->ival = c->is_int ? (long long)val : 0;
@@ -2292,10 +2291,11 @@ static void qx_expand(const char *src, const char *base_path, int depth,
                         size_t fn_len = j - fn_start;
                         size_t k = ++j;
                         while (k < n && (src[k] == ' ' || src[k] == '\t')) k++;
-                        if (k < n && src[k] == ';' && fn_len < 512) {
-                            char name[512], path[1024], dir[1024];
+                        if (k < n && src[k] == ';') {
+                            char name[512], path[sizeof g_qasm_inc_paths[0]];
                             char *content = NULL;
                             int q;
+                            if (fn_len >= sizeof name) cf_die(line, "qasm: include name too long");
                             memcpy(name, src + fn_start, fn_len);
                             name[fn_len] = '\0';
                             if (!strcmp(name, "stdgates.inc") || !strcmp(name, "qelib1.inc")) {
@@ -2303,22 +2303,13 @@ static void qx_expand(const char *src, const char *base_path, int depth,
                                 i = k + 1;
                                 continue;
                             }
-                            if (name[0] == '/') {
-                                snprintf(path, sizeof path, "%s", name);
-                            } else {
-                                const char *slash = base_path ? strrchr(base_path, '/') : NULL;
-                                if (slash) {
-                                    size_t dn = (size_t)(slash - base_path);
-                                    if (dn >= sizeof dir) dn = sizeof dir - 1;
-                                    memcpy(dir, base_path, dn);
-                                    dir[dn] = '\0';
-                                    snprintf(path, sizeof path, "%s/%s", dir, name);
-                                } else {
-                                    snprintf(path, sizeof path, "%s", name);
-                                }
-                            }
+                            const char *slash = base_path && name[0] != '/' ? strrchr(base_path, '/') : NULL;
+                            size_t prefix = slash ? (size_t)(slash - base_path) + 1 : 0;
+                            if (prefix + fn_len >= sizeof path) cf_die(line, "qasm: include path too long");
+                            if (prefix) memcpy(path, base_path, prefix);
+                            memcpy(path + prefix, name, fn_len + 1);
                             content = qx_read(path, NULL);
-                            if (!content && name[0] != '/' && strcmp(path, name) != 0) {
+                            if (!content && prefix) {
                                 content = qx_read(name, NULL);
                                 if (content) snprintf(path, sizeof path, "%s", name);
                             }
