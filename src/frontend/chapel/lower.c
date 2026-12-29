@@ -55,6 +55,13 @@ static void offset(Parser *p, Domain *d, int axis, Expr *index) {
     emit(p, ", lo%d_%d, n%d_%d)", d->id, axis, d->id, axis);
 }
 
+static void domain_size(Parser *p, Domain *d) {
+    int id = d->id;
+    emit(p, "long long size%d = (long long)n%d_0", id, id);
+    if (d->rank == 2) emit(p, " * n%d_1", id);
+    emit(p, ";\n");
+}
+
 #include "views.inc"
 
 static void domain(Parser *p, Domain *d) {
@@ -66,9 +73,7 @@ static void domain(Parser *p, Domain *d) {
         expr(p, d->hi[i]);
         emit(p, ", %d);\n", d->inclusive[i]);
     }
-    emit(p, "long long size%d = (long long)n%d_0", id, id);
-    if (d->rank == 2) emit(p, " * n%d_1", id);
-    emit(p, ";\n");
+    domain_size(p, d);
 }
 
 static void array_decl(Parser *p, Symbol *sym) {
@@ -413,10 +418,15 @@ static void expr(Parser *p, Expr *e) {
         for (Expr *a = e->left; a; a = a->next) {
             if (a != e->left) emit(p, ", ");
             expr(p, a);
-            if (formal->strided) { emit(p, ", "); stride(p, a->symbol, 0); }
+            if (formal->strided)
+                for (int i = 0; i < formal->domain->rank; i++) {
+                    emit(p, ", ");
+                    stride(p, a->symbol, i);
+                }
             if (formal->query) {
-                int id = a->symbol->domain->id;
-                emit(p, ", lo%d_0, n%d_0", id, id);
+                Domain *d = a->symbol->domain;
+                for (int i = 0; i < d->rank; i++)
+                    emit(p, ", lo%d_%d, n%d_%d", d->id, i, d->id, i);
             }
             formal = formal->next_param;
         }
@@ -1120,13 +1130,16 @@ void ch_lower(Parser *p) {
                 for (int i = 0; i < a->view->rank; i++)
                     emit(p, ", long long stride%d_%d", a->id, i);
             }
-            if (a->strided) emit(p, ", long long stride%d_0", a->id);
+            if (a->strided)
+                for (int i = 0; i < a->domain->rank; i++)
+                    emit(p, ", long long stride%d_%d", a->id, i);
             if (a->query)
-                emit(p, ", long long lo%d_0, int n%d_0", a->domain->id, a->domain->id);
+                for (int i = 0; i < a->domain->rank; i++)
+                    emit(p, ", long long lo%d_%d, int n%d_%d", a->domain->id, i, a->domain->id, i);
         }
         emit(p, ") {\n");
         for (Symbol *a = sym->params; a; a = a->next_param)
-            if (a->query) emit(p, "long long size%d = n%d_0;\n", a->domain->id, a->domain->id);
+            if (a->query) domain_size(p, a->domain);
         if (fn == grid) grid_loop(p, fn->body);
         else statements(p, fn->body);
         emit(p, "}\n");

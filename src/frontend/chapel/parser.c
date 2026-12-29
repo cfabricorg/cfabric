@@ -144,6 +144,7 @@ typedef struct Actual {
     Scanner start;
     Type type;
     Expr *value;
+    Symbol *array;
     struct Actual *next, *next_runtime;
 } Actual;
 
@@ -185,11 +186,14 @@ static Expr *call(Parser *p, Symbol *s) {
                 (*tail)->left = offset;
             }
         } else if (arg->domain) {
-            Lexeme t = identifier(p);
-            Symbol *a = lookup(p, t);
-            if (a->domain && a->type && at(p, "[")) a = subscript(p, a, NULL);
-            if (!a->domain || a->domain->rank != 1 || a->type != arg->type)
-                ch_error(p, t, "expected matching rank-one array argument");
+            Lexeme t = p->token;
+            Symbol *a = runtime ? runtime->array : NULL;
+            if (!a) {
+                a = lookup(p, identifier(p));
+                if (a->domain && a->type && at(p, "[")) a = subscript(p, a, NULL);
+            }
+            if (!a->domain || a->domain->rank != arg->domain->rank || a->type != arg->type)
+                ch_error(p, t, "expected matching rank-%s array argument", arg->domain->rank == 1 ? "one" : "two");
             if (a->immutable && !arg->immutable)
                 ch_error(p, t, "cannot pass constant array to ref formal");
             /* Forwarded formals may later receive a column view. */
@@ -208,7 +212,7 @@ static Expr *call(Parser *p, Symbol *s) {
         }
         if (s->inline_proc) check_inline_value(p, *tail);
         if (runtime) {
-            if (!runtime->value && !at(p, ",") && !at(p, ")"))
+            if (!runtime->value && !runtime->array && !at(p, ",") && !at(p, ")"))
                 ch_error(p, p->token, "unexpected token in argument to '%s'", s->name.text);
             runtime = runtime->next_runtime;
         }
@@ -1323,7 +1327,7 @@ static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
                     Symbol *d = bind(p, identifier(p), UNKNOWN, true);
                     query = ch_alloc(p, sizeof(*query));
                     query->id = d->id;
-                    query->rank = 1;
+                    query->rank = actual && actual->array ? actual->array->domain->rank : 1;
                     d->domain = query;
                     shape = query;
                 } else {

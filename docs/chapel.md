@@ -41,7 +41,7 @@ select the same frontend. The legacy translator has been removed.
 | Procedures | Define before use. Typed scalar arguments, scalar or void returns and scalar C exports. Use module statements or a zero-argument `proc main()`. |
 | Control flow | Blocks, `if`, `while`, `for` and `forall` with braces or single statements. Unit ranges use `..` or `..<`. Compile-time `for param` also accepts `by`. |
 | Domains | Constant rectangular domains with one or two dimensions. Nonzero origins, empty ranges and tuple iteration are supported. Each extent must fit a signed 32-bit integer. |
-| Arrays | Zero-initialized local dense storage, indexed reads and writes, `.size`, scalar fills and same-domain whole-array arithmetic. One queried rank-one domain per internal procedure. Exports can borrow rank-one and rank-two strided input views. |
+| Arrays | Zero-initialized local dense storage, indexed reads and writes, `.size`, scalar fills and same-domain whole-array arithmetic. One queried domain per internal procedure. Use `[?D] ?T` for rank-polymorphic array arguments. Exports can borrow rank-one and rank-two strided input views. |
 | Reductions | Direct scalar results such as `return + reduce (x * y);` over one shared domain. Elements are visited in flat storage order before optimization. |
 | Output | One scalar per `writeln`. Formatting uses the C runtime and may differ from upstream. |
 
@@ -68,6 +68,22 @@ On the host, take a `ref` or `const ref` slice of a rank-one or rank-two
 array. Each dimension accepts a scalar index, `..`, `lo..hi` or `lo..<hi`.
 Scalar selectors drop a dimension. The view preserves index origins and
 strides, including when a column is passed to a rank-one array formal.
+
+A generic `ref x: [?D] ?T` or `const ref x: [?D] ?T` accepts a vector,
+a matrix or a rectangular tile. Each rank and storage layout gets its
+own specialization. Bounds and stride values are passed at runtime.
+For example, the following call updates six elements in place.
+
+```chapel
+proc bump(ref x: [?D] ?T) where x.rank == 2 && isIntegralType(T) {
+    forall (i,j) in D do x[i,j] += 1;
+}
+var a: [0..<6, 0..<8] int;
+bump(a[1..2, 3..5]);
+writeln(+ reduce a);  // 6
+```
+
+A vector can also be paired with each row of a matrix in a reduction.
 
 ```chapel
 var w: [0..<3, 0..<4] int;

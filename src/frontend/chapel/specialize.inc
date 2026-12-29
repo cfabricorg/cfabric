@@ -111,6 +111,10 @@ static void procedure(Parser *p, bool exported, bool inline_proc) {
 static bool same_arguments(Formal *f, Actual *a, Actual *b) {
     for (; f; f = f->next, a = a->next, b = b->next) {
         if (a->type != b->type) return false;
+        /* Shape and stride values are runtime data. Keep the dense case
+         * separate so a later column call can't inhibit vectorization. */
+        if (a->array && (a->array->domain->rank != b->array->domain->rank ||
+                         a->array->borrowed != b->array->borrowed)) return false;
         if (f->kind == PARAM_ARG && a->value &&
             strcmp(a->value->token.text, b->value->token.text)) return false;
     }
@@ -154,16 +158,13 @@ static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
             if (f->kind == INFERRED_ARG) {
                 a->value = expression(p, 1);
                 a->type = a->value->type;
-            } else {
-                if (f->kind == ELEMENT_ARG) {
-                    /* Slices have the parent's element type. Defer selectors
-                     * and rank checks until the winning call is bound. */
-                    Symbol *base = find_symbol(p, p->token);
-                    if (!base || !base->domain || !base->type) ch_error(p, p->token, "expected array argument");
-                    a->type = base->type;
-                }
-                skip_expr(p);
-            }
+            } else if (f->kind == ELEMENT_ARG) {
+                Symbol *base = find_symbol(p, p->token);
+                if (!base || !base->domain || !base->type) ch_error(p, p->token, "expected array argument");
+                pop(p);
+                a->array = at(p, "[") ? subscript(p, base, NULL) : base;
+                a->type = base->type;
+            } else skip_expr(p);
         }
     }
     expect(p, ")");

@@ -35,9 +35,8 @@ static void view_decl(Parser *p, Symbol *a) {
         }
         j++;
     }
-    emit(p, "long long size%d = (long long)n%d_0", id, id);
-    if (j == 2) emit(p, " * n%d_1", id);
-    emit(p, ";\n%s *v%d = v%d; if (size%d) v%d += off%d;\n",
+    domain_size(p, a->domain);
+    emit(p, "%s *v%d = v%d; if (size%d) v%d += off%d;\n",
          ctype(p, a->type), id, base->id, id, id, id);
 }
 
@@ -46,7 +45,8 @@ static void flat_element(Parser *p, Symbol *s, int r) {
     emit(p, "v%d[", id);
     if (!s->strided) emit(p, "r%d", r);
     else if (s->domain->rank == 1) emit(p, "r%d * stride%d_0", r, id);
-    else emit(p, "(r%d / n%d_1) * stride%d_0 + (r%d %% n%d_1) * stride%d_1", r, id, id, r, id, id);
+    else emit(p, "(r%d / n%d_1) * stride%d_0 + (r%d %% n%d_1) * stride%d_1",
+              r, s->domain->id, id, r, s->domain->id, id);
     emit(p, "]");
 }
 

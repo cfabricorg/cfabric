@@ -741,6 +741,31 @@ class Chapel(unittest.TestCase):
         self.reject("proc f(x:?T) where isRealType(T) do return x; writeln(f(2));", "no matching where")
         self.reject("proc f(const ref x:[?D] ?T) do return x.size; writeln(f(2));", "expected array")
 
+    def test_generic_array_rank_and_layout(self):
+        self.check("""
+            proc total(const ref x: [?D] ?T) do return + reduce x;
+            proc update(ref x: [?D] ?T) where x.rank == 2 {
+                forall (i,j) in D do x[i,j] += i+j;
+            }
+            proc update(ref x: [?D] ?T) where x.rank == 1 {
+                forall i in D do x[i] += i;
+            }
+            proc forward(ref tile: [?D] ?T) { update(tile); }
+            var m: [-1..2, 1..5] int;
+            m=1;
+            writeln(total(m));
+            forward(m[0..1,2..4]);
+            writeln(total(m[0..1,2..4]));
+            writeln(total(m));
+            update(m[..,3]);
+            writeln(total(m[..,3]));
+            writeln(m[1,3]); writeln(m[0,1]);
+            update(m);
+            writeln(total(m));
+        """, "20\n27\n41\n13\n6\n1\n113")
+        self.reject("""proc f(ref x:[?D] ?T, const ref y:[D] T) { x = y; }
+                       var a:[1..2,1..2] int; f(a,a[1,..]);""", "rank-two array")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):
