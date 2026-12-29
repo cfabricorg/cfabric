@@ -34,7 +34,40 @@ cases = {
             s[i] = cf_cuda_warp_sum((float)(__cf_tid() + 1));
             cf_cuda_barrier();
             return (int)s[63] + cf_cuda_grid_size();
-        }""", ["cf_scratch[256]", "%nctaid.x", "bar.sync", "shfl.sync.bfly", "cvt.rzi"]),
+        }""", ["cf_scratch[256]", "%nctaid.x", "bar.sync", "shfl.sync.bfly", "cvt.rzi",
+               "ld.shared.u32", "st.shared.u32"]),
+    "shared_offset": ("""#include "cf_cuda.h"
+        int f(void) {
+            unsigned i = cf_cuda_thread();
+            float *s = cf_cuda_shared_bytes(256);
+            s[i+32] = i;
+            cf_cuda_barrier();
+            return (int)s[32+(i^31)];
+        }""", ["st.shared.u32", "ld.shared.u32", "mad.lo.u32"]),
+    "shared_join": ("""#include "cf_cuda.h"
+        void f(float *x) {
+            unsigned i = cf_cuda_thread();
+            float *p = cf_cuda_shared_bytes(256);
+            if (i & 1) p = x;
+            p[i] = 7.f;
+            cf_cuda_barrier();
+            x[63-i] = p[i];
+        }""", ["ld.u32", "st.u32"]),
+    "shared_shifted": ("""#include "cf_cuda.h"
+        void f(float *x) {
+            unsigned i = cf_cuda_thread();
+            float *p = cf_cuda_shared_bytes(256);
+            p += 32;
+            p[i] = x[i];
+            cf_cuda_barrier();
+            x[i] = p[i^31];
+        }""", ["ld.u32", "st.u32"]),
+    "shared_param": ("""#include "cf_cuda.h"
+        void f(float *x) {
+            unsigned i = cf_cuda_thread();
+            if (i & 1) x = cf_cuda_shared_bytes(256);
+            x[i] = 7.f;
+        }""", ["st.u32"]),
     "shared_max": ("""#include "cf_cuda.h"
         void f(float *x) {
             float *a = cf_cuda_shared_bytes(2080);
@@ -193,6 +226,10 @@ def test_ptx():
             code = path.read_text()
             if name == "bf16_dot":
                 assert ".local" not in code, code
+            if name in ("shared_join", "shared_param", "shared_shifted"):
+                assert "ld.shared." not in code and "st.shared." not in code, code
+            if name == "shared_offset":
+                assert code.count("+128]") == 2, code
             for instruction in expected:
                 assert instruction in code, (name, instruction, code)
         for size in ("n", "0", "-1", "16385"):
@@ -225,6 +262,11 @@ def test_ptx():
         else:
             # Thread zero reads the second warp's sum, 33 + ... + 64, plus grid size.
             assert run.returncode == 0 and run.stdout.strip() == "result=1554", (run.stdout, run.stderr)
+            offset = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
+                                     "--gpu-run", "--gpu-blocks=1", "--gpu-threads=32",
+                                     "-e", cases["shared_offset"][0]], capture_output=True,
+                                    text=True, timeout=60)
+            assert offset.returncode == 0 and offset.stdout.strip() == "result=31", (offset.stdout, offset.stderr)
             # Seven terms from a counter above INT64_MAX, a short range
             # and a stride too large for a four-iteration chunk.
             wide = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),

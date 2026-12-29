@@ -551,7 +551,7 @@ static void emit_metal_atomic(uint32_t idx, const Node *n, const char *core) {
 #include "gpu_ptx.inc"
 #include "gpu_ptx_vec.inc"
 
-static void emit_node(uint32_t idx, const Node *n, const char *core) {
+static void emit_node(uint32_t idx, const Node *n, const char *core, const uint8_t *ptx_origins) {
     char d[32], a[32];
     if ((s_msl || s_ptx) && (n->flags & FLAG_DEAD)) return;
     if (s_ptx && n->op >= OP_VLOAD && n->op <= OP_VANY) {
@@ -905,7 +905,7 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
     case OP_MEM_LD: {
         uint8_t mk = MEM_AUX_KIND(n->aux);
         if (s_ptx) {
-            emit_ptx_memory(idx, n, core);
+            emit_ptx_memory(idx, n, core, ptx_origins);
             return;
         }
         {
@@ -935,7 +935,7 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
     case OP_MEM_ST: {
         uint8_t mk = MEM_AUX_KIND(n->aux);
         if (s_ptx) {
-            emit_ptx_memory(idx, n, core);
+            emit_ptx_memory(idx, n, core, ptx_origins);
             return;
         }
         char v[32]; reg(v, sizeof(v), n->in2);
@@ -1342,6 +1342,7 @@ static bool uses_ordered_atomics(void) {
 }
 
 static void emit_core(const IPCore *core) {
+    uint8_t ptx_origins[MAX_LOCALS];
     uint32_t begin = core->start_node, end = core->end_node;
     if (end <= begin || end > g_cf.node_count) return;
     s_pers_end = end;
@@ -1538,12 +1539,12 @@ static void emit_core(const IPCore *core) {
             const IPCore *fn = &g_cf.cores[c];
             ptx_signature(c);
             gpu_printf(" {\n");
-            ptx_registers(fn);
+            ptx_registers(fn, ptx_origins);
             for (unsigned j = 0; j < fn->num_params; j++)
                 gpu_printf("  mov.b64 %%slot%u, %%arg%u;\n", j, j);
             gpu_printf("$restart:\n");
             for (unsigned i = fn->start_node; i < fn->end_node; i++)
-                emit_node(i, &g_cf.nodes[i], fn->name);
+                emit_node(i, &g_cf.nodes[i], fn->name, ptx_origins);
             gpu_printf("}\n\n");
         }
         s_ptx_function = false;
@@ -1559,7 +1560,7 @@ static void emit_core(const IPCore *core) {
         }
         if (g_cf.gpu_required_threads) gpu_printf(" .reqntid %u, 1, 1", g_cf.gpu_required_threads);
         gpu_printf(" {\n");
-        ptx_registers(core);
+        ptx_registers(core, ptx_origins);
         gpu_printf("  .reg .b64 %%cf_args, %%cf_globals, %%global_id;\n"
                    "  mov.u32 %%t0, %%ctaid.x;\n  mov.u32 %%t1, %%ntid.x;\n"
                    "  mov.u32 %%t2, %%tid.x;\n  mul.wide.u32 %%global_id, %%t0, %%t1;\n"
@@ -1641,21 +1642,21 @@ static void emit_core(const IPCore *core) {
                         j++;
                     }
                     gpu_printf("    case %u:\n", i);
-                    for (uint32_t k = i; k < j; k++) emit_node(k, &g_cf.nodes[k], name);
+                    for (uint32_t k = i; k < j; k++) emit_node(k, &g_cf.nodes[k], name, NULL);
                     gpu_printf("      pc = %u;\n      break;\n", j);
                     i = j;
                 } else {
                     gpu_printf("    case %u:\n", i);
                     if (op != OP_RET && op != OP_CORE_TAIL)
                         gpu_printf("      pc = %u;\n", i + 1u);
-                    emit_node(i, &g_cf.nodes[i], name);
+                    emit_node(i, &g_cf.nodes[i], name, NULL);
                     if (op != OP_RET) gpu_printf("      break;\n");
                     i++;
                 }
             }
         }
     } else {
-        for (uint32_t i = begin; i < end; i++) emit_node(i, &g_cf.nodes[i], name);
+        for (uint32_t i = begin; i < end; i++) emit_node(i, &g_cf.nodes[i], name, ptx_origins);
     }
     if (s_persistent && s_c) {
         gpu_printf("      default: pc = 0xFFFFFFFFu; break;\n");

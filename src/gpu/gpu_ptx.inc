@@ -18,9 +18,30 @@ static void ptx_require_shared(uint32_t idx, bool sized) {
     if (bytes > s_ptx_shared_bytes) s_ptx_shared_bytes = (unsigned)bytes;
 }
 
+enum { PTX_SCRATCH = 1, PTX_OTHER = 2 };
+
+static bool ptx_scratch_call(const Node *n) {
+    if (n->op != OP_EXTERN_CALL) return false;
+    const char *name = g_cf.externs[n->imm].name;
+    return !strcmp(name, "cf_cuda_shared") || !strcmp(name, "cf_cuda_shared_bytes");
+}
+
+/* Only the low 32 bits of (i+k)*stride reach a block-relative address.
+ * Fold a fixed row offset into the instruction so adjacent accesses can
+ * reuse the scaled index, including after an unsigned 32-bit cast. */
+static uint16_t ptx_shared_index(uint16_t index, unsigned scale, int *offset) {
+    const Node *v = &g_cf.nodes[index];
+    if (v->op == OP_UXTW) v = &g_cf.nodes[v->in0];
+    if (v->op != OP_ADD_IMM) return index;
+    int64_t delta = *offset + (int64_t)v->imm * (1u << scale);
+    if (delta < 0 || delta >= s_ptx_shared_bytes) return index;
+    *offset = (int)delta;
+    return v->in0;
+}
+
 /* PTX wires carry raw bits in .b64 registers. Typed narrow loads extend
  * directly, and narrow stores truncate the source register. */
-static void emit_ptx_memory(uint32_t idx, const Node *n, const char *core) {
+static void emit_ptx_memory(uint32_t idx, const Node *n, const char *core, const uint8_t *origins) {
     const char *type = NULL;
     switch (MEM_AUX_KIND(n->aux)) {
     case MEM_I8: type = "s8"; break;
@@ -32,20 +53,37 @@ static void emit_ptx_memory(uint32_t idx, const Node *n, const char *core) {
     case MEM_I64: case MEM_F64: type = "u64"; break;
     default: reject(n->op, idx, core, n); return;
     }
+    const Node *p = n->in0 == WIRE_NONE ? NULL : &g_cf.nodes[n->in0];
+    bool shared = s_ptx_shared_bytes && p && (ptx_scratch_call(p) ||
+                  (p->op == OP_FFLOP_RD && (unsigned)p->imm < MAX_LOCALS && origins[p->imm] == PTX_SCRATCH));
+    const char *space = shared ? ".shared" : (s_ptx_shared_bytes || s_ptx_local ? "" : ".global");
     char base[32];
-    reg(base, sizeof(base), n->in0);
-    if (n->in1 != WIRE_NONE) {
-        unsigned scale = MEM_AUX_SCALE(n->aux);
-        if (scale)
-            gpu_printf("  mad.lo.u64 %%addr, %%r%u, %u, %s;\n", n->in1, 1u << scale, base);
-        else
-            gpu_printf("  add.u64 %%addr, %%r%u, %s;\n", n->in1, base);
-        strcpy(base, "%addr");
+    unsigned scale = MEM_AUX_SCALE(n->aux);
+    int offset = n->imm;
+    if (shared) {
+        /* Both scratch intrinsics return the very start of cf_scratch.
+         * Use block-relative offsets directly, even in a 64-bit module. */
+        gpu_printf("  mov.u32 %%t1, cf_scratch;\n");
+        if (n->in1 != WIRE_NONE) {
+            uint16_t index = ptx_shared_index(n->in1, scale, &offset);
+            gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n", index);
+            gpu_printf("  mad.lo.u32 %%t1, %%t0, %u, %%t1;\n", 1u << scale);
+        }
+        strcpy(base, "%t1");
+    } else {
+        reg(base, sizeof(base), n->in0);
+        if (n->in1 != WIRE_NONE) {
+            if (scale)
+                gpu_printf("  mad.lo.u64 %%addr, %%r%u, %u, %s;\n", n->in1, 1u << scale, base);
+            else
+                gpu_printf("  add.u64 %%addr, %%r%u, %s;\n", n->in1, base);
+            strcpy(base, "%addr");
+        }
     }
     if (n->op == OP_MEM_LD)
-        gpu_printf("  ld%s.%s %%r%u, [%s%+d];\n", s_ptx_shared_bytes || s_ptx_local ? "" : ".global", type, idx, base, n->imm);
+        gpu_printf("  ld%s.%s %%r%u, [%s%+d];\n", space, type, idx, base, offset);
     else
-        gpu_printf("  st%s.%s [%s%+d], %%r%u;\n", s_ptx_shared_bytes || s_ptx_local ? "" : ".global", type, base, n->imm, n->in2);
+        gpu_printf("  st%s.%s [%s%+d], %%r%u;\n", space, type, base, offset, n->in2);
 }
 
 /* Keep IEEE bit patterns across argument slots, locals and memory. ptxas
@@ -485,13 +523,23 @@ static void ptx_call(uint32_t idx, const Node *n, const char *core) {
     if (!found) reject(n->op, idx, core, n);
 }
 
-static void ptx_registers(const IPCore *core) {
+static void ptx_registers(const IPCore *core, uint8_t *origins) {
     unsigned slots = core->num_params + 1u;
     bool frame = false, mma = false;
+    /* A parameter has an incoming value. A local is scratch only if
+     * every live write, including loop backedges, supplies scratch. */
+    if (s_ptx_shared_bytes) {
+        memset(origins, 0, MAX_LOCALS);
+        memset(origins, PTX_OTHER, core->num_params);
+    }
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
         if (n->op == OP_STACK_ADDR) frame = true;
+        if (s_ptx_shared_bytes && n->op == OP_FFLOP_WR && (unsigned)n->imm < MAX_LOCALS) {
+            bool scratch = n->in0 != WIRE_NONE && ptx_scratch_call(&g_cf.nodes[n->in0]);
+            origins[n->imm] |= scratch ? PTX_SCRATCH : PTX_OTHER;
+        }
         if (n->op == OP_EXTERN_CALL && !strncmp(g_cf.externs[n->imm].name, "cf_cuda_mma_", 12))
             mma = true;
         if ((n->op == OP_FFLOP_WR || n->op == OP_FFLOP_RD) && (unsigned)n->imm >= slots)
