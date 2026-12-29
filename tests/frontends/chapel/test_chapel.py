@@ -2858,5 +2858,46 @@ class Chapel(unittest.TestCase):
         """, "15\n4.5 2 3 8\n42")
 
 
+    def test_string_methods_and_casts(self):
+        self.check("""
+            var s = "  hello world  ";
+            writeln(s.strip());
+            writeln("hello".find("ll"), " ", "hello".find("z"));
+            writeln("abcabc".count("bc"));
+            writeln("hello".startsWith("he"), " ", "hello".endsWith("lo"));
+            writeln(42: string, " ", 3.5: string);
+            writeln("17": int + 1, " ", "2.5": real * 2.0);
+        """, "hello world\n2 -1\n2\ntrue true\n42 3.5\n18 5")
+
+    def test_tuple_swap_and_string_arrays(self):
+        self.check("""
+            var A = [3, 1, 2];
+            (A[0], A[2]) = (A[2], A[0]);
+            writeln(A);
+            var names: [1..3] string = ["ann", "bob", "cy"];
+            writeln(names[2], " ", names);
+        """, "2 1 3\nbob ann bob cy")
+        self.check("""
+            var M: [1..2, 1..3] int;
+            for (i, j) in {1..2, 1..3} do M[i, j] = i * 10 + j;
+            writeln(M);
+        """, "11 12 13\n21 22 23")
+
+    def test_readln(self):
+        source = """use IO;
+var n: int;
+readln(n);
+var x: real;
+readln(x);
+var word: string;
+readln(word);
+writeln(n * 2, " ", x * 2.0, " ", word);
+"""
+        result = subprocess.run([CF, "--lang=chapel", "-e", source], input="21\n1.5\nhi\n",
+                                text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "42 3 hi")
+
+
 if __name__ == "__main__":
     unittest.main()
