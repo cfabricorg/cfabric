@@ -812,6 +812,13 @@ class Chapel(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, code[winner])
 
+    def test_tile_view_example(self):
+        for opts in ([], ["--parallel=4"], ["--no-simd"]):
+            result = run(*opts, EXAMPLES / "tile_views.chpl")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # [3, 8, 10, 6] dotted with [4, 10, 12, 7] after scaling.
+            self.assertEqual(result.stdout.strip(), "254")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

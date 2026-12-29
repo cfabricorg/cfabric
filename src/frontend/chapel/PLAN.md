@@ -2,9 +2,11 @@
 
 **Status — experimental.** The [dedicated frontend](../../../docs/chapel.md)
 replaces MicroChapel. It uses a lexer, typed syntax tree and internal C
-lowering. Stages 1 through 3 below are partially implemented. The [frontend
+lowering. Stages 1 through 3 and the CUDA parts of stage 5 are partially implemented. The [frontend
 tests](../../../tests/frontends/chapel/test_chapel.py) cover scalar exports,
-domain iteration, borrowed arrays, promotion, reductions and diagnostics.
+domain iteration, borrowed and reindexed views, constrained overloads,
+promotion, reductions, scans and diagnostics. The [CUDA tests](../../../tests/backends/gpu/test_cuda_tiles.py)
+exercise device residency, block synchronization and tuning on supported GPUs.
 Retain the original [native and Verilog cases](../../../tests/frontends/micro/test_micro_conformance.py)
 as regression fixtures.
 

@@ -14,9 +14,16 @@ and Chapel in a clean checkout.
 ```sh
 make -j8 FRONTENDS='c chapel' LEGACY_MICRO=0 cfabric
 ./cfabric examples/chapel/sum_sq.chpl
+./cfabric examples/chapel/tile_views.chpl
 ./cfabric --parallel=4 --explain-parallel examples/chapel/relu.chpl
 python3 tests/frontends/chapel/test_chapel.py
 ```
+
+[Tile views](../examples/chapel/tile_views.chpl) doubles the four center
+elements of a matrix through a borrowed tile. It then takes a row and
+a column, reindexes both to start at zero and computes their dot product.
+The result is `254`. See [zero-copy views](#zero-copy-array-views) and
+[constrained generics](#constrained-generics) for the supported forms.
 
 The [sum of squares](../examples/chapel/sum_sq.chpl) prints 385. The
 [ReLU program](../examples/chapel/relu.chpl) checks 1,048,579 elements
@@ -39,10 +46,14 @@ select the same frontend. The legacy translator has been removed.
 | Scalar expressions | Decimal literals, arithmetic, comparisons, logical operators, casts, matching numeric `min` and `max`. Types include `bool`, signed `int` and `real` at 32 or 64 bits. |
 | Declarations | Scoped `var`, `const` and scalar `param`. Module-level `config param` accepts compile-time overrides. |
 | Procedures | Define before use. Typed scalar arguments, scalar or void returns and scalar C exports. Use module statements or a zero-argument `proc main()`. |
-| Control flow | Blocks, `if`, `while`, `for` and `forall` with braces or single statements. Unit ranges use `..` or `..<`. Compile-time `for param` also accepts `by`. |
+| Generics | Scalar and array type queries, `param` and `type` formals, compile-time `where` tests and constrained overloads with a common signature structure. |
+| Control flow | Blocks, `if`, `while`, `for`, `foreach` and `forall` with braces or single statements. Unit ranges use `..` or `..<`. Compile-time `for param` also accepts `by`. |
+| Iteration | Array elements, domain coordinates, host `zip` loops and [range-backed iterators](#range-backed-iterators). |
 | Domains | Constant rectangular domains with one or two dimensions. Nonzero origins, empty ranges and tuple iteration are supported. Each extent must fit a signed 32-bit integer. |
 | Arrays | Zero-initialized local dense storage, indexed reads and writes, `.size`, scalar fills and same-domain whole-array arithmetic. One queried domain per internal procedure. Use `[?D] ?T` for rank-polymorphic array arguments. Exports can borrow rank-one and rank-two strided input views. |
-| Reductions | Direct scalar results such as `return + reduce (x * y);` over one shared domain. Elements are visited in flat storage order before optimization. |
+| Views | Rank-one and rank-two host slices support `ref`, `const ref` and checked `reindex`. Exported descriptors can participate in sliced dot products. |
+| Reductions | Sums, products, extrema and Boolean operators. Host code also supports rank-one location reductions and inclusive scans, and scalar reduction intents. |
+| GPU | Exported grid loops, CUDA block attributes, [shared memory](#cuda-block-shared-memory) and a single [resident CUDA region](#gpu-local-arrays-across-loops). |
 | Output | One scalar per `writeln`. Formatting uses the C runtime and may differ from upstream. |
 
 Promoted arrays must have matching shapes. Internal array arguments share
