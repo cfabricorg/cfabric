@@ -260,30 +260,31 @@ def test_kernel_tools():
         assert res.returncode == 0, res.stderr
         assert gzip_mod.decompress((td / "blob.gz").read_bytes()) == data
 
-        prog = td / "prog"
-        assert subprocess.run(
-            [cc, "-nostdlib", "-Wl,-e,main", "-o", str(prog), str(obj)]).returncode == 0
-        res = run(["kernel", "tool", "objcopy-binary", str(prog), str(td / "prog.bin")])
-        assert res.returncode == 0, res.stderr
-        elf = prog.read_bytes()
-        e_phoff = struct_mod.unpack_from("<Q", elf, 32)[0]
-        e_phentsize, e_phnum = struct_mod.unpack_from("<HH", elf, 54)
-        spans = []
-        for i in range(e_phnum):
-            off = e_phoff + i * e_phentsize
-            (p_type,) = struct_mod.unpack_from("<I", elf, off)
-            if p_type != 1:
-                continue
-            p_offset, _p_vaddr, p_paddr, p_filesz = struct_mod.unpack_from(
-                "<QQQQ", elf, off + 8)
-            if p_filesz:
-                spans.append((p_paddr, p_offset, p_filesz))
-        base = min(s[0] for s in spans)
-        end = max(s[0] + s[2] for s in spans)
-        expect = bytearray(end - base)
-        for paddr, off, filesz in spans:
-            expect[paddr - base:paddr - base + filesz] = elf[off:off + filesz]
-        assert (td / "prog.bin").read_bytes() == bytes(expect)
+        if sys.platform.startswith("linux"):
+            prog = td / "prog"
+            assert subprocess.run(
+                [cc, "-nostdlib", "-Wl,-e,main", "-o", str(prog), str(obj)]).returncode == 0
+            res = run(["kernel", "tool", "objcopy-binary", str(prog), str(td / "prog.bin")])
+            assert res.returncode == 0, res.stderr
+            elf = prog.read_bytes()
+            e_phoff = struct_mod.unpack_from("<Q", elf, 32)[0]
+            e_phentsize, e_phnum = struct_mod.unpack_from("<HH", elf, 54)
+            spans = []
+            for i in range(e_phnum):
+                off = e_phoff + i * e_phentsize
+                (p_type,) = struct_mod.unpack_from("<I", elf, off)
+                if p_type != 1:
+                    continue
+                p_offset, _p_vaddr, p_paddr, p_filesz = struct_mod.unpack_from(
+                    "<QQQQ", elf, off + 8)
+                if p_filesz:
+                    spans.append((p_paddr, p_offset, p_filesz))
+            base = min(s[0] for s in spans)
+            end = max(s[0] + s[2] for s in spans)
+            expect = bytearray(end - base)
+            for paddr, off, filesz in spans:
+                expect[paddr - base:paddr - base + filesz] = elf[off:off + filesz]
+            assert (td / "prog.bin").read_bytes() == bytes(expect)
 
         res = run(["kernel", "tool", "mkpiggy", str(td / "blob.gz"), str(td / "piggy.S")])
         assert res.returncode == 0, res.stderr

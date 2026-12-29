@@ -72,7 +72,7 @@ static bool pass_if_convert(IPCore *core) {
      * GPRs and MUX crosses GPR/XMM); keep branches and let the emitter fuse
      * them into BR_FCMP.  Measured win on the raytracer examples and the
      * FP-heavy benchmark kernels, with no size regression. */
-    if (g_cf.target_arch == ARCH_X64) return false;
+    if (g_cf.target_arch == ARCH_X64 && !(g_cf.cli_flags & CLI_CHECKED)) return false;
     uint32_t start = core->start_node;
     uint32_t end   = core->end_node;
     if (end <= start) return false;
