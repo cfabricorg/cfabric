@@ -95,6 +95,11 @@ struct Stmt {
     Stmt *body, *other, *next;
 };
 
+/* String helper bits, emitted only when the generated program uses them. */
+enum { STR_LEN = 1, STR_CMP = 2, STR_CAT = 4, STR_INDEX = 8, STR_FIND = 16,
+       STR_COUNT = 32, STR_STRIP = 64, STR_STARTS = 128, STR_ENDS = 256,
+       STR_TOSTR = 512, STR_FROMSTR = 1024 };
+
 typedef struct {
     const char *cursor, *line_start;
     int line;
@@ -118,6 +123,7 @@ typedef struct {
     Symbol *reduction, *promotion;
     bool infer_array, gpu_module;
     bool metal, arrays, reducing, ctypes, math, math_used, pow_used, strings, halt_used;
+    unsigned str_ops;
     int loop_depth;
     bool loop_parallel;
     bool min_used[F64 + 1], max_used[F64 + 1];

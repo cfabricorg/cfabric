@@ -302,7 +302,10 @@ static Expr *string_method(Parser *p, Expr *base, Lexeme t) {
         !at(p, "endsWith") && !at(p, "strip"))
         ch_error(p, p->token, "unsupported string method");
     Lexeme method = pop(p);
-    p->strings = true;
+    p->str_ops |= !strcmp(method.text, "find") ? STR_FIND :
+                  !strcmp(method.text, "count") ? STR_COUNT :
+                  !strcmp(method.text, "strip") ? STR_STRIP :
+                  !strcmp(method.text, "startsWith") ? STR_STARTS : STR_ENDS;
     expect(p, "(");
     if (!strcmp(method.text, "strip")) {
         expect(p, ")");
@@ -328,13 +331,17 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
                 ch_restore_source(p, dot);
                 return string_method(p, str, t);
             }
-            if (take(p, "size")) return node(p, STRING_LENGTH, t, I64, str, NULL);
+            if (take(p, "size")) {
+                p->str_ops |= STR_LEN;
+                return node(p, STRING_LENGTH, t, I64, str, NULL);
+            }
             ch_error(p, p->token, "unsupported string property");
         }
         if (take(p, "[")) {
             Expr *index = expression(p, 1);
             check_value(p, I64, index);
             expect(p, "]");
+            p->str_ops |= STR_INDEX;
             Expr *str = node(p, VARIABLE, t, STRING, NULL, NULL);
             str->symbol = s;
             return node(p, STRING_INDEX, t, STRING, str, index);
@@ -762,13 +769,17 @@ static Expr *primary(Parser *p) {
                 ch_restore_source(p, dot);
                 return string_method(p, literal, t);
             }
-            if (take(p, "size")) return node(p, STRING_LENGTH, t, I64, literal, NULL);
+            if (take(p, "size")) {
+                p->str_ops |= STR_LEN;
+                return node(p, STRING_LENGTH, t, I64, literal, NULL);
+            }
             ch_error(p, p->token, "unsupported string property");
         }
         if (take(p, "[")) {
             Expr *index = expression(p, 1);
             check_value(p, I64, index);
             expect(p, "]");
+            p->str_ops |= STR_INDEX;
             return node(p, STRING_INDEX, t, STRING, literal, index);
         }
         return literal;
@@ -897,8 +908,8 @@ static Expr *expression(Parser *p, int min) {
     while (take(p, ":")) {
         Lexeme colon = p->token;
         Type target = parse_type(p);
-        if (a->type == STRING && target >= I32 && target <= F64) p->strings = true;
-        if (target == STRING && a->type >= I32 && a->type <= F64) p->strings = true;
+        if (a->type == STRING && target >= I32 && target <= F64) p->str_ops |= STR_FROMSTR;
+        if (target == STRING && a->type >= I32 && a->type <= F64) p->str_ops |= STR_TOSTR;
         if (a->type == BOOL && target == STRING) ch_error(p, colon, "unsupported bool to string cast");
         if (a->type == STRING && target == BOOL) ch_error(p, colon, "unsupported string to bool cast");
         a = node(p, CAST, a->token, target, a, NULL);
@@ -914,6 +925,7 @@ static Expr *expression(Parser *p, int min) {
                          !strcmp(op.text, "<=") || !strcmp(op.text, ">=");
             if (a->type != STRING || b->type != STRING || (!concat && !equal))
                 ch_error(p, op, "invalid operands for '%s'", op.text);
+            p->str_ops |= concat ? STR_CAT : STR_CMP;
             a = node(p, BINARY, op, concat ? STRING : BOOL, a, b);
             continue;
         }

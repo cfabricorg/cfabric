@@ -1503,26 +1503,36 @@ void ch_lower(Parser *p) {
                           "extern long long llabs(long long);\n");
     if (p->halt_used) emit(p, "extern long write(int, const void *, unsigned long);\n"
         "extern unsigned long strlen(const char *);\n");
-    if (p->strings) emit(p, "extern unsigned long strlen(const char *);\n"
-        "extern int strcmp(const char *, const char *);\n"
-        "extern void *malloc(unsigned long); extern void *memcpy(void *, const void *, unsigned long);\n"
-        "extern void exit(int);\n"
+    unsigned str_ops = p->str_ops;
+    bool str_malloc = (str_ops & (STR_CAT | STR_STRIP | STR_TOSTR)) != 0;
+    bool str_length = (str_ops & (STR_LEN | STR_CAT | STR_INDEX | STR_FIND | STR_COUNT |
+                                  STR_STRIP | STR_STARTS | STR_ENDS | STR_TOSTR)) != 0;
+    if (str_length) emit(p, "extern unsigned long strlen(const char *);\n");
+    if (str_ops & STR_CMP) emit(p, "extern int strcmp(const char *, const char *);\n");
+    if (str_malloc) emit(p, "extern void *malloc(unsigned long);\n");
+    if (str_ops & (STR_CAT | STR_STRIP)) emit(p, "extern void *memcpy(void *, const void *, unsigned long);\n");
+    if (str_ops & STR_STARTS) emit(p, "extern int strncmp(const char *, const char *, unsigned long);\n");
+    if (str_ops & (STR_FIND | STR_COUNT)) emit(p, "extern char *strstr(const char *, const char *);\n");
+    if (str_ops & STR_ENDS) emit(p, "extern int memcmp(const void *, const void *, unsigned long);\n");
+    if (str_ops & STR_TOSTR) emit(p, "extern int sprintf(char *, const char *, ...);\n");
+    if (str_ops & STR_FROMSTR) emit(p, "extern long long strtoll(const char *, char **, int);\n"
+                                       "extern double strtod(const char *, char **);\n");
+    if (str_ops & STR_CAT) emit(p,
         "static const char *ch_strcat(const char *a, const char *b) {\n"
         "  unsigned long na = strlen(a), nb = strlen(b);\n"
         "  char *r = (char *)malloc(na + nb + 1);\n"
         "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
         "  memcpy(r, a, na); memcpy(r + na, b, nb + 1);\n"
         "  return r;\n"
-        "}\n"
-        "extern int sprintf(char *, const char *, ...);\n"
-        "extern long long strtoll(const char *, char **, int);\n"
-        "extern double strtod(const char *, char **);\n"
+        "}\n");
+    if (str_ops & STR_TOSTR) emit(p,
         "static const char *ch_int_to_str(long long v) {\n"
         "  char *r = (char *)malloc(32);\n"
         "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
         "  sprintf(r, \"%%lld\", v);\n"
         "  return r;\n"
-        "}\n"
+        "}\n");
+    if (str_ops & STR_TOSTR) emit(p,
         "static const char *ch_real_to_str(double v) {\n"
         "  char *r = (char *)malloc(48);\n"
         "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
@@ -1531,34 +1541,36 @@ void ch_lower(Parser *p) {
         "  unsigned long n = strlen(r);\n"
         "  r[n] = '.'; r[n + 1] = '0'; r[n + 2] = 0;\n"
         "  return r;\n"
-        "}\n"
+        "}\n");
+    if (str_ops & STR_FROMSTR) emit(p,
         "static long long ch_str_to_int(const char *s) {\n"
         "  char *end = 0;\n"
         "  while (*s == ' ' || *s == '\\t' || *s == '\\n') s++;\n"
         "  long long v = strtoll(s, &end, 10);\n"
         "  if (end == s) { printf(\"Chapel string to integer conversion failed\\n\"); exit(1); }\n"
         "  return v;\n"
-        "}\n"
+        "}\n");
+    if (str_ops & STR_FROMSTR) emit(p,
         "static double ch_str_to_real(const char *s) {\n"
         "  char *end = 0;\n"
         "  while (*s == ' ' || *s == '\\t' || *s == '\\n') s++;\n"
         "  double v = strtod(s, &end);\n"
         "  if (end == s) { printf(\"Chapel string to real conversion failed\\n\"); exit(1); }\n"
         "  return v;\n"
-        "}\n"
-        "extern char *strstr(const char *, const char *);\n"
-        "extern int strncmp(const char *, const char *, unsigned long);\n"
-        "extern int memcmp(const void *, const void *, unsigned long);\n"
+        "}\n");
+    if (str_ops & STR_FIND) emit(p,
         "static long long ch_strfind(const char *s, const char *sub) {\n"
         "  const char *at = strstr(s, sub);\n"
         "  return at ? (long long)(at - s) : -1;\n"
-        "}\n"
+        "}\n");
+    if (str_ops & STR_COUNT) emit(p,
         "static long long ch_strcount(const char *s, const char *sub) {\n"
         "  unsigned long n = strlen(sub), count = 0;\n"
         "  if (!n) return 0;\n"
         "  for (const char *at = s; (at = strstr(at, sub)); at += n) count++;\n"
         "  return (long long)count;\n"
-        "}\n"
+        "}\n");
+    if (str_ops & STR_STRIP) emit(p,
         "static const char *ch_strstrip(const char *s) {\n"
         "  unsigned long start = 0, end = strlen(s);\n"
         "  for (; start < end && (s[start] == ' ' || s[start] == '\\t' || s[start] == '\\n' || s[start] == '\\r'); start++);\n"
@@ -1568,11 +1580,13 @@ void ch_lower(Parser *p) {
         "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
         "  memcpy(r, s + start, n); r[n] = 0;\n"
         "  return r;\n"
-        "}\n"
+        "}\n");
+    if (str_ops & STR_ENDS) emit(p,
         "static int ch_strends(const char *s, const char *suffix) {\n"
         "  unsigned long n = strlen(s), m = strlen(suffix);\n"
         "  return m <= n && !memcmp(s + n - m, suffix, m);\n"
-        "}\n"
+        "}\n");
+    if (str_ops & STR_INDEX) emit(p,
         "static const char *ch_strat(const char *s, long long i) {\n"
         "  static char ring[64][2];\n"
         "  static unsigned slot = 0;\n"
