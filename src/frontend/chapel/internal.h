@@ -83,6 +83,7 @@ struct Stmt {
     Lexeme token;
     Symbol *symbol;
     Expr *value, *high, *count, *step;
+    Stmt *parent_loop;
     bool inclusive, newline, post, chars;
     Domain *domain, *zip_domains;
     Symbol **zip_components;

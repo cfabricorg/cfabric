@@ -45,6 +45,43 @@ static void expr(Parser *p, Expr *e);
 
 /* A coordinate from the same axis already has a zero-based storage offset.
  * For other subscripts check against the snapshotted logical domain. */
+static bool same_bound(Expr *a, Expr *b);
+
+static bool int_literal(Expr *e, long long *value) {
+    if (!e || e->kind != LITERAL || (e->type != I32 && e->type != I64)) return false;
+    char *end = NULL;
+    long long v = strtoll(e->token.text, &end, 10);
+    if (!end || *end) return false;
+    *value = v;
+    return true;
+}
+
+/* Match `bound` as `base + offset` or `base - offset` with a literal. */
+static bool bound_offset(Expr *bound, Expr *base, long long *offset) {
+    long long lb = 0, bb = 0;
+    if (int_literal(bound, &lb) && int_literal(base, &bb)) {
+        *offset = lb - bb;
+        return true;
+    }
+    if (same_bound(bound, base)) {
+        *offset = 0;
+        return true;
+    }
+    if (!bound || bound->kind != BINARY) return false;
+    bool add = !strcmp(bound->token.text, "+");
+    if (!add && strcmp(bound->token.text, "-")) return false;
+    long long k = 0;
+    if (same_bound(bound->left, base) && int_literal(bound->right, &k)) {
+        *offset = add ? k : -k;
+        return true;
+    }
+    if (add && same_bound(bound->right, base) && int_literal(bound->left, &k)) {
+        *offset = k;
+        return true;
+    }
+    return false;
+}
+
 static bool same_bound(Expr *a, Expr *b) {
     if (!a || !b) return a == b;
     if (a->kind != b->kind || a->type != b->type || a->symbol != b->symbol ||
@@ -58,18 +95,56 @@ static void offset(Parser *p, Domain *d, int axis, Expr *index) {
         emit(p, "v%d", iv->id);
         return;
     }
-    /* A serial range loop with the array's own bounds cannot go out of
-     * bounds, so the checked offset collapses to a subtraction. */
-    Stmt *loop = p->current_loop;
-    if (index->kind == VARIABLE && d->rank == 1 && axis == 0 && loop && !loop->domain &&
-        !loop->step && !loop->count && loop->symbol == iv && loop->inclusive == d->inclusive[0] &&
-        same_bound(loop->value, d->lo[0]) && same_bound(loop->high, d->hi[0])) {
-        Expr *lo = d->lo[0];
-        if (lo && lo->kind == LITERAL) {
-            if (!strcmp(lo->token.text, "0")) emit(p, "v%d", iv->id);
-            else emit(p, "(v%d - %s)", iv->id, lo->token.text);
-        } else emit(p, "(v%d - lo%d_0)", iv->id, d->id);
-        return;
+        /* A rectangular loop over a sub-domain of the array needs no check. */
+    if (index->kind == VARIABLE && iv->iteration && iv->iteration != d &&
+        iv->axis == axis && iv->iteration->inclusive[axis] == d->inclusive[axis]) {
+        long long a = 0, off = 0;
+        Expr *loop_lo = iv->iteration->lo[axis], *loop_hi = iv->iteration->hi[axis];
+        if (loop_lo && loop_hi &&
+            bound_offset(loop_lo, d->lo[axis], &a) && a >= 0 &&
+            bound_offset(loop_hi, d->hi[axis], &off) && off <= 0) {
+            if (a == 0) emit(p, "v%d", iv->id);
+            else emit(p, "(v%d + %lld)", iv->id, a);
+            return;
+        }
+    }
+    /* A serial range loop that stays inside the array domain cannot go
+     * out of bounds, so the checked offset collapses to a subtraction. */
+    if (index) {
+        Symbol *lv = NULL;
+        long long k = 0;
+        if (index->kind == VARIABLE) lv = index->symbol;
+        else if (index->kind == BINARY && index->left && index->left->kind == VARIABLE &&
+                 (index->token.text[0] == '+' || index->token.text[0] == '-') &&
+                 index->token.text[1] == 0 && int_literal(index->right, &k)) {
+            lv = index->left->symbol;
+            if (index->token.text[0] == '-') k = -k;
+        }
+        for (Stmt *loop = p->current_loop; lv && loop; loop = loop->parent_loop) {
+            if (loop->domain || loop->step || loop->count || loop->chars || loop->symbol != lv)
+                continue;
+            long long a = 0, off = 0;
+            if (loop->inclusive != d->inclusive[axis] ||
+                !bound_offset(loop->value, d->lo[axis], &a) || a < 0 ||
+                !bound_offset(loop->high, d->hi[axis], &off) || off > 0 ||
+                a + k < 0 || k > -off)
+                break;
+            Expr *lo = d->lo[axis];
+            if (lo && lo->kind == LITERAL && !strcmp(lo->token.text, "0")) {
+                emit(p, "(");
+                expr(p, index);
+                emit(p, ")");
+            } else if (lo && lo->kind == LITERAL) {
+                emit(p, "(");
+                expr(p, index);
+                emit(p, " - %s)", lo->token.text);
+            } else {
+                emit(p, "(");
+                expr(p, index);
+                emit(p, " - lo%d_%d)", d->id, axis);
+            }
+            return;
+        }
     }
     emit(p, "ch_index(");
     expr(p, index);
@@ -697,6 +772,7 @@ static void range_loop(Parser *p, Stmt *s) {
      * selection. Other ranges still snapshot both expressions exactly once. */
     Stmt *saved_loop = p->current_loop;
     p->current_loop = s;
+    s->parent_loop = saved_loop;
     if (!s->inclusive && s->value->kind == LITERAL && !strcmp(s->value->token.text, "0") &&
         (s->high->kind == LITERAL ||
          (s->high->kind == VARIABLE && s->high->symbol->immutable && !s->high->symbol->iteration))) {
