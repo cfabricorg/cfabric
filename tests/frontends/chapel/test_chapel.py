@@ -612,6 +612,20 @@ class Chapel(unittest.TestCase):
         self.reject("var a=0; forall i in 1..4 with (+ reduce a) do a=i;", "expected reduce=")
         self.reject("var a=0; forall i in 1..4 with (+ reduce a, * reduce a) do a+=i;", "unique mutable")
 
+    def test_promoted_initializers(self):
+        self.check("""
+            inline proc sq(x) do return x*x;
+            var a: [1..4] int = 2;
+            var b: [3..6] int = 3;
+            const y = sq(a + b) - a;
+            var z = + scan y;
+            var copy = z[2..3];
+            z[2]=0;
+            writeln(y.size); writeln(y[4]); writeln(copy[2]); writeln(z[4]);
+            const other: [0..<4] int = b+1;
+            writeln(+ reduce other);
+        """, "4\n23\n46\n92\n16")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

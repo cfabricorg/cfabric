@@ -187,6 +187,8 @@ static Symbol *instantiate(Parser *p, Generic *g, Actual *args, bool probe) {
     Scanner resume = ch_position(p);
     Symbol *symbols = p->symbols, *function = p->function;
     Module *module = p->module;
+    bool infer_array = p->infer_array;
+    p->infer_array = false;
     Expr *view_extent = p->view_extent;
     p->view_extent = NULL;
     Symbol *promotion = p->promotion, *reduction = p->reduction;
@@ -225,6 +227,7 @@ static Symbol *instantiate(Parser *p, Generic *g, Actual *args, bool probe) {
     p->function = function;
     p->scope = scope;
     p->module = module;
+    p->infer_array = infer_array;
     p->view_extent = view_extent;
     p->promotion = promotion;
     p->reduction = reduction;

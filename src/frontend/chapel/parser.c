@@ -291,6 +291,7 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
         }
         e->symbol = s = slice;
     }
+    if (!p->reducing && !p->promotion && p->infer_array) p->promotion = s;
     if (p->promotion) conform(p, p->promotion, s, false);
     else if (p->reducing) {
         if (p->view_extent) ch_error(p, t, "view reduction requires a common extent");
@@ -665,6 +666,15 @@ static void type_alias(Parser *p, bool config) {
     bind(p, name, type, true)->alias = true;
 }
 
+static const char *scan_prefix(Parser *p) {
+    if (!fold_operator(p)) return NULL;
+    Scanner saved = ch_position(p);
+    Lexeme op = pop(p);
+    if (take(p, "scan")) return op.text;
+    ch_restore_source(p, saved);
+    return NULL;
+}
+
 static void declaration(Parser *p, Stmt *s, bool config) {
     bool immutable = !at(p, "var");
     bool param = at(p, "param");
@@ -688,14 +698,25 @@ static void declaration(Parser *p, Stmt *s, bool config) {
         }
         type = parse_type(p);
     }
+    Symbol *operand = NULL;
+    const char *scan = NULL;
     if (take(p, "=")) {
-        if (shape) ch_error(p, name, "unsupported array initializer");
+        if (first) ch_error(p, name, "expected a single initialized declaration");
         if (!type && take(p, "{")) {
             if (!immutable || first) ch_error(p, name, "only single constant domains are supported");
             shape = s->domain = domain_literal(p);
             expect(p, "}");
         } else {
+            p->infer_array = !param && (!type || shape);
+            if (p->infer_array) scan = scan_prefix(p);
             s->value = expression(p, 1);
+            p->infer_array = false;
+            operand = p->promotion;
+            p->promotion = NULL;
+            if (operand && !shape) shape = operand->domain;
+            if (scan && (!operand || shape->rank != 1 ||
+                ((*scan == '&' || *scan == '|') != (s->value->type == BOOL))))
+                ch_error(p, name, "expected rank-one scan operand");
             if (override) {
                 Scanner saved = ch_switch_source(p, override);
                 s->value = expression(p, 1);
@@ -719,6 +740,19 @@ static void declaration(Parser *p, Stmt *s, bool config) {
         s->symbol->param = s->value;
     }
     s->kind = DECL;
+    if (shape && s->value) {
+        Stmt **tail = &s->next;
+        if (operand && shape != operand->domain) {
+            if (shape->rank != operand->domain->rank) ch_error(p, name, "array initializer rank mismatch");
+            *tail = ch_alloc(p, sizeof(Stmt));
+            **tail = (Stmt){.kind=CHECK_SHAPE, .symbol=s->symbol, .domain=operand->domain};
+            tail = &(*tail)->next;
+        }
+        *tail = ch_alloc(p, sizeof(Stmt));
+        **tail = (Stmt){.kind=ASSIGN, .symbol=s->symbol, .value=s->value, .scan=scan, .token=name};
+        (*tail)->token.text = "=";
+        s->value = NULL;
+    }
     Symbol *last = s->symbol;
     for (Name *a = first; a; a = a->next) {
         last->next_array = bind(p, a->token, type, immutable);
@@ -1054,15 +1088,9 @@ static Stmt *parse_statement(Parser *p) {
                         ch_error(p, s->token, "expected reduce= or matching compound assignment");
                 } else if (!take(p, "=") && !take(p, "+=") && !take(p, "-=") &&
                     !take(p, "*=") && !take(p, "/=")) ch_error(p, p->token, "expected assignment");
-                if (p->promotion && fold_operator(p)) {
-                    Scanner begin = ch_position(p);
-                    Lexeme op = pop(p);
-                    if (take(p, "scan")) {
-                        if (sym->domain->rank != 1 || strcmp(s->token.text, "="))
-                            ch_error(p, op, "scan requires a rank-one array assignment");
-                        s->scan = op.text;
-                    } else ch_restore_source(p, begin);
-                }
+                if (p->promotion) s->scan = scan_prefix(p);
+                if (s->scan && (sym->domain->rank != 1 || strcmp(s->token.text, "=")))
+                    ch_error(p, s->token, "scan requires a rank-one array assignment");
                 s->value = expression(p, 1);
                 check_value(p, sym->type, s->value);
                 if (s->scan) {

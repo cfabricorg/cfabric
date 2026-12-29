@@ -133,6 +133,16 @@ initial value and uses a serial loop unless CPU dispatch can safely
 outline the reduction. Arbitrary assignments to the accumulator and
 task-parallel intents are unsupported.
 
+## Promoted initializers
+
+A host declaration such as `const y = sq(x + bias) * scale;` can call a
+scalar inline helper on arrays. The result uses the first promoted
+operand's domain unless the declaration supplies a conforming shape.
+Arithmetic and inlined calls share one pass into the result. A value
+declaration such as `var copy = x[1..3];` owns its storage. Use `ref`
+when changes should reach the source. Initializers can also infer the
+array produced by `var prefix = + scan x;`.
+
 ## Compile-time settings
 
 Use `param` for scalar compile-time constants and `config param` for values
