@@ -268,8 +268,21 @@ proc isSingle(type T) param where T == real(32) do return true;
 proc isSingle(type T) param do return false;
 ```
 
-Use `x.type == int(32)` to test an inferred scalar type. This subset
-does not rank candidates by implicit conversions or implement interfaces.
+Use `x.type == int(32)` to test an inferred scalar type. A formal
+`x: ?T` binds the type as `T`. For an array, `[?D] ?T` binds its domain
+and element type. Passing a slice preserves the underlying element type
+and strides. The compiler can fold `x.eltType`, `x.rank` and the
+[Types module](https://chapel-lang.org/docs/modules/standard/Types.html)
+predicates `isNumericType`, `isIntegralType`, `isIntType`, `isUintType`,
+`isRealType` and `isBoolType`. Use `numBits(T)` for numeric widths.
+
+```chapel
+proc dot(const ref x: [?D] ?T, const ref w: [D] T)
+    where isRealType(T) && numBits(T) == 32 do return + reduce (x*w);
+```
+
+This subset does not rank candidates by implicit conversions or implement
+interfaces.
 
 ### Compile-time loops
 

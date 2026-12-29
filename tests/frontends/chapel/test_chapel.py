@@ -720,6 +720,27 @@ class Chapel(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(error, result.stderr)
 
+    def test_where_type_queries(self):
+        self.check("""
+            use Types;
+            proc total(const ref x: [?D] ?T) where isRealType(T) && numBits(x.eltType) == 32
+                do return + reduce x;
+            proc total(const ref x: [?D] ?T) where isIntegralType(T) && x.rank == 1
+                do return max reduce x;
+            proc total(const ref x: [?D] ?T) do return 0;
+            proc width(x: ?T) where isNumericType(T) do return numBits(x.type);
+            var a: [1..4, 1..3] real(32);
+            var b: [1..4] int;
+            var c: [1..4] real(64);
+            a=2; b=3; c=4;
+            writeln(total(a[.., 2])); writeln(total(b)); writeln(total(c));
+            writeln(total(a[1,..])); writeln(width(1.0)); writeln(width(b[2]:int(32)));
+            writeln(a.rank); writeln(isIntType(b.eltType)); writeln(isBoolType(bool));
+            writeln(isUintType(uint(16))); writeln(b.eltType == int);
+        """, "8\n3\n0\n6\n64\n32\n2\ntrue\ntrue\ntrue\ntrue")
+        self.reject("proc f(x:?T) where isRealType(T) do return x; writeln(f(2));", "no matching where")
+        self.reject("proc f(const ref x:[?D] ?T) do return x.size; writeln(f(2));", "expected array")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

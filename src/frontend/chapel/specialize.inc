@@ -1,6 +1,6 @@
 /* Capture a generic procedure's definition environment. Its signature and
  * body are resolved only when a call supplies the missing values or types. */
-typedef enum { RUNTIME_ARG, PARAM_ARG, TYPE_ARG, INFERRED_ARG } FormalKind;
+typedef enum { RUNTIME_ARG, PARAM_ARG, TYPE_ARG, INFERRED_ARG, ELEMENT_ARG } FormalKind;
 
 typedef struct Formal {
     FormalKind kind;
@@ -53,7 +53,12 @@ static void procedure(Parser *p, bool exported, bool inline_proc) {
             f->name = identifier(p);
             if (take(p, ":")) {
                 if (f->kind == TYPE_ARG) ch_error(p, f->name, "unsupported type constraint");
-                skip_expr(p);
+                bool array = at(p, "[");
+                if (array) skip_group(p);
+                if (f->kind == RUNTIME_ARG && take(p, "?")) {
+                    f->kind = array ? ELEMENT_ARG : INFERRED_ARG;
+                    identifier(p);
+                } else skip_expr(p);
             } else if (f->kind == RUNTIME_ARG) f->kind = INFERRED_ARG;
             if (f->kind == PARAM_ARG && take(p, "=")) skip_expr(p);
             if (f->kind != RUNTIME_ARG) generic = true;
@@ -149,7 +154,16 @@ static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
             if (f->kind == INFERRED_ARG) {
                 a->value = expression(p, 1);
                 a->type = a->value->type;
-            } else skip_expr(p);
+            } else {
+                if (f->kind == ELEMENT_ARG) {
+                    /* Slices have the parent's element type. Defer selectors
+                     * and rank checks until the winning call is bound. */
+                    Symbol *base = find_symbol(p, p->token);
+                    if (!base || !base->domain || !base->type) ch_error(p, p->token, "expected array argument");
+                    a->type = base->type;
+                }
+                skip_expr(p);
+            }
         }
     }
     expect(p, ")");

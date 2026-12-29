@@ -393,6 +393,10 @@ static Type type_expr(Parser *p) {
     bool real = !strcmp(name.text, "real"), packed = !strcmp(name.text, "uint");
     if (!real && !packed && strcmp(name.text, "int")) {
         Symbol *s = find_symbol(p, name);
+        if (s && !s->alias && !s->procedure && s->type && (!s->pointer || s->view) && take(p, ".")) {
+            expect(p, s->domain || s->view ? "eltType" : "type");
+            return s->type;
+        }
         if (!s || !s->alias) ch_error(p, name, "unsupported type '%s'", name.text);
         return s->type;
     }
@@ -420,6 +424,31 @@ static Type parse_type(Parser *p) {
 
 static bool fold_operator(Parser *p) {
     return at(p, "+") || at(p, "*") || at(p, "max") || at(p, "min") || at(p, "&&") || at(p, "||");
+}
+
+/* The standard Types module is in scope by default. Fold predicates
+ * when resolving an overload, including the element type of a view. */
+static Expr *type_predicate(Parser *p) {
+    Lexeme name = p->token;
+    bool bits = at(p, "numBits");
+    if (!bits && !at(p, "isNumericType") && !at(p, "isIntegralType") && !at(p, "isRealType") &&
+        !at(p, "isIntType") && !at(p, "isUintType") && !at(p, "isBoolType")) return NULL;
+    pop(p);
+    expect(p, "(");
+    Type t = type_expr(p);
+    expect(p, ")");
+    if (bits) {
+        if (t == BOOL) ch_error(p, name, "numBits requires a numeric type");
+        return ch_index_param(p, name, t == U16 ? 16 : t == I32 || t == F32 ? 32 : 64);
+    }
+    bool integer = t == I32 || t == I64;
+    bool yes = !strcmp(name.text, "isNumericType") ? t != BOOL :
+               !strcmp(name.text, "isIntegralType") ? integer || t == U16 :
+               !strcmp(name.text, "isRealType") ? t == F32 || t == F64 :
+               !strcmp(name.text, "isIntType") ? integer :
+               !strcmp(name.text, "isUintType") ? t == U16 : t == BOOL;
+    name.text = yes ? "true" : "false";
+    return node(p, LITERAL, name, BOOL, NULL, NULL);
 }
 
 static Expr *primary(Parser *p) {
@@ -519,14 +548,22 @@ static Expr *primary(Parser *p) {
     /* Type equality is a param expression. Resolve it while the
      * definition's type arguments and inferred formals are in scope. */
     Symbol *type_name = find_symbol(p, t);
+    if (!type_name) {
+        Expr *predicate = type_predicate(p);
+        if (predicate) return predicate;
+    }
     Type lhs = UNKNOWN;
     if ((type_name && type_name->alias) || at(p, "int") || at(p, "real") ||
         at(p, "bool") || at(p, "uint")) lhs = type_expr(p);
-    else if (type_name && !type_name->procedure && !type_name->domain && !type_name->pointer) {
+    else if (type_name && !type_name->procedure && (!type_name->pointer || type_name->view)) {
         Scanner saved = ch_position(p);
         pop(p);
-        if (take(p, ".") && take(p, "type")) lhs = type_name->type;
-        else ch_restore_source(p, saved);
+        Domain *d = type_name->domain ? type_name->domain : type_name->view;
+        if (take(p, ".")) {
+            if (d && take(p, "rank")) return ch_index_param(p, t, d->rank);
+            if (type_name->type && take(p, d ? "eltType" : "type")) lhs = type_name->type;
+        }
+        if (!lhs) ch_restore_source(p, saved);
     }
     if (lhs) {
         bool equal = take(p, "==");
@@ -1296,7 +1333,14 @@ static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
                 expect(p, "]");
                 p->arrays = true;
             } else if (ref) ch_error(p, arg, "unsupported scalar ref formal");
-            *next = bind(p, arg, inline_proc ? type_expr(p) : parse_type(p), readonly || !ref);
+            Type type;
+            if (take(p, "?")) {
+                if (!actual || actual->type <= VOID_TYPE)
+                    ch_error(p, arg, "expected a type query argument");
+                type = actual->type;
+                bind(p, identifier(p), type, true)->alias = true;
+            } else type = inline_proc ? type_expr(p) : parse_type(p);
+            *next = bind(p, arg, type, readonly || !ref);
             (*next)->domain = shape;
             (*next)->borrowed = ref;
             (*next)->query = defines;
@@ -1513,6 +1557,7 @@ static bool config_declaration(Parser *p) {
         conversion->intrinsic = true;
     } else if (take(p, "use")) {
         if (take(p, "CTypes")) p->ctypes = true;
+        else if (take(p, "Types")) { /* available by default */ }
         else if (take(p, "GPU")) p->gpu_module = true;
         else if (take(p, "Math")) p->math = p->math_used = true;
         else {
