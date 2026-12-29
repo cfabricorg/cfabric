@@ -542,6 +542,37 @@ static void range_loop(Parser *p, Stmt *s) {
         return;
     }
     int id = s->symbol->id;
+    if (s->step || s->count) {
+        emit(p, "{ long long lo%d = ", id);
+        expr(p, s->value);
+        emit(p, ";\nlong long step%d = ", id);
+        if (s->step) expr(p, s->step);
+        else emit(p, "1");
+        emit(p, ";\nlong long hi%d = ", id);
+        if (s->high) expr(p, s->high);
+        else {
+            emit(p, "lo%d + (", id);
+            expr(p, s->count);
+            emit(p, ") - 1");
+        }
+        emit(p, ";\nlong long total%d = 0, start%d = lo%d;\n", id, id, id);
+        emit(p, "if (step%d > 0) { if (hi%d >= lo%d) total%d = (hi%d - lo%d) / step%d + 1; }\n"
+                "else if (step%d < 0) { long long mag%d = -step%d; if (hi%d >= lo%d) {"
+                " total%d = (hi%d - lo%d) / mag%d + 1; start%d = lo%d + (total%d - 1) * mag%d; } }\n"
+                "else { printf(\"Chapel range stride zero\\n\"); exit(1); }\n",
+             id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id);
+        if (s->count && s->high) {
+            emit(p, "{ long long c%d = ", id);
+            expr(p, s->count);
+            emit(p, "; if (c%d < 0) c%d = 0; if (c%d < total%d) total%d = c%d; }\n",
+                 id, id, id, id, id, id);
+        }
+        emit(p, "for (long long k%d = 0; k%d < total%d; k%d++) {\n"
+                "long long v%d = start%d + k%d * step%d;\n", id, id, id, id, id, id, id, id);
+        statements(p, s->body);
+        emit(p, "}}\n");
+        return;
+    }
     /* Keep zero and the original signed extent visible to SIMD and worker
      * selection. Other ranges still snapshot both expressions exactly once. */
     if (!s->inclusive && s->value->kind == LITERAL && !strcmp(s->value->token.text, "0") &&
@@ -798,6 +829,13 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                 emit(p, ") ");
                 block(p, s->body);
             }
+            break;
+        case SELECT_STMT:
+            emit(p, "{ %s v%d = ", ctype(p, sym->type), sym->id);
+            expr(p, value);
+            emit(p, ";\n");
+            statements(p, s->body);
+            emit(p, "}\n");
             break;
         case BREAK_STMT:
             emit(p, "break;\n");
@@ -1278,6 +1316,7 @@ void ch_lower(Parser *p) {
                 "extern void cf_cuda_mma_accum_f16(unsigned long long,unsigned long long,unsigned long long);\n"
                 "extern void cf_cuda_mma_accum_bf16(unsigned long long,unsigned long long,unsigned long long);\n");
     emit(p, "extern int printf(const char *, ...);\n");
+    emit(p, "extern void exit(int);\n");
     if (p->math_used) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
                           "extern float expf(float); extern double exp(double);\n"
                           "extern float fabsf(float); extern double fabs(double);\n"

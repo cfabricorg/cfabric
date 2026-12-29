@@ -73,12 +73,12 @@ typedef struct Intent {
 
 typedef enum { DECL, ASSIGN, OUTPUT, IF_STMT, WHILE_STMT, FOR_STMT,
                BLOCK, ON_GPU, REINDEX, CHECK_SHAPE, LOCATE, SHARED_ARRAY, SYNC_THREADS, PROCEDURE, RETURN_STMT, CALL_STMT,
-               BREAK_STMT, CONTINUE_STMT } StmtKind;
+               BREAK_STMT, CONTINUE_STMT, SELECT_STMT } StmtKind;
 struct Stmt {
     StmtKind kind;
     Lexeme token;
     Symbol *symbol;
-    Expr *value, *high;
+    Expr *value, *high, *count, *step;
     bool inclusive, newline, post;
     Domain *domain;
     Symbol *indices[MAX_RANK];

@@ -1082,9 +1082,16 @@ static void loop(Parser *p, Stmt *s) {
         s->value = expression(p, 1);
         s->inclusive = take(p, "..");
         if (!s->inclusive) expect(p, "..<");
-        s->high = expression(p, 1);
+        if (take(p, "#")) s->count = expression(p, 1);
+        else {
+            s->high = expression(p, 1);
+            if (take(p, "#")) s->count = expression(p, 1);
+        }
+        if (take(p, "by")) s->step = expression(p, 1);
         check_value(p, I64, s->value);
-        check_value(p, I64, s->high);
+        if (s->high) check_value(p, I64, s->high);
+        if (s->count) check_value(p, I64, s->count);
+        if (s->step) check_value(p, I64, s->step);
     } else if (s->domain && !inputs[0] && s->domain->rank != count)
         ch_error(p, names[0], "domain rank mismatch");
     int scope = p->scope, capture = p->forall_scope;
@@ -1209,6 +1216,49 @@ static Stmt *parse_statement(Parser *p) {
     if (at(p, "{")) {
         s->kind = BLOCK;
         s->body = body(p, false);
+    } else if (take(p, "select")) {
+        Expr *selector = expression(p, 1);
+        if (selector->type < I32 || selector->type == BOOL || selector->type > I64)
+            ch_error(p, s->token, "select requires an integer selector");
+        Symbol *temp = ch_alloc(p, sizeof(*temp));
+        temp->id = ++p->next_id;
+        temp->type = selector->type;
+        s->kind = SELECT_STMT;
+        s->symbol = temp;
+        s->value = selector;
+        expect(p, "{");
+        Stmt *head = NULL, **link = &head;
+        while (!take(p, "}")) {
+            if (p->token.kind == END) ch_error(p, p->token, "missing '}'");
+            if (take(p, "when")) {
+                Expr *cond = NULL;
+                do {
+                    Lexeme ct = p->token;
+                    Expr *c = expression(p, 1);
+                    check_value(p, selector->type, c);
+                    Expr *var = node(p, VARIABLE, ct, selector->type, NULL, NULL);
+                    var->symbol = temp;
+                    Expr *eq = node(p, BINARY, (Lexeme){.kind = PUNCT, .text = "=="}, BOOL, var, c);
+                    cond = cond ? node(p, BINARY, (Lexeme){.kind = PUNCT, .text = "||"}, BOOL, cond, eq) : eq;
+                } while (take(p, ","));
+                Stmt *ifstmt = ch_alloc(p, sizeof(*ifstmt));
+                ifstmt->kind = IF_STMT;
+                ifstmt->value = cond;
+                ifstmt->token = s->token;
+                take(p, "do");
+                ifstmt->body = body(p, true);
+                *link = ifstmt;
+                link = &ifstmt->other;
+            } else if (take(p, "otherwise")) {
+                take(p, "do");
+                *link = body(p, true);
+                link = &(*link)->next;
+            } else ch_error(p, p->token, "expected when or otherwise");
+        }
+        s->body = head;
+        take(p, ";");
+        p->depth--;
+        return s;
     } else if (take(p, "do")) {
         s->kind = WHILE_STMT;
         s->post = true;
@@ -1356,7 +1406,7 @@ static Stmt *parse_statement(Parser *p) {
 static bool returns(Stmt *s) {
     for (; s; s = s->next) {
         if (s->kind == RETURN_STMT) return true;
-        if (s->kind == BLOCK && returns(s->body)) return true;
+        if ((s->kind == BLOCK || s->kind == SELECT_STMT) && returns(s->body)) return true;
         if (s->kind == IF_STMT && returns(s->body) && returns(s->other)) return true;
     }
     return false;
