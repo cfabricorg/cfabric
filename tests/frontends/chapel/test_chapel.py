@@ -2524,6 +2524,14 @@ class Chapel(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("forall", result.stderr)
 
+    def test_metal_thread_arguments(self):
+        result = run("--gpu=metal", "--gpu-auto-loop", "--gpu-kernel=project", EXAMPLES / "project.chpl")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for marker in ("defined(CFABRIC_MLX) && defined(CFABRIC_MLX_THREAD_ARGS)",
+                       "thread const float *v", "thread float *v", "device const float *v",
+                       "thread const float4 *ch_x", "#undef CF_CH_THREAD_ARGS"):
+            self.assertIn(marker, result.stdout)
+
     def test_gpu_forall(self):
         src = ROOT / "examples/chapel/project.chpl"
         opts = ["--gpu-auto-loop", "--gpu-kernel=project"]

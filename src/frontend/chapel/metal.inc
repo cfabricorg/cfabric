@@ -230,6 +230,12 @@ static void metal_grid(Parser *p, Stmt *entry) {
      * views together without requiring a second parser in the MLX adapter. */
     /* A rank-one-only host must reject a matrix grid before allocation. */
     emit(p, "// cf_grid %s %d%s\n", loop->high->token.text, store ? 32 : 1, matrix ? " matrix" : "");
+    /* A fused Metal kernel can run a rank-one helper over lane-local
+     * arrays. Keep the standalone kernel and matrix ABI device-backed. */
+    emit(p, "#if defined(CFABRIC_MLX) && defined(CFABRIC_MLX_THREAD_ARGS)\n");
+    if (matrix) emit(p, "#error thread arguments require a rank-one grid\n");
+    else emit(p, "#define CF_CH_THREAD_ARGS 1\n");
+    emit(p, "#endif\n");
     int slot = 0;
     for (Symbol *a = params; a; a = a->next_param) {
         const char *type = ctype(p, a->type);
@@ -242,8 +248,11 @@ static void metal_grid(Parser *p, Stmt *entry) {
                 emit(p, " %s", a->view->hi[i]->symbol->name.text);
         emit(p, "\n");
         if (a->pointer) {
+            const char *local = a->immutable ? "thread const" : "thread";
+            emit(p, "#ifdef CF_CH_THREAD_ARGS\n%s %s *v%d = (%s %s *)cf_args[%d];\n#else\n",
+                 local, type, a->id, local, type, slot);
             const char *qual = a->immutable ? "device const" : "device";
-            emit(p, "%s %s *v%d = (%s %s *)cf_args[%d];\n", qual, type, a->id, qual, type, slot++);
+            emit(p, "%s %s *v%d = (%s %s *)cf_args[%d];\n#endif\n", qual, type, a->id, qual, type, slot++);
         } else emit(p, "%s v%d = (%s)cf_args[%d];\n", type, a->id, type, slot++);
         if (a->view) {
             emit(p, "long off%d = (long)cf_args[%d];\n", a->id, slot++);
@@ -270,5 +279,5 @@ static void metal_grid(Parser *p, Stmt *entry) {
         lower_statements(p, batch->body, store);
         emit(p, "}\n");
     } else lower_statements(p, loop->body, store);
-    emit(p, "if (ch_step >= ch_end - v%d) break;\nv%d += ch_step;\n}\n", iv, iv);
+    emit(p, "if (ch_step >= ch_end - v%d) break;\nv%d += ch_step;\n}\n#undef CF_CH_THREAD_ARGS\n", iv, iv);
 }
