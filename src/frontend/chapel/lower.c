@@ -325,9 +325,15 @@ static void metal_vectors(Parser *p, Expr *sum, bool aligned) {
     }
     if (x->kind == PACKED_LOAD) x = x->left;
     if (w->kind == PACKED_LOAD) w = w->left;
-    emit(p, "device const %s *ch_x = (device const %s *)v%d;\n", input, input, x->symbol->id);
-    emit(p, "device const %s *ch_w = (device const %s *)(v%d + v%d);\n",
-         weight, weight, w->symbol->id, w->left->left->symbol->id);
+    emit(p, "#ifdef CF_CH_THREAD_ARGS\n");
+    for (int i = 0; i < 2; i++) {
+        const char *space = i ? "device" : "thread";
+        if (i) emit(p, "#else\n");
+        emit(p, "%s const %s *ch_x = (%s const %s *)v%d;\n", space, input, space, input, x->symbol->id);
+        emit(p, "%s const %s *ch_w = (%s const %s *)(v%d + v%d);\n",
+             space, weight, space, weight, w->symbol->id, w->left->left->symbol->id);
+    }
+    emit(p, "#endif\n");
 }
 
 static void metal_vector_load(Parser *p, Expr *operand, const char *vector) {
