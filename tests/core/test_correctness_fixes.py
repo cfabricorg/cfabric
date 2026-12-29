@@ -552,6 +552,12 @@ def differential_cases():
         static void two_scale_assign(float *y, const float *x, const float *z, float a, float b, int n) {
             for (int i = 0; i < n; i++) y[i] = x[i] * a - z[i] * b;
         }
+        static void negate(float *y, const float *x, int n) {
+            for (int i = 0; i < n; i++) y[i] = -x[i];
+        }
+        static void negate64(double *y, const double *x, int n) {
+            for (int i = 0; i < n; i++) y[i] = -x[i];
+        }
         int main(void) {
             float f[70], g[70];
             double d[70], e[70];
@@ -573,6 +579,8 @@ def differential_cases():
                     residual_right(g + 20, f + 20, 0.5f, n);
                     pair_scale(g + 20, f + 20, f + 20, 0.5f, n);
                     two_scale_assign(g + 20, f + 20, f + 20, 0.5f, 0.25f, n);
+                    negate(g + 20, f + 20, n);
+                    negate64(e + 20, d + 20, n);
                     for (int i = 0; i < 50; i++)
                         printf("%d %d\n", (int)(g[i] * 256), (int)(e[i] * 256));
                 }
