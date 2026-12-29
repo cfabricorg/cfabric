@@ -1162,17 +1162,49 @@ static void loop(Parser *p, Stmt *s) {
         yield = iterator_range(p, s, iterator);
     } else if (take(p, "zip")) {
         expect(p, "(");
+        Symbol **components = ch_alloc(p, count * sizeof(Symbol *));
+        Domain *synthetic = NULL, *previous = NULL;
+        Symbol *reference = NULL;
         for (int i = 0; i < count; i++) {
             if (i) expect(p, ",");
-            Symbol *a = lookup(p, identifier(p));
-            if (!a->domain) ch_error(p, a->name, "zip requires arrays or domains");
-            if (a->type && at(p, "[")) a = subscript(p, a, NULL);
-            if (!a->type && a->domain->rank != 1) ch_error(p, a->name, "zip requires scalar indices");
-            inputs[i] = a;
-            if (i) conform(p, inputs[0], a, false);
+            Symbol *known = p->token.kind == IDENT ? find_symbol(p, p->token) : NULL;
+            Symbol *a = NULL;
+            if (known && known->domain && !known->procedure) {
+                a = lookup(p, identifier(p));
+                if (a->type && at(p, "[")) a = subscript(p, a, NULL);
+                if (!a->type && a->domain->rank != 1)
+                    ch_error(p, a->name, "zip requires scalar indices");
+                if (!a->domain->synthetic) {
+                    if (reference) conform(p, reference, a, false);
+                    else reference = a;
+                }
+            } else {
+                /* Ranges inside zip become synthetic domains with a
+                 * synthetic symbol so the existing element lowering works. */
+                Domain *d = ch_alloc(p, sizeof(*d));
+                d->id = ++p->next_id;
+                d->rank = 1;
+                d->synthetic = true;
+                d->lo[0] = expression(p, 1);
+                d->inclusive[0] = take(p, "..");
+                if (!d->inclusive[0]) expect(p, "..<");
+                d->hi[0] = expression(p, 1);
+                check_value(p, I64, d->lo[0]);
+                check_value(p, I64, d->hi[0]);
+                p->arrays = true;
+                if (previous) previous->next = d;
+                else synthetic = d;
+                previous = d;
+                a = ch_alloc(p, sizeof(*a));
+                a->domain = d;
+            }
+            components[i] = inputs[i] = a;
         }
         expect(p, ")");
         s->domain = inputs[0]->domain;
+        s->zip_domains = synthetic;
+        s->zip_components = components;
+        s->zip_count = count;
     } else if (find_symbol(p, p->token) && find_symbol(p, p->token)->type == STRING &&
                !find_symbol(p, p->token)->procedure) {
         Symbol *str = lookup(p, identifier(p));

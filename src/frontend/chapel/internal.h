@@ -24,10 +24,12 @@ typedef struct Module {
 } Module;
 
 enum { MAX_RANK = 2 };
-typedef struct {
+typedef struct Domain {
     int id, rank;
     Expr *lo[MAX_RANK], *hi[MAX_RANK];
     bool inclusive[MAX_RANK];
+    bool synthetic;
+    struct Domain *next;
 } Domain;
 
 struct Symbol {
@@ -81,7 +83,9 @@ struct Stmt {
     Symbol *symbol;
     Expr *value, *high, *count, *step;
     bool inclusive, newline, post, chars;
-    Domain *domain;
+    Domain *domain, *zip_domains;
+    Symbol **zip_components;
+    int zip_count;
     Symbol *indices[MAX_RANK];
     const char *accumulate;
     unsigned block_size, iterations;

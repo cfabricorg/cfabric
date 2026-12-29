@@ -558,6 +558,10 @@ static void range_loop(Parser *p, Stmt *s) {
     }
     if (s->symbol->element_of) {
         int id = s->symbol->id;
+        for (Domain *d = s->zip_domains; d; d = d->next) domain(p, d);
+        for (int i = 1; i < s->zip_count; i++)
+            emit(p, "if (size%d != size%d) { printf(\"Chapel zippered iterations have non-equal lengths\\n\"); exit(1); }\n",
+                 s->zip_components[i]->domain->id, s->domain->id);
         /* Preserve the checked int extent on rank-one zip loops. The
          * CPU dispatcher can prove these iteration bounds directly. */
         const char *header = s->domain->rank == 1
