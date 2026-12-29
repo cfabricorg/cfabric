@@ -1375,31 +1375,35 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
     CfStr n0, n1, n2;
 
     /* --- V1: 64B/iter SIMD Fill: dst[iv] = const_or_var; --- */
-    if ((in_len == 6 || in_len == 7) &&
-        tok_is_arr_iv(in_s, iv_name, &n0) &&
-        g_cf.tokens[in_s + 4].kind == TOK_ASSIGN) {
+    if (in_len >= 6 && tok_is_arr_iv(in_s, iv_name, &n0) &&
+        g_cf.tokens[in_s + 4].kind == TOK_ASSIGN &&
+        g_cf.tokens[in_e - 1].kind == TOK_SEMI) {
         SimdArr dst;
         if (resolve_simd_arr(n0, iv_loc, bound_loc, &dst)) {
-            uint16_t scalar_w = WIRE_NONE;
-            bool is_fp_arr = (dst.base_ty == TY_F32 || dst.base_ty == TY_F64);
+            bool is_fp_arr = dst.base_ty == TY_F32 || dst.base_ty == TY_F64;
+            bool is_int_arr = dst.base_ty == TY_I8 || dst.base_ty == TY_U8 ||
+                              dst.base_ty == TY_I32 || dst.base_ty == TY_U32 ||
+                              dst.base_ty == TY_I64 || dst.base_ty == TY_U64;
+            uint32_t rs = in_s + 5, re = in_e - 1;
+            strip_range_parens(&rs, &re);
+            CfStr vname = {0};
+            bool literal = false;
+            double fp_c = 0.0;
+            int64_t iv_c = 0;
             bool ok_val = false;
-            int64_t iv_c = 0; double fp_c = 0.0;
             LocalVar *vloc = NULL;
-            if (in_len == 7 && g_cf.tokens[in_s + 5].kind == TOK_INT) {
-                iv_c = g_cf.tokens[in_s + 5].val; fp_c = (double)iv_c; ok_val = true;
-            } else if (in_len == 7 && g_cf.tokens[in_s + 5].kind == TOK_MINUS &&
-                       g_cf.tokens[in_s + 6].kind == TOK_INT) {
-                iv_c = -g_cf.tokens[in_s + 6].val; fp_c = (double)iv_c; ok_val = true;
-            } else if (in_len == 7 && g_cf.tokens[in_s + 5].kind == TOK_FLOAT && is_fp_arr) {
-                memcpy(&fp_c, &g_cf.tokens[in_s + 5].val, 8); ok_val = true;
-            } else if (in_len == 7 && g_cf.tokens[in_s + 5].kind == TOK_IDENT) {
-                n1 = tok_name(&g_cf.tokens[in_s + 5]);
-                int vi = cf_synth_find_local(n1);
+            if (is_fp_arr && match_scalar_range(rs, re, &vname, &literal, &fp_c)) {
+                ok_val = true;
+            } else if (is_int_arr && match_int_scalar_range(rs, re, &vname, &literal, &iv_c)) {
+                ok_val = true;
+            }
+            if (ok_val && !literal) {
+                int vi = cf_synth_find_local(vname);
                 if (vi >= 0 && !s_locals[vi].on_stack && s_locals[vi].type.ptr_depth == 0 &&
-                    !s_locals[vi].type.is_array && &s_locals[vi] != iv_loc && &s_locals[vi] != bound_loc) {
+                    !s_locals[vi].type.is_array && &s_locals[vi] != iv_loc && &s_locals[vi] != bound_loc &&
+                    is_fp_arr == ty_is_float(s_locals[vi].type)) {
                     vloc = &s_locals[vi];
-                    if (is_fp_arr == ty_is_float(vloc->type)) ok_val = true;
-                }
+                } else ok_val = false;
             }
             if (ok_val) {
                 int step_e = simd_step_elems(bound_is_const, bound_c, dst.lanes, 4);
@@ -1417,15 +1421,14 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 flush_dirty_flops();
                 emit_node(OP_BRZ, 0, 0, c0, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem_check);
 
+                uint16_t scalar_w;
                 if (vloc) {
                     scalar_w = coerce_wire(read_flop(vloc->slot), vloc->type, make_type(dst.base_ty));
-                } else if (is_fp_arr) {
-                    if (dst.base_ty == TY_F32) {
-                        scalar_w = emit_const_f32((float)fp_c);
-                    } else {
-                        int64_t fbits = 0; memcpy(&fbits, &fp_c, 8);
-                        scalar_w = emit_const_f64(fbits);
-                    }
+                } else if (dst.base_ty == TY_F32) {
+                    scalar_w = emit_const_f32((float)fp_c);
+                } else if (dst.base_ty == TY_F64) {
+                    int64_t fbits = 0; memcpy(&fbits, &fp_c, 8);
+                    scalar_w = emit_const_f64(fbits);
                 } else {
                     scalar_w = emit_const_int(iv_c);
                 }
