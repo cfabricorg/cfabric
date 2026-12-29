@@ -2227,8 +2227,10 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 tok_is_arr_iv(in_s, iv_name, &n0) && g_cf.tokens[in_s+4].kind == TOK_ASSIGN &&
                 g_cf.tokens[in_s+in_len-1].kind == TOK_SEMI;
     if (pair || scaled_row || (in_len == 19 && tok_is_arr_iv(in_s, iv_name, &n0) &&
-                       g_cf.tokens[in_s + 4].kind == TOK_PLUSEQ)) {
+                       (g_cf.tokens[in_s + 4].kind == TOK_PLUSEQ ||
+                        g_cf.tokens[in_s + 4].kind == TOK_ASSIGN))) {
         bool form_b = !pair && !scaled_row && g_cf.tokens[in_s + 5].kind == TOK_LPAREN;
+        bool assign = !pair && !scaled_row && g_cf.tokens[in_s + 4].kind == TOK_ASSIGN;
         bool one_scale = form_b || scaled_row;
         CfStr xa = {0}, ya = {0}, sa = {0}, sb = {0};
         bool sub_term = false, shape_ok = false, residual = false;
@@ -2358,7 +2360,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                                                       yp, WIRE_NONE, WIRE_NONE, 0) : WIRE_NONE;
                 for (int u = 0; u < chunks; u++) {
                     int32_t off = u * (int32_t)cf_vec_bytes(d_arr.vec_kind);
-                    uint16_t vd = pair || scaled_row ? WIRE_NONE : emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, dp, WIRE_NONE, WIRE_NONE, off);
+                    uint16_t vd = pair || scaled_row || assign ? WIRE_NONE : emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, dp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vx = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, xp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vy = narrow
                         ? emit_node(packed.fp16 ? OP_VF16_F32 : OP_VBF16_F32, FLAG_PURE | FLAG_FLOAT,
@@ -2378,10 +2380,14 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     } else if (form_b) {
                         uint16_t sum = emit_node(sub_term ? OP_VSUB : OP_VADD,
                                                  FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, vx, vy, WIRE_NONE, 0);
-                        vr = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, sum, vs1, vd, 0);
+                        vr = assign
+                            ? emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, sum, vs1, WIRE_NONE, 0)
+                            : emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, sum, vs1, vd, 0);
                     } else {
                         /* vd + x*s1, then + y*s2 (s2 pre-negated for '-') */
-                        uint16_t t = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, vx, vs1, vd, 0);
+                        uint16_t t = assign
+                            ? emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, vx, vs1, WIRE_NONE, 0)
+                            : emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, vx, vs1, vd, 0);
                         vr = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, vy, vs2, t, 0);
                     }
                     emit_node(OP_VSTORE, 0, d_arr.vec_kind, dp, WIRE_NONE, vr, off);

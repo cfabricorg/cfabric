@@ -546,6 +546,12 @@ def differential_cases():
         static void residual_right(float *y, const float *x, float a, int n) {
             for (int i = 0; i < n; i++) y[i] = x[i] * a + y[i];
         }
+        static void pair_scale(float *y, const float *x, const float *z, float a, int n) {
+            for (int i = 0; i < n; i++) y[i] = (x[i] + z[i]) * a;
+        }
+        static void two_scale_assign(float *y, const float *x, const float *z, float a, float b, int n) {
+            for (int i = 0; i < n; i++) y[i] = x[i] * a - z[i] * b;
+        }
         int main(void) {
             float f[70], g[70];
             double d[70], e[70];
@@ -565,6 +571,8 @@ def differential_cases():
                     fma_lit(e + 20, d + 20, n);
                     residual_right(g + 20, f + 20, 0.5f, n);
                     residual_right(g + 20, f + 20, 0.5f, n);
+                    pair_scale(g + 20, f + 20, f + 20, 0.5f, n);
+                    two_scale_assign(g + 20, f + 20, f + 20, 0.5f, 0.25f, n);
                     for (int i = 0; i < 50; i++)
                         printf("%d %d\n", (int)(g[i] * 256), (int)(e[i] * 256));
                 }
