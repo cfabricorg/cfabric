@@ -46,6 +46,8 @@ static int grid_lanes = 1;
 static bool grid_matrix;
 static char matrix_x[32], matrix_w[32], matrix_batch[32], matrix_cols[32];
 static bool have_matrix;
+static int row_tile;
+static char row_tile_dim[32] = "";
 
 static Dtype dtype_of(const char *s) {
     if (!strcmp(s, "f32")) return DT_F32;
@@ -114,6 +116,8 @@ static void parse_metadata(const char *text) {
                     rest += take;
                 }
                 nargs++;
+            } else if (!strncmp(buf + 3, "cf_row_tile ", 12)) {
+                sscanf(buf + 15, "%d %31s", &row_tile, row_tile_dim);
             } else if (!strncmp(buf + 3, "cf_matrix ", 10)) {
                 if (sscanf(buf + 13, "%31s %31s %31s %31s", matrix_x, matrix_w,
                            matrix_batch, matrix_cols) == 4)
@@ -306,10 +310,32 @@ int main(int argc, char **argv) {
 
     long long grid = dim_value(extent_name, 0);
     if (grid <= 0) { fprintf(stderr, "grid extent %s=%lld\n", extent_name, grid); return 2; }
+    /* The generated kernel expects one full SIMD group per grid lane when the
+     * launch is cooperative; a single-lane launch gives one thread per row.
+     * Mirror the MLX adapter's grid geometry for tiled and matrix kernels. */
+    bool cooperative = group >= 32 && grid_lanes > 1;
+    long long groups = grid;
+    if (cooperative && simdgroup && have_matrix && batch >= 8 && rows % 8 == 0 &&
+        cols % 8 == 0) {
+        long long width = rows % 16 == 0 ? 16 : 8;
+        long long height = width == 16 && batch % 16 == 0 ? 16 : 8;
+        groups = (rows / width) * (batch / height);
+    } else if (cooperative && row_tile && grid % row_tile == 0 &&
+               (*row_tile_dim ? dim_value(row_tile_dim, 0) : cols) % 4 == 0) {
+        groups /= row_tile;
+        if (have_matrix && groups > 0) {
+            long long extra = (batch + 3) / 4, cap = 1024 / groups;
+            if (cap < 1) cap = 1;
+            if (extra > cap) extra = cap;
+            groups *= extra;
+        }
+    }
+    if (groups < 1) groups = 1;
+    unsigned launched = (unsigned)(groups * (cooperative ? grid_lanes : 1));
     CfMetalLaunchProfile profile;
     for (int warm = 0; warm < 3; warm++)
         if (cf_metal_launch_profile(source, kargs, 256, arena, arena_bytes,
-                                    (unsigned)grid, (unsigned)group, &profile) != 0) {
+                                    launched, (unsigned)group, &profile) != 0) {
             fprintf(stderr, "Metal launch failed: %s\n", cf_last_error());
             return 1;
         }
@@ -320,7 +346,7 @@ int main(int argc, char **argv) {
     for (int r = 0; r < reps; r++) {
         double t0 = now_ns();
         if (cf_metal_launch_profile(source, NULL, 256, NULL, arena_bytes,
-                                    (unsigned)grid, (unsigned)group, &profile) != 0) {
+                                    launched, (unsigned)group, &profile) != 0) {
             fprintf(stderr, "Metal launch failed: %s\n", cf_last_error());
             return 1;
         }
@@ -334,7 +360,7 @@ int main(int argc, char **argv) {
     double wall_best = walls[reps / 2];
     /* Copy the outputs back after timing. */
     if (cf_metal_launch_profile(source, kargs, 256, arena, arena_bytes,
-                                (unsigned)grid, (unsigned)group, &profile) != 0) {
+                                launched, (unsigned)group, &profile) != 0) {
         fprintf(stderr, "Metal launch failed: %s\n", cf_last_error());
         return 1;
     }
