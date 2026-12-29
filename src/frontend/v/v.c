@@ -1225,7 +1225,6 @@ static VType map_tag(VType key, VType value, int at) {
 static void require_type(int at, VType expected, VValue value) {
     if (expected == VT_BOOL && underlying(value.type) == VT_BOOL) return;
     if (value.type != expected) {
-        if (getenv("CF_ASM_DEBUG")) fprintf(stderr, "REQTYPE at=%d expected=%u got=%u ret=%p\n", at, expected, value.type, __builtin_return_address(0));
         cf_die(at, "V: expected %s, got %s", type_name(expected), type_name(value.type));
     }
 }

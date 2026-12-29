@@ -1094,8 +1094,9 @@ def test_pie_absolute_fold_and_regparm():
             res = subprocess.run([str(CFABRIC), *extra, "-c", str(src), "-o", str(obj)],
                                  capture_output=True, text=True)
             assert res.returncode == 0, res.stderr
-            types = _elf_rela_types(obj)
-            assert (1 in types) == expect_abs, (tag, types)  # 1 == R_X86_64_64
+            if sys.platform.startswith("linux"):
+                types = _elf_rela_types(obj)
+                assert (1 in types) == expect_abs, (tag, types)  # 1 == R_X86_64_64
 
         # -fPIE object is position-independent and runs correctly.
         exe = td / "fold_pie"

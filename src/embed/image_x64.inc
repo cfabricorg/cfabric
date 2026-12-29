@@ -28,7 +28,10 @@ void cf_embed_x64_refs(CfEmbedRefFunc func, void *user_data) {
         case CF_OBJ_CORE_ABS64:
         case CF_OBJ_GLOBAL_ABS64:
         case CF_OBJ_EXTERN_ABS64:
-            cf_die(0, "embedded images do not support absolute 64-bit object references");
+        case CF_OBJ_PLT_EXTERN:
+        case CF_OBJ_PC32_EXTERN:
+        case CF_OBJ_ABS32_EXTERN:
+            cf_die(0, "embedded images do not support absolute or PLT/PC32 object references");
             break;
         case CF_OBJ_TLS_GLOBAL:
         case CF_OBJ_TLS_EXTERN:
