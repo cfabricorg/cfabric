@@ -575,6 +575,10 @@ def differential_cases():
             for (int i = 0; i < n; i++) y[i] = ((float)(2.0));
             for (int i = 0; i < n; i++) d[i] = 0.0;
         }
+        static void prodmix(float *y, const float *x, const float *z, float b, int n) {
+            for (int i = 0; i < n; i++) y[i] = x[i] * x[i] + b;
+            for (int i = 0; i < n; i++) y[i] = z[i] - x[i] * z[i];
+        }
         int main(void) {
             float f[70], g[70];
             double d[70], e[70];
@@ -607,6 +611,7 @@ def differential_cases():
                         printf("ints %d %d\n", iv[4], iv[20]);
                     }
                     fills(g + 10, e + 10, n % 30);
+                    prodmix(g + 15, f + 15, f + 5, 0.25f, n % 25);
                     for (int i = 0; i < 50; i++)
                         printf("%d %d\n", (int)(g[i] * 256), (int)(e[i] * 256));
                 }
