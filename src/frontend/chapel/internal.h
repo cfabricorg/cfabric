@@ -58,7 +58,7 @@ struct Symbol {
     Symbol *previous, *params, *next_param, *next_array;
 };
 
-typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, STRING_LENGTH, ARRAY_LITERAL, TERNARY, STRING_INDEX, TUPLE_LITERAL, DOMAIN_BOUND, MAXIMUM, MINIMUM, REDUCE } ExprKind;
+typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, STRING_LENGTH, ARRAY_LITERAL, TERNARY, STRING_INDEX, TUPLE_LITERAL, DOMAIN_BOUND, COMPREHENSION, MAXIMUM, MINIMUM, REDUCE } ExprKind;
 struct Expr {
     ExprKind kind;
     Lexeme token;
@@ -66,6 +66,7 @@ struct Expr {
     Symbol *symbol;
     Expr *left, *right, *next, *cond;
     int depth, ordinal;
+    bool inclusive;
 };
 
 typedef struct Intent {

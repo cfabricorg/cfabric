@@ -89,6 +89,7 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs);
 
 static Domain *domain_literal(Parser *p);
 static Domain *named_domain(Parser *p);
+static Stmt *comprehension_loop(Parser *p, Symbol *array, Expr *comp, Domain *shape);
 #include "slices.inc"
 
 static Expr *packed_input(Parser *p) {
@@ -578,6 +579,56 @@ static Expr *primary(Parser *p) {
         return tuple;
     }
     if (take(p, "[")) {
+        Scanner content = ch_position(p);
+        int depth = 0;
+        bool comprehension = false;
+        Scanner for_token = content;
+        while (p->token.kind != END) {
+            if (at(p, "(") || at(p, "[") || at(p, "{")) depth++;
+            else if (at(p, ")") || at(p, "}")) depth--;
+            else if (at(p, "]")) {
+                if (depth == 0) break;
+                depth--;
+            } else if (depth == 0 && at(p, "for")) {
+                for_token = ch_position(p);
+                pop(p);
+                if (p->token.kind == IDENT) {
+                    pop(p);
+                    if (at(p, "in")) { comprehension = true; break; }
+                }
+                continue;
+            }
+            pop(p);
+        }
+        if (comprehension) {
+            ch_restore_source(p, for_token);
+            expect(p, "for");
+            Lexeme index = identifier(p);
+            expect(p, "in");
+            Expr *lo = expression(p, 1);
+            bool inclusive = take(p, "..");
+            if (!inclusive) expect(p, "..<");
+            Expr *hi = expression(p, 1);
+            check_value(p, I64, lo);
+            check_value(p, I64, hi);
+            expect(p, "]");
+            Scanner after = ch_position(p);
+            int scope = p->scope;
+            Symbol *saved = p->symbols;
+            p->scope = p->next_id;
+            Symbol *iv = bind(p, index, I64, true);
+            ch_restore_source(p, content);
+            Expr *body = expression(p, 1);
+            p->symbols = saved;
+            p->scope = scope;
+            ch_restore_source(p, after);
+            Expr *e = node(p, COMPREHENSION, t, body->type, body, lo);
+            e->cond = hi;
+            e->symbol = iv;
+            e->inclusive = inclusive;
+            return e;
+        }
+        ch_restore_source(p, content);
         Expr *head = NULL, **tail = &head;
         Type elem = UNKNOWN;
         int count = 0;
@@ -1029,16 +1080,24 @@ static void declaration(Parser *p, Stmt *s, bool config) {
     s->kind = DECL;
     if (shape && s->value) {
         Stmt **tail = &s->next;
-        if (operand && shape != operand->domain) {
-            if (shape->rank != operand->domain->rank) ch_error(p, name, "array initializer rank mismatch");
-            *tail = ch_alloc(p, sizeof(Stmt));
-            **tail = (Stmt){.kind=CHECK_SHAPE, .symbol=s->symbol, .domain=operand->domain};
+        if (s->value->kind == COMPREHENSION) {
+            if (operand || scan || first) ch_error(p, name, "unsupported comprehension initializer");
+            if (!type) type = s->value->left->type;
+            *tail = comprehension_loop(p, s->symbol, s->value, shape);
             tail = &(*tail)->next;
+            s->value = NULL;
+        } else {
+            if (operand && shape != operand->domain) {
+                if (shape->rank != operand->domain->rank) ch_error(p, name, "array initializer rank mismatch");
+                *tail = ch_alloc(p, sizeof(Stmt));
+                **tail = (Stmt){.kind=CHECK_SHAPE, .symbol=s->symbol, .domain=operand->domain};
+                tail = &(*tail)->next;
+            }
+            *tail = ch_alloc(p, sizeof(Stmt));
+            **tail = (Stmt){.kind=ASSIGN, .symbol=s->symbol, .value=s->value, .scan=scan, .token=name};
+            (*tail)->token.text = "=";
+            s->value = NULL;
         }
-        *tail = ch_alloc(p, sizeof(Stmt));
-        **tail = (Stmt){.kind=ASSIGN, .symbol=s->symbol, .value=s->value, .scan=scan, .token=name};
-        (*tail)->token.text = "=";
-        s->value = NULL;
     }
     Symbol *last = s->symbol;
     for (Name *a = first; a; a = a->next) {
@@ -1306,6 +1365,31 @@ static void loop(Parser *p, Stmt *s) {
 static Stmt *parse_statement(Parser *p);
 static bool array_operand(Expr *e);
 
+/* Lower an array comprehension as a domain loop storing each element. */
+static Stmt *comprehension_loop(Parser *p, Symbol *array, Expr *comp, Domain *shape) {
+    if (shape->rank != 1) ch_error(p, comp->token, "comprehension requires a rank-one domain");
+    Symbol *iv = comp->symbol;
+    iv->iteration = shape;
+    iv->axis = 0;
+    Stmt *loop = ch_alloc(p, sizeof(*loop));
+    loop->kind = FOR_STMT;
+    loop->domain = shape;
+    loop->indices[0] = loop->symbol = iv;
+    loop->token = comp->token;
+    Stmt *store = ch_alloc(p, sizeof(*store));
+    store->kind = ASSIGN;
+    store->symbol = array;
+    store->token = (Lexeme){.kind = PUNCT, .text = "="};
+    Expr *idx = node(p, VARIABLE, comp->token, I64, NULL, NULL);
+    idx->symbol = iv;
+    Expr *target = node(p, INDEX, comp->token, array->type, idx, NULL);
+    target->symbol = array;
+    store->target = target;
+    store->value = comp->left;
+    loop->body = store;
+    return loop;
+}
+
 /* Whole arrays are printable in writeln/write argument lists. */
 static Expr *output_value(Parser *p) {
     if (p->token.kind == IDENT) {
@@ -1338,7 +1422,7 @@ static bool scalar_declaration(Parser *p, Stmt *s) {
     Expr *shared_value = NULL;
     Lexeme name = identifier(p);
     if (take(p, "=")) {
-        if (at(p, "{") || at(p, "[") || at(p, "createSharedArray")) {
+        if (at(p, "{") || at(p, "createSharedArray")) {
             ch_restore_source(p, saved);
             return false;
         }
@@ -1354,6 +1438,26 @@ static bool scalar_declaration(Parser *p, Stmt *s) {
         p->infer_array = true;
         Expr *value = expression(p, 1);
         p->infer_array = saved_infer;
+        if (value->kind == COMPREHENSION && !at(p, ",") && !p->promotion && !array_operand(value)) {
+            Type elem_type = value->left->type;
+            if (elem_type <= VOID_TYPE || elem_type == STRING)
+                ch_error(p, value->token, "unsupported comprehension element");
+            Domain *shape = ch_alloc(p, sizeof(*shape));
+            shape->id = ++p->next_id;
+            shape->rank = 1;
+            shape->lo[0] = value->right;
+            shape->hi[0] = value->cond;
+            shape->inclusive[0] = value->inclusive;
+            p->arrays = true;
+            Symbol *array = bind(p, name, elem_type, immutable);
+            array->domain = shape;
+            s->kind = DECL;
+            s->symbol = array;
+            s->domain = shape;
+            s->token = name;
+            s->next = comprehension_loop(p, array, value, shape);
+            return true;
+        }
         if (value->kind == TUPLE_LITERAL && !p->promotion && !array_operand(value) && !at(p, ",")) {
             for (Expr *item = value->left; item; item = item->next)
                 if (item->type <= VOID_TYPE)

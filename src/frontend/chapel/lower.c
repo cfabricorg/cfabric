@@ -450,6 +450,8 @@ static void expr(Parser *p, Expr *e) {
         ch_error(p, e->token, "array literal requires an array assignment");
     case TUPLE_LITERAL:
         ch_error(p, e->token, "tuple value requires tuple context");
+    case COMPREHENSION:
+        ch_error(p, e->token, "comprehension requires an array declaration");
     case TERNARY:
         emit(p, "((");
         expr(p, e->cond);
