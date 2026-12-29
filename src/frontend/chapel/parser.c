@@ -905,6 +905,19 @@ static int precedence(Parser *p) {
 static Expr *expression(Parser *p, int min) {
     enter(p);
     Expr *a = primary(p);
+    while (a->type == STRING && at(p, ".")) {
+        Scanner dot = ch_position(p);
+        pop(p);
+        bool method = at(p, "find") || at(p, "count") || at(p, "startsWith") ||
+                      at(p, "endsWith") || at(p, "strip");
+        if (method) {
+            ch_restore_source(p, dot);
+            a = string_method(p, a, a->token);
+        } else if (take(p, "size")) {
+            p->str_ops |= STR_LEN;
+            a = node(p, STRING_LENGTH, a->token, I64, a, NULL);
+        } else ch_error(p, p->token, "unsupported string property");
+    }
     while (take(p, ":")) {
         Lexeme colon = p->token;
         Type target = parse_type(p);
