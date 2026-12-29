@@ -408,6 +408,7 @@ typedef struct {
     bool bind_mut;
     bool bind_ref;
     bool has_rest;
+    int rest_pos;
     const char *rest_name;
     size_t rest_len;
     int rest_type;
@@ -791,6 +792,9 @@ typedef struct RsFn {
     bool body_unsafe; /* body is lexically in an unsafe fn/block context */
     const char *extern_name;
     bool is_trait_impl; /* method defined in a trait impl (externally reachable) */
+    bool is_impl_method; /* method parsed inside an impl block */
+    const char *impl_trait_name; /* trait identity for trait-impl methods */
+    size_t impl_trait_len;
     bool export_symbol; /* referenced from another crate; must have external linkage */
     bool is_async;
     RsAttr *attrs;
@@ -890,6 +894,7 @@ typedef enum {
     RS_ITER_FILTER_MAP,
     RS_ITER_SCAN,
     RS_ITER_CHAIN,
+    RS_ITER_ZIP,
     RS_ITER_ONCE,
     RS_ITER_REPEAT,
     RS_ITER_RANGE,

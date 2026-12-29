@@ -944,6 +944,81 @@ int cf_rust_command_run(void *cmdp, int *status, char **out, size_t *outlen,
     return 0;
 }
 
+int cf_rust_fs_read_file(const char *path, size_t pathlen,
+                         char **out, size_t *outlen) {
+    if (out) *out = NULL;
+    if (outlen) *outlen = 0;
+    char *p = cf_rust_dup_range(path, pathlen);
+    if (!p) return -1;
+    FILE *f = fopen(p, "rb");
+    free(p);
+    if (!f) return -1;
+    size_t cap = 256, len = 0;
+    char *buf = (char *)malloc(cap + 1);
+    if (!buf) { fclose(f); return -1; }
+    for (;;) {
+        if (len + 4096 + 1 > cap) {
+            size_t ncap = cap * 2;
+            while (ncap < len + 4096 + 1) ncap *= 2;
+            char *nb = (char *)realloc(buf, ncap + 1);
+            if (!nb) { free(buf); fclose(f); return -1; }
+            buf = nb; cap = ncap;
+        }
+        size_t n = fread(buf + len, 1, 4096, f);
+        len += n;
+        if (n < 4096) break;
+    }
+    if (ferror(f)) { free(buf); fclose(f); return -1; }
+    fclose(f);
+    buf[len] = '\0';
+    if (out) *out = buf;
+    if (outlen) *outlen = len;
+    return 0;
+}
+
+char *cf_rust_str_trim(const char *s, size_t len, int mode) {
+    size_t start = 0, end = len;
+    if (mode != 2) {
+        while (start < end && (s[start] == ' ' || s[start] == '\t' ||
+                               s[start] == '\n' || s[start] == '\r' ||
+                               s[start] == '\f' || s[start] == '\v'))
+            start++;
+    }
+    if (mode != 1) {
+        while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' ||
+                               s[end - 1] == '\n' || s[end - 1] == '\r' ||
+                               s[end - 1] == '\f' || s[end - 1] == '\v'))
+            end--;
+    }
+    size_t n = end - start;
+    char *out = (char *)malloc(n + 1);
+    if (!out) return NULL;
+    if (n) memcpy(out, s + start, n);
+    out[n] = '\0';
+    return out;
+}
+
+long cf_rust_read_line(void *strp) {
+    if (!strp) return -1;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&line, &cap, stdin);
+    if (n < 0) { free(line); return 0; }
+    char **slot = (char **)strp;
+    size_t *lenp = (size_t *)((char *)strp + 8);
+    char *old = *slot;
+    size_t oldlen = old ? *lenp : 0;
+    char *nb = (char *)malloc(oldlen + (size_t)n + 1);
+    if (!nb) { free(line); return -1; }
+    if (old && oldlen) memcpy(nb, old, oldlen);
+    memcpy(nb + oldlen, line, (size_t)n);
+    nb[oldlen + (size_t)n] = '\0';
+    *slot = nb;
+    *lenp = oldlen + (size_t)n;
+    free(line);
+    return (long)n;
+}
+
 long cf_rust_fd_write(int fd, const char *ptr, size_t len) {
     size_t done = 0;
     while (done < len) {
@@ -1199,6 +1274,9 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_rust_command_arg") == 0) return (void *)(uintptr_t)&cf_rust_command_arg;
     if (strcmp(name, "cf_rust_command_run") == 0) return (void *)(uintptr_t)&cf_rust_command_run;
     if (strcmp(name, "cf_rust_fd_write") == 0) return (void *)(uintptr_t)&cf_rust_fd_write;
+    if (strcmp(name, "cf_rust_fs_read_file") == 0) return (void *)(uintptr_t)&cf_rust_fs_read_file;
+    if (strcmp(name, "cf_rust_str_trim") == 0) return (void *)(uintptr_t)&cf_rust_str_trim;
+    if (strcmp(name, "cf_rust_read_line") == 0) return (void *)(uintptr_t)&cf_rust_read_line;
     if (strcmp(name, "cf_rust_collect_range") == 0) return (void *)(uintptr_t)&cf_rust_collect_range;
     if (strcmp(name, "cf_rust_fmt_f64") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f64;
     if (strcmp(name, "cf_rust_fmt_f32") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f32;

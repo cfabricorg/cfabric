@@ -775,6 +775,8 @@ static int runtime_cfrt_fn(Lower *l, const char *name, Type ret,
 }
 
 static Value print_expr(Lower *l, const RsExpr *e);
+static void str_ptr_len(Lower *l, const RsExpr *e, Value v,
+                        Wire *data_out, Wire *len_out);
 static Value fmt_ok_result(Lower *l, Type rt);
 static void fmt_append_range(Lower *l, Wire buf, Binding *pos, Wire src, Wire len);
 
@@ -967,6 +969,49 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
             }
             return value(ht, outer);
         }
+    }
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_fs_read_to_string") &&
+        e->u.call.args.count == 1) {
+        Value av = expression(l, e->u.call.args.items[0]);
+        Wire data = WIRE_NONE, len = WIRE_NONE;
+        str_ptr_len(l, e->u.call.args.items[0], av, &data, &len);
+        Wire outp = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                         scalar(RS_TY_PTR), &(Wire){num(8)}, 1);
+        Wire outl = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                         scalar(RS_TY_PTR), &(Wire){num(8)}, 1);
+        store(scalar(RS_TY_PTR), outp, 0, num(0));
+        store(scalar(RS_TY_U64), outl, 0, num(0));
+        Type p3[4] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE),
+                       scalar(RS_TY_PTR), scalar(RS_TY_PTR) };
+        Wire a4[4] = { data, len, outp, outl };
+        Wire rc = call(l, true, runtime_cfrt_fn(l, "cf_rust_fs_read_file",
+                                                 scalar(RS_TY_I32), p3, 4),
+                       scalar(RS_TY_I32), a4, 4);
+        Type rt = expr_type(e);
+        Wire dest = frame(l, rt);
+        if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+            (size_t)rt.id < l->mod->enum_count) {
+            const RsEnumDef *red = &l->mod->enums[rt.id];
+            int okv = rs_find_enum_variant(red, "Ok", 2);
+            int errv = rs_find_enum_variant(red, "Err", 3);
+            if (okv < 0) okv = 0;
+            if (errv < 0) errv = 1;
+            unsigned isok = label(), done = label();
+            branch(OP_BRNZ, cmp(CC_EQ, rc, num(0)), isok);
+            tag_store(l, dest, rt, num(errv));
+            jump(done);
+            mark(isok);
+            tag_store(l, dest, rt, num(okv));
+            Type pt = variant_type(&red->variants[okv]);
+            Wire sv = frame(l, pt);
+            Wire fp = load(scalar(RS_TY_PTR), outp, 0);
+            Wire fl = load(scalar(RS_TY_U64), outl, 0);
+            store(scalar(RS_TY_PTR), sv, 0, fp);
+            store(scalar(RS_TY_USIZE), sv, 8, fl);
+            put(l, dest, (int)layout(l, rt).offsets[0], value(pt, sv));
+            mark(done);
+        }
+        return value(rt, dest);
     }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_env_args")) {
 
@@ -1526,6 +1571,11 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
             jump(loop);
             mark(done);
             debug_append_lit(l, buf, pos, "]");
+            return;
+        }
+        if (RS_STR_PREFIX(sd->name, sd->name_len, "HashMap") &&
+            sd->template_arg_count >= 2) {
+            debug_append_lit(l, buf, pos, "{...}");
             return;
         }
         if (RS_STR_PREFIX(sd->name, sd->name_len, "String") &&

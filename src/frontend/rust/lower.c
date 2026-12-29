@@ -119,6 +119,9 @@ typedef struct {
     Wire *closure_envs;
     int closure_env_created[64];
     unsigned closure_env_created_count;
+    /* When lowering the initializer of `let x = expr;`, points at expr
+     * so temporaries can tell whether they escape into the binding. */
+    const RsExpr *let_root_init;
 } Lower;
 
 static Value expression(Lower *l, const RsExpr *e);
@@ -2335,10 +2338,13 @@ static void let_statement(Lower *l, const RsStmt *s) {
         Wire table = s->u.let_s.is_mut ? WIRE_NONE : constant_array(l, t, e);
         Wire word = s->u.let_s.is_mut ? WIRE_NONE : contiguous_bytes(l, t, e);
         Value init;
+        const RsExpr *saved_root9 = l->let_root_init;
+        l->let_root_init = e;
         if (word != WIRE_NONE) {
             init = (Value){t, frame(l, t), word};
             store(scalar(t.len == 4 ? RS_TY_U32 : RS_TY_U64), init.w, 0, word);
         } else init = table == WIRE_NONE ? typed_expr(l, e, t) : value(t, table);
+        l->let_root_init = saved_root9;
         /* `let mut it = v.into_iter()` binds a slice pair whose iterator
          * state would be recreated per method call; materialize the
          * iterator struct frame at bind time so progress persists. */

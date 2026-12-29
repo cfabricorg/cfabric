@@ -263,8 +263,7 @@ case("ch07_imported_tuple_variant_constructor", "Ch7", """
 enum E { A(i32), B }
 use crate::E::A;
 fn main() { let x = A(1); match x { E::A(v) => print!("{}", v), _ => print!("b") } }
-""", expect_out="1",
-    xfail="imported tuple-variant constructors are not resolved as functions")
+""", expect_out="1")
 
 # ---------------------------------------------------------------------------
 # Chapter 8: Common Collections
@@ -355,7 +354,7 @@ fn main() {
     }
     assert_eq!(map.get("world"), Some(&2));
 }
-""", xfail="HashMap::entry().or_insert() is unsupported")
+""")
 
 case("ch08_hashmap_index_and_debug", "Ch8", """
 use std::collections::HashMap;
@@ -365,7 +364,7 @@ fn main() {
     assert_eq!(map["Blue"], 10);
     print!("{:?}", map);
 }
-""", xfail="HashMap indexing and Debug formatting are incomplete")
+""")
 
 # ---------------------------------------------------------------------------
 # Chapter 9: Error Handling
@@ -432,7 +431,7 @@ fn main() {
     let r = fs::read_to_string("/nonexistent/xyz");
     assert!(r.is_err());
 }
-""", xfail="std::fs::read_to_string returns Ok(\"\") instead of an error")
+""")
 
 # ---------------------------------------------------------------------------
 # Chapter 10: Generic Types, Traits, and Lifetimes
@@ -557,8 +556,7 @@ fn main() {
     io::stdin().read_line(&mut s).unwrap();
     print!("[{}]", s.trim());
 }
-""", expect_out="[hello]",
-    xfail="stdin read_line does not receive process input")
+""", expect_out="[hello]")
 
 # ---------------------------------------------------------------------------
 # Chapter 13: Iterators and Closures
@@ -589,8 +587,7 @@ fn main() {
 case("ch13_return_impl_fn_capture", "Ch13", """
 fn make_adder(n: i32) -> impl Fn(i32) -> i32 { move |x| x + n }
 fn main() { let add5 = make_adder(5); print!("{}", add5(3)); }
-""", expect_out="8",
-    xfail="closures returned as impl Fn lose captured values")
+""", expect_out="8")
 
 case("ch13_iterator_adaptors_zip_chain_take", "Ch13", """
 fn main() {
@@ -600,7 +597,7 @@ fn main() {
     let c: Vec<i32> = v.iter().copied().chain([5].into_iter()).take(5).collect();
     assert_eq!(c, vec![1, 2, 3, 4, 5]);
 }
-""", xfail="zip/skip/chain/take iterator adaptor lowering is incomplete")
+""")
 
 # ---------------------------------------------------------------------------
 # Chapter 15: Smart Pointers
@@ -651,7 +648,7 @@ fn main() {
     let c = Rc::clone(&a);
     assert_eq!(Rc::strong_count(&a), 3);
 }
-""", xfail="Rc::strong_count always returns 0")
+""")
 
 case("ch15_rc_recursive_enum", "Ch15", """
 use std::rc::Rc;
@@ -661,8 +658,7 @@ fn main() {
     let _a = Rc::new(List::Cons(5, Rc::clone(&tail)));
     print!("ok");
 }
-""", expect_out="ok",
-    xfail="Rc<List> recursive enum definitions are rejected")
+""", expect_out="ok")
 
 case("ch15_refcell_interior_mutation", "Ch15", """
 use std::rc::Rc;
@@ -673,7 +669,7 @@ fn main() {
     *a.borrow_mut() += 10;
     assert_eq!(*value.borrow(), 15);
 }
-""", xfail="RefCell borrow_mut lvalue assignment is rejected/loses value")
+""")
 
 case("ch15_refcell_double_borrow_rejected", "Ch15", """
 use std::cell::RefCell;
@@ -692,7 +688,7 @@ fn main() {
     let weak: Weak<i32> = Rc::downgrade(&strong);
     assert_eq!(weak.upgrade().is_some(), true);
 }
-""", xfail="Weak::downgrade/upgrade/strong_count are not implemented")
+""")
 
 case("ch15_custom_deref_compare", "Ch15", """
 use std::ops::Deref;
@@ -706,7 +702,7 @@ fn main() {
     let x = MyBox::new(String::from("hi"));
     assert_eq!(&*x, "hi");
 }
-""", xfail="custom Deref deref-expression lowering yields a raw pointer value")
+""")
 
 # ---------------------------------------------------------------------------
 # Chapter 16: Fearless Concurrency
@@ -731,7 +727,7 @@ fn main() {
     let got = rx.recv().unwrap();
     assert_eq!(got, 42);
 }
-""", xfail="mpsc channel send/recv delivers wrong values")
+""")
 
 case("ch16_mutex_arc", "Ch16", """
 use std::sync::{Arc, Mutex};
@@ -743,7 +739,7 @@ fn main() {
     h.join().unwrap();
     assert_eq!(*counter.lock().unwrap(), 1);
 }
-""", xfail="Arc<Mutex<_>> deref-assignment lowering fails")
+""")
 
 case("ch16_send_rejects_rc", "Ch16", """
 use std::rc::Rc;
@@ -752,8 +748,7 @@ fn main() {
     let x = Rc::new(5);
     thread::spawn(move || { let _ = x; });
 }
-""", mode="compile-fail",
-    xfail="Send/Sync enforcement is absent: Rc can be moved into a thread")
+""", mode="compile-fail")
 
 # ---------------------------------------------------------------------------
 # Chapter 17: OOP Features
@@ -810,7 +805,7 @@ fn main() {
     p.request_review();
     assert_eq!(p.content(), "done");
 }
-""", xfail="Box<Self> -> Box<dyn Trait> coercion in trait defaults fails")
+""")
 
 # ---------------------------------------------------------------------------
 # Chapter 18: Patterns
@@ -873,16 +868,14 @@ fn main() {
         (first, .., last) => print!("{} {}", first, last),
     }
 }
-""", expect_out="2 32",
-    xfail="tuple rest patterns in the middle are rejected")
+""", expect_out="2 32")
 
 case("ch18_slice_rest_pattern", "Ch18", """
 fn main() {
     let arr = [1, 2, 3, 4];
     match arr { [first, .., last] => print!("{} {}", first, last), _ => print!("no") }
 }
-""", expect_out="1 4",
-    xfail="slice rest patterns are rejected by the parser")
+""", expect_out="1 4")
 
 case("ch18_underscore_does_not_move", "Ch18", """
 fn main() {
@@ -964,8 +957,7 @@ fn main() {
     let p = Human;
     print!("{} {} {}", Pilot::fly(&p), Wizard::fly(&p), p.fly());
 }
-""", expect_out="pilot wizard human",
-    xfail="trait method disambiguation resolves all calls to Pilot::fly")
+""", expect_out="pilot wizard human")
 
 case("ch19_dst_box_slice_indexing", "Ch19", """
 fn main() {

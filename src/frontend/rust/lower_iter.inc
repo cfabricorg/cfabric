@@ -230,6 +230,65 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
                          indexed(l, bp, elem, get(l, ai).w));
         return fetch(l, elem, indexed(l, bp, elem, get(l, ai).w), 0);
     }
+    if (idf->kind == RS_ITER_SPLIT_WS) {
+        Wire ptr = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
+        Wire lenw = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_LEN), 0);
+        Binding posb = temporary(l, scalar(RS_TY_USIZE));
+        Binding ord = temporary(l, scalar(RS_TY_USIZE));
+        Binding startb = temporary(l, scalar(RS_TY_USIZE));
+        Binding endb = temporary(l, scalar(RS_TY_USIZE));
+        set(l, posb, value(scalar(RS_TY_USIZE), num(0)));
+        set(l, ord, value(scalar(RS_TY_USIZE), num(0)));
+        set(l, startb, value(scalar(RS_TY_USIZE), num(0)));
+        set(l, endb, value(scalar(RS_TY_USIZE), num(0)));
+        unsigned loop = label(), skipws = label(), skipws_adv = label(),
+                 found_start = label(), scan = label(), scan_adv = label(),
+                 word_done = label(), all_done = label();
+        mark(loop);
+        mark(skipws);
+        branch(OP_BRNZ, cmp(CC_GE, get(l, posb).w, lenw), all_done);
+        {
+            Wire b = load(scalar(RS_TY_U8), op2(OP_ADD, ptr, get(l, posb).w), 0);
+            Wire ws = op2(OP_OR, cmp(CC_EQ, b, num(32)),
+                          op2(OP_OR, cmp(CC_EQ, b, num(9)),
+                              op2(OP_OR, cmp(CC_EQ, b, num(10)),
+                                  op2(OP_OR, cmp(CC_EQ, b, num(13)),
+                                      op2(OP_OR, cmp(CC_EQ, b, num(11)),
+                                          cmp(CC_EQ, b, num(12)))))));
+            branch(OP_BRZ, ws, found_start);
+            set(l, posb, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, posb).w, num(1))));
+            jump(skipws_adv);
+        }
+        mark(skipws_adv);
+        jump(skipws);
+        mark(found_start);
+        set(l, startb, value(scalar(RS_TY_USIZE), get(l, posb).w));
+        mark(scan);
+        branch(OP_BRNZ, cmp(CC_GE, get(l, posb).w, lenw), word_done);
+        {
+            Wire b = load(scalar(RS_TY_U8), op2(OP_ADD, ptr, get(l, posb).w), 0);
+            Wire ws = op2(OP_OR, cmp(CC_EQ, b, num(32)),
+                          op2(OP_OR, cmp(CC_EQ, b, num(9)),
+                              op2(OP_OR, cmp(CC_EQ, b, num(10)),
+                                  op2(OP_OR, cmp(CC_EQ, b, num(13)),
+                                      op2(OP_OR, cmp(CC_EQ, b, num(11)),
+                                          cmp(CC_EQ, b, num(12)))))));
+            branch(OP_BRNZ, ws, word_done);
+        }
+        set(l, posb, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, posb).w, num(1))));
+        jump(scan_adv);
+        mark(scan_adv);
+        jump(scan);
+        mark(word_done);
+        set(l, endb, value(scalar(RS_TY_USIZE), get(l, posb).w));
+        branch(OP_BRNZ, cmp(CC_EQ, get(l, ord).w, idx), all_done);
+        set(l, ord, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, ord).w, num(1))));
+        jump(loop);
+        mark(all_done);
+        Type slit = type(idf->item_type, idf->item_sid);
+        return (Value){slit, op2(OP_ADD, ptr, get(l, startb).w),
+                       op2(OP_SUB, get(l, endb).w, get(l, startb).w)};
+    }
     if (idf->kind == RS_ITER_TAKE) {
         Wire inner = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
         return iter_index_item(l, idf->base1, inner, idx);
