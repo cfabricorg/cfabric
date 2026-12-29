@@ -55,6 +55,8 @@ static void offset(Parser *p, Domain *d, int axis, Expr *index) {
     emit(p, ", lo%d_%d, n%d_%d)", d->id, axis, d->id, axis);
 }
 
+#include "views.inc"
+
 static void domain(Parser *p, Domain *d) {
     int id = d->id;
     for (int i = 0; i < d->rank; i++) {
@@ -280,7 +282,7 @@ static void expr(Parser *p, Expr *e) {
     case VARIABLE: {
         Symbol *v = e->symbol;
         if (v->iteration) emit(p, "(v%d + lo%d_%d)", v->id, v->iteration->id, v->axis);
-        else if (v->domain) emit(p, "v%d[r%d]", v->id, p->reduce_id);
+        else if (v->domain) flat_element(p, v, p->reduce_id);
         else emit(p, "v%d", v->id);
         break;
     }
@@ -313,9 +315,12 @@ static void expr(Parser *p, Expr *e) {
             break;
         }
         offset(p, d, 0, e->left);
+        if (e->symbol->strided) emit(p, " * stride%d_0", e->symbol->id);
         if (d->rank == 2) {
-            emit(p, " * n%d_1 + ", d->id);
+            if (e->symbol->strided) emit(p, " + ");
+            else emit(p, " * n%d_1 + ", d->id);
             offset(p, d, 1, e->right);
+            if (e->symbol->strided) emit(p, " * stride%d_1", e->symbol->id);
         }
         emit(p, "]");
         break;
@@ -378,6 +383,7 @@ static void expr(Parser *p, Expr *e) {
         for (Expr *a = e->left; a; a = a->next) {
             if (a != e->left) emit(p, ", ");
             expr(p, a);
+            if (formal->strided) { emit(p, ", "); stride(p, a->symbol, 0); }
             if (formal->query) {
                 int id = a->symbol->domain->id;
                 emit(p, ", lo%d_0, n%d_0", id, id);
@@ -505,7 +511,15 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             value = &result;
         }
         switch (s->kind) {
+        case CHECK_SHAPE:
+            for (int i = 0; i < s->domain->rank; i++) {
+                emit(p, "if (n%d_%d != n%d_%d", sym->domain->id, i, s->domain->id, i);
+                if (s->inclusive) emit(p, " || lo%d_%d != lo%d_%d", sym->domain->id, i, s->domain->id, i);
+                emit(p, ") { printf(\"Chapel shape mismatch\\n\"); exit(1); }\n");
+            }
+            break;
         case DECL:
+            if (sym->slice) { view_decl(p, sym); break; }
             if (s->domain) domain(p, s->domain);
             if (sym->domain) {
                 if (sym->type)
@@ -520,13 +534,27 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
         case ASSIGN:
             if (!s->target) {
                 int id = ++p->next_id;
+                bool snapshot = may_overlap(sym, value);
+                if (snapshot) {
+                    const char *ty = ctype(p, value->type);
+                    emit(p, "%s *copy%d = (%s*)ch_alloc(size%d, sizeof(%s));\n", ty, id, ty, sym->domain->id, ty);
+                    emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) copy%d[r%d] = ",
+                         id, id, sym->domain->id, id, id, id);
+                    p->reduce_id = id;
+                    expr(p, value);
+                    p->reduce_id = 0;
+                    emit(p, ";\n");
+                }
                 emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
                      id, id, sym->domain->id, id);
-                emit(p, "v%d[r%d] %s ", sym->id, id, s->token.text);
+                flat_element(p, sym, id);
+                emit(p, " %s ", s->token.text);
                 p->reduce_id = id;
-                expr(p, value);
+                if (snapshot) emit(p, "copy%d[r%d]", id, id);
+                else expr(p, value);
                 p->reduce_id = 0;
                 emit(p, ";\n}\n");
+                if (snapshot) emit(p, "free(copy%d);\n", id);
             } else {
                 if (s == warp_store) emit(p, "if (ch_lane == 0) ");
                 expr(p, s->target);
@@ -579,7 +607,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
         }
     }
     for (Stmt *d = first; d; d = d->next) {
-        if (d->kind == DECL && d->symbol->type && d->symbol->domain)
+        if (d->kind == DECL && d->symbol->type && d->symbol->domain && !d->symbol->borrowed)
             for (Symbol *a = d->symbol; a; a = a->next_array) emit(p, "free(v%d);\n", a->id);
     }
 }
@@ -880,6 +908,12 @@ static const char array_runtime[] =
     "  if (j >= (unsigned long long)n) { printf(\"Chapel index out of bounds\\n\"); exit(1); }\n"
     "  return j;\n"
     "}\n"
+    "static long long ch_slice(long long start, int count, long long lo, int n) {\n"
+    "  if (!count) return 0;\n"
+    "  long long j = ch_index(start, lo, n);\n"
+    "  if (j + count > n) { printf(\"Chapel slice out of bounds\\n\"); exit(1); }\n"
+    "  return j;\n"
+    "}\n"
     "static void *ch_alloc(long long n, unsigned long long width) {\n"
     "  if (n == 0) return 0;\n"
     "  if ((unsigned long long)n > 9223372036854775807ULL / width) exit(1);\n"
@@ -934,6 +968,7 @@ void ch_lower(Parser *p) {
                 for (int i = 0; i < a->view->rank; i++)
                     emit(p, ", long long stride%d_%d", a->id, i);
             }
+            if (a->strided) emit(p, ", long long stride%d_0", a->id);
             if (a->query)
                 emit(p, ", long long lo%d_0, int n%d_0", a->domain->id, a->domain->id);
         }

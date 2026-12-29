@@ -43,6 +43,9 @@ struct Symbol {
     Expr *param;
     Domain *domain;      /* Named domain or array shape. */
     Domain *view;        /* Exported zero-based input with element strides. */
+    bool strided;       /* The formal can receive noncontiguous storage. */
+    Symbol *slice;       /* Parent of an allocation-free rectangular view. */
+    Expr *fixed[MAX_RANK];
     Domain *iteration;   /* Coordinate of a rectangular domain loop. */
     int axis;
     Symbol *previous, *params, *next_param, *next_array;
@@ -59,7 +62,7 @@ struct Expr {
 };
 
 typedef enum { DECL, ASSIGN, OUTPUT, IF_STMT, WHILE_STMT, FOR_STMT,
-               BLOCK, PROCEDURE, RETURN_STMT, CALL_STMT } StmtKind;
+               BLOCK, CHECK_SHAPE, PROCEDURE, RETURN_STMT, CALL_STMT } StmtKind;
 struct Stmt {
     StmtKind kind;
     Lexeme token;
@@ -96,6 +99,7 @@ typedef struct {
     int reduce_id;
     Expr *packed_weight; /* matched weight load in the CUDA scalar fallback */
     struct Page *pages;
+    Stmt *prelude;
     Stmt *functions, *last_function, *main;
     unsigned specializations, unrolled_iterations;
     char *code;

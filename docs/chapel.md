@@ -45,8 +45,8 @@ select the same frontend. The legacy translator has been removed.
 | Reductions | Direct scalar results such as `return + reduce (x * y);` over one shared domain. Elements are visited in flat storage order before optimization. |
 | Output | One scalar per `writeln`. Formatting uses the C runtime and may differ from upstream. |
 
-Array arguments and promoted operands currently require the same declared
-domain. Equal extents in independently declared domains are insufficient.
+Promoted arrays must have matching shapes. Internal array arguments share
+a declared domain or pass checked views with identical index sets.
 The compiler uses a checked offset for general subscripts and can reuse a
 known domain coordinate directly. Hosted array programs use `calloc` and
 `free`. Invalid extents, bounds errors and allocation failures terminate
@@ -57,10 +57,33 @@ loops. Use `--parallel=N` to enable CFabric's automatic CPU loop dispatch.
 Only eligible loops are outlined. Check actual dispatch in diagnostics.
 This is not a general implementation of task intents or a race detector.
 
-General modules, overloads, generic constraints, slicing, user-defined iterators,
+General modules, overloads, generic constraints, user-defined iterators,
 `coforall`, synchronization variables, distributed locales and general GPU placement
 remain open. Full Chapel compatibility and numerical parity across targets
 have not been established.
+
+## Zero-copy array views
+
+On the host, take a `ref` or `const ref` slice of a rank-one or rank-two
+array. Each dimension accepts a scalar index, `..`, `lo..hi` or `lo..<hi`.
+Scalar selectors drop a dimension. The view preserves index origins and
+strides, including when a column is passed to a rank-one array formal.
+
+```chapel
+var w: [0..<3, 0..<4] int;
+var x: [0..<4] int;
+var y: [0..<3] int;
+ref column = w[.., 1];
+column = 2;
+x = 3;
+forall row in 0..<3 do y[row] = + reduce (w[row, ..] * x);
+writeln(+ reduce y);  // 18
+```
+
+Selectors are evaluated once. Views borrow the original allocation and
+do not own or free it. The reduction reads both inputs directly.
+A whole-slice assignment that might overwrite an input snapshots its
+right-hand side. Slice bounds and conforming shapes are checked at runtime.
 
 ## Compile-time settings
 

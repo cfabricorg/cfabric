@@ -80,14 +80,16 @@ static void check_value(Parser *p, Type type, Expr *e) {
 }
 
 static Expr *expression(Parser *p, int min);
-static Expr *reference(Parser *p, Symbol *s, Lexeme t);
+static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs);
+
+#include "slices.inc"
 
 static Expr *packed_input(Parser *p) {
     Lexeme name = identifier(p);
     Symbol *w = lookup(p, name);
     if (w->type != U16 || !w->immutable || (!w->pointer && !(p->function && p->function->inline_proc)))
         ch_error(p, name, "expected c_ptrConst(uint(16)) input");
-    return reference(p, w, name);
+    return reference(p, w, name, false);
 }
 
 static void mark_format(Parser *p, Expr *load, Symbol *format) {
@@ -161,7 +163,7 @@ static Expr *call(Parser *p, Symbol *s) {
     Expr *e = node(p, CALL, s->name, s->type, NULL, NULL);
     e->symbol = s;
     Expr **tail = &e->left;
-    Domain *actual = NULL;
+    Symbol *actual = NULL;
     for (Symbol *arg = s->params; arg; arg = arg->next_param) {
         if (generic) ch_restore_source(p, runtime->start);
         else if (arg != s->params) expect(p, ",");
@@ -184,13 +186,15 @@ static Expr *call(Parser *p, Symbol *s) {
         } else if (arg->domain) {
             Lexeme t = identifier(p);
             Symbol *a = lookup(p, t);
+            if (a->domain && a->type && at(p, "[")) a = subscript(p, a, NULL);
             if (!a->domain || a->domain->rank != 1 || a->type != arg->type)
                 ch_error(p, t, "expected matching rank-one array argument");
             if (a->immutable && !arg->immutable)
                 ch_error(p, t, "cannot pass constant array to ref formal");
-            if (!actual) actual = a->domain;
-            if (a->domain != actual)
-                ch_error(p, t, "unsupported array arguments with different domains");
+            /* Forwarded formals may later receive a column view. */
+            if (a->borrowed) arg->strided = true;
+            if (!actual) actual = a;
+            conform(p, actual, a, true);
             *tail = node(p, ARRAY_ARG, t, a->type, NULL, NULL);
             (*tail)->symbol = a;
         } else if (arg->type == U16) {
@@ -219,7 +223,7 @@ static Expr *call(Parser *p, Symbol *s) {
     return e;
 }
 
-static Expr *reference(Parser *p, Symbol *s, Lexeme t) {
+static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
     if (s->domain && take(p, ".")) {
         expect(p, "size");
         Expr *size = node(p, ARRAY_SIZE, t, I64, NULL, NULL);
@@ -243,28 +247,19 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t) {
         return e;
     }
     if (!s->domain) return e;
-    if (!take(p, "[")) {
-        if (p->promotion) {
-            if (s->domain != p->promotion->domain)
-                ch_error(p, t, "unsupported promotion across different domains");
+    if (at(p, "[")) {
+        Symbol *slice = subscript(p, s, e);
+        if (!slice) {
+            if (p->promotion) ch_error(p, t, "unsupported indexed operand in array promotion");
             return e;
         }
-        if (!p->reducing) ch_error(p, t, "expected array indices");
+        e->symbol = s = slice;
+    }
+    if (p->promotion) conform(p, p->promotion, s, false);
+    else if (p->reducing) {
         if (!p->reduction) p->reduction = s;
-        if (s->domain != p->reduction->domain)
-            ch_error(p, t, "unsupported reduction across different domains");
-        return e;
-    }
-    if (p->promotion) ch_error(p, t, "unsupported indexed operand in array promotion");
-    e->kind = INDEX;
-    e->left = expression(p, 1);
-    check_value(p, I64, e->left);
-    if (s->domain->rank == 2) {
-        expect(p, ",");
-        e->right = expression(p, 1);
-        check_value(p, I64, e->right);
-    }
-    expect(p, "]");
+        conform(p, p->reduction, s, false);
+    } else if (!s->slice || !lhs) ch_error(p, t, "expected array indices");
     return e;
 }
 
@@ -490,7 +485,7 @@ static Expr *primary(Parser *p) {
             ch_error(p, t, "unsupported procedure call in promoted expression");
         return call(p, s);
     }
-    return reference(p, s, t);
+    return reference(p, s, t, false);
 }
 
 static int precedence(Parser *p) {
@@ -773,7 +768,19 @@ static void loop(Parser *p, Stmt *s) {
     p->forall_scope = capture;
 }
 
+static Stmt *parse_statement(Parser *p);
+
 static Stmt *statement(Parser *p) {
+    Stmt *saved = p->prelude;
+    p->prelude = NULL;
+    Stmt *s = ref_declaration(p) ? NULL : parse_statement(p);
+    before_statement(p, s);
+    s = p->prelude;
+    p->prelude = saved;
+    return s;
+}
+
+static Stmt *parse_statement(Parser *p) {
     enter(p);
     Stmt *s = ch_alloc(p, sizeof(*s));
     s->token = p->token;
@@ -846,7 +853,13 @@ static Stmt *statement(Parser *p) {
                     ch_error(p, s->token, "cannot modify default scalar forall capture");
                 bool promoted = sym->domain && !at(p, "[") && !at(p, ".");
                 if (promoted) p->promotion = sym;
-                else s->target = reference(p, sym, s->token);
+                else {
+                    s->target = reference(p, sym, s->token, true);
+                    if (s->target->kind == VARIABLE && s->target->symbol->domain) {
+                        sym = p->promotion = s->target->symbol;
+                        s->target = NULL;
+                    }
+                }
                 if (s->target && s->target->kind == ARRAY_SIZE)
                     ch_error(p, s->token, "cannot modify array size");
                 s->kind = ASSIGN;
@@ -959,7 +972,7 @@ static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
                         Symbol *dim = lookup(p, extent);
                         if (dim->pointer || dim->procedure || dim->domain || dim->type != I32)
                             ch_error(p, extent, "view extent requires an int(32) argument");
-                        view->hi[view->rank++] = reference(p, dim, extent);
+                        view->hi[view->rank++] = reference(p, dim, extent, false);
                     } while (take(p, ","));
                     expect(p, "]");
                     Type elem = type_expr(p);

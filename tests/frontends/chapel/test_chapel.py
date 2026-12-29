@@ -480,6 +480,38 @@ class Chapel(unittest.TestCase):
         self.reject("var x: int = 1.5;", "narrowing")
         self.reject("var x = " + "(" * 200 + "1" + ")" * 200 + ";", "nesting limit")
 
+    def test_rectangular_views(self):
+        self.check("""
+            proc sum(const ref x: [?D] int) { return + reduce x; }
+            proc bump(ref x: [?D] int) { forall i in D do x[i] += 2; }
+            const D = {-1..1, 4..7};
+            var w: [D] int;
+            forall (i,j) in D do w[i,j]=10*i+j;
+            ref row = w[1, ..];
+            ref col = w[.., 5];
+            const ref tile = w[0..1, 5..<7];
+            writeln(row.size); writeln(sum(row)); writeln(sum(col));
+            writeln(sum(w[0, 5..6])); bump(col);
+            writeln(w[1,5]); writeln(+ reduce tile);
+            ref sub = row[5..6]; sub[5] = 33; writeln(tile[1,5]);
+            writeln(sum(col[0..<0]));
+        """, "4\n62\n15\n11\n17\n46\n33\n0")
+        self.check("""
+            var x: [1..5] int;
+            for i in 1..5 do x[i]=i;
+            x[2..5] = x[1..4]; writeln(+ reduce x);
+            var w: [0..<3,0..<4] int; w=2;
+            var y: [0..<3] int;
+            forall row in 0..<3 do y[row] = + reduce (w[row,..] * x[1..4]);
+            writeln(+ reduce y);
+        """, "11\n42")
+        self.reject("var a: [1..4] int; const ref b = a[..]; b[1]=0;", "cannot modify")
+        for code, msg in (("ref b = a[1..5];", "out of bounds"),
+                          ("a[1..2] = a[1..3];", "shape mismatch")):
+            result = run("--lang=chapel", "-e", "var a: [1..4] int; " + code)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(msg, result.stdout)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):
