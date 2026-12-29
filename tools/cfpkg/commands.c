@@ -111,6 +111,7 @@ static const char *const new_help =
     "  --bin              Create a binary package\n"
     "  --name <name>      Override the package name\n"
     "  --workspace        Create a virtual workspace directory\n"
+    "  --lang <language>  Choose package language or alias (default: rust)\n"
     "  -h, --help         Show this help\n";
 
 static const char *const init_help =
@@ -124,6 +125,7 @@ static const char *const init_help =
     "  --bin              Create a binary package\n"
     "  --name <name>      Override the package name\n"
     "  --workspace        Initialize a virtual workspace\n"
+    "  --lang <language>  Choose package language or alias (default: rust)\n"
     "  -h, --help         Show this help\n";
 
 static const char *const build_help =

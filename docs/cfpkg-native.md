@@ -47,11 +47,15 @@ Use `-nf` to replace the defaults, or `--no-features` to subtract from them.
 ./cfpkg build -nf c,ts --watch -j4
 ```
 
-Available frontends are `c`, `fab`, `vala`, `v`, `ts`, `lua`, `tforth`, `lisp`,
-`swift`, `rust`, `python`, `holyc` and `cfperl`. Fab, Typed Forth, Lisp,
-Swift, `checked-c` and `legacy-micro` automatically select C. Explicitly
-disabling a required feature is an error. With `-nf`, enable `checked-c`
-and `legacy-micro` individually if desired. The latter includes hosted Wren.
+The current feature set in `cfabric.toml` is `c`, `ada`, `chapel`, `fab`,
+`vala`, `v`, `ts`, `lua`, `ruby`, `tforth`, `lisp`, `swift`, `rust`, `python`,
+`holyc`, `cfperl`, `cpp`, `qasm`, `checked-c`, and `legacy-micro`. Ada,
+Chapel, Fab, Typed Forth, Lisp, Swift, C++, `checked-c`, and `legacy-micro`
+automatically select C. `legacy-micro` includes the hosted micro-runtime
+languages. Explicitly disabling a required feature is an error, and with `-nf`
+enable `checked-c` and `legacy-micro` individually if desired. Run
+`cfpkg features` to inspect the live feature table, descriptions, and
+requirements.
 
 ## Declare targets
 

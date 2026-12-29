@@ -4,13 +4,20 @@
 Cargo-style manifest, path/registry/local-git dependencies (including online
 sparse-index lookup, checksum-verified `.crate` downloads, and offline cache
 extraction), workspaces, lockfiles, deterministic fingerprint caching, build
-scripts, targets/profiles, a Cargo manifest importer, dependency inspection,
+scripts, targets/profiles, foreign-project importers, dependency inspection,
 source archives, and binary installation.
+
+For a short guided tour, see
+[`doc/cfpkg-quickstart.md`](../doc/cfpkg-quickstart.md). The cfpkg regression
+suite (`make test-cfpkg`) currently runs **106 cfpkg integration tests** plus
+the native build-graph and formatter suites. `cfpkg help <command>` (or
+`cfpkg <command> --help`) is the authoritative reference for live options.
 
 Build it standalone:
 
 ```sh
-cc -std=c99 -O2 tools/cfpkg/*.c src/lsp/json.c -o cfpkg
+cc -std=c99 -O2 -Wall -Wextra -Werror -Itools/cfpkg \
+  tools/cfpkg/*.c src/lsp/json.c -o cfpkg
 ./cfpkg --version
 ```
 
@@ -121,7 +128,11 @@ byte-identical to its GNU/kernel counterpart on the tested inputs
 `gzip` emits fixed-Huffman DEFLATE (stored fallback for incompressible input).
 
 Use `b` for `build`, `r` for `run`, `c` for `check`, and `t` for `test`.
-`cfpkg new --lang <language>` accepts all 39 compiler frontend IDs and their aliases.
+`cfpkg new --lang <language>` (and `cfpkg init --lang <language>`) accepts all
+44 registered compiler frontend IDs and their aliases (for example `rs` for
+`rust`, `py` for `python`, `ts`/`typescript`, and `cpp`/`c++`); package IDs and
+aliases live in `tools/cfpkg/languages.def`, and a library scaffold is
+available only where that language defines a library template.
 For a single-source Objective-C app, run `cfpkg build --target arm64-macos`
 or `cfpkg build --target x86_64-macos` on Linux or macOS. These built-in
 targets use CFabric's native frontend and Mach-O linker. A matching
@@ -147,22 +158,28 @@ The `-r` flag selects the release profile. For example, `cfpkg b -r` runs
 
 ## Checked-in examples
 
-Real workspaces live under `examples/`. The [polyglot example](../examples/cfpkg_polyglot_demo/README.md) compiles and links TypeScript → Python → C in one hosted native process:
+Real workspaces live under `examples/`. The [polyglot example](../examples/cfpkg_polyglot_demo/README.md) compiles and links TypeScript → Python → C in one hosted native process. Other checked-in workspaces include:
 
 - `examples/cfpkg-demo/` — a multi-crate checksum/codec workspace (CRC32,
-  Adler32, FNV-1a, Base64, LZ77) using fixed byte buffers because the cfabric
-  Rust frontend has no `std`/alloc or runtime I/O yet. It exercises
-  `default-members`, custom `[lib]` names, renamed optional dependencies,
-  feature propagation, build scripts/caching, tests, `tree`, and `metadata`.
-  See [`examples/cfpkg-demo/README.md`](../examples/cfpkg-demo/README.md).
+  Adler32, FNV-1a, Base64, LZ77) using fixed byte buffers to stay within the
+  demo's minimal Rust subset. It exercises `default-members`, custom `[lib]`
+  names, renamed optional dependencies, feature propagation, build
+  scripts/caching, tests, `tree`, and `metadata`. See
+  [`examples/cfpkg-demo/README.md`](../examples/cfpkg-demo/README.md).
 - `examples/cargo-import-demo/` — a Cargo workspace with `default-members`,
   workspace inheritance, build scripts, optional/renamed dependencies, and
   features, intended for `cfpkg import cargo --workspace`. Only Cargo files are
   checked in; run conversion on a temporary copy as shown in
   [`examples/cargo-import-demo/README.md`](../examples/cargo-import-demo/README.md).
+- `examples/cfpkg-python-demo/` — a multi-package Python path-dependency
+  workspace.
+- `examples/cfpkg-pypi-demo/` — a real PyPI project (`roman==4.2`) fetched by
+  `cfpkg import requirements` into `vendor/` and compiled natively.
+- `examples/cfpkg-fastapi-hybrid/` and `examples/cfpkg-django-hybrid/` — Python
+  hybrid/JIT examples driven through cfpkg.
 
 Run the manual smoke sequence in a disposable copy of `examples/cfpkg-demo`,
-or simply run `make test-cfpkg`, whose tests copy both examples to temporary
+or run `make test-cfpkg`, whose tests copy the examples to temporary
 directories and verify their outputs without leaving generated files in the
 source tree.
 
@@ -182,9 +199,14 @@ cfpkg run
 - `--bin` — create a binary package (default)
 - `--name <name>` — override the package name derived from the directory
 - `--workspace` — create a virtual workspace with `members = ["crates/*"]`
-- `--lang <language>` — choose package language (`rust` default, or `python` creating `src/main.py` / `src/lib.py` and `language = "python"`)
+  (also creates a `crates/` directory)
+- `--lang <language>` — choose any registered package language or alias
+  (`rust` is the default). The scaffold writes the language's source extension,
+  starter file, and `language = "..."` field; for example `--lang python`
+  creates `src/main.py` / `src/lib.py`, and `--lang c --lib` creates
+  `src/lib.c`. `--lib` fails clearly if the language has no library template.
 
-`cfpkg init [path]` accepts the same `--lib`, `--bin`, `--name`, and
+`cfpkg init [path]` accepts the same `--lib`, `--bin`, `--name`, `--lang`, and
 `--workspace` options in an existing or new directory. Existing source files
 are preserved.
 
@@ -282,11 +304,13 @@ to installed packages take effect. External toolchains manage their own flags.
 | :--- | :--- |
 | `cfpkg new [options] <path>` | Create a binary/library package or workspace |
 | `cfpkg init [options] [path]` | Initialize a package/workspace in an existing directory |
-| `cfpkg build [options]` | Build binaries or a standalone library |
-| `cfpkg run [options] [-- args...]` | Build and run a binary |
-| `cfpkg check [options]` | Type-check targets without emitting artifacts |
+| `cfpkg build` (`b`) `[options]` | Build binaries or a standalone library |
+| `cfpkg run` (`r`) `[options] [-- args...]` | Build and run a binary |
+| `cfpkg check` (`c`) `[options]` | Type-check targets without emitting artifacts |
+| `cfpkg test` (`t`) `[options]` | Run `#[test]` functions or a native `test` task across targets |
+| `cfpkg task <name>` / `cfpkg tasks` | Run one native build task / list native tasks |
 | [`cfpkg fmt [options] [paths...]`](#formatting) | Format source files or check their formatting |
-| `cfpkg test [options]` | Run `#[test]` functions across targets |
+| [`cfpkg features [options] [NAME]`](#inspect-package-features) | Inspect package features and activation state |
 | `cfpkg clean` | Remove the workspace/package `target/` directory |
 | `cfpkg tree [options]` | Print the resolved dependency tree |
 | `cfpkg metadata [options]` | Print Cargo-style JSON metadata |
@@ -296,8 +320,10 @@ to installed packages take effect. External toolchains manage their own flags.
 | `cfpkg dist [options]` | Create a versioned source release and SHA-256 checksum |
 | `cfpkg package [options]` | Create a deterministic `.tar` source archive |
 | `cfpkg install [options]` | Build and install package binaries |
+| `cfpkg uninstall [options]` | Remove files installed by a native `cc` build |
 | `cfpkg import <source> [options] [path]` | Import from `cargo`, `swiftpm`, `pyproject`, `requirements`, `v` or `cpan`. See `cfpkg import <source> --help` for options. |
-| `cfpkg help <command>` | Show command help |
+| `cfpkg kernel ...` | Build OS kernels, kernel configs, and internal kernel tools |
+| `cfpkg help <command>` / `cfpkg version` | Show command help / print the version |
 
 Common build options:
 
@@ -311,6 +337,23 @@ Common build options:
   Combine the short options as `-nf <list>` to enable features without defaults.
 - `--cfabric <path>`
 - `--assume-deps-checked` (development only; Rust `check` only)
+- `-j, --jobs N` (native `cc` builds), `--watch`, `--dry-run`, `--explain`,
+  and `--compile-commands` (native build supervision/inspection; see the
+  [native C guide](cfpkg-native.md))
+
+### Package providers and toolchains
+
+| Package language | Default provider | Alternatives |
+| :--- | :--- | :--- |
+| Rust (`language = "rust"`) | CFabric Rust provider over the resolved crate graph | `toolchain = "cargo"` on the host; `CFABRIC_RUST_SRC` external source tree |
+| Python (`language = "python"`) | CFabric Python provider and package graph | — |
+| C (`language = "c"`) | CFabric generic C provider (single-source and C dependency trees) | `toolchain = "cc"` native graph; `make`, `configure`, `meson`, or `cmake` external adapters |
+| Other registered frontends | Generic CFabric provider using the scaffold/extension from `tools/cfpkg/languages.def` | Target-specific flags or backends where supported |
+
+The root `cfabric.toml` uses `toolchain = "cc"` to build the compiler and tools
+with cfpkg's native C graph. `cfpkg features` inspects the *source features* of
+that manifest, while `cfpkg new --lang` selects a *package language* from the
+provider registry.
 
 ### Caching and iterative workflows
 
@@ -349,6 +392,31 @@ Workflow tips:
   `target/cfg/fingerprints/` remains the fast path for unchanged checks/builds;
   the per-crate cache makes a changed frontend or a previously failing check
   much cheaper instead of rechecking every dependency from scratch.
+
+### Environment variables
+
+| Variable | Effect |
+| :--- | :--- |
+| `CFPKG_HOME` | Root for cfpkg's persistent caches, registry downloads, and related state (default `$HOME/.cache/cfpkg`) |
+| `CFPKG_OFFLINE=1` | Disable network crate-registry lookups/downloads (use `import requirements --offline` for PyPI imports) |
+| `CFPKG_NO_CACHE=1` | Disable persistent graph and per-crate check caches |
+| `CFPKG_ASSUME_DEPS_CHECKED=1` | Same development escape hatch as `check --assume-deps-checked` |
+| `CFPKG_USE_CARGO_CACHE=1` | Opt in to read-only Cargo registry source/archive caches |
+| `CFPKG_TRACE_INPUTS=1` | Print declared-input environment reuse counts during scans |
+| `CFPKG_INDEX_URL`, `CFPKG_CRATES_URL`, `CFPKG_CURL` | Override the crate sparse-index endpoint, `.crate` download base URL, and registry curl executable |
+| `CFABRIC` | Default `cfabric` executable path (`--cfabric` takes precedence) |
+| `CFABRIC_RUST_SRC` | External Rust `library` source tree for the Rust provider (see [External Rust source libraries](#external-rust-source-libraries-experimental)) |
+| `CFABRIC_RUST_PROBE` | Parse only one module for isolated Rust parser diagnostics (always exits nonzero) |
+| `PKG_CONFIG` | Override the `pkg-config` executable used by native `cc` builds |
+| `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR` | Add/replace `.pc` search directories for CFabric's built-in pkg-config reader |
+| `CC`, `AR`, `CPPFLAGS`, `CFLAGS`, `LDFLAGS` | Native `cc` compiler/archiver and flag overrides |
+| `PREFIX`, `DESTDIR` | Native `cc` install/uninstall prefix and staging-root defaults |
+| `CARGO_HOME` | Read-only Cargo cache location when `CFPKG_USE_CARGO_CACHE=1` is set |
+| `CFPKG_KERNEL_TIMING=1`, `CFPKG_KERNEL_DEBUG` | Enable kernel-build timing/debug diagnostics |
+
+Build scripts receive `OUT_DIR`, `CARGO_MANIFEST_DIR`, `CARGO_PKG_NAME`,
+`CARGO_PKG_VERSION`, `PROFILE`, `DEBUG`, `OPT_LEVEL`, `TARGET`, and `HOST`,
+plus `CARGO_FEATURE_*` variables for active features.
 
 ### Dependency sources
 
@@ -977,13 +1045,59 @@ the cfpkg test suites.
 - Currently limited to standalone packages without path dependencies;
   workspace manifests are rejected.
 
-### `cfpkg install`
+### `cfpkg install` and `cfpkg uninstall`
 
 - Builds binaries using the `release` profile by default.
 - Installs to `<root>/bin/<name>`; default root is `$HOME/.local`.
 - Supports `--root <dir>`, `--profile`, `--bin`, `--target`, `--features`,
-  `--no-default-features`, `--all-features`, `--cfabric`.
-- Only native targets are supported; library targets cannot be installed.
+  `--no-default-features`, `--no-features`, `--all-features`, `--cfabric`.
+- Only native targets are supported; library targets cannot be installed, and
+  `--workspace`/`-p` are rejected (run inside the chosen member).
+- Native `cc` packages also support `--prefix <dir>`/`--destdir <dir>` and
+  `cfpkg uninstall [--prefix DIR] [--destdir DIR] [--dry-run]` using the
+  install receipt; see the [native C guide](cfpkg-native.md#install-and-uninstall).
+
+## Python projects
+
+### import pyproject
+
+Run `cfpkg import pyproject [pyproject.toml]` to convert a PEP 621 Python
+project to `cfpkg.toml` without modifying `pyproject.toml` or Python sources.
+The command reads `[project] name` (required) and `version` (fallback
+`0.1.0`), selects `language = "python"` and `kind = "bin"` when a script
+entry or `src/main.py` is found (otherwise a library), discovers
+`src/<module>/__init__.py`, `src/lib.py`, or `<module>/__init__.py`, and maps
+scripts to `[[bin]]` entries under `src/bin/<script>.py` (falling back to
+`src/main.py` when present). PEP 508 path dependencies written as
+`pkg @ file:///path` and entries under
+`[tool.cfpkg.dependencies]` become path dependencies; other dependency forms
+require `--best-effort` to warn and skip. Use `--dry-run`/`--print` to preview,
+`--force` to overwrite an existing manifest, and `--best-effort` to turn
+skippable conversion errors into warnings.
+
+### import requirements
+
+Run `cfpkg import requirements [requirements.txt]` inside a Python package to
+vendor dependencies:
+
+```sh
+cfpkg import requirements
+cfpkg import requirements --vendor-dir vendor --offline
+```
+
+The importer parses standard `requirements.txt` lines (comments, pip flag
+lines, extras, and environment markers are handled; exact `==` pins select a
+version, otherwise the latest release is used), queries PyPI's JSON API via
+`/usr/bin/curl`, prefers a pure-Python `none-any.whl` wheel and falls back to
+a `.tar.gz` sdist, verifies the artifact SHA-256 against the PyPI digest, and
+unpacks it with `/usr/bin/unzip` or `/usr/bin/tar` into
+`<vendor>/<normalized-name>/`. It writes a `cfpkg.toml` for the vendored
+package plus a `.cfpkg-sha256` stamp, and adds the path dependency to the
+package manifest in the current directory when one exists. Re-runs skip
+packages whose stamp matches; `--offline` reuses already vendored entries
+instead of invoking curl.
+These commands require the system `curl`, `unzip`, and `tar` tools; only
+pure-Python packages are supported by this path.
 
 ## V modules
 
