@@ -3226,6 +3226,7 @@ static void fs_asm_emit_body(int core_id);   /* defined with the file-scope asm 
 static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, bool batch_object) {
     for (uint32_t f = first; f < end; f++) {
         FuncBodyInfo *fb = &s_func_bodies[f];
+        if (fb->ir_count) continue;
         cf_synth_body_pruned = compact_object && !fb->reachable;
         uint32_t saved_consts = g_cf.const_count;
         uint32_t saved_labels = g_cf.label_count;
@@ -3685,6 +3686,7 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
     c->start_node = g_cf.node_count;
     cf_rt_cap_emit(c, cap);
     c->end_node = g_cf.node_count;
+    if (cf_batches_object_ir()) save_synthetic_body(cid);
 }
 
 static void define_runtime_capabilities(void) {
