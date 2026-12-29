@@ -366,6 +366,12 @@ static void expr(Parser *p, Expr *e) {
     case ARRAY_SIZE:
         emit(p, "size%d", e->symbol->domain->id);
         break;
+    case DOMAIN_BOUND: {
+        int id = e->symbol->domain->id;
+        if (e->ordinal == 0) emit(p, "lo%d_0", id);
+        else emit(p, "(lo%d_0 + n%d_0 - 1)", id, id);
+        break;
+    }
     case STRING_INDEX:
         emit(p, "ch_strat(");
         expr(p, e->left);
@@ -442,6 +448,8 @@ static void expr(Parser *p, Expr *e) {
     }
     case ARRAY_LITERAL:
         ch_error(p, e->token, "array literal requires an array assignment");
+    case TUPLE_LITERAL:
+        ch_error(p, e->token, "tuple value requires tuple context");
     case TERNARY:
         emit(p, "((");
         expr(p, e->cond);

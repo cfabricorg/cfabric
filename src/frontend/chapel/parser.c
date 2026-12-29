@@ -314,7 +314,25 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
         }
     }
     if (s->domain && take(p, ".")) {
-        expect(p, "size");
+        if (take(p, "domain")) expect(p, ".");
+        if (!take(p, "size")) {
+            bool low = take(p, "low"), high = !low && take(p, "high");
+            if (!low && !high) ch_error(p, p->token, "unsupported domain property");
+            if (s->domain->rank != 1) ch_error(p, t, "expected a rank-one domain");
+            Expr *bound = low ? s->domain->lo[0] : s->domain->hi[0];
+            if (!bound) {
+                Expr *node_bound = node(p, DOMAIN_BOUND, t, I64, NULL, NULL);
+                node_bound->symbol = s;
+                node_bound->ordinal = low ? 0 : 1;
+                return node_bound;
+            }
+            if (!low && !s->domain->inclusive[0]) {
+                Lexeme minus = {.kind = PUNCT, .text = "-", .line = t.line, .column = t.column};
+                Lexeme one = {.kind = INTEGER, .text = "1", .line = t.line, .column = t.column};
+                bound = node(p, BINARY, minus, I64, bound, node(p, LITERAL, one, I64, NULL, NULL));
+            }
+            return bound;
+        }
         Expr *size = node(p, ARRAY_SIZE, t, I64, NULL, NULL);
         size->symbol = s;
         return size;
@@ -1830,7 +1848,6 @@ static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
                     next = &(*next)->next_param;
                     continue;
                 }
-                if (!ref) ch_error(p, arg, "array formal requires ref or const ref");
                 defines = take(p, "?");
                 if (defines) {
                     if (query) ch_error(p, arg, "only one queried domain per procedure is supported");
@@ -1856,7 +1873,8 @@ static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
             } else type = inline_proc ? type_expr(p) : parse_type(p);
             *next = bind(p, arg, type, readonly || !ref);
             (*next)->domain = shape;
-            (*next)->borrowed = ref;
+            /* Default array intent is const ref, like a borrowed view. */
+            (*next)->borrowed = ref || shape != NULL;
             (*next)->query = defines;
             if (take(p, "=")) {
                 if (args || shape)
@@ -2114,7 +2132,6 @@ void ch_parse(Parser *p) {
         bool exported = take(p, "export");
         if (exported || at(p, "proc")) {
             expect(p, "proc");
-            if (p->main) ch_error(p, p->token, "declare procedures before module statements");
             procedure(p, exported, false);
         } else {
             *main = statement(p);
