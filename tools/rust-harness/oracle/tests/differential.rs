@@ -213,6 +213,114 @@ fn main() {
     let u = "\u{2003} hi \u{00A0}";
     print!("[{}] [{}]", t.trim(), u.trim());
 }"#,
+        r#"use std::collections::BTreeMap;
+use std::cmp::Ordering;
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+struct Key(i32);
+impl Ord for Key {
+    fn cmp(&self, other: &Key) -> Ordering { other.0.cmp(&self.0) }
+}
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Key) -> Option<Ordering> { Some(self.cmp(other)) }
+}
+fn main() {
+    let mut m: BTreeMap<Key, i32> = BTreeMap::new();
+    m.insert(Key(1), 10);
+    m.insert(Key(3), 30);
+    m.insert(Key(2), 20);
+    m.retain(|k, v| *v >= 20);
+    print!("{:?} {:?} ", m.first_key_value(), m.last_key_value());
+    print!("{:?} ", m.get_key_value(&Key(2)));
+    print!("{:?} ", m.range(Key(3)..Key(1)).map(|(k, v)| (*k, *v)).collect::<Vec<_>>());
+    let ks: Vec<Key> = m.into_keys().collect();
+    print!("{:?}", ks);
+}"#,
+        r#"struct Wrap<T: ?Sized> { tag: u8, val: T }
+use std::ops::{Deref, DerefMut};
+struct W<T>(T);
+impl<T> Deref for W<T> {
+    type Target = T;
+    fn deref(&self) -> &T { &self.0 }
+}
+impl<T> DerefMut for W<T> {
+    fn deref_mut(&mut self) -> &mut T { &mut self.0 }
+}
+fn main() {
+    let w: Wrap<[i32; 3]> = Wrap { tag: 5u8, val: [4, 5, 6] };
+    let r: &Wrap<[i32]> = &w;
+    print!("{} {} {} {} ", r.tag, r.val.len(), r.val[1],
+           std::mem::size_of_val(r));
+    let b: Box<Wrap<[i32]>> = Box::new(w);
+    print!("{} {} ", b.val.len(), b.val[2]);
+    let mut v = W(vec![1, 2, 3]);
+    v[1] = 9;
+    v.push(4);
+    print!("{:?}", v.0);
+}"#,
+        r#"fn main() {
+    let s = "a\u{2003}b\u{00A0} c";
+    let words: Vec<&str> = s.split_whitespace().collect();
+    print!("{:?} {} ", words, s.split_whitespace().count());
+    let t = " \u{2003}hi\u{3000} ";
+    print!("{} {:?} ", t.trim().len(), t.trim());
+    let d = "a\u{80}b\u{7f}\"\\\n";
+    print!("{:?} ", d);
+    print!("{:?} {:?} {:?} ", "hello".split_once("l"),
+           "hello".strip_prefix("he"), "hello".find("o"));
+    print!("{} {} {}", "hello".replace("l", "L"),
+           "hello".to_uppercase(), "hello".to_lowercase());
+    print!("{:?} {:?}", "xxayy".trim_start_matches("x"),
+           "xxayy".trim_end_matches("y"));
+}"#,
+        r#"use std::ffi::{OsStr, OsString};
+use std::borrow::Cow;
+fn main() {
+    let os = OsStr::new("abc");
+    print!("{} {:?} ", os.to_string_lossy(), os.to_str().unwrap());
+    let mut so = os.to_os_string();
+    so.push("de");
+    print!("{} {} ", so.to_string_lossy(), so.as_os_str().len());
+    let mut c = Cow::from(String::from("xy"));
+    c.to_mut().push_str("z");
+    print!("{} ", c);
+    let borrowed: Cow<str> = Cow::Borrowed("hi");
+    print!("{}", borrowed);
+}"#,
+        r#"use std::fs;
+fn main() {
+    let p = "/tmp/cfabric_oracle_rw.txt";
+    let _ = fs::remove_file(p);
+    fs::write(p, "hello").unwrap();
+    let s = fs::read_to_string(p).unwrap();
+    let b = fs::read(p).unwrap();
+    let e = std::path::Path::new(p).exists();
+    let q = std::path::PathBuf::from(p);
+    print!("{} {} {} {} ", s, b.len(), e, q.exists());
+    fs::remove_file(p).unwrap();
+    print!("{}", std::path::Path::new(p).exists());
+}"#,
+        r#"fn main() {
+    let v = vec![1, 2, 3, 4, 5];
+    print!("{:?} ", v.iter().step_by(2).collect::<Vec<_>>());
+    print!("{:?} ", v.iter().rev().step_by(2).collect::<Vec<_>>());
+    let r: Vec<i32> = (0..10).step_by(2).collect();
+    print!("{:?} ", r);
+    print!("{:?} ", v.chunks(2).collect::<Vec<_>>());
+    print!("{:?} ", v.windows(3).collect::<Vec<_>>());
+    print!("{:?} ", b"abcde".chunks(2).collect::<Vec<_>>());
+    print!("{:?} ", "a,b,,c,".split(',').collect::<Vec<_>>());
+    print!("{:?} ", "a,b,,c,".rsplit(',').collect::<Vec<_>>());
+    print!("{:?} ", "a,b,c".splitn(2, ',').collect::<Vec<_>>());
+    print!("{:?} ", "a,b,c".rsplitn(2, ',').collect::<Vec<_>>());
+    print!("{:?} ", "abc".split("").collect::<Vec<_>>());
+    print!("{:?} ", "abc".rsplit("").collect::<Vec<_>>());
+    print!("{:?} ", String::from("x:y:z").split(':').collect::<Vec<_>>());
+    print!("{:?} ", "a,b,c".split(',').rev().collect::<Vec<_>>());
+    print!("{:?} ", "a,b,c".split(',').skip(1).collect::<Vec<_>>());
+    for p in "a:b:c".split(':') { print!("[{}]", p); }
+    for p in "a,b,c".splitn(2, ',') { print!("[{}]", p); }
+    print!(".");
+}"#,
         r#"trait State {
     fn request_review(self: Box<Self>) -> Box<dyn State>;
     fn content(&self) -> &str { "" }

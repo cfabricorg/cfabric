@@ -43,6 +43,11 @@ RUNTIME_INTRINSICS = {
     "cf_rust_char_encode", "cf_rust_utf8_valid", "cf_rust_utf8_check",
     "cf_rust_bytes_dup", "cf_rust_utf8_lossy",
     "cf_rust_fd_write", "cf_rust_fs_read_file", "cf_rust_str_trim",
+    "cf_rust_str_next_word", "cf_rust_str_count_words",
+    "cf_rust_debug_escape_char", "cf_rust_str_debug_escape",
+    "cf_rust_str_find", "cf_rust_str_split_next", "cf_rust_str_matches_at", "cf_rust_str_replace", "cf_rust_str_case",
+    "cf_rust_str_trim_pat",
+    "cf_rust_fs_write", "cf_rust_fs_remove", "cf_rust_path_exists",
     "cf_rust_read_line", "cf_rust_collect_range", "cf_rust_fmt_f64",
     "cf_rust_fmt_f32", "cf_rust_panic",
 }

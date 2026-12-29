@@ -195,7 +195,9 @@ static inline bool rs_is_map_iter_method(const char *s, size_t len) {
            RS_STR_EQ(s, len, "into_iter") ||
            RS_STR_EQ(s, len, "drain") ||
            RS_STR_EQ(s, len, "keys") ||
+           RS_STR_EQ(s, len, "into_keys") ||
            RS_STR_EQ(s, len, "values") ||
+           RS_STR_EQ(s, len, "into_values") ||
            RS_STR_EQ(s, len, "values_mut");
 }
 
@@ -910,7 +912,10 @@ typedef enum {
     RS_ITER_ABSTRACT,
     RS_ITER_FLATTEN,
     RS_ITER_SPLIT_WS,
-    RS_ITER_MAP_ENTRIES
+    RS_ITER_MAP_ENTRIES,
+    RS_ITER_STEP,
+    RS_ITER_CHUNK,
+    RS_ITER_SPLIT_PAT
 } RsIterKind;
 
 typedef struct {
@@ -1012,6 +1017,7 @@ typedef struct {
     RsTypeKind elem_type;
     int elem_struct_id;
     bool is_mut;
+    bool is_str;
 } RsSliceDef;
 
 typedef struct {
@@ -1271,6 +1277,7 @@ int rs_intern_tuple_ex(RsModule *mod, const RsTypeKind *types, const int *struct
                        const size_t *array_lens, const size_t *array_inner_lens,
                        size_t count);
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
+int rs_intern_str_slice(RsModule *mod, int is_mut);
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 int rs_intern_ptr_array(RsModule *mod, RsTypeKind elem_type, int elem_sid,
                         size_t arr_len, bool is_mut);
@@ -1369,6 +1376,9 @@ int rs_intern_generic_enum_n(RsModule *mod, int tpl_eid,
 int rs_intern_generic_enum1(RsModule *mod, int tpl_eid, RsTypeKind arg,
                             int arg_sid, RsSpan span);
 int rs_intern_abstract_iter(RsModule *mod, RsTypeKind item_type, int item_sid);
+int rs_intern_split_pat_iter(RsModule *mod);
+int rs_intern_chunk_iter(RsModule *mod, RsTypeKind elem_ty, int elem_sid,
+                         int mode);
 int rs_intern_range_iter(RsModule *mod, RsTypeKind item_type, int item_sid);
 int rs_intern_slice_iter(RsModule *mod, RsTypeKind elem_ty, int elem_sid,
                          bool is_mut);

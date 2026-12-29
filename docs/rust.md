@@ -97,14 +97,18 @@ Known gaps surfaced by ctrs, in rough order of impact:
   `std::collections::HashMap::<K, V>::new()`, and `std::process::Command`
   output capture now work and are checked against rustc in the oracle suite.
 - `BTreeMap` uses runtime ordering modes so debug, ordinal access, and
-  `iter`/`keys`/`values`/`into_iter` sort string and scalar integer keys like
-  rustc; custom `Ord` comparators remain partial.
+  `iter`/`keys`/`values`/`into_iter` sort string, scalar integer, scalar
+  aggregate, and custom `Ord` key types like rustc; bounded/unbounded ranges,
+  `first_key_value`/`last_key_value`, `retain`, and `into_keys`/`into_values`
+  are supported. Generic key comparator impls remain partial.
 - Generic `Deref<Target = U>` method forwarding works for common wrapper
   targets such as `Vec` and `String`; general associated-type projections and
   HRTB trait-object dispatch remain incomplete.
-- DST pointers to structs with `[T]`/`str` trailing fields are modeled as
-  fat pointers; general unsized trailing-field construction and dynamic
-  layouts remain incomplete.
+- DST pointers to structs with `[T]`/`str` trailing fields are modeled as fat
+  pointers, including array-to-slice unsizing (`&Wrap<[i32; 3]>` to
+  `&Wrap<[i32]>`, `Box::new` to `Box<Wrap<[i32]>>`) and dynamic
+  `size_of_val`/`align_of_val`; other unsized trailing-field shapes remain
+  partial.
 
 ## Rust Book Regression Suite
 
@@ -231,9 +235,14 @@ implementation:
   `&str` receivers.
 - `HashMap` supports `get`/`insert`/`len`, `entry(key).or_insert(value)`,
   indexing, and compact `Debug` output (`{...}`).
-- `String::chars`, UTF-8 slicing, and `split_whitespace()` iteration/indexing
-  are modeled for book idioms; iterator adaptors include `map`, `filter`,
-  `copied`, `zip`, `chain`, `take`, `skip`, `sum`, and `collect`.
+- `String::chars`, UTF-8 slicing, `split_whitespace()`, `split`/`rsplit`,
+  `splitn`/`rsplitn`, and `split_once`/`rsplit_once` iteration/indexing are
+  modeled for book idioms; iterator adaptors include `map`, `filter`,
+  `copied`, `rev`, `step_by`, `zip`, `chain`, `take`, `skip`, `sum`, and
+  `collect`, and slice `windows`/`chunks`/`chunks_exact`/`rchunks` yield
+  real slice iterators. String helpers (`find`/`rfind`, `strip_prefix`,
+  `replace`, case conversion, pattern trimming, `repeat`) use the same
+  runtime UTF-8/byte semantics as rustc.
 
 The three new `cf_rust_*` helpers are mirrored in the embedded native runtime
 in `src/main.c`, pre-bound in `src/runtime.c`, and listed as Rust runtime
@@ -387,11 +396,13 @@ Book-suite implementation limits:
 - Trait method disambiguation covers inherited/inherent collisions and
   explicit `Trait::method` dispatch, but generic/blanket dispatch, all
   associated-type projections, and arbitrary UFCS/HRTB cases remain partial.
-- HashMap `Debug` output is compact (`{...}`); BTreeMap `Debug`/ordinal access
-  and basic map iterator methods use sorted runtime key ordering for strings
-  and scalar integers. Custom key comparators and ranges remain partial.
-- `fs::read_to_string`, `stdin().read_line()`, and `String::trim*` are
-  targeted intrinsics; they do not imply general `std::io`/`std::fs` or async
-  I/O support.
+- HashMap `Debug` output is compact (`{...}`); BTreeMap `Debug`/ordinal access,
+  ranges, and map iterator methods use sorted runtime key ordering for
+  strings, scalar integers/aggregates, and concrete custom `Ord` methods.
+  Generic comparator impls remain partial.
+- `fs::read_to_string`/`read`/`write`/`remove_file`, `stdin().read_line()`,
+  `Path`/`PathBuf` existence checks, and `String::trim*` are targeted
+  intrinsics; `PathBuf` supports only basic construction/joining rather than
+  full path manipulation, and they do not imply general async I/O support.
 - `Send` rejection is targeted at moved smart-pointer wrapper captures during
   `thread::spawn`; there is no full auto-trait `Send`/`Sync` solver.

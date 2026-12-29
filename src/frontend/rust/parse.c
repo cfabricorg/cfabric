@@ -3468,12 +3468,15 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
             }
             return RS_TY_DYN;
         }
-        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
-            memcmp(cur(p)->text, "str", 3) == 0) {
+        if (cur(p)->kind == RS_TOK_ID &&
+            ((cur(p)->text_len == 3 && memcmp(cur(p)->text, "str", 3) == 0) ||
+             (cur(p)->text_len == 5 && memcmp(cur(p)->text, "OsStr", 5) == 0) ||
+             (cur(p)->text_len == 4 && memcmp(cur(p)->text, "Path", 4) == 0) ||
+             (cur(p)->text_len == 5 && memcmp(cur(p)->text, "&Path", 5) == 0))) {
             advance(p);
             if (out_elem_type) *out_elem_type = RS_TY_U8;
             if (out_elem_sid) *out_elem_sid = -1;
-            if (out_struct_id) *out_struct_id = rs_intern_slice(p->mod, RS_TY_U8, -1, is_mut_slice);
+            if (out_struct_id) *out_struct_id = rs_intern_str_slice(p->mod, is_mut_slice);
             return RS_TY_SLICE;
         }
         if (match(p, RS_TOK_LBRACKET)) {
@@ -3523,7 +3526,11 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         if (out_arr_len) *out_arr_len = ialen;
         if (ity == RS_TY_SLICE) {
             int sl_id = isid;
-            if (iety != RS_TY_INFER) {
+            bool is_str_sl = isid >= 0 && (size_t)isid < p->mod->slice_count &&
+                             p->mod->slices[isid].is_str;
+            if (is_str_sl) {
+                sl_id = rs_intern_str_slice(p->mod, is_mut_slice);
+            } else if (iety != RS_TY_INFER) {
                 sl_id = rs_intern_slice(p->mod, iety, iesid, is_mut_slice);
             } else if (isid >= 0 && (size_t)isid < p->mod->slice_count) {
                 const RsSliceDef *sl = &p->mod->slices[isid];
@@ -4218,12 +4225,21 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                     if (out_struct_id) *out_struct_id = -1;
                     return prim_builtin;
                 }
-                if (RS_STR_EQ(res.mangled, res.mlen, "str")) {
+                if (RS_STR_EQ(res.mangled, res.mlen, "str") ||
+                    RS_STR_EQ(res.mangled, res.mlen, "OsStr") ||
+                    RS_STR_EQ(res.mangled, res.mlen, "Path")) {
                     if (out_struct_id)
-                        *out_struct_id = rs_intern_slice(p->mod, RS_TY_U8, -1, false);
+                        *out_struct_id = rs_intern_str_slice(p->mod, false);
                     if (out_elem_type) *out_elem_type = RS_TY_U8;
                     if (out_elem_sid) *out_elem_sid = -1;
                     return RS_TY_SLICE;
+                }
+                if (RS_STR_EQ(res.mangled, res.mlen, "PathBuf")) {
+                    int ssid = rs_find_struct(p->mod, "String", 6);
+                    if (ssid >= 0) {
+                        if (out_struct_id) *out_struct_id = ssid;
+                        return RS_TY_STRUCT;
+                    }
                 }
                 if (((RS_STR_EQ(res.mangled, res.mlen, "ManuallyDrop")) ||
                      (RS_STR_EQ(res.mangled, res.mlen, "MaybeUninit"))) &&
@@ -4661,7 +4677,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         if (prim != RS_TY_INFER) return prim;
         if (RS_STR_EQ(id.text, id.text_len, "str")) {
             if (out_struct_id)
-                *out_struct_id = rs_intern_slice(p->mod, RS_TY_U8, -1, false);
+                *out_struct_id = rs_intern_str_slice(p->mod, false);
             if (out_elem_type) *out_elem_type = RS_TY_U8;
             return RS_TY_SLICE;
         }
@@ -6563,7 +6579,8 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
     if (path->count == 2 &&
         mg_text_eq(path->segs[0], path->lens[0], "Cow") &&
         (mg_text_eq(path->segs[1], path->lens[1], "Borrowed") ||
-         mg_text_eq(path->segs[1], path->lens[1], "Owned")) &&
+         mg_text_eq(path->segs[1], path->lens[1], "Owned") ||
+         mg_text_eq(path->segs[1], path->lens[1], "from")) &&
         cur(p)->kind == RS_TOK_LPAREN) {
         advance(p);
         RsExpr *arg = parse_expr(p);
@@ -7207,12 +7224,24 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
     size_t env_synth_len = 0;
     if (rc > 0 && full.kind == RS_MG_ITEM_BUILTIN && path->count >= 2 &&
         RS_STR_EQ(path->segs[path->count - 2], path->lens[path->count - 2], "fs") &&
-        RS_STR_EQ(path->segs[path->count - 1], path->lens[path->count - 1], "read_to_string") &&
         (path->count == 2 ||
          RS_STR_EQ(path->segs[0], path->lens[0], "std"))) {
-        env_synth = "__cf_fs_read_to_string";
-        env_synth_len = sizeof("__cf_fs_read_to_string") - 1;
-        is_std_env_var = true;
+        const char *flast = path->segs[path->count - 1];
+        size_t flen = path->lens[path->count - 1];
+        if (RS_STR_EQ(flast, flen, "read_to_string")) {
+            env_synth = "__cf_fs_read_to_string";
+            env_synth_len = sizeof("__cf_fs_read_to_string") - 1;
+        } else if (RS_STR_EQ(flast, flen, "read")) {
+            env_synth = "__cf_fs_read";
+            env_synth_len = sizeof("__cf_fs_read") - 1;
+        } else if (RS_STR_EQ(flast, flen, "write")) {
+            env_synth = "__cf_fs_write";
+            env_synth_len = sizeof("__cf_fs_write") - 1;
+        } else if (RS_STR_EQ(flast, flen, "remove_file")) {
+            env_synth = "__cf_fs_remove";
+            env_synth_len = sizeof("__cf_fs_remove") - 1;
+        }
+        if (env_synth) is_std_env_var = true;
     }
     if (rc > 0 && full.kind == RS_MG_ITEM_BUILTIN && path->count >= 2 &&
         RS_STR_EQ(path->segs[path->count - 2], path->lens[path->count - 2], "env") &&

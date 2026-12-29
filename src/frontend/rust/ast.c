@@ -94,11 +94,14 @@ int rs_find_trait(const RsModule *mod, const char *name, size_t len) {
     return -1;
 }
 
-int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut) {
+static int rs_intern_slice_ex(RsModule *mod, RsTypeKind elem_type,
+                              int elem_struct_id, bool is_mut, bool is_str) {
     if (elem_type < RS_TY_STRUCT && elem_struct_id >= 0) elem_struct_id = -1;
     for (size_t i = 0; i < mod->slice_count; i++) {
         if (mod->slices[i].elem_type == elem_type &&
-            mod->slices[i].elem_struct_id == elem_struct_id && mod->slices[i].is_mut == is_mut) {
+            mod->slices[i].elem_struct_id == elem_struct_id &&
+            mod->slices[i].is_mut == is_mut &&
+            mod->slices[i].is_str == is_str) {
             return (int)i;
         }
     }
@@ -108,8 +111,15 @@ int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, boo
         mod->slice_cap = ncap;
     }
     int id = (int)mod->slice_count;
-    mod->slices[mod->slice_count++] = (RsSliceDef){ elem_type, elem_struct_id, is_mut };
+    mod->slices[mod->slice_count++] = (RsSliceDef){ elem_type, elem_struct_id,
+                                                    is_mut, is_str };
     return id;
+}
+int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut) {
+    return rs_intern_slice_ex(mod, elem_type, elem_struct_id, is_mut, false);
+}
+int rs_intern_str_slice(RsModule *mod, int is_mut) {
+    return rs_intern_slice_ex(mod, RS_TY_U8, -1, is_mut, true);
 }
 
 int rs_intern_ptr_ex(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
@@ -733,7 +743,8 @@ static void stable_hash_type(const RsModule *mod, uint64_t *h,
     }
     if (ty == RS_TY_SLICE && sid >= 0 && (size_t)sid < mod->slice_count) {
         const RsSliceDef *sl = &mod->slices[sid];
-        unsigned char m = sl->is_mut ? 1 : 0;
+        unsigned char m = (unsigned char)((sl->is_mut ? 1 : 0) |
+                                          (sl->is_str ? 2 : 0));
         stable_hash_bytes(h, &m, 1);
         stable_hash_type(mod, h, sl->elem_type, sl->elem_struct_id,
                          RS_TY_INFER, -1, 0, 0, depth + 1);

@@ -1480,62 +1480,32 @@ static void append_char_utf8(Lower *l, Wire cp, Wire buf, Binding *pos) {
 
 static void debug_append_char(Lower *l, Wire cp, Wire buf, Binding *pos) {
     debug_append_lit(l, buf, pos, "'");
-    Wire tmp = stack_bytes(l, 4, 1);
+    Wire tmp = stack_bytes(l, 16, 1);
     Type ep[2] = { scalar(RS_TY_U32), scalar(RS_TY_PTR) };
     Wire ea[2] = { cp, tmp };
     Wire n = call(l, true,
-                  runtime_cfrt_fn(l, "cf_rust_char_encode",
+                  runtime_cfrt_fn(l, "cf_rust_debug_escape_char",
                                   scalar(RS_TY_I32), ep, 2),
                   scalar(RS_TY_I32), ea, 2);
-    Wire ptr = tmp;
-    Wire len = convert(l, scalar(RS_TY_USIZE),
-                       value(scalar(RS_TY_I32), n)).w;
-#define DBG_CHAR_ESC(val, esc) do { \
-        Wire cond = cmp(CC_EQ, cp, num((int64_t)(val))); \
-        ptr = mux(cond, literal(esc, (int64_t)(sizeof(esc) - 1)), ptr); \
-        len = mux(cond, num((int64_t)(sizeof(esc) - 1)), len); \
-    } while (0)
-    DBG_CHAR_ESC(0, "\\0");
-    DBG_CHAR_ESC('\n', "\\n");
-    DBG_CHAR_ESC('\r', "\\r");
-    DBG_CHAR_ESC('\t', "\\t");
-    DBG_CHAR_ESC('\'', "\\'");
-    DBG_CHAR_ESC('\\', "\\\\");
-#undef DBG_CHAR_ESC
-    fmt_append_range(l, buf, pos, ptr, len);
+    fmt_append_range(l, buf, pos, tmp,
+                     convert(l, scalar(RS_TY_USIZE),
+                             value(scalar(RS_TY_I32), n)).w);
     debug_append_lit(l, buf, pos, "'");
 }
 
 static void debug_append_escaped_bytes(Lower *l, Wire buf, Binding *pos,
                                        Wire data, Wire len) {
+    Wire outlen = stack_bytes(l, 8, 8);
+    Type ptypes[3] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE),
+                       scalar(RS_TY_PTR) };
+    Wire pargs[3] = { data, len, outlen };
+    Wire esc = call(l, true,
+                    runtime_cfrt_fn(l, "cf_rust_str_debug_escape",
+                                    scalar(RS_TY_PTR), ptypes, 3),
+                    scalar(RS_TY_PTR), pargs, 3);
+    Wire elen = load(scalar(RS_TY_USIZE), outlen, 0);
     debug_append_lit(l, buf, pos, "\"");
-    Binding idx = temporary(l, scalar(RS_TY_USIZE));
-    set(l, idx, value(scalar(RS_TY_USIZE), num(0)));
-    unsigned loop = label(), done = label();
-    mark(loop);
-    branch(OP_BRNZ, cmp(CC_GE, get(l, idx).w, len), done);
-    Wire i = get(l, idx).w;
-    Wire b = load(scalar(RS_TY_U8), op2(OP_ADD, data, i), 0);
-    unsigned done_char = label();
-#define DBG_TRY_ESC(ch, esc) do { \
-        unsigned skip = label(); \
-        branch(OP_BRNZ, cmp(CC_NE, b, num((int64_t)ch)), skip); \
-        debug_append_lit(l, buf, pos, esc); \
-        jump(done_char); \
-        mark(skip); \
-    } while (0)
-    DBG_TRY_ESC('"', "\\\"");
-    DBG_TRY_ESC('\\', "\\\\");
-    DBG_TRY_ESC('\n', "\\n");
-    DBG_TRY_ESC('\r', "\\r");
-    DBG_TRY_ESC('\t', "\\t");
-    DBG_TRY_ESC(0, "\\0");
-#undef DBG_TRY_ESC
-    fmt_append_range(l, buf, pos, op2(OP_ADD, data, i), num(1));
-    mark(done_char);
-    set(l, idx, value(scalar(RS_TY_USIZE), op2(OP_ADD, i, num(1))));
-    jump(loop);
-    mark(done);
+    fmt_append_range(l, buf, pos, esc, elen);
     debug_append_lit(l, buf, pos, "\"");
 }
 
@@ -1867,7 +1837,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
         (size_t)t.id < l->mod->slice_count) {
         const RsSliceDef *sld = &l->mod->slices[t.id];
         Type el = type(sld->elem_type, sld->elem_struct_id);
-        if (el.kind == RS_TY_U8) {
+        if (el.kind == RS_TY_U8 && sld->is_str) {
             debug_append_escaped_bytes(l, buf, pos, v.w, v.hi);
             return;
         }

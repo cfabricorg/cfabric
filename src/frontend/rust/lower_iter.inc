@@ -2,6 +2,8 @@
  * slice-iter construction, capture/value slot IO, and item indexing.
  * Included by lower.c between lower_calls.inc and lower_expr.inc in
  * the original relative order. */
+static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base);
+static Value payload(Lower *l, Value v, int variant);
 
 static void iter_store_value(Lower *l, Wire base, unsigned off, Type t, Value v) {
     Wire addr = offset(base, off);
@@ -103,6 +105,22 @@ static Value iter_slice_from_def(Lower *l, Value s, int def_id) {
 
 static Value iter_utf8_decode(Lower *l, Wire ptr, Wire pos, Binding next_out, bool want_next);
 
+static Wire iter_splitws_bounds(Lower *l, Wire ptr, Wire len, Wire pos,
+                                Wire *start, Wire *end) {
+    Wire sslot = stack_bytes(l, 8, 8);
+    Wire eslot = stack_bytes(l, 8, 8);
+    Type ptypes[5] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE),
+                       scalar(RS_TY_USIZE), scalar(RS_TY_PTR),
+                       scalar(RS_TY_PTR) };
+    Wire pargs[5] = { ptr, len, pos, sslot, eslot };
+    Wire ok = call(l, true,
+                   runtime_cfrt_fn(l, "cf_rust_str_next_word",
+                                   scalar(RS_TY_I32), ptypes, 5),
+                   scalar(RS_TY_I32), pargs, 5);
+    if (start) *start = load(scalar(RS_TY_USIZE), sslot, 0);
+    if (end) *end = load(scalar(RS_TY_USIZE), eslot, 0);
+    return cmp(CC_NE, ok, num(0));
+}
 static Value iter_map_entry_value(Lower *l, const RsIterDef *def, Wire handle,
                                   Wire pos) {
     Wire kslot = stack_bytes(l, 8, 8);
@@ -150,7 +168,22 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
     const RsIterDef *idf = &l->mod->iters[def_id];
     if (idf->kind == RS_ITER_MAP_ENTRIES) {
         Wire handle = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
-        return iter_map_entry_value(l, idf, handle, idx);
+        Wire base = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_MBASE), 0);
+        Wire mend = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_MEND), 0);
+        Wire flags = load(scalar(RS_TY_U32), offset(iter_addr, ITER_OFF_FLAGS), 0);
+        Binding ord = temporary(l, scalar(RS_TY_USIZE));
+        unsigned revl = label(), fwdl = label(), dn = label();
+        branch(OP_BRNZ, op2(OP_AND, flags, num(ITER_FLAG_REV)), revl);
+        jump(fwdl);
+        mark(revl);
+        set(l, ord, value(scalar(RS_TY_USIZE),
+                          op2(OP_ADD, base,
+                              op2(OP_SUB, op2(OP_SUB, mend, num(1)), idx))));
+        jump(dn);
+        mark(fwdl);
+        set(l, ord, value(scalar(RS_TY_USIZE), op2(OP_ADD, base, idx)));
+        mark(dn);
+        return iter_map_entry_value(l, idf, handle, get(l, ord).w);
     }
     if (idf->kind == RS_ITER_ENUMERATE) {
         /* Enumerate frames created by enumerate() adapters hold the inner
@@ -280,59 +313,32 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         Wire lenw = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_LEN), 0);
         Binding posb = temporary(l, scalar(RS_TY_USIZE));
         Binding ord = temporary(l, scalar(RS_TY_USIZE));
-        Binding startb = temporary(l, scalar(RS_TY_USIZE));
-        Binding endb = temporary(l, scalar(RS_TY_USIZE));
+        Binding rp = temporary(l, scalar(RS_TY_PTR));
+        Binding rl = temporary(l, scalar(RS_TY_USIZE));
         set(l, posb, value(scalar(RS_TY_USIZE), num(0)));
         set(l, ord, value(scalar(RS_TY_USIZE), num(0)));
-        set(l, startb, value(scalar(RS_TY_USIZE), num(0)));
-        set(l, endb, value(scalar(RS_TY_USIZE), num(0)));
-        unsigned loop = label(), skipws = label(), skipws_adv = label(),
-                 found_start = label(), scan = label(), scan_adv = label(),
-                 word_done = label(), all_done = label();
+        set(l, rp, value(scalar(RS_TY_PTR), num(0)));
+        set(l, rl, value(scalar(RS_TY_USIZE), num(0)));
+        unsigned loop = label(), found = label(), done = label();
         mark(loop);
-        mark(skipws);
-        branch(OP_BRNZ, cmp(CC_GE, get(l, posb).w, lenw), all_done);
         {
-            Wire b = load(scalar(RS_TY_U8), op2(OP_ADD, ptr, get(l, posb).w), 0);
-            Wire ws = op2(OP_OR, cmp(CC_EQ, b, num(32)),
-                          op2(OP_OR, cmp(CC_EQ, b, num(9)),
-                              op2(OP_OR, cmp(CC_EQ, b, num(10)),
-                                  op2(OP_OR, cmp(CC_EQ, b, num(13)),
-                                      op2(OP_OR, cmp(CC_EQ, b, num(11)),
-                                          cmp(CC_EQ, b, num(12)))))));
-            branch(OP_BRZ, ws, found_start);
-            set(l, posb, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, posb).w, num(1))));
-            jump(skipws_adv);
+            Wire wstart = WIRE_NONE, wend = WIRE_NONE;
+            Wire ok = iter_splitws_bounds(l, ptr, lenw, get(l, posb).w,
+                                          &wstart, &wend);
+            branch(OP_BRZ, ok, done);
+            branch(OP_BRNZ, cmp(CC_EQ, get(l, ord).w, idx), found);
+            set(l, posb, value(scalar(RS_TY_USIZE), wend));
+            set(l, ord, value(scalar(RS_TY_USIZE),
+                              op2(OP_ADD, get(l, ord).w, num(1))));
+            jump(loop);
+            mark(found);
+            set(l, rp, value(scalar(RS_TY_PTR), op2(OP_ADD, ptr, wstart)));
+            set(l, rl, value(scalar(RS_TY_USIZE), op2(OP_SUB, wend, wstart)));
+            jump(done);
         }
-        mark(skipws_adv);
-        jump(skipws);
-        mark(found_start);
-        set(l, startb, value(scalar(RS_TY_USIZE), get(l, posb).w));
-        mark(scan);
-        branch(OP_BRNZ, cmp(CC_GE, get(l, posb).w, lenw), word_done);
-        {
-            Wire b = load(scalar(RS_TY_U8), op2(OP_ADD, ptr, get(l, posb).w), 0);
-            Wire ws = op2(OP_OR, cmp(CC_EQ, b, num(32)),
-                          op2(OP_OR, cmp(CC_EQ, b, num(9)),
-                              op2(OP_OR, cmp(CC_EQ, b, num(10)),
-                                  op2(OP_OR, cmp(CC_EQ, b, num(13)),
-                                      op2(OP_OR, cmp(CC_EQ, b, num(11)),
-                                          cmp(CC_EQ, b, num(12)))))));
-            branch(OP_BRNZ, ws, word_done);
-        }
-        set(l, posb, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, posb).w, num(1))));
-        jump(scan_adv);
-        mark(scan_adv);
-        jump(scan);
-        mark(word_done);
-        set(l, endb, value(scalar(RS_TY_USIZE), get(l, posb).w));
-        branch(OP_BRNZ, cmp(CC_EQ, get(l, ord).w, idx), all_done);
-        set(l, ord, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, ord).w, num(1))));
-        jump(loop);
-        mark(all_done);
+        mark(done);
         Type slit = type(idf->item_type, idf->item_sid);
-        return (Value){slit, op2(OP_ADD, ptr, get(l, startb).w),
-                       op2(OP_SUB, get(l, endb).w, get(l, startb).w)};
+        return (Value){slit, get(l, rp).w, get(l, rl).w};
     }
     if (idf->kind == RS_ITER_TAKE) {
         Wire inner = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
@@ -343,6 +349,48 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         Wire skip = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_STATE), 0);
         Wire actual = op2(OP_ADD, idx, skip);
         return iter_index_item(l, idf->base1, inner, actual);
+    }
+    if (idf->kind == RS_ITER_STEP) {
+        Wire inner = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
+        Wire stepw = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_STATE), 0);
+        Wire stepv = mux(cmp(CC_NE, stepw, num(0)), stepw, num(1));
+        Wire actual = op2(OP_MUL, idx, stepv);
+        return iter_index_item(l, idf->base1, inner, actual);
+    }
+    if (idf->kind == RS_ITER_SPLIT_PAT || idf->kind == RS_ITER_CHUNK) {
+        Type rt = type(RS_TY_STRUCT, idf->struct_id);
+        uint32_t rsz = layout(l, rt).size;
+        Wire tmp = stack_bytes(l, rsz ? rsz : 8, 8);
+        copy_bytes(tmp, iter_addr, rsz);
+        Binding i = temporary(l, scalar(RS_TY_USIZE));
+        set(l, i, value(scalar(RS_TY_USIZE), num(0)));
+        unsigned lp = label(), done = label();
+        mark(lp);
+        branch(OP_BRNZ, cmp(CC_GE, get(l, i).w, idx), done);
+        {
+            Value n = iter_next_option(l, def_id, tmp);
+            const RsEnumDef *ed = &l->mod->enums[n.type.id];
+            int some_v = rs_find_enum_variant(ed, "Some", 4);
+            unsigned have = label();
+            branch(OP_BRNZ, cmp(CC_EQ, tag(l, n), num(some_v)), have);
+            jump(done);
+            mark(have);
+        }
+        set(l, i, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, i).w, num(1))));
+        jump(lp);
+        mark(done);
+        Value out = iter_next_option(l, def_id, tmp);
+        const RsEnumDef *oed = &l->mod->enums[out.type.id];
+        int some_v = rs_find_enum_variant(oed, "Some", 4);
+        Binding result = temporary(l, type(idf->item_type, idf->item_sid));
+        set(l, result, default_value(l, type(idf->item_type, idf->item_sid)));
+        unsigned got = label(), finish = label();
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, out), num(some_v)), got);
+        jump(finish);
+        mark(got);
+        set(l, result, payload(l, out, some_v));
+        mark(finish);
+        return get(l, result);
     }
     Type it = type(idf->item_type, idf->item_sid);
     if (record(l, it) || (it.kind == RS_TY_ENUM && it.id >= 0)) {

@@ -402,6 +402,9 @@ typedef struct {
     size_t len;
     size_t vsz;
     int order_kind; /* 0 unordered; >0 deterministic key ordering mode */
+    int order_field_count;
+    struct { size_t off; size_t sz; int kind; } order_fields[8];
+    int (*cmp_fn)(const void *, const void *);
 } CfMap;
 
 static unsigned long long cf_map_hash(const unsigned char *p, size_t n) {
@@ -431,34 +434,55 @@ static int cf_map_bytes_cmp(const unsigned char *a, size_t an,
  * by the frontend. Modes 2..5 are unsigned 8/16/32/64-bit scalars and 6..9
  * are the corresponding signed values; all other ordered modes sort raw key
  * bytes lexicographically (strings and tuple/byte keys). */
-static int cf_map_key_cmp(const CfMapEntry *a, const CfMapEntry *b, int kind) {
-    if (kind >= 2 && kind <= 9 && a->klen == b->klen && a->klen <= 8) {
-        if (kind >= 2 && kind <= 5) {
-            uint64_t av = 0, bv = 0;
-            size_t n = a->klen;
-            for (size_t i = 0; i < n; i++) {
-                av |= (uint64_t)a->key[i] << (i * 8);
-                bv |= (uint64_t)b->key[i] << (i * 8);
-            }
-            return av < bv ? -1 : av > bv ? 1 : 0;
+static int cf_map_scalar_cmp(const unsigned char *ap, size_t an,
+                             const unsigned char *bp, size_t bn, int kind) {
+    if (!(kind >= 2 && kind <= 9 && an == bn && an <= 8))
+        return cf_map_bytes_cmp(ap, an, bp, bn);
+    if (kind >= 2 && kind <= 5) {
+        uint64_t av = 0, bv = 0;
+        for (size_t i = 0; i < an; i++) {
+            av |= (uint64_t)ap[i] << (i * 8);
+            bv |= (uint64_t)bp[i] << (i * 8);
         }
-        uint64_t au = 0, bu = 0;
-        size_t n = a->klen;
-        for (size_t i = 0; i < n; i++) {
-            au |= (uint64_t)a->key[i] << (i * 8);
-            bu |= (uint64_t)b->key[i] << (i * 8);
-        }
-        if (n > 0 && n < 8) {
-            uint64_t sign = (uint64_t)1 << (n * 8 - 1);
-            uint64_t mask = ~(((uint64_t)1 << (n * 8)) - 1);
-            if (au & sign) au |= mask;
-            if (bu & sign) bu |= mask;
-        }
-        uint64_t sign64 = (uint64_t)1 << 63;
-        uint64_t ka = au ^ sign64, kb = bu ^ sign64;
-        return ka < kb ? -1 : ka > kb ? 1 : 0;
+        return av < bv ? -1 : av > bv ? 1 : 0;
     }
-    return cf_map_bytes_cmp(a->key, a->klen, b->key, b->klen);
+    uint64_t au = 0, bu = 0;
+    for (size_t i = 0; i < an; i++) {
+        au |= (uint64_t)ap[i] << (i * 8);
+        bu |= (uint64_t)bp[i] << (i * 8);
+    }
+    if (an > 0 && an < 8) {
+        uint64_t sign = (uint64_t)1 << (an * 8 - 1);
+        uint64_t mask = ~(((uint64_t)1 << (an * 8)) - 1);
+        if (au & sign) au |= mask;
+        if (bu & sign) bu |= mask;
+    }
+    uint64_t sign64 = (uint64_t)1 << 63;
+    uint64_t ka = au ^ sign64, kb = bu ^ sign64;
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+}
+
+static int cf_map_key_cmp(const CfMap *m, const CfMapEntry *a,
+                          const CfMapEntry *b, int kind) {
+    if (m && m->cmp_fn) {
+        int r = m->cmp_fn(a->key, b->key);
+        return r < 1 ? -1 : r > 1 ? 1 : 0;
+    }
+    if (kind == 100 && m && m->order_field_count > 0) {
+        for (int fi = 0; fi < m->order_field_count; fi++) {
+            size_t off = m->order_fields[fi].off;
+            size_t sz = m->order_fields[fi].sz;
+            const unsigned char *ap = off <= a->klen ? a->key + off : a->key;
+            const unsigned char *bp = off <= b->klen ? b->key + off : b->key;
+            size_t an = off + sz <= a->klen ? sz : 0;
+            size_t bn = off + sz <= b->klen ? sz : 0;
+            int c = cf_map_scalar_cmp(ap, an, bp, bn,
+                                      m->order_fields[fi].kind);
+            if (c) return c;
+        }
+        return 0;
+    }
+    return cf_map_scalar_cmp(a->key, a->klen, b->key, b->klen, kind);
 }
 
 static int cf_map_key_eq(const CfMapEntry *e, const unsigned char *k,
@@ -589,7 +613,7 @@ static CfMapEntry *cf_map_entry_at(CfMap *m, size_t ordinal) {
         size_t rank = 0;
         for (size_t j = 0; j < m->cap; j++) {
             if (i == j || m->entries[j].state != 1) continue;
-            if (cf_map_key_cmp(&m->entries[j], &m->entries[i],
+            if (cf_map_key_cmp(m, &m->entries[j], &m->entries[i],
                                m->order_kind) < 0)
                 rank++;
         }
@@ -600,7 +624,24 @@ static CfMapEntry *cf_map_entry_at(CfMap *m, size_t ordinal) {
 
 void cf_map_set_order(void *map, int kind) {
     CfMap *m = (CfMap *)map;
-    if (m) m->order_kind = kind;
+    if (m) {
+        m->order_kind = kind;
+        m->order_field_count = 0;
+    }
+}
+
+void cf_map_set_cmp(void *map, int (*fn)(const void *, const void *)) {
+    CfMap *m = (CfMap *)map;
+    if (m) m->cmp_fn = fn;
+}
+
+void cf_map_add_order_field(void *map, int off, int size, int kind) {
+    CfMap *m = (CfMap *)map;
+    if (!m || m->order_kind != 100 || m->order_field_count >= 8) return;
+    int fi = m->order_field_count++;
+    m->order_fields[fi].off = (size_t)off;
+    m->order_fields[fi].sz = (size_t)size;
+    m->order_fields[fi].kind = kind;
 }
 
 void *cf_map_key_at(void *map, size_t ordinal, size_t *klen_out) {
@@ -613,6 +654,24 @@ void *cf_map_key_at(void *map, size_t ordinal, size_t *klen_out) {
 void *cf_map_val_at(void *map, size_t ordinal) {
     CfMapEntry *e = cf_map_entry_at((CfMap *)map, ordinal);
     return e ? e->val : 0;
+}
+
+size_t cf_map_bound(void *map, const void *kdata, size_t klen,
+                    int include_equal) {
+    CfMap *m = (CfMap *)map;
+    if (!m || !m->entries) return 0;
+    CfMapEntry tmp;
+    tmp.key = (unsigned char *)kdata;
+    tmp.klen = klen;
+    tmp.val = 0;
+    tmp.state = 0;
+    size_t cnt = 0;
+    for (size_t i = 0; i < m->cap; i++) {
+        if (m->entries[i].state != 1) continue;
+        int c = cf_map_key_cmp(m, &m->entries[i], &tmp, m->order_kind);
+        if (c < 0 || (include_equal && c == 0)) cnt++;
+    }
+    return cnt;
 }
 
 void cf_map_clear(void *map) {

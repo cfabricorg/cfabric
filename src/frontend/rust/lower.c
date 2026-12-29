@@ -799,7 +799,11 @@ static Value zero_value(Lower *l, Type t);
 #define ITER_OFF_FLAGS 24
 #define ITER_OFF_SECOND 32
 #define ITER_OFF_DESC 40
+#define ITER_OFF_STEP 48
+#define ITER_OFF_LIMIT 56
 #define ITER_OFF_STATE 64
+#define ITER_OFF_MBASE 80
+#define ITER_OFF_MEND 88
 #define ITER_OFF_CAPS 128
 #define ITER_CAP_STRIDE 16
 #define ITER_FLAG_REV 1

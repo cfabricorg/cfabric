@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/type_mismatch_assignment_variable.rs:4: rust: mismatched types in assignment: expected i32, found bool
+        x = flag;
+          ^

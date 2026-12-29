@@ -1135,7 +1135,9 @@ static int cf_rust_char_is_ws(uint32_t cp) {
            cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F ||
            cp == 0x3000;
 }
-char *cf_rust_str_trim(const char *s, size_t len, int mode) {
+char *cf_rust_str_trim(const char *s, size_t len, int mode, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!s) len = 0;
     const unsigned char *u = (const unsigned char *)s;
     size_t start = 0, end = len;
     if (mode != 2) {
@@ -1161,13 +1163,365 @@ char *cf_rust_str_trim(const char *s, size_t len, int mode) {
         }
     }
     size_t n = end - start;
-    char *out = (char *)malloc(n + 1);
-    if (!out) return NULL;
-    if (n) memcpy(out, s + start, n);
-    out[n] = '\0';
-    return out;
+    if (out_len) *out_len = n;
+    return (char *)(s + start);
 }
 
+int cf_rust_str_next_word(const char *s, size_t len, size_t pos,
+                          size_t *start, size_t *end) {
+    if (start) *start = 0;
+    if (end) *end = 0;
+    if (!s) return 0;
+    const unsigned char *u = (const unsigned char *)s;
+    while (pos < len) {
+        uint32_t cp = 0;
+        size_t n = cf_utf8_decode_cp(u, len, pos, &cp);
+        if (!n) return 0;
+        if (!cf_rust_char_is_ws(cp)) {
+            size_t st = pos;
+            while (pos < len) {
+                n = cf_utf8_decode_cp(u, len, pos, &cp);
+                if (!n || cf_rust_char_is_ws(cp)) break;
+                pos += n;
+            }
+            if (start) *start = st;
+            if (end) *end = pos;
+            return 1;
+        }
+        pos += n;
+    }
+    return 0;
+}
+size_t cf_rust_str_count_words(const char *s, size_t len) {
+    size_t pos = 0, st = 0, en = 0, count = 0;
+    while (cf_rust_str_next_word(s, len, pos, &st, &en)) { count++; pos = en; }
+    return count;
+}
+static bool cf_rust_debug_cp_printable(uint32_t cp) {
+    if (cp == 0x20) return true;
+    if (cp < 0x20 || (cp >= 0x7f && cp <= 0xa0)) return false;
+    if (cf_rust_char_is_ws(cp)) return false;
+    if (cp >= 0xd800 && cp <= 0xdfff) return false;
+    if (cp >= 0xe000 && cp <= 0xf8ff) return false;
+    if ((cp & 0xFFFE) == 0xFFFE) return false;
+    if (cp >= 0xf0000 && cp <= 0xffffd) return false;
+    if (cp >= 0x100000 && cp <= 0x10fffd) return false;
+    if (cp == 0xad || cp == 0x61c || cp == 0x6dd || cp == 0x70f ||
+        (cp >= 0x600 && cp <= 0x605) || (cp >= 0x890 && cp <= 0x891) ||
+        cp == 0x8e2 || cp == 0x180e || (cp >= 0x200b && cp <= 0x200f) ||
+        (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x2064) ||
+        (cp >= 0x2066 && cp <= 0x206f) || cp == 0xfeff ||
+        (cp >= 0xfff9 && cp <= 0xfffb) || cp == 0x110bd || cp == 0x110cd ||
+        (cp >= 0x13430 && cp <= 0x1343f) || (cp >= 0x1bca0 && cp <= 0x1bca3) ||
+        (cp >= 0x1d173 && cp <= 0x1d17a) || cp == 0xe0001 ||
+        (cp >= 0xe0020 && cp <= 0xe007f)) return false;
+    if ((cp >= 0x0300 && cp <= 0x036f) || (cp >= 0x0483 && cp <= 0x0489) ||
+        (cp >= 0x0591 && cp <= 0x05bd) || cp == 0x05bf ||
+        (cp >= 0x05c1 && cp <= 0x05c2) || (cp >= 0x05c4 && cp <= 0x05c5) ||
+        cp == 0x05c7 || (cp >= 0x0610 && cp <= 0x061a) ||
+        (cp >= 0x064b && cp <= 0x065f) || cp == 0x0670 ||
+        (cp >= 0x06d6 && cp <= 0x06dc) || (cp >= 0x06df && cp <= 0x06e4) ||
+        (cp >= 0x06e7 && cp <= 0x06e8) || (cp >= 0x06ea && cp <= 0x06ed) ||
+        (cp >= 0x1ab0 && cp <= 0x1aff) || (cp >= 0x1dc0 && cp <= 0x1dff) ||
+        (cp >= 0x20d0 && cp <= 0x20ff) || (cp >= 0xfe00 && cp <= 0xfe0f) ||
+        (cp >= 0xfe20 && cp <= 0xfe2f) || (cp >= 0xe0100 && cp <= 0xe01ef))
+        return false;
+    return true;
+}
+static size_t cf_rust_debug_utf8(uint32_t cp, char *out) {
+    if (cp < 0x80) { out[0] = (char)cp; return 1; }
+    if (cp < 0x800) { out[0] = (char)(0xC0 | (cp >> 6)); out[1] = (char)(0x80 | (cp & 0x3F)); return 2; }
+    if (cp < 0x10000) { out[0] = (char)(0xE0 | (cp >> 12)); out[1] = (char)(0x80 | ((cp >> 6) & 0x3F)); out[2] = (char)(0x80 | (cp & 0x3F)); return 3; }
+    out[0] = (char)(0xF0 | (cp >> 18)); out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F)); out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+static size_t cf_rust_debug_u_esc(uint32_t cp, char *out) {
+    static const char hex[] = "0123456789abcdef";
+    char digits[8];
+    int n = 0;
+    if (cp == 0) digits[n++] = '0';
+    while (cp) { digits[n++] = hex[cp & 0xF]; cp >>= 4; }
+    size_t o = 0;
+    out[o++] = '\\'; out[o++] = 'u'; out[o++] = '{';
+    while (n) out[o++] = digits[--n];
+    out[o++] = '}';
+    return o;
+}
+static size_t cf_rust_debug_esc_cp(uint32_t cp, char quote, char *out) {
+    if (cp == '\\') { out[0] = '\\'; out[1] = '\\'; return 2; }
+    if (cp == (uint32_t)(unsigned char)quote) { out[0] = '\\'; out[1] = quote; return 2; }
+    if (cp == '\t') { out[0] = '\\'; out[1] = 't'; return 2; }
+    if (cp == '\r') { out[0] = '\\'; out[1] = 'r'; return 2; }
+    if (cp == '\n') { out[0] = '\\'; out[1] = 'n'; return 2; }
+    if (cp == 0) { out[0] = '\\'; out[1] = '0'; return 2; }
+    if (cf_rust_debug_cp_printable(cp)) return cf_rust_debug_utf8(cp, out);
+    return cf_rust_debug_u_esc(cp, out);
+}
+int cf_rust_debug_escape_char(uint32_t cp, char *out) {
+    if (!out) return 0;
+    return (int)cf_rust_debug_esc_cp(cp, '\'', out);
+}
+char *cf_rust_str_debug_escape(const char *s, size_t len, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!s) len = 0;
+    if (len > ((size_t)-1 - 1) / 10) return 0;
+    char *out = (char *)malloc(len * 10 + 1);
+    if (!out) return 0;
+    const unsigned char *u = (const unsigned char *)s;
+    size_t i = 0, o = 0;
+    while (i < len) {
+        uint32_t cp = 0;
+        size_t n = cf_utf8_decode_cp(u, len, i, &cp);
+        if (!n) break;
+        if (n == 1 && u[i] >= 0x80) cp = 0xFFFD;
+        o += cf_rust_debug_esc_cp(cp, '"', out + o);
+        i += n;
+    }
+    out[o] = '\0';
+    if (out_len) *out_len = o;
+    return out;
+}
+char *cf_rust_str_trim_pat(const char *s, size_t len, const char *pat,
+                           size_t plen, int mode, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!s) len = 0;
+    if (!pat) plen = 0;
+    size_t start = 0, end = len;
+    if (plen > 0) {
+        if (mode != 2) {
+            while (end - start >= plen && memcmp(s + start, pat, plen) == 0)
+                start += plen;
+        }
+        if (mode != 1) {
+            while (end - start >= plen && memcmp(s + end - plen, pat, plen) == 0)
+                end -= plen;
+        }
+    }
+    if (out_len) *out_len = end - start;
+    return (char *)(s + start);
+}
+long long cf_rust_str_find(const char *s, size_t len, const char *needle,
+                           size_t nlen, int from_end) {
+    if (!s) len = 0;
+    if (!needle) nlen = 0;
+    if (nlen == 0) return from_end ? (long long)len : 0;
+    if (nlen > len) return -1;
+    if (from_end) {
+        for (size_t i = len - nlen + 1; i-- > 0;) {
+            if (memcmp(s + i, needle, nlen) == 0) return (long long)i;
+        }
+        return -1;
+    }
+    for (size_t i = 0; i + nlen <= len; i++) {
+        if (memcmp(s + i, needle, nlen) == 0) return (long long)i;
+    }
+    return -1;
+}
+int cf_rust_str_split_next(const char *s, size_t len, const char *sep,
+                           size_t seplen, int from_end, size_t *cursor,
+                           size_t *phase, int *flags, size_t *out_start,
+                           size_t *out_end) {
+    if (flags && (*flags & 2)) return 0;
+    if (!s) len = 0;
+    if (!sep) seplen = 0;
+    if (seplen == 0) {
+        if (!from_end) {
+            if (!phase || *phase == 0) {
+                if (phase) *phase = 1;
+                if (cursor) *cursor = 0;
+                if (out_start) *out_start = 0;
+                if (out_end) *out_end = 0;
+                return 1;
+            }
+            size_t cur = cursor ? *cursor : 0;
+            if (cur < len) {
+                unsigned char c = (unsigned char)s[cur];
+                size_t n = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+                if (cur + n > len) n = len - cur;
+                if (out_start) *out_start = cur;
+                if (out_end) *out_end = cur + n;
+                if (cursor) *cursor = cur + n;
+                return 1;
+            }
+            if (flags) *flags |= 2;
+            if (out_start) *out_start = len;
+            if (out_end) *out_end = len;
+            return 1;
+        }
+        if (!phase || *phase == 0) {
+            if (phase) *phase = 1;
+            if (cursor) *cursor = len;
+            if (out_start) *out_start = len;
+            if (out_end) *out_end = len;
+            return 1;
+        }
+        {
+            size_t cur = cursor ? *cursor : len;
+            if (cur > 0) {
+                size_t start = cur - 1;
+                while (start > 0 &&
+                       (((unsigned char)s[start] & 0xC0u) == 0x80u))
+                    start--;
+                if (out_start) *out_start = start;
+                if (out_end) *out_end = cur;
+                if (cursor) *cursor = start;
+                return 1;
+            }
+            if (flags) *flags |= 2;
+            if (out_start) *out_start = 0;
+            if (out_end) *out_end = 0;
+            return 1;
+        }
+    }
+    if (!from_end) {
+        size_t cur = cursor ? *cursor : 0;
+        if (cur > len) return 0;
+        for (size_t i = cur; i + seplen <= len; i++) {
+            if (memcmp(s + i, sep, seplen) == 0) {
+                if (out_start) *out_start = cur;
+                if (out_end) *out_end = i;
+                if (cursor) *cursor = i + seplen;
+                return 1;
+            }
+        }
+        if (out_start) *out_start = cur;
+        if (out_end) *out_end = len;
+        if (cursor) *cursor = len + 1;
+        if (flags) *flags |= 2;
+        return 1;
+    }
+    {
+        size_t cur = cursor ? *cursor : len;
+        if (cur > len) return 0;
+        int found = 0;
+        size_t at = 0;
+        if (cur >= seplen) {
+            for (size_t i = cur - seplen + 1; i-- > 0;) {
+                if (memcmp(s + i, sep, seplen) == 0) {
+                    at = i;
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        if (found) {
+            if (out_start) *out_start = at + seplen;
+            if (out_end) *out_end = cur;
+            if (cursor) *cursor = at;
+            return 1;
+        }
+        if (out_start) *out_start = 0;
+        if (out_end) *out_end = cur;
+        if (flags) *flags |= 2;
+        return 1;
+    }
+}
+int cf_rust_str_matches_at(const char *s, size_t len, const char *needle,
+                           size_t nlen, size_t pos) {
+    if (!s || !needle || pos > len || nlen > len - pos) return 0;
+    return memcmp(s + pos, needle, nlen) == 0;
+}
+char *cf_rust_str_replace(const char *s, size_t len, const char *from,
+                          size_t flen, const char *to, size_t tlen,
+                          size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!s) len = 0;
+    if (!from) flen = 0;
+    if (!to) tlen = 0;
+    size_t cap = len + 1;
+    if (flen && tlen > flen) cap = len + (len / flen + 1) * (tlen - flen) + 1;
+    if (cap > ((size_t)-1 - 1) / 2) return 0;
+    char *out = (char *)malloc(cap ? cap : 1);
+    if (!out) return 0;
+    size_t o = 0, i = 0;
+    if (flen == 0) {
+        memcpy(out, s, len);
+        o = len;
+    } else {
+        while (i < len) {
+            if (i + flen <= len && memcmp(s + i, from, flen) == 0) {
+                if (o + tlen + 1 > cap) {
+                    size_t ncap = (o + tlen + 1) * 2;
+                    char *nb = (char *)realloc(out, ncap);
+                    if (!nb) { free(out); return 0; }
+                    out = nb; cap = ncap;
+                }
+                if (tlen) memcpy(out + o, to, tlen);
+                o += tlen;
+                i += flen;
+            } else {
+                if (o + 2 > cap) {
+                    size_t ncap = cap * 2;
+                    char *nb = (char *)realloc(out, ncap);
+                    if (!nb) { free(out); return 0; }
+                    out = nb; cap = ncap;
+                }
+                out[o++] = s[i++];
+            }
+        }
+    }
+    out[o] = '\0';
+    if (out_len) *out_len = o;
+    return out;
+}
+char *cf_rust_str_case(const char *s, size_t len, int upper, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!s) len = 0;
+    char *out = (char *)malloc(len + 1);
+    if (!out) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (upper) { if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 32); }
+        else { if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32); }
+        out[i] = (char)c;
+    }
+    out[len] = '\0';
+    if (out_len) *out_len = len;
+    return out;
+}
+int cf_rust_fs_write(const char *path, size_t pathlen, const char *data,
+                     size_t len) {
+    if (!path) return -1;
+    char *p = (char *)malloc(pathlen + 1);
+    if (!p) return -1;
+    memcpy(p, path, pathlen);
+    p[pathlen] = '\0';
+    FILE *f = fopen(p, "wb");
+    free(p);
+    if (!f) return -1;
+    int ok = 0;
+    if (len && fwrite(data, 1, len, f) != len) ok = -1;
+    if (fclose(f) != 0) ok = -1;
+    return ok;
+}
+int cf_rust_fs_remove(const char *path, size_t pathlen) {
+    if (!path) return -1;
+    char *p = (char *)malloc(pathlen + 1);
+    if (!p) return -1;
+    memcpy(p, path, pathlen);
+    p[pathlen] = '\0';
+    int rc = remove(p);
+    free(p);
+    return rc;
+}
+int cf_rust_path_exists(const char *path, size_t pathlen, int kind) {
+    if (!path) return 0;
+    char *p = (char *)malloc(pathlen + 1);
+    if (!p) return 0;
+    memcpy(p, path, pathlen);
+    p[pathlen] = '\0';
+    FILE *f = fopen(p, "rb");
+    free(p);
+    if (!f) return 0;
+    if (kind == 0) { fclose(f); return 1; }
+    (void)fgetc(f);
+    int isdir = ferror(f) ? 1 : 0;
+    fclose(f);
+    if (kind == 2) return isdir;
+    if (kind == 1) return isdir ? 0 : 1;
+    return 1;
+}
 long cf_rust_read_line(void *strp) {
     if (!strp) return -1;
     char *line = NULL;
@@ -1473,6 +1827,19 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_rust_fd_write") == 0) return (void *)(uintptr_t)&cf_rust_fd_write;
     if (strcmp(name, "cf_rust_fs_read_file") == 0) return (void *)(uintptr_t)&cf_rust_fs_read_file;
     if (strcmp(name, "cf_rust_str_trim") == 0) return (void *)(uintptr_t)&cf_rust_str_trim;
+    if (strcmp(name, "cf_rust_str_find") == 0) return (void *)(uintptr_t)&cf_rust_str_find;
+    if (strcmp(name, "cf_rust_str_split_next") == 0) return (void *)(uintptr_t)&cf_rust_str_split_next;
+    if (strcmp(name, "cf_rust_str_trim_pat") == 0) return (void *)(uintptr_t)&cf_rust_str_trim_pat;
+    if (strcmp(name, "cf_rust_str_matches_at") == 0) return (void *)(uintptr_t)&cf_rust_str_matches_at;
+    if (strcmp(name, "cf_rust_str_replace") == 0) return (void *)(uintptr_t)&cf_rust_str_replace;
+    if (strcmp(name, "cf_rust_str_case") == 0) return (void *)(uintptr_t)&cf_rust_str_case;
+    if (strcmp(name, "cf_rust_fs_write") == 0) return (void *)(uintptr_t)&cf_rust_fs_write;
+    if (strcmp(name, "cf_rust_fs_remove") == 0) return (void *)(uintptr_t)&cf_rust_fs_remove;
+    if (strcmp(name, "cf_rust_path_exists") == 0) return (void *)(uintptr_t)&cf_rust_path_exists;
+    if (strcmp(name, "cf_rust_str_next_word") == 0) return (void *)(uintptr_t)&cf_rust_str_next_word;
+    if (strcmp(name, "cf_rust_str_count_words") == 0) return (void *)(uintptr_t)&cf_rust_str_count_words;
+    if (strcmp(name, "cf_rust_debug_escape_char") == 0) return (void *)(uintptr_t)&cf_rust_debug_escape_char;
+    if (strcmp(name, "cf_rust_str_debug_escape") == 0) return (void *)(uintptr_t)&cf_rust_str_debug_escape;
     if (strcmp(name, "cf_rust_read_line") == 0) return (void *)(uintptr_t)&cf_rust_read_line;
     if (strcmp(name, "cf_rust_collect_range") == 0) return (void *)(uintptr_t)&cf_rust_collect_range;
     if (strcmp(name, "cf_rust_fmt_f64") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f64;

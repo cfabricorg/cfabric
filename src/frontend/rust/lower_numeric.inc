@@ -1347,6 +1347,32 @@ static Value convert(Lower *l, Type t, Value v) {
     if (t.kind == RS_TY_PTR && record(l, from)) {
         return value(t, v.w);
     }
+    if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_STRUCT &&
+        t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
+        from.id >= 0 && (size_t)from.id < l->mod->struct_count) {
+        const RsStructDef *td = &l->mod->structs[t.id];
+        const RsStructDef *fd = &l->mod->structs[from.id];
+        bool tb = RS_STR_EQ(td->name, td->name_len, "Box") ||
+                  RS_STR_PREFIX_GT(td->name, td->name_len, "Box__");
+        bool fb = RS_STR_EQ(fd->name, fd->name_len, "Box") ||
+                  RS_STR_PREFIX_GT(fd->name, fd->name_len, "Box__");
+        if (tb && fb && td->template_arg_count >= 1 && fd->template_arg_count >= 1 &&
+            td->template_args[0] == RS_TY_STRUCT &&
+            fd->template_args[0] == RS_TY_STRUCT &&
+            td->template_arg_sids[0] >= 0 && fd->template_arg_sids[0] >= 0) {
+            int dsid = td->template_arg_sids[0];
+            int ssid = fd->template_arg_sids[0];
+            if ((size_t)dsid < l->mod->struct_count &&
+                (size_t)ssid < l->mod->struct_count &&
+                dst_unsizing_fields(l, dsid, ssid, NULL)) {
+                Wire srcptr = load(scalar(RS_TY_PTR), v.w, 0);
+                Wire frame_dst = dst_frame_from_sized(l, dsid, ssid, srcptr);
+                Wire dest = frame(l, t);
+                store(scalar(RS_TY_PTR), dest, 0, frame_dst);
+                return value(t, dest);
+            }
+        }
+    }
     if ((t.kind == RS_TY_STRUCT || t.kind == RS_TY_ENUM) &&
         from.kind == RS_TY_STRUCT && from.id >= 0 &&
         (size_t)from.id < l->mod->struct_count) {

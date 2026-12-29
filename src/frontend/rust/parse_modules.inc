@@ -2283,7 +2283,7 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
         mlen = orig_len;
     } else {
         static const char *const prelude_structs[] = {
-            "Box", "Vec", "String", "OsString", "Utf8Error", "FromUtf8Error",
+            "Box", "Vec", "String", "OsString", "OsStr", "Path", "PathBuf", "Utf8Error", "FromUtf8Error",
             "Arc", "Rc", "Mutex", "RefCell",
             "Command", "Output", "ExitStatus", "Args", "Stdout", "Stderr",
             "HashMap", "BTreeMap", "VecDeque"
