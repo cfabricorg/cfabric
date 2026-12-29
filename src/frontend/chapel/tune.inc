@@ -17,8 +17,10 @@ static bool tune_same_output(const char *a, const char *b) {
 static void chapel_tune_validate(const ChapelTuneOptions *t, const ChapelOptions *options,
                                  const char *input, const char *output) {
     if (!t->rows || !t->cols) cf_die(0, "--gpu-tune requires --gpu-rows=N and --gpu-cols=N");
-    if (t->rows > INT32_MAX / t->cols || (uint64_t)t->rows * t->cols > SIZE_MAX / sizeof(float))
-        cf_die(0, "--gpu-tune shape exceeds vector indexing limits");
+    if (!profile_shape_fits(t->rows, t->cols, t->batch))
+        cf_die(0, "--gpu-tune shape exceeds projection indexing limits");
+    if (t->batch && options->schedule && options->schedule != CH_SCHEDULE_THREAD)
+        cf_die(0, "--gpu-batch requires a thread schedule");
     if (options->schedule == CH_SCHEDULE_AUTO)
         cf_die(0, "--gpu-tune selects the schedule, use thread or warp only with --gpu-tune-param");
     if (input && output && same_file(input, output)) cf_die(0, "PTX output is the input source file");
@@ -46,10 +48,10 @@ typedef struct {
     CfCudaDriver cu;
     char gpu[256];
     CfCudaPtr args, output;
-    float *result, expected[16];
+    float *result, expected[7][16];
 } TuneRun;
 
-static const char *tune_format(const ChapelOptions *options, const char *name) {
+static const char *tune_format(const ChapelOptions *options, const char *name, const char *fallback) {
     for (int i = 0; i < options->count; i++) {
         const char *s = options->settings[i];
         if (CF_CSTR_PREFIX(s, "ProjectionConfig.")) s += 17;
@@ -59,11 +61,18 @@ static const char *tune_format(const ChapelOptions *options, const char *name) {
             return value + 1;
         cf_die(0, "--gpu-tune expects -s%s=FP32, FP16 or BF16", name);
     }
-    return "FP32";
+    return fallback;
 }
 
 static void tune_variants(TuneRun *run, const ChapelOptions *options) {
     const ChapelTuneOptions *t = run->options;
+    if (t->batch && !t->naxes) {
+        /* No width specialization for a nested batch loop. Compare
+         * block sizes for the original kernel without adding settings. */
+        run->count = 1;
+        profile_kernel(true, 0, run->kernels[0].name);
+        return;
+    }
     char width[16];
     snprintf(width, sizeof(width), "%u", t->cols);
     const char *widths[] = {"0", width}, *unroll[] = {"false", "true"}, *mapping[] = {"thread", "warp"};
@@ -175,19 +184,21 @@ static void chapel_tune(const ChapelTuneOptions *t, const ChapelOptions *options
         for (unsigned i = 0; i < space.count; i++) search.axes[search.naxes++] = space.axes[i];
     }
     t = &search;
-    if (!t->naxes && options->schedule)
+    if (!t->naxes && !t->batch && options->schedule)
         cf_die(0, "--gpu-tune selects the schedule unless @tune or --gpu-tune-param supplies the search");
     TuneRun run = {.options = t};
     ChapelProfile *p = &run.profile;
     p->rows = t->rows;
     p->cols = t->cols;
-    p->features = tune_format(options, "inputFormat");
-    p->weights = tune_format(options, "weightFormat");
+    p->batch = t->batch;
+    p->features = tune_format(options, "inputFormat", "FP32");
+    p->weights = tune_format(options, "weightFormat", t->batch ? "BF16" : "FP32");
     tune_variants(&run, options);
     char directory[PATH_MAX];
     ChapelOptions candidate = *options;
     candidate.cache_dir = tune_directory(options->cache_dir, directory);
     candidate.tuning = true;
+    candidate.tuning_batch = t->batch != 0;
     candidate.packed_features = strcmp(p->features, "FP32") != 0;
     candidate.packed_weights = strcmp(p->weights, "FP32") != 0;
     for (int i = 0; i < run.count; i++) {
@@ -204,7 +215,7 @@ static void chapel_tune(const ChapelTuneOptions *t, const ChapelOptions *options
     TuneKernel *winner = &run.kernels[choice.kernel];
     if (!cf_gpu_restore_source(winner->ptx, strlen(winner->ptx))) cf_die(0, "cannot emit tuned PTX");
     p->threads = choice.threads;
-    p->specialization = profile_specialization(t->naxes != 0, choice.kernel);
+    p->specialization = p->batch ? "batch" : profile_specialization(t->naxes != 0, choice.kernel);
     chapel_report_profile(p, choice.warp ? CH_SCHEDULE_WARP : CH_SCHEDULE_THREAD);
     for (int i = 0; i < run.count; i++) free(run.kernels[i].ptx);
 }

@@ -1185,14 +1185,33 @@ static void check_tuning_abi(Parser *p) {
     Stmt *entry = grid_function(p);
     Symbol *arg = entry->symbol->params;
     Type expected[] = {p->options->packed_features ? U16 : F32,
-                       p->options->packed_weights ? U16 : F32, F32, I32, I32};
-    for (int i = 0; i < 5; i++, arg = arg->next_param) {
+                       p->options->packed_weights ? U16 : F32, F32, I32, I32, I32};
+    bool batch = p->options->tuning_batch;
+    int count = batch ? 6 : 5;
+    Symbol *args[6];
+    for (int i = 0; i < count; i++, arg = arg->next_param) {
+        args[i] = arg;
         if (!arg || arg->type != expected[i] || arg->pointer != (i < 3) ||
             (i < 3 && arg->immutable != (i < 2)) || arg->view || arg->domain || arg->borrowed ||
             (i == 3 && (entry->body->high->kind != VARIABLE || entry->body->high->symbol != arg)) ||
-            (i == 4 && arg->next_param))
-            ch_error(p, entry->token, "--gpu-tune expects a vector projection (x, weights, output, rows, cols)");
+            (i + 1 == count && arg->next_param))
+            ch_error(p, entry->token, batch ? "--gpu-batch expects (x, weights, output, rows, cols, batch)" :
+                     "--gpu-tune expects a vector projection (x, weights, output, rows, cols)");
     }
+    if (batch) {
+        Stmt *loop = entry->body->body;
+        if (!grid_matrix(entry->body) || loop->high->symbol != args[5] ||
+            loop->body->kind != ASSIGN || loop->body->value->right->symbol != args[4])
+            ch_error(p, entry->token, "--gpu-batch requires a dense batched dot product");
+        Expr *product = loop->body->value->left;
+        Expr *x = product->left, *w = product->right;
+        if (x->kind == PACKED_LOAD) x = x->left;
+        if (w->kind == PACKED_LOAD) w = w->left;
+        if (x->symbol != args[0] || w->symbol != args[1])
+            ch_error(p, entry->token, "--gpu-batch expects features before weights");
+    }
+    if (!batch && grid_matrix(entry->body))
+        ch_error(p, entry->token, "batched projections require --gpu-batch");
     if (p->options->schedule == CH_SCHEDULE_WARP && !simd_store(entry->body))
         ch_error(p, entry->token, "--gpu-tune warp schedule needs a row reduction");
 }

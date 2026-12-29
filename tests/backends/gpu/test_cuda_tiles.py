@@ -1008,8 +1008,8 @@ def native_compiler_tuning(tmp, gpu):
         assert bool(result.returncode) == failure, result.stderr
         return result.stderr
 
-    def replay(source):
-        result = subprocess.run([*base, '--gpu-profile='+str(profile), source], capture_output=True,
+    def replay(source, *opts):
+        result = subprocess.run([*base, *opts, '--gpu-profile='+str(profile), source], capture_output=True,
                                 env=dict(env, CUDA_VISIBLE_DEVICES=''), check=True)
         assert result.stdout == output.read_bytes()
 
@@ -1092,6 +1092,27 @@ def native_compiler_tuning(tmp, gpu):
     assert '.reqntid '+record['selected'].split('-')[1]+', 1, 1' in output.read_text()
     replay(custom)
     assert 'cache hit' in tune('--gpu-cols=8', source=custom)
+    batch = ROOT/'examples/chapel/project_batch.chpl'
+    flags = ['--gpu-cols=17', '--gpu-batch=9']
+    report = tune(*flags, source=batch)
+    assert 'batch=9' in report and 'candidates=3' in report
+    key = json.loads(profile.read_bytes())['key']
+    assert key['version'] == 8 and key['batch'] == 9 and key['blockMode'] == 'search'
+    assert key['weights'] == 'BF16'
+    replay(batch)
+    assert 'cache hit' in tune(*flags, source=batch)
+    assert 'measured' in tune('--gpu-cols=17', '--gpu-batch=10', source=batch)
+
+    custom.write_text(batch.read_text().replace('use CTypes;', '''use CTypes;
+        @tune(64, 128) config param threads=128;
+        @tune(1, 3) config param chunk=1;''').replace(
+        'forall row', '@gpu.blockSize(threads) @gpu.itersPerThread(chunk) forall row'))
+    flags += ['-M'+str(batch.parent), '-sinputFormat=FP16', '-sweightFormat=FP32']
+    report = tune(*flags, source=custom)
+    assert 'candidates=4' in report and '-schunk=' in report
+    key = json.loads(profile.read_bytes())['key']
+    assert key['blockMode'] == 'required' and key['threads'] == [64, 64, 128, 128]
+    replay(custom, '-M'+str(batch.parent))
     print('Native compiler tuning, custom axes, verification, cache and offline replay passed')
 
 

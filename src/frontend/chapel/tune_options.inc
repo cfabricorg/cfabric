@@ -1,7 +1,7 @@
 /* CLI state stays out of normal frontend and library builds. */
 typedef struct {
     bool enabled, requested, retune;
-    unsigned rows, cols, repeats, device, naxes;
+    unsigned rows, cols, batch, repeats, device, naxes;
     const char *profile_out, *axes[CH_TUNE_AXES];
 } ChapelTuneOptions;
 
@@ -24,6 +24,7 @@ static bool chapel_tune_option(const char *arg, ChapelTuneOptions *t) {
     else if (!strcmp(arg, "--gpu-retune")) t->retune = true;
     else if (CF_CSTR_PREFIX(arg, "--gpu-rows=")) t->rows = tune_number(arg, false);
     else if (CF_CSTR_PREFIX(arg, "--gpu-cols=")) t->cols = tune_number(arg, false);
+    else if (CF_CSTR_PREFIX(arg, "--gpu-batch=")) t->batch = tune_number(arg, false);
     else if (CF_CSTR_PREFIX(arg, "--gpu-device=")) t->device = tune_number(arg, true);
     else if (CF_CSTR_PREFIX(arg, "--gpu-repeats=")) t->repeats = tune_number(arg, false);
     else if (CF_CSTR_PREFIX(arg, "--gpu-profile-out=")) {

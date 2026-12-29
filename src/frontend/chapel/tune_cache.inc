@@ -29,7 +29,10 @@ static char *tune_key(const TuneRun *run) {
     if (!f) cf_die(0, "cannot create tuning key");
     const ChapelProfile *p = &run->profile;
     const ChapelTuneOptions *t = run->options;
-    fprintf(f, "{\"cols\":%u,\"features\":\"%s\",\"gpu\":{\"driver\":%u,\"name\":",
+    fputc('{', f);
+    if (p->batch) fprintf(f, "\"batch\":%u,\"blockMode\":\"%s\",", p->batch,
+                          p->required[0] ? "required" : "search");
+    fprintf(f, "\"cols\":%u,\"features\":\"%s\",\"gpu\":{\"driver\":%u,\"name\":",
             p->cols, p->features, p->driver);
     json_quote(f, run->gpu);
     fprintf(f, ",\"sm\":%u,\"uuid\":\"%s\"}", p->sm, p->uuid);
@@ -54,7 +57,7 @@ static char *tune_key(const TuneRun *run) {
         for (int k = 0; k < run->count; k++) fprintf(f, "%s%u", k ? "," : "", p->required[k]);
     } else fputs("64,128,256", f);
     fprintf(f, "],\"trials\":%d,\"version\":%d,\"weights\":\"%s\"}", CF_TUNE_TRIALS,
-            p->required[0] ? 7 : t->naxes ? 6 : 5, p->weights);
+            p->batch ? 8 : p->required[0] ? 7 : t->naxes ? 6 : 5, p->weights);
     if (fclose(f)) cf_die(0, "cannot write tuning key");
     return data;
 }

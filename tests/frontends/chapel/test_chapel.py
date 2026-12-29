@@ -1137,7 +1137,7 @@ class Chapel(unittest.TestCase):
             plain = run(*flags, src)
             self.assertEqual(plain.returncode, 0, plain.stderr)
             self.assertNotIn("Chapel CUDA tune", plain.stderr)
-            for args in (shape, ["--gpu-device=0"], ["--gpu-retune"], ["--gpu-profile-out=" + str(path)],
+            for args in (shape, ["--gpu-batch=2"], ["--gpu-device=0"], ["--gpu-retune"], ["--gpu-profile-out=" + str(path)],
                          ["--gpu-tune-param=fixedCols=0,8"]):
                 result = run(*flags, *args, src)
                 self.assertNotEqual(result.returncode, 0)
@@ -1150,6 +1150,9 @@ class Chapel(unittest.TestCase):
                 (["--gpu-profile-out=" + str(path)], "separate"),
                 (["--gpu-profile-out=" + str(src)], "separate"),
                 (["--gpu-rows=0"], "invalid GPU tuning"),
+                (["--gpu-batch=0"], "invalid GPU tuning"),
+                (["--gpu-batch=2147483647"], "indexing limits"),
+                (["--gpu-batch=2", "--gpu-schedule=warp"], "thread schedule"),
                 (["--gpu-cols=-1"], "invalid GPU tuning"),
                 (["--gpu-device=-1"], "invalid GPU tuning"),
                 (["--gpu-repeats=3x"], "invalid GPU tuning"),
@@ -1160,6 +1163,7 @@ class Chapel(unittest.TestCase):
             ]
             if sys.platform.startswith("linux"):
                 failures += [
+                    (["--gpu-batch=2"], "--gpu-batch expects"),
                     (["-sColumnCount=int(64)"], "expects a vector projection"),
                     (["-sunroll"], "controls -sunroll"),
                     (["--gpu-tune-param=unroll=true,"], "invalid --gpu-tune-param"),

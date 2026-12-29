@@ -408,8 +408,9 @@ static void print_usage(void) {
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
 #if CF_FRONTEND_CHAPEL
         "  --gpu-schedule=auto|thread|warp  Select a Chapel CUDA row reduction schedule\n"
-        "  --gpu-tune              Benchmark a Chapel CUDA vector projection (off by default)\n"
+        "  --gpu-tune              Benchmark a Chapel CUDA projection (off by default)\n"
         "  --gpu-rows=N --gpu-cols=N  Set the projection shape for --gpu-tune\n"
+        "  --gpu-batch=N           Tune a six-argument batched Chapel projection\n"
         "  --gpu-device=N --gpu-repeats=N  Tuning device and launches per trial (0 and 64)\n"
         "  @tune(v1,v2)            CFabric Chapel config param choices for --gpu-tune\n"
         "  --gpu-tune-param=NAME=v1,v2  Search explicit Chapel settings (repeat for more axes)\n"
@@ -6122,7 +6123,7 @@ static int run_cli(int argc, char **argv) {
         if (gpu_blocks != 1 || gpu_threads != 1 || gpu_nargs)
             cf_die(0, "--gpu-tune selects the launch geometry and supplies the arguments");
         if (g_cf.gpu_tensor_cores || g_cf.gpu_inline_args || (g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_PERSIST)))
-            cf_die(0, "--gpu-tune requires the standard vector projection ABI");
+            cf_die(0, "--gpu-tune requires the standard vector or batch projection ABI");
         chapel_tune_validate(&ch_tune, &chapel_options, input_arg, out_path);
     }
     if (chapel_options.profile_path) {
@@ -6130,7 +6131,7 @@ static int run_cli(int argc, char **argv) {
             !(g_cf.cli_flags & CLI_GPU_AUTOLOOP))
             cf_die(0, "--gpu-profile requires Chapel --gpu=cuda --gpu-auto-loop");
         if (chapel_options.schedule || g_cf.gpu_tensor_cores || g_cf.gpu_inline_args)
-            cf_die(0, "--gpu-profile selects the schedule and requires the standard vector projection ABI");
+            cf_die(0, "--gpu-profile selects the schedule and requires the standard vector or batch projection ABI");
         if (out_path && same_file(chapel_options.profile_path, out_path))
             cf_die(0, "--gpu-profile input and output must be different files");
         chapel_read_profile(&chapel_options, &profile);

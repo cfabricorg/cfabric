@@ -39,22 +39,28 @@ static void tune_encode(void *buffer, size_t i, const char *format, int value) {
 static void tune_inputs(TuneRun *run, CfCudaPtr *x, CfCudaPtr *weights) {
     ChapelProfile *p = &run->profile;
     CfCudaDriver *cu = &run->cu;
-    size_t xb = (size_t)p->cols * (!strcmp(p->features, "FP32") ? 4 : 2);
+    unsigned batch = p->batch ? p->batch : 1;
+    size_t xb = (size_t)batch * p->cols * (!strcmp(p->features, "FP32") ? 4 : 2);
     size_t wb = (size_t)p->cols * (!strcmp(p->weights, "FP32") ? 4 : 2);
-    size_t yb = p->rows * sizeof(float);
+    size_t yb = (size_t)batch * p->rows * sizeof(float);
     TUNE_CUDA(cu->alloc(x, xb));
     TUNE_CUDA(cu->alloc(weights, p->rows * wb));
     TUNE_CUDA(cu->alloc(&run->output, yb));
     void *vector = malloc(xb), *matrix = malloc(p->rows * wb);
     run->result = malloc(yb);
     if (!vector || !matrix || !run->result) cf_die(0, "--gpu-tune cannot allocate reference buffers");
-    for (unsigned i = 0; i < p->cols; i++) tune_encode(vector, i, p->features, (int)(i % 7) - 3);
+    /* Seven distinct inputs and sixteen rows of weights repeat across
+     * the shape. This checks every result with a bounded CPU reference. */
+    for (unsigned b = 0; b < batch; b++)
+        for (unsigned i = 0; i < p->cols; i++)
+            tune_encode(vector, (size_t)b * p->cols + i, p->features, (int)((i+b) % 7) - 3);
     for (unsigned r = 0; r < p->rows && r < 16; r++) {
         for (unsigned i = 0; i < p->cols; i++) {
             size_t j = (size_t)r * p->cols + i;
             int w = (int)((j*13 + r*3) % 17) - 8;
             tune_encode(matrix, j, p->weights, w);
-            run->expected[r] += ((int)(i % 7) - 3) * w;
+            for (unsigned b = 0; b < batch && b < 7; b++)
+                run->expected[b][r] += ((int)((i+b) % 7) - 3) * w;
         }
     }
     for (unsigned r = 16; r < p->rows; r += 16) {
@@ -65,7 +71,7 @@ static void tune_inputs(TuneRun *run, CfCudaPtr *x, CfCudaPtr *weights) {
     TUNE_CUDA(cu->upload(*weights, matrix, p->rows * wb));
     free(vector);
     free(matrix);
-    uint64_t slots[256] = {*x, *weights, run->output, p->rows, p->cols};
+    uint64_t slots[256] = {*x, *weights, run->output, p->rows, p->cols, p->batch};
     TUNE_CUDA(cu->alloc(&run->args, sizeof(slots)));
     TUNE_CUDA(cu->upload(run->args, slots, sizeof(slots)));
 }
@@ -84,7 +90,8 @@ static uint64_t tune_measure(void *context, size_t index) {
     unsigned rows = run->profile.rows, threads = run->profile.required[index % run->count];
     if (!threads) threads = ch_cuda_threads[index / run->count];
     unsigned blocks = ((uint64_t)rows * (k->warp ? 32 : 1) + threads - 1) / threads;
-    size_t bytes = rows * sizeof(float);
+    unsigned batch = run->profile.batch ? run->profile.batch : 1;
+    size_t bytes = (size_t)batch * rows * sizeof(float);
     tune_batch(run, k, blocks, threads);
     memset(run->result, 0xff, bytes);
     TUNE_CUDA(run->cu.upload(run->output, run->result, bytes));
@@ -93,10 +100,13 @@ static uint64_t tune_measure(void *context, size_t index) {
     tune_batch(run, k, blocks, threads);
     int64_t elapsed = cf_now_ns() - start;
     TUNE_CUDA(run->cu.download(run->result, run->output, bytes));
-    for (unsigned r = 0; r < rows; r++) {
-        if (run->result[r] != run->expected[r % 16])
-            cf_die(0, "--gpu-tune verification failed for %s-%u at row %u (got %g, expected %g)",
-                   k->name, threads, r, run->result[r], run->expected[r % 16]);
+    for (unsigned b = 0; b < batch; b++) {
+        for (unsigned r = 0; r < rows; r++) {
+            float got = run->result[(size_t)b * rows + r], expected = run->expected[b % 7][r % 16];
+            if (got != expected)
+                cf_die(0, "--gpu-tune verification failed for %s-%u at row %u batch %u (got %g, expected %g)",
+                       k->name, threads, r, b, got, expected);
+        }
     }
     return elapsed > 0 ? (uint64_t)elapsed : 0;
 }

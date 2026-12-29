@@ -21,7 +21,7 @@ typedef struct {
     unsigned profile_threads;
     const char *profile_ptx;
     /* Check the buffer ABI before executing a tuning candidate. */
-    bool tuning, packed_features, packed_weights;
+    bool tuning, tuning_batch, packed_features, packed_weights;
     int argc;
     char **argv;
 } ChapelOptions;

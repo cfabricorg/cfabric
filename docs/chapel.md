@@ -1651,7 +1651,7 @@ cache status. **Launch with the measured shape and storage formats.**
 A fixed or unrolled kernel reads exactly that many columns.
 
 Use this option only with trusted source. It executes each candidate on
-the selected device and is disabled by `--safe`. The current workload is
+the selected device and is disabled by `--safe`. The default workload is
 a dense matrix-vector product with the five arguments in
 [`project.chpl`](../examples/chapel/project.chpl). Rows and columns
 must be positive and their product must fit in `int(32)`. The compiler
@@ -1675,6 +1675,32 @@ shape, formats, timing settings and every candidate's PTX digest. It
 skips all kernel launches. A damaged timing entry triggers a new search.
 Rerun with `--gpu-retune` under representative load if clocks or competing
 workloads change. Export a profile to pin the choice for future builds.
+
+#### Tuning a batched projection
+
+Add `--gpu-batch=N` for the six-argument
+[`project_batch.chpl`](../examples/chapel/project_batch.chpl) kernel.
+The output contains N vectors of `rows` elements. The compiler tests
+64, 128 and 256 threads per block unless `@gpu.blockSize` specifies the
+legal size for each candidate. The batched path uses thread scheduling.
+It supports `@tune` and explicit parameter lists. Automatic fixed-width
+and warp variants are specific to single-vector projections.
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-tune \
+  --gpu-rows=131 --gpu-cols=17 --gpu-batch=9 \
+  --gpu-profile-out=batch.json -o batch.ptx examples/chapel/project_batch.chpl
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-profile=batch.json \
+  -o replay.ptx examples/chapel/project_batch.chpl
+```
+
+The example defaults to FP32 features and BF16 weights, following
+`ProjectionConfig`. Set `-sinputFormat` and `-sweightFormat` to change
+storage. Each pairwise product of rows, columns and batch size must
+fit in `int(32)`. The driver checks every output against the corresponding
+CPU dot product. Version 8 profiles include the batch size and block
+size policy. Tensor cores, bias, residual and activation variants are
+outside this search.
 
 #### Searching Chapel parameters
 
