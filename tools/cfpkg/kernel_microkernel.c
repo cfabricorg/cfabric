@@ -33,6 +33,7 @@
 #include <direct.h>
 typedef intptr_t mk_pid_t;
 #define mk_mkdir_one(path) _mkdir(path)
+#define access(path, mode) _access(path, mode)
 #else
 #include <sys/wait.h>
 #include <unistd.h>

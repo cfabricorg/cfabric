@@ -289,7 +289,13 @@ static void inject_termios(void) {
     HostField fields[] = {
         HOST_TYPED(termios, c_iflag, tcflag_t), HOST_TYPED(termios, c_oflag, tcflag_t),
         HOST_TYPED(termios, c_cflag, tcflag_t), HOST_TYPED(termios, c_lflag, tcflag_t),
+#ifdef __linux__
+        HOST_TYPED(termios, c_line, cc_t),
+#endif
         HOST_ARRAY(termios, c_cc, cc_t),
+#if defined(__APPLE__) || defined(__GLIBC__)
+        HOST_TYPED(termios, c_ispeed, speed_t), HOST_TYPED(termios, c_ospeed, speed_t),
+#endif
     };
     EMIT_HOST_STRUCT(termios, fields);
     DEFINE_HOST_INT(NCCS);

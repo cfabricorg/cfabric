@@ -441,7 +441,11 @@ uint16_t vala_virtual_target(VParser *p, const VFunction *function, uint16_t rec
 }
 
 void vala_emit_dispatch_tables(VParser *p) {
-    if (!g_cf.global_init_count || (g_cf.cli_flags & CLI_HOSTED_OBJ)) return;
+    /* Object output materializes these initializers as data relocations,
+     * but a JIT link with HOSTED_OBJ batching still executes in-process and
+     * needs the init core to populate class dispatch tables. */
+    if (!g_cf.global_init_count ||
+        ((g_cf.cli_flags & CLI_HOSTED_OBJ) && !cf_link_active())) return;
     g_cf.init_core_id = vala_native_core(p, "init_classes", 0);
     IPCore *core = p->core = &g_cf.cores[g_cf.init_core_id];
     core->start_node = g_cf.node_count;

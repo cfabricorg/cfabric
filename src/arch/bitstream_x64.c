@@ -1721,11 +1721,18 @@ static void x64_emit_sret_copy(uint32_t sz) {
         rex(true, X_RCX, 0, X_RAX); eb(0x8B); modrm_mem(X_RCX, X_RAX, -1, 0, d);
         rex(true, X_RCX, 0, X_R10); eb(0x89); modrm_mem(X_RCX, X_R10, -1, 0, d);
     } else if (sz > 16) {
-        x_mov_rr(X_RSI, X_RAX);
-        x_mov_rr(X_RDI, X_R10);
+        /* Copy with volatile GPRs only: RSI/RDI are callee-saved on Win64
+         * and must not be clobbered by a struct-returning callee. */
+        x_mov_rr(X_R11, X_RAX);             /* r11 = source cursor */
+        x_mov_rr(X_RDX, X_R10);             /* rdx = destination cursor */
         x_mov_ri64(X_RCX, sz);
-        eb(0xFC);             /* cld */
-        eb(0xF3); eb(0xA4);   /* rep movsb */
+        uint32_t loop = s_off;
+        rex(false, 0, 0, X_R11); eb(0x8A); modrm_mem(0, X_R11, -1, 0, 0); /* mov al, [r11] */
+        rex(false, 0, 0, X_RDX); eb(0x88); modrm_mem(0, X_RDX, -1, 0, 0); /* mov [rdx], al */
+        rex(true, 0, 0, X_R11); eb(0xFF); modrm_rr(0, X_R11);              /* inc r11 */
+        rex(true, 0, 0, X_RDX); eb(0xFF); modrm_rr(0, X_RDX);              /* inc rdx */
+        rex(true, 0, 0, X_RCX); eb(0xFF); modrm_rr(1, X_RCX);              /* dec rcx */
+        eb(0x75); eb((uint8_t)(int8_t)((int32_t)loop - (int32_t)(s_off + 1))); /* jnz loop */
     }
     x_mov_rr(X_RAX, X_R10);
 }
@@ -3399,27 +3406,31 @@ static void emit_one_core_x64(IPCore *core) {
             uint32_t def = g_cf.switch_tables[tid].default_lbl;
             int64_t  min_v = g_cf.switch_tables[tid].min_val;
             uint32_t entry_off = g_cf.switch_tables[tid].entry_offset;
+            /* Never adjust the input wire's own register in place: it may
+             * still be live after the switch.  Use the scratch registers
+             * rax (index), rdx (table base) and rcx (target). */
             int rn = load_xint(n->in0, X_RAX);
+            if (rn != X_RAX) x_mov_rr(X_RAX, rn);
             if (min_v > 0 && min_v <= 127) {
-                rex(true, 0, 0, rn); eb(0x83); modrm_rr(5, rn); eb((uint8_t)min_v);        /* sub rn, imm8 */
+                rex(true, 0, 0, X_RAX); eb(0x83); modrm_rr(5, X_RAX); eb((uint8_t)min_v);        /* sub rax, imm8 */
             } else if (min_v < 0 && -min_v <= 127) {
-                rex(true, 0, 0, rn); eb(0x83); modrm_rr(0, rn); eb((uint8_t)(-min_v));     /* add rn, imm8 */
+                rex(true, 0, 0, X_RAX); eb(0x83); modrm_rr(0, X_RAX); eb((uint8_t)(-min_v));     /* add rax, imm8 */
             } else if (min_v != 0) {
                 x_mov_ri64(X_RDX, (uint64_t)min_v);
-                rex(true, X_RDX, 0, rn); eb(0x29); modrm_rr(X_RDX, rn);                   /* sub rn, rdx */
+                rex(true, X_RDX, 0, X_RAX); eb(0x29); modrm_rr(X_RDX, X_RAX);                   /* sub rax, rdx */
             }
             if (cnt <= 127) {
-                rex(true, 0, 0, rn); eb(0x83); modrm_rr(7, rn); eb((uint8_t)cnt);         /* cmp rn, imm8 */
+                rex(true, 0, 0, X_RAX); eb(0x83); modrm_rr(7, X_RAX); eb((uint8_t)cnt);         /* cmp rax, imm8 */
             } else {
-                rex(true, 0, 0, rn); eb(0x81); modrm_rr(7, rn); e32(cnt);                 /* cmp rn, imm32 */
+                rex(true, 0, 0, X_RAX); eb(0x81); modrm_rr(7, X_RAX); e32(cnt);                 /* cmp rax, imm32 */
             }
             eb(0x0F); eb(0x83); add_xfix(XFIX_LBL_REL32, def);                            /* jae default */
             rex(true, X_RDX, 0, 0); eb(0x8D); eb(0x15);                                   /* lea rdx, [rip + disp32] */
             uint32_t lea_disp = s_off; e32(0);
-            int temp = (rn == X_RAX) ? X_RCX : X_RAX;
-            rex(true, temp, rn, X_RDX); eb(0x63); modrm_mem(temp, X_RDX, rn, 2, 0);        /* movsxd temp, [rdx + rn*4] */
-            rex(true, X_RDX, 0, temp); eb(0x01); modrm_rr(X_RDX, temp);                   /* add temp, rdx */
-            rex(true, temp, rn, temp); eb(0x8D); modrm_mem(temp, temp, rn, 2, 4);         /* lea temp, [temp + rn*4 + 4] */
+            int temp = X_RCX;
+            rex(true, temp, X_RAX, X_RDX); eb(0x63); modrm_mem(temp, X_RDX, X_RAX, 2, 0);  /* movsxd rcx, [rdx + rax*4] */
+            rex(true, X_RDX, 0, temp); eb(0x01); modrm_rr(X_RDX, temp);                   /* add rcx, rdx */
+            rex(true, temp, X_RAX, temp); eb(0x8D); modrm_mem(temp, temp, X_RAX, 2, 4);   /* lea rcx, [rcx + rax*4 + 4] */
             rex(false, 0, 0, temp); eb(0xFF); modrm_rr(4, temp);                          /* jmp temp */
             uint32_t table_base = s_off;
             for (uint32_t k = 0; k < cnt; k++)
