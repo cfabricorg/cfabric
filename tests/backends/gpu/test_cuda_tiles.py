@@ -1001,6 +1001,37 @@ def chapel_rectangular_grid(tmp, gpu):
     for blocks, threads in ((1, 64), (8, 128)):
         gpu.run(ptx, [values, out], [(0, 0), (1, 4), rows, cols], blocks, threads)
         assert list(out) == [-1] + [j*rows+i for i in range(rows) for j in range(cols)] + [-1]
+    # A reversed first axis in a padded column-major destination.
+    view = """use CTypes;
+        export proc scatter(x: c_ptrConst(real(32)), rows: int(32), cols: int(32),
+                            ref y: [0..<rows, 0..<cols] real(32)) {
+            forall (i, j) in {0..<rows, 0..<cols} do y[i,j] = x[i*cols+j];
+        }"""
+    ptx = compile_ptx(tmp/'scatter.ptx', view, '--lang=chapel', '--gpu-auto-loop')
+    pitch = rows+2
+    expected = [-1]*(cols*pitch)
+    out = (C.c_float*len(expected))(*expected)
+    for i in range(rows):
+        for j in range(cols):
+            expected[rows-i+j*pitch] = i*cols+j
+    gpu.run(ptx, [values, out], [(0, 0), rows, cols, (1, 0), rows, -1, pitch], 1, 64)
+    assert list(out) == expected
+    projection = """use CTypes;
+        extern proc __builtin_cfabric_bf16(bits: uint(16)): real(32);
+        export proc tile(x: c_ptrConst(real(32)), w: c_ptrConst(uint(16)),
+                         rows: int(32), cols: int(32), batch: int(32),
+                         ref y: [0..<batch, 0..<rows] real(32)) {
+            forall r in 0..<rows do foreach t in 0..<batch do
+                y[t,r] = + reduce [i in 0..<cols] (x[t*cols+i] * __builtin_cfabric_bf16(w[r*cols+i]));
+        }"""
+    if gpu.sm >= 80:
+        ptx = compile_ptx(tmp/'tile.ptx', projection, '--lang=chapel', '--gpu-auto-loop',
+                          '--gpu-tensor-cores')
+        x = (C.c_float*48)(*range(48))
+        w = (C.c_uint16*(rows*16))(*([0x3f80]*(rows*16)))
+        out = (C.c_float*(pitch*3))(*([-1]*(pitch*3)))
+        gpu.run(ptx, [x, w, out], [(0, 0), (1, 0), rows, 16, 3, (2, 0), 1, pitch, 1], 1, 64)
+        assert list(out) == sum(([-1]+[sum(x[t:t+16])]*rows+[-1] for t in (0, 16, 32)), [])
     print('Rectangular Chapel transpose and grid-stride tails passed')
 
 

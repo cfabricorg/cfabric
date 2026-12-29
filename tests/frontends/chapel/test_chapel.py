@@ -888,6 +888,52 @@ class Chapel(unittest.TestCase):
             else:
                 self.assertIn("up to 64", result.stderr)
 
+    def test_writable_export_views(self):
+        src = """
+            export proc adjust(rows: int(32), cols: int(32),
+                               ref x: [0..<rows] real(32),
+                               ref y: [0..<rows, 0..<cols] real(32)) {
+                forall i in 0..<rows {
+                    x[i] += 1.0:real(32);
+                    foreach j in 0..<cols do y[i,j] = x[i] + j:real(32);
+                }
+            }
+        """
+        self.reject(src.replace("ref x", "const ref x"), "cannot modify")
+        with tempfile.TemporaryDirectory() as d:
+            obj = Path(d) / "adjust.o"
+            result = run("-c", "-o", obj, "--lang=chapel", "-e", src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            harness = obj.with_suffix(".c")
+            harness.write_text("""
+                typedef long long I;
+                extern void adjust(int,int,float*,I,I,float*,I,I,I);
+                int main(void) {
+                    float x[]={-1,7,-1,3,-1}, y[15];
+                    for(int i=0;i<15;i++) y[i]=-1;
+                    adjust(0,3,x,3,-2,y,1,1,5);
+                    adjust(2,3,x,3,-2,y,1,1,5);
+                    if (x[1]!=8 || x[3]!=4 || x[0]!=-1 || x[2]!=-1 || x[4]!=-1) return 1;
+                    for(int i=0;i<15;i++) {
+                        int r=i%5;
+                        if(y[i]!=(r==1 || r==2 ? 4*r+i/5 : -1)) return 2;
+                    }
+                    return 0;
+                }
+            """)
+            binary = obj.with_suffix("")
+            subprocess.run(["cc", harness, obj, "-o", binary], check=True)
+            subprocess.run([binary], check=True, timeout=10)
+        vector = """
+            export proc inc(n: int(32), m: int(32), ref y: [0..<n] real(32)) {
+                forall i in 0..<n do y[i] = y[i] + 1.0:real(32);
+            }
+        """
+        flags = ["--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e"]
+        self.assertEqual(run(*flags, vector).returncode, 0)
+        self.assertIn("loop extent", run(*flags, vector.replace("0..<n do", "0..<m do")).stderr)
+        self.assertIn("require CUDA", run("--gpu=metal", *flags[1:], vector).stderr)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):
@@ -2348,7 +2394,7 @@ class Chapel(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(op, result.stdout)
         self.assertIn("// cf_arg in w f32 rows cols", result.stdout)
-        self.reject(src.read_text().replace("const ref w", "ref w"), "const ref")
+        self.reject(src.read_text().replace("const ref w", "w"), "ref or const ref")
         self.reject(src.read_text().replace("w[row, ..]", "w[row]"), "expected")
         self.reject(src.read_text().replace("w[row, ..]", "w[.., row]"), "common extent")
         indexed = src.read_text().replace("(x * w[row, ..])", "[i in 0..<cols] x[i] * w[row, i]")

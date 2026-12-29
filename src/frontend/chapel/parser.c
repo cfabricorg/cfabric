@@ -1319,7 +1319,7 @@ static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
             if (take(p, "[")) {
                 if (inline_proc) ch_error(p, arg, "unsupported inline array formal");
                 if (exported) {
-                    if (!readonly || !ref) ch_error(p, arg, "input view requires const ref");
+                    if (!ref) ch_error(p, arg, "exported view requires ref or const ref");
                     Domain *view = ch_alloc(p, sizeof(*view));
                     do {
                         if (view->rank >= MAX_RANK) ch_error(p, arg, "unsupported view rank");
@@ -1333,7 +1333,7 @@ static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
                     } while (take(p, ","));
                     expect(p, "]");
                     Type elem = type_expr(p);
-                    *next = bind(p, arg, elem, true);
+                    *next = bind(p, arg, elem, readonly);
                     (*next)->pointer = true;
                     (*next)->view = view;
                     next = &(*next)->next_param;

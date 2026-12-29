@@ -14,14 +14,20 @@ static bool rectangular_grid(Stmt *loop) {
     if (!store || store->next || store->kind != ASSIGN || strcmp(store->token.text, "=") ||
         !store->symbol->pointer || !store->target || store->target->kind != INDEX) return false;
     Expr *index = store->target->left;
-    if (index->kind != BINARY || strcmp(index->token.text, "+") ||
-        index->right->kind != VARIABLE || index->right->symbol != loop->indices[1]) return false;
-    Expr *base = index->left;
-    if (base->kind != BINARY || strcmp(base->token.text, "*") || base->left->kind != VARIABLE ||
-        base->left->symbol != loop->indices[0]) return false;
-    Expr *stride = base->right, *cols = d->hi[1];
-    if (stride->kind != cols->kind || (cols->kind == VARIABLE ? stride->symbol != cols->symbol :
-                                     strcmp(stride->token.text, cols->token.text))) return false;
+    Domain *view = store->symbol->view;
+    if (view) {
+        if (view->rank != 2 || !output_axis(index, loop->indices[0], view->hi[0], d->hi[0]) ||
+            !output_axis(store->target->right, loop->indices[1], view->hi[1], d->hi[1])) return false;
+    } else {
+        if (index->kind != BINARY || strcmp(index->token.text, "+") ||
+            index->right->kind != VARIABLE || index->right->symbol != loop->indices[1]) return false;
+        Expr *base = index->left;
+        if (base->kind != BINARY || strcmp(base->token.text, "*") || base->left->kind != VARIABLE ||
+            base->left->symbol != loop->indices[0]) return false;
+        Expr *stride = base->right, *cols = d->hi[1];
+        if (stride->kind != cols->kind || (cols->kind == VARIABLE ? stride->symbol != cols->symbol :
+                                         strcmp(stride->token.text, cols->token.text))) return false;
+    }
     for (Stmt *s = loop->body; s; s = s->next)
         if (!grid_expr(s->value, NULL, loop->symbol)) return false;
     return true;

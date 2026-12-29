@@ -127,6 +127,25 @@ uses `+ reduce (x * w[row, ..])`. Both operands use the same extent
 argument. The compiler lowers this directly to the indexed reduction,
 including on GPU targets. The caller supplies element offsets and strides.
 
+Use `ref` for a writable exported view. For example, the following kernel
+writes directly into a padded, transposed or reversed destination.
+
+```chapel
+export proc copyTile(rows: int(32), cols: int(32),
+                     const ref x: [0..<rows, 0..<cols] real(32),
+                     ref y: [0..<rows, 0..<cols] real(32)) {
+    forall (i, j) in {0..<rows, 0..<cols} do y[i,j] = x[i,j];
+}
+```
+
+The native and CUDA descriptor ABI for each array is a pointer, a signed
+64-bit element offset, then one signed 64-bit element stride per axis.
+The pointer for `ref` is writable. Callers must provide valid addresses,
+disjoint inputs and outputs, and distinct addresses for parallel writes.
+CUDA automatic loops require matching output dimensions and indices,
+including `y[t,row]` for batched projections. Writable descriptors are
+unavailable with autotuning and the Metal and HIP automatic launch paths.
+
 Selectors are evaluated once. Views borrow the original allocation and
 do not own or free it. The reduction reads both inputs directly.
 A whole-slice assignment that might overwrite an input snapshots its

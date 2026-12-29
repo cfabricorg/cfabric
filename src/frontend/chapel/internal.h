@@ -43,7 +43,7 @@ struct Symbol {
     Symbol *conversion;  /* Packed storage interpretation for host bindings. */
     Expr *param;
     Domain *domain;      /* Named domain or array shape. */
-    Domain *view;        /* Exported zero-based input with element strides. */
+    Domain *view;        /* Exported zero-based view with element strides. */
     bool shared, stack_storage;
     bool strided;       /* The formal can receive noncontiguous storage. */
     Symbol *slice;       /* Parent of an allocation-free rectangular view. */

@@ -792,6 +792,21 @@ static bool matrix_activation(Expr *e, Stmt *rows, Symbol *input) {
     }
 }
 
+/* Device views are unchecked descriptors. Require the store to cover the
+ * declared axes exactly. The caller supplies non-overlapping strides. */
+static bool output_axis(Expr *index, Symbol *iv, Expr *extent, Expr *bound) {
+    return index && index->kind == VARIABLE && index->symbol == iv &&
+           bound->kind == VARIABLE && extent->symbol == bound->symbol;
+}
+
+static bool matrix_output(Expr *target, Stmt *rows) {
+    Stmt *batch = rows->body;
+    Domain *view = target->symbol->view;
+    if (!view) return grid_index(target->left, batch->symbol, rows->high->symbol, rows->symbol);
+    return view->rank == 2 && output_axis(target->left, batch->symbol, view->hi[0], batch->high) &&
+           output_axis(target->right, rows->symbol, view->hi[1], rows->high);
+}
+
 static bool grid_matrix(Stmt *rows) {
     Stmt *batch = rows->body;
     if (!batch || batch->next || batch->kind != FOR_STMT || batch->domain || batch->inclusive ||
@@ -810,7 +825,7 @@ static bool grid_matrix(Stmt *rows) {
     if (!store || store->next || store->kind != ASSIGN || strcmp(store->token.text, "=") ||
         !store->symbol->pointer || store->symbol->type != F32 ||
         !store->target || store->target->kind != INDEX ||
-        !grid_index(store->target->left, batch->symbol, rows->high->symbol, rows->symbol)) return false;
+        !matrix_output(store->target, rows)) return false;
     if (input && (!uses_symbol(store->value, input) ||
                   !matrix_activation(store->value, rows, input))) return false;
     Expr *sum = dot->value;
@@ -842,7 +857,7 @@ static void check_shared_grid(Parser *p, Stmt *loop) {
         ch_error(p, loop->token, "shared arrays require CUDA and a fixed @gpu.blockSize");
     if (!put || put->kind != ASSIGN || put->symbol != alloc->symbol || strcmp(put->token.text, "=") ||
         !sync || sync->kind != SYNC_THREADS || !out || out->next || out->kind != ASSIGN ||
-        !out->symbol->pointer || out->symbol->shared || strcmp(out->token.text, "=") ||
+        !out->symbol->pointer || out->symbol->shared || out->symbol->view || strcmp(out->token.text, "=") ||
         out->target->left->kind != VARIABLE || out->target->left->symbol != loop->symbol ||
         !grid_expr(put->target->left, NULL, loop->symbol) || !grid_expr(put->value, NULL, loop->symbol) ||
         !grid_expr(out->value, NULL, loop->symbol) || put->value->kind == REDUCE || out->value->kind == REDUCE ||
@@ -887,6 +902,9 @@ static Stmt *grid_function(Parser *p) {
     }
     if (!entry) ch_error(p, p->token, "Chapel GPU forall needs an exported kernel");
     if (!*name) cf_gpu_set_kernel_filter(entry->symbol->name.text);
+    for (Symbol *a = entry->symbol->params; a; a = a->next_param)
+        if (a->view && !a->immutable && (g_cf.target_arch != ARCH_CUDA || p->options->tuning))
+            ch_error(p, a->name, "writable GPU views require CUDA without tuning");
     Stmt *loop = entry->body;
     if (loop && loop->kind == DECL && loop->domain && !loop->symbol->type && loop->next &&
         loop->next->kind == FOR_STMT && loop->next->domain == loop->domain) loop = loop->next;
@@ -931,6 +949,9 @@ static Stmt *grid_function(Parser *p) {
         !store->symbol->pointer || !store->target || store->target->kind != INDEX ||
         store->target->left->kind != VARIABLE || store->target->left->symbol != loop->symbol)
         ch_error(p, loop->token, "GPU forall needs local scalars and one output[i] = expression");
+    Domain *view = store->symbol->view;
+    if (view && (view->rank != 1 || !output_axis(store->target->left, loop->symbol, view->hi[0], loop->high)))
+        ch_error(p, loop->token, "expected output view matching the loop extent");
     if (store->value->kind == REDUCE) inplace = false;
     for (Stmt *s = loop->body; s; s = s->next)
         if (!grid_expr(s->value, inplace ? store->symbol : NULL, loop->symbol))
