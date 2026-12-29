@@ -54,6 +54,9 @@ static bool cache_key(Parser *p, const char *source, uint8_t digest[32]) {
      * argv. Different variants can have identical command lines. */
     if (options->profile_ptx || options->tuning) {
         fprintf(key, "profile/%u/%s%c", options->schedule, options->profile_ptx ? options->profile_ptx : "tune", 0);
+        if (g_cf.gpu_tensor_cores)
+            fprintf(key, "mma/%u/%u/%u%c", g_cf.gpu_packed_mma, g_cf.gpu_inline_args,
+                    options->mma_scalar_loads, 0);
         for (int i = 0; i < options->count; i++) fprintf(key, "%s%c", options->settings[i], 0);
     }
     /* Keep ordered options, including -M, -s, target features and the

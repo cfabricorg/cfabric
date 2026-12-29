@@ -17,8 +17,10 @@ static bool tune_same_output(const char *a, const char *b) {
 static void chapel_tune_validate(const ChapelTuneOptions *t, const ChapelOptions *options,
                                  const char *input, const char *output) {
     if (!t->rows || !t->cols) cf_die(0, "--gpu-tune requires --gpu-rows=N and --gpu-cols=N");
-    if (!profile_shape_fits(t->rows, t->cols, t->batch))
+    if (!profile_shape_fits(t->rows, t->cols, t->batch, g_cf.gpu_packed_mma))
         cf_die(0, "--gpu-tune shape exceeds projection indexing limits");
+    if (g_cf.gpu_tensor_cores && (!g_cf.gpu_packed_mma || !t->batch || (t->cols & 15) || options->schedule))
+        cf_die(0, "tensor-core tuning requires --gpu-tensor-cores=packed, --gpu-batch, a multiple of 16 columns and no explicit schedule");
     if (t->batch && options->schedule && options->schedule != CH_SCHEDULE_THREAD)
         cf_die(0, "--gpu-batch requires a thread schedule");
     if (options->schedule == CH_SCHEDULE_AUTO)
@@ -48,7 +50,8 @@ typedef struct {
     CfCudaDriver cu;
     char gpu[256];
     CfCudaPtr args, output;
-    float *result, expected[7][16];
+    uint64_t slots[6];
+    float *result, expected[7][17];
 } TuneRun;
 
 static const char *tune_format(const ChapelOptions *options, const char *name, const char *fallback) {
@@ -69,8 +72,9 @@ static void tune_variants(TuneRun *run, const ChapelOptions *options) {
     if (t->batch && !t->naxes) {
         /* No width specialization for a nested batch loop. Compare
          * block sizes for the original kernel without adding settings. */
-        run->count = 1;
-        profile_kernel(true, 0, run->kernels[0].name);
+        /* Compare paired and scalar feature loads on the same MMA layout. */
+        run->count = run->profile.mma ? 2 : 1;
+        for (int i = 0; i < run->count; i++) profile_kernel(true, i, run->kernels[i].name);
         return;
     }
     char width[16];
@@ -148,7 +152,8 @@ static unsigned tune_compile(TuneKernel *k, const ChapelOptions *options, const 
     if (pid < 0) cf_die(0, "cannot start tuning compile");
     if (!pid) {
         chapel_options = *options;
-        chapel_options.schedule = k->warp ? CH_SCHEDULE_WARP : CH_SCHEDULE_THREAD;
+        if (!g_cf.gpu_tensor_cores)
+            chapel_options.schedule = k->warp ? CH_SCHEDULE_WARP : CH_SCHEDULE_THREAD;
         for (int i = 0; i < CH_TUNE_AXES && k->params[i][0]; i++)
             chapel_options.settings[chapel_options.count++] = k->params[i];
         cf_frontend_compile(CF_LANG_CHAPEL, source, path);
@@ -193,6 +198,10 @@ static void chapel_tune(const ChapelTuneOptions *t, const ChapelOptions *options
     p->batch = t->batch;
     p->features = tune_format(options, "inputFormat", "FP32");
     p->weights = tune_format(options, "weightFormat", t->batch ? "BF16" : "FP32");
+    p->mma = g_cf.gpu_tensor_cores;
+    p->inline_args = g_cf.gpu_inline_args;
+    if (p->mma && (strcmp(p->features, "FP32") || strcmp(p->weights, "BF16")))
+        cf_die(0, "tensor-core tuning requires FP32 activations and packed BF16 weights");
     tune_variants(&run, options);
     char directory[PATH_MAX];
     ChapelOptions candidate = *options;
@@ -202,7 +211,10 @@ static void chapel_tune(const ChapelTuneOptions *t, const ChapelOptions *options
     candidate.packed_features = strcmp(p->features, "FP32") != 0;
     candidate.packed_weights = strcmp(p->weights, "FP32") != 0;
     for (int i = 0; i < run.count; i++) {
+        candidate.mma_scalar_loads = p->mma && !t->naxes && i == 1;
         p->required[i] = tune_compile(&run.kernels[i], &candidate, source, path);
+        if (p->mma && p->required[i] % 32)
+            cf_die(0, "tensor-core tuning requires a whole number of warps per block");
         if (!!p->required[i] != !!p->required[0])
             cf_die(0, "use @gpu.blockSize consistently across tuning candidates");
     }
@@ -214,6 +226,7 @@ static void chapel_tune(const ChapelTuneOptions *t, const ChapelOptions *options
     dlclose(library);
     TuneKernel *winner = &run.kernels[choice.kernel];
     if (!cf_gpu_restore_source(winner->ptx, strlen(winner->ptx))) cf_die(0, "cannot emit tuned PTX");
+    p->scalar_loads = p->mma && !t->naxes && choice.kernel == 1;
     p->threads = choice.threads;
     p->specialization = p->batch ? "batch" : profile_specialization(t->naxes != 0, choice.kernel);
     chapel_report_profile(p, choice.warp ? CH_SCHEDULE_WARP : CH_SCHEDULE_THREAD);

@@ -1120,6 +1120,23 @@ def native_compiler_tuning(tmp, gpu):
     assert 'cache hit' in tune(*flags, source=batch)
     assert 'measured' in tune('--gpu-cols=17', '--gpu-batch=10', source=batch)
 
+    if gpu.identity()['sm'] >= 80:
+        for abi in ('buffer', 'inline'):
+            mma = ['--gpu-cols=48', '--gpu-batch=9', '--gpu-tensor-cores=packed']
+            if abi == 'inline':
+                mma.append('--gpu-inline-args')
+            report = tune(*mma, source=batch)
+            record = json.loads(profile.read_bytes())
+            key = record['key']
+            assert 'candidates=6' in report and 'schedule=mma' in report
+            threads = int(record['selected'].split('-')[-1])
+            assert f'blocks={(9*32+threads-1)//threads} threads={threads}' in report
+            assert key['version'] == 9 and key['packedMma'] == abi
+            assert len(set(key['ptx'].values())) == 2 and b'mma.sync' in output.read_bytes()
+            replay(batch)
+            assert 'cache hit' in tune(*mma, source=batch)
+            assert 'BF16' in tune(*mma, '-sweightFormat=FP16', source=batch, failure=True)
+
     custom.write_text(batch.read_text().replace('use CTypes;', '''use CTypes;
         @tune(64, 128) config param threads=128;
         @tune(1, 3) config param chunk=1;''').replace(

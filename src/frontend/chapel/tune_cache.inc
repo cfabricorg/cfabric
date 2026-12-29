@@ -30,6 +30,7 @@ static char *tune_key(const TuneRun *run) {
     const ChapelProfile *p = &run->profile;
     const ChapelTuneOptions *t = run->options;
     fputc('{', f);
+    if (p->mma) fprintf(f, "\"packedMma\":\"%s\",", p->inline_args ? "inline" : "buffer");
     if (p->batch) fprintf(f, "\"batch\":%u,\"blockMode\":\"%s\",", p->batch,
                           p->required[0] ? "required" : "search");
     fprintf(f, "\"cols\":%u,\"features\":\"%s\",\"gpu\":{\"driver\":%u,\"name\":",
@@ -57,7 +58,7 @@ static char *tune_key(const TuneRun *run) {
         for (int k = 0; k < run->count; k++) fprintf(f, "%s%u", k ? "," : "", p->required[k]);
     } else fputs("64,128,256", f);
     fprintf(f, "],\"trials\":%d,\"version\":%d,\"weights\":\"%s\"}", CF_TUNE_TRIALS,
-            p->batch ? 8 : p->required[0] ? 7 : t->naxes ? 6 : 5, p->weights);
+            p->mma ? 9 : p->batch ? 8 : p->required[0] ? 7 : t->naxes ? 6 : 5, p->weights);
     if (fclose(f)) cf_die(0, "cannot write tuning key");
     return data;
 }

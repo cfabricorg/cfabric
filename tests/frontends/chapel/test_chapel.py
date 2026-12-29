@@ -1239,6 +1239,11 @@ class Chapel(unittest.TestCase):
                 (["--gpu-repeats=3x"], "invalid GPU tuning"),
                 (["--gpu-rows=2147483647"], "indexing limits"),
                 (["--gpu-inline-args"], "standard vector"),
+                (["--gpu-tensor-cores=packed"], "--gpu-batch"),
+                (["--gpu-tensor-cores=packed", "--gpu-batch=3"], "multiple of 16"),
+                (["--gpu-tensor-cores", "--gpu-batch=3", "--gpu-cols=16"], "packed"),
+                (["--gpu-tensor-cores=packed", "--gpu-batch=3", "--gpu-cols=16",
+                  "--gpu-rows=134217729"], "indexing limits"),
                 (["--gpu-threads=128"], "launch geometry"),
                 (["--gpu-schedule=auto"], "selects the schedule"),
             ]

@@ -6122,7 +6122,7 @@ static int run_cli(int argc, char **argv) {
         if (chapel_options.profile_path) cf_die(0, "--gpu-tune conflicts with --gpu-profile");
         if (gpu_blocks != 1 || gpu_threads != 1 || gpu_nargs)
             cf_die(0, "--gpu-tune selects the launch geometry and supplies the arguments");
-        if (g_cf.gpu_tensor_cores || g_cf.gpu_inline_args || (g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_PERSIST)))
+        if ((!g_cf.gpu_tensor_cores && g_cf.gpu_inline_args) || (g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_PERSIST)))
             cf_die(0, "--gpu-tune requires the standard vector or batch projection ABI");
         chapel_tune_validate(&ch_tune, &chapel_options, input_arg, out_path);
     }

@@ -1719,8 +1719,34 @@ The example defaults to FP32 features and BF16 weights, following
 storage. Each pairwise product of rows, columns and batch size must
 fit in `int(32)`. The driver checks every output against the corresponding
 CPU dot product. Version 8 profiles include the batch size and block
-size policy. Tensor cores, bias, residual and activation variants are
-outside this search.
+size policy. Bias, residual and activation variants are outside this search.
+
+#### Tuning a packed BF16 projection
+
+For a six-argument projection with FP32 activations and BF16 weights,
+add `--gpu-tensor-cores=packed` and supply a column count divisible by
+16. This requires CUDA compute capability 8.0 or later. Each warp
+produces a 16 × 8 tile with FP32 accumulation. The compiler tests
+paired and scalar activation loads at 64, 128 and 256 threads per block.
+Explicit tuning axes replace this search and keep paired loads.
+Required block sizes must be multiples of 32.
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-tune --gpu-tensor-cores=packed \
+  --gpu-inline-args --gpu-rows=8192 --gpu-cols=256 --gpu-batch=4 \
+  --gpu-profile-out=tiles.json -o tiles.ptx examples/chapel/project_batch.chpl
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-profile=tiles.json \
+  -o replay.ptx examples/chapel/project_batch.chpl
+```
+
+The tuner packs the reference weights before timing and checks each
+output against a logical CPU dot product. Pad production weights to
+16 rows and pack each 16 × 16 tile as two consecutive 16 × 8 planes.
+A version 9 profile restores the packed schedule, load width, and
+argument convention. With `--gpu-inline-args`, pass the six 64-bit slots
+by value. Otherwise pass their device address. Omit both flags during
+replay and repeat any source-specific `-s` options. Use the reported
+block count, which accounts for one warp per 16 rows.
 
 #### Searching Chapel parameters
 

@@ -5,15 +5,24 @@
 
 typedef struct {
     unsigned rows, cols, batch, threads, sm, driver, required[CH_TUNE_VARIANTS];
+    bool mma, inline_args, scalar_loads;
     char uuid[33], ptx[65], settings[4][48];
     char params[CH_TUNE_AXES][CH_TUNE_SETTING];
     const char *features, *weights, *specialization;
 } ChapelProfile;
 
-static bool profile_shape_fits(unsigned rows, unsigned cols, unsigned batch) {
+/* A packed warp produces 16 outputs across up to eight batch rows.
+ * The kernel advances to subsequent groups of eight internally. */
+static unsigned profile_blocks(const ChapelProfile *p, bool warp, unsigned threads) {
+    uint64_t work = p->mma ? ((p->rows + 15ull)/16)*32 : (uint64_t)p->rows * (warp ? 32 : 1);
+    return (unsigned)((work + threads - 1) / threads);
+}
+
+static bool profile_shape_fits(unsigned rows, unsigned cols, unsigned batch, bool packed) {
     uint64_t limit = SIZE_MAX / sizeof(float);
     if (limit > INT32_MAX) limit = INT32_MAX;
-    return (uint64_t)rows * cols <= limit && (uint64_t)batch * rows <= limit &&
+    uint64_t stored = packed ? (rows + 15ull) & ~15ull : rows;
+    return stored * cols <= limit && (uint64_t)batch * rows <= limit &&
            (uint64_t)batch * cols <= limit;
 }
 
@@ -204,9 +213,10 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     size_t selected = json_get(&j, 1, "selected");
     profile_checksum(&j, key, samples, selected);
     unsigned version = profile_integer(&j, json_get(&j, key, "version"), INT32_MAX);
-    bool batch = version == 8, constrained = version == 7, warp = false;
+    profile->mma = version == 9;
+    bool batch = version == 8 || profile->mma, constrained = version == 7, warp = false;
     bool custom = version == 6 || ((batch || constrained) && json_get(&j, key, "params"));
-    profile_object(&j, key, (custom ? 12 : 10) + (batch ? 2 : 0));
+    profile_object(&j, key, (custom ? 12 : 10) + (batch ? 2 : 0) + profile->mma);
     if (batch) {
         profile->batch = profile_integer(&j, json_get(&j, key, "batch"), INT32_MAX);
         char *mode = json_string(&j, json_get(&j, key, "blockMode"));
@@ -220,10 +230,20 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     profile_integer(&j, json_get(&j, key, "repeats"), INT32_MAX);
     profile->rows = profile_integer(&j, json_get(&j, key, "rows"), INT32_MAX);
     profile->cols = profile_integer(&j, json_get(&j, key, "cols"), INT32_MAX);
-    if (batch && !profile_shape_fits(profile->rows, profile->cols, profile->batch))
+    if (batch && !profile_shape_fits(profile->rows, profile->cols, profile->batch, profile->mma))
         profile_invalid("batch exceeds projection indexing limits");
     profile->features = profile_format(&j, json_get(&j, key, "features"));
     profile->weights = profile_format(&j, json_get(&j, key, "weights"));
+    if (profile->mma) {
+        char *abi = json_string(&j, json_get(&j, key, "packedMma"));
+        if (!abi || (strcmp(abi, "inline") && strcmp(abi, "buffer")) ||
+            (profile->cols & 15) || strcmp(profile->features, "FP32") || strcmp(profile->weights, "BF16"))
+            profile_invalid("invalid packed MMA profile");
+        profile->inline_args = !strcmp(abi, "inline");
+        free(abi);
+        g_cf.gpu_tensor_cores = g_cf.gpu_packed_mma = true;
+        g_cf.gpu_inline_args = profile->inline_args;
+    }
     size_t gpu = json_get(&j, key, "gpu");
     profile_object(&j, gpu, 4);
     if (!json_is(&j, json_get(&j, gpu, "name"), '"')) profile_invalid("missing device name");
@@ -232,7 +252,7 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     profile_hex(&j, json_get(&j, gpu, "uuid"), profile->uuid, 32);
     size_t threads = json_get(&j, key, "threads"), item = json_first(&j, threads);
     ChCudaBlocks timings[CH_TUNE_VARIANTS];
-    int count = batch ? 1 : ch_cuda_vector_count(version, profile->cols);
+    int count = profile->mma ? 2 : batch ? 1 : ch_cuda_vector_count(version, profile->cols);
     ProfileParams param_rows[CH_TUNE_VARIANTS] = {0};
     if (custom) {
         char *schedule = json_string(&j, json_get(&j, key, "schedule"));
@@ -244,6 +264,7 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     }
     for (int i = 0; i < (constrained ? count : 3); i++) {
         unsigned n = profile_integer(&j, item, 1024);
+        if (profile->mma && n % 32) profile_invalid("MMA needs full warps");
         if (constrained) profile->required[i] = n;
         else if (n != (64u << i)) profile_invalid("unexpected block sizes");
         item = json_next(&j, threads, item);
@@ -267,7 +288,9 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
         free(stored);
         if (!matches) profile_invalid("selection does not match the timings");
     }
-    options->schedule = choice.warp ? CH_SCHEDULE_WARP : CH_SCHEDULE_THREAD;
+    options->schedule = profile->mma ? CH_SCHEDULE_DEFAULT :
+                        choice.warp ? CH_SCHEDULE_WARP : CH_SCHEDULE_THREAD;
+    profile->scalar_loads = options->mma_scalar_loads = profile->mma && !custom && choice.kernel == 1;
     profile->threads = choice.threads;
     memcpy(profile->ptx, hashes[choice.kernel], sizeof(profile->ptx));
     bool fixed = choice.kernel >= CH_CUDA_FIXED_THREAD, unrolled = choice.kernel == CH_CUDA_UNROLLED;
@@ -284,7 +307,7 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     options->profile_ptx = profile->ptx;
     if ((!custom && !batch) || strcmp(profile->features, "FP32"))
         profile_setting(options, profile->settings[0], "inputFormat", profile->features);
-    if (batch || !custom || strcmp(profile->weights, "FP32"))
+    if (!profile->mma && (batch || !custom || strcmp(profile->weights, "FP32")))
         profile_setting(options, profile->settings[1], "weightFormat", profile->weights);
     if (version == 5 || (version == 7 && !custom)) {
         char width[16];
@@ -296,10 +319,13 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
 
 static void chapel_report_profile(const ChapelProfile *p, ChapelSchedule schedule) {
     bool warp = schedule == CH_SCHEDULE_WARP;
-    unsigned blocks = ((uint64_t)p->rows * (warp ? 32 : 1) + p->threads - 1) / p->threads;
+    unsigned blocks = profile_blocks(p, warp, p->threads);
+    if (p->mma)
+        fprintf(stderr, "Chapel packed MMA: tile=16x8x16 loads=%u abi=%s\n",
+                p->scalar_loads ? 1 : 2, p->inline_args ? "inline" : "buffer");
     if (p->batch) fprintf(stderr, "Chapel CUDA batch=%u\n", p->batch);
     fprintf(stderr, "Chapel CUDA profile: rows=%u cols=%u features=%s weights=%s schedule=%s "
             "blocks=%u threads=%u uuid=%s sm=%u driver=%u specialization=%s\n", p->rows, p->cols, p->features,
-            p->weights, warp ? "warp" : "thread", blocks, p->threads, p->uuid, p->sm, p->driver,
+            p->weights, p->mma ? "mma" : warp ? "warp" : "thread", blocks, p->threads, p->uuid, p->sm, p->driver,
             p->specialization);
 }

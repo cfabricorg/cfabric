@@ -1006,6 +1006,9 @@ static void cuda_matrix(Parser *p, Stmt *rows) {
             "cf_cuda_mma_zero();\n", weight);
     if (g_cf.gpu_packed_mma) {
         p->packed_weight = w;
+    }
+    bool paired = g_cf.gpu_packed_mma && !p->options->mma_scalar_loads;
+    if (paired) {
         /* K is a multiple of 16 and each lane starts on an even column.
          * Select once per tile and preserve MMA rounding on shifted views. */
         emit(p, "if (!((unsigned long long)v%d&7)) {\n", x->symbol->id);
@@ -1013,7 +1016,7 @@ static void cuda_matrix(Parser *p, Stmt *rows) {
         emit(p, "} else {\n");
     }
     cuda_matrix_dot(p, weight, x->symbol->id, type, false);
-    if (g_cf.gpu_packed_mma) emit(p, "}\n");
+    if (paired) emit(p, "}\n");
     for (int i = 0; i < 4; i++) {
         emit(p, "{ long long v%d=r+%d, v%d=base+pair*2+%d;\n"
                 "if (v%d<ch_batch && v%d<ch_rows) {\n", rows->symbol->id, i/2*8,
@@ -1245,6 +1248,9 @@ static void check_tuning_abi(Parser *p) {
             ch_error(p, entry->token, "--gpu-batch requires a dense batched dot product");
         Expr *product = loop->body->value->left;
         Expr *x = product->left, *w = product->right;
+        if (g_cf.gpu_tensor_cores && (x->kind != INDEX || w->kind != PACKED_LOAD ||
+            strcmp(w->token.text, "__builtin_cfabric_bf16")))
+            ch_error(p, entry->token, "tensor-core tuning requires FP32 activations and packed BF16 weights");
         if (x->kind == PACKED_LOAD) x = x->left;
         if (w->kind == PACKED_LOAD) w = w->left;
         if (x->symbol != args[0] || w->symbol != args[1])
