@@ -2474,8 +2474,11 @@ def main():
                 int main(void) { return grid(3, 13); }
             """)
         checked += 1
+        link_cmd = (["cc", "-o", "width", "driver.c", "width.o"]
+                    if sys.platform == "darwin" else
+                    [CF, "--link", "-o", "width", "driver.c", "width.o"])
         for cmd in ([CF, "-c", "-o", "width.o", "width.c"],
-                    [CF, "--link", "-o", "width", "driver.c", "width.o"],
+                    link_cmd,
                     [os.path.join(td, "width")]):
             got = run(cmd, cwd=td)
             if got.returncode:
