@@ -913,6 +913,7 @@ static bool grid_local(Stmt *s) {
 
 #include "fusion.inc"
 #include "rect_grid.inc"
+#include "grid_multi.inc"
 
 /* A uniform block loop keeps barriers outside the tail predicate, even
  * when only one thread owns an element of the last block. */
@@ -1004,6 +1005,7 @@ static Stmt *grid_function(Parser *p) {
         return entry;
     }
     if (grid_matrix(loop)) return entry;
+    if (grid_multi_loop(loop)) return entry;
 
     /* Only a single thread may own a read-modify-write element. Keep
      * reductions read-only, since a whole warp can read the same row. */

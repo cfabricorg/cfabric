@@ -2555,6 +2555,33 @@ class Chapel(unittest.TestCase):
         self.assertNotEqual(ambiguous.returncode, 0)
         self.assertIn("--gpu-kernel", ambiguous.stderr)
 
+    def test_gpu_multiple_outputs(self):
+        src = """use CTypes;
+            export proc scale(x: c_ptrConst(real(32)), y: c_ptr(real(32)),
+                              z: c_ptr(real(32)), n: int(32)) {
+                forall i in 0..<n {
+                    const a = x[i] * 2.0:real(32);
+                    y[i] = a;
+                    z[i] = a + x[i];
+                }
+            }"""
+        opts = ["--gpu-auto-loop", "--lang=chapel", "-e"]
+        for backend in ("cuda", "metal", "hip"):
+            result = run("--gpu=" + backend, *opts, src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if backend == "cuda":
+                self.assertEqual(result.stdout.count("st.global.u32"), 2)
+        # CUDA lanes own an index, so a later store may read that element.
+        updated = src.replace("z[i] = a + x[i];", "z[i] = y[i] + x[i];")
+        result = run("--gpu=cuda", *opts, updated)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("st.global.u32"), 2)
+        # Reading another lane's output remains invalid.
+        cross = src.replace("z[i] = a + x[i];", "z[i] = y[i+1] + x[i];")
+        result = run("--gpu=cuda", *opts, cross)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("one output", result.stderr)
+
     @unittest.skipUnless(platform.system() == "Darwin" and platform.machine() == "arm64"
                          and importlib.util.find_spec("mlx"), "needs Apple Silicon and MLX")
     def test_project_mlx(self):
