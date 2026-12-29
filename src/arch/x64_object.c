@@ -3566,7 +3566,6 @@ int cf_x64_link_macho_files(const char *const *paths, int count, const char *out
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
     if (shared) g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
     for (int i = 0; i < count; i++) {
-        size_t n = strlen(paths[i]);
         if (!cf_link_path_is_c(paths[i]) && !cf_link_path_is_cpp(paths[i]))
             cf_die(0, "self-contained linking supports C sources only ('%s')", paths[i]);
         const char *src = cf_load_source(paths[i]);
