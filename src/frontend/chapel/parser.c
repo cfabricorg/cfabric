@@ -540,8 +540,24 @@ static Expr *primary(Parser *p) {
     }
     if (take(p, "(")) {
         Expr *e = expression(p, 1);
+        if (!take(p, ",")) {
+            expect(p, ")");
+            return e;
+        }
+        Expr *head = e, **tail = &e->next;
+        int count = 1;
+        do {
+            Expr *item = expression(p, 1);
+            if (item->type <= VOID_TYPE)
+                ch_error(p, item->token, "unsupported tuple element");
+            *tail = item;
+            tail = &item->next;
+            count++;
+        } while (take(p, ","));
         expect(p, ")");
-        return e;
+        Expr *tuple = node(p, TUPLE_LITERAL, t, UNKNOWN, head, NULL);
+        tuple->ordinal = count;
+        return tuple;
     }
     if (take(p, "[")) {
         Expr *head = NULL, **tail = &head;
@@ -689,6 +705,20 @@ static Expr *primary(Parser *p) {
         return node(p, LITERAL, t, BOOL, NULL, NULL);
     }
     Symbol *s = lookup(p, identifier(p));
+    if (s->is_tuple) {
+        expect(p, "(");
+        Expr *index = expression(p, 1);
+        if (!constant(index) || (index->type != I32 && index->type != I64))
+            ch_error(p, index->token, "tuple index must be an integer param");
+        long long at_index = strtoll(ch_eval(p, index, I64)->token.text, NULL, 10);
+        expect(p, ")");
+        Symbol *elem = s->tuple_elements;
+        for (long long k = 0; elem && k < at_index; k++) elem = elem->tuple_next;
+        if (!elem) ch_error(p, t, "tuple index out of bounds");
+        Expr *result = node(p, VARIABLE, t, elem->type, NULL, NULL);
+        result->symbol = elem;
+        return result;
+    }
     if (s->intrinsic) {
         expect(p, "(");
         Expr *load = packed_input(p);
@@ -1222,6 +1252,35 @@ static bool scalar_declaration(Parser *p, Stmt *s) {
         p->infer_array = true;
         Expr *value = expression(p, 1);
         p->infer_array = saved_infer;
+        if (value->kind == TUPLE_LITERAL && !p->promotion && !array_operand(value) && !at(p, ",")) {
+            for (Expr *item = value->left; item; item = item->next)
+                if (item->type <= VOID_TYPE)
+                    ch_error(p, item->token, "unsupported tuple element");
+            Symbol *tuple = bind(p, name, UNKNOWN, immutable);
+            tuple->is_tuple = true;
+            Symbol **elink = &tuple->tuple_elements;
+            Stmt *prev = NULL;
+            int index = 0;
+            for (Expr *item = value->left; item; item = item->next, index++) {
+                char buf[96];
+                snprintf(buf, sizeof(buf), "%s$%d", name.text, index);
+                char *text = ch_alloc(p, strlen(buf) + 1);
+                if (!text) ch_error(p, name, "out of memory");
+                strcpy(text, buf);
+                Lexeme ename = {.kind = IDENT, .text = text, .line = name.line, .column = name.column};
+                Symbol *elem = bind(p, ename, item->type, immutable);
+                *elink = elem;
+                elink = &elem->tuple_next;
+                Stmt *d = prev ? ch_alloc(p, sizeof(*d)) : s;
+                if (prev) prev->next = d;
+                d->kind = DECL;
+                d->symbol = elem;
+                d->value = item;
+                d->token = name;
+                prev = d;
+            }
+            return true;
+        }
         if (!at(p, ",") || value->kind == ARRAY_LITERAL || p->promotion || array_operand(value)) {
             p->promotion = NULL;
             ch_restore_source(p, saved);
@@ -1295,33 +1354,151 @@ static bool array_operand(Expr *e) {
 }
 
 /* Destructure a location reduction without constructing an array of tuples. */
+/* Location reductions and tuple destructuring share `(a, b) = ...`. */
 static bool location_decl(Parser *p, Stmt *s) {
     if (!at(p, "var") && !at(p, "const")) return false;
     Scanner saved = ch_position(p);
     bool readonly = !strcmp(pop(p).text, "const");
     if (!take(p, "(")) { ch_restore_source(p, saved); return false; }
-    Lexeme value = identifier(p);
-    expect(p, ",");
-    Lexeme loc = identifier(p);
+    Lexeme names[8];
+    int count = 0;
+    do {
+        if (count == 8) { ch_restore_source(p, saved); return false; }
+        names[count++] = identifier(p);
+    } while (take(p, ","));
     expect(p, ")");
     expect(p, "=");
-    if (!at(p, "maxloc") && !at(p, "minloc")) ch_error(p, p->token, "expected maxloc or minloc");
-    s->kind = LOCATE;
-    s->token = pop(p);
-    expect(p, "reduce");
-    expect(p, "zip");
-    expect(p, "(");
-    Symbol *a = lookup(p, identifier(p));
-    if (!a->domain || a->domain->rank != 1 || a->type < I32)
-        ch_error(p, a->name, "expected rank-one numeric array");
-    expect(p, ",");
-    Symbol *d = lookup(p, identifier(p));
-    if (d->type) { expect(p, "."); expect(p, "domain"); }
-    if (d->domain != a->domain) ch_error(p, d->name, "location reduction requires the array's domain");
-    expect(p, ")");
-    s->symbol = bind(p, value, a->type, readonly);
-    s->indices[0] = bind(p, loc, I64, readonly);
-    s->indices[1] = a;
+    if (at(p, "maxloc") || at(p, "minloc")) {
+        if (count != 2) ch_error(p, names[0], "location reduction requires two names");
+        s->kind = LOCATE;
+        s->token = pop(p);
+        expect(p, "reduce");
+        expect(p, "zip");
+        expect(p, "(");
+        Symbol *a = lookup(p, identifier(p));
+        if (!a->domain || a->domain->rank != 1 || a->type < I32)
+            ch_error(p, a->name, "expected rank-one numeric array");
+        expect(p, ",");
+        Symbol *d = lookup(p, identifier(p));
+        if (d->type) { expect(p, "."); expect(p, "domain"); }
+        if (d->domain != a->domain) ch_error(p, d->name, "location reduction requires the array's domain");
+        expect(p, ")");
+        s->symbol = bind(p, names[0], a->type, readonly);
+        s->indices[0] = bind(p, names[1], I64, readonly);
+        s->indices[1] = a;
+        return true;
+    }
+    Expr *items[8];
+    Symbol *tuple = p->token.kind == IDENT ? find_symbol(p, p->token) : NULL;
+    if (tuple && tuple->is_tuple) {
+        pop(p);
+        if (at(p, "(")) ch_error(p, p->token, "unsupported tuple expression");
+        int k = 0;
+        for (Symbol *e = tuple->tuple_elements; e && k < count; e = e->tuple_next, k++) {
+            Expr *v = node(p, VARIABLE, names[k], e->type, NULL, NULL);
+            v->symbol = e;
+            items[k] = v;
+        }
+        if (k != count) ch_error(p, names[0], "tuple element count mismatch");
+    } else {
+        Expr *rhs = expression(p, 1);
+        if (rhs->kind != TUPLE_LITERAL) ch_error(p, rhs->token, "expected a tuple initializer");
+        int k = 0;
+        for (Expr *e = rhs->left; e && k < count; e = e->next) items[k++] = e;
+        if (k != count) ch_error(p, names[0], "tuple element count mismatch");
+    }
+    Stmt *prev = NULL;
+    for (int i = 0; i < count; i++) {
+        if (items[i]->type <= VOID_TYPE)
+            ch_error(p, names[i], "unsupported tuple element");
+        Stmt *d = prev ? ch_alloc(p, sizeof(*d)) : s;
+        if (prev) prev->next = d;
+        d->kind = DECL;
+        d->symbol = bind(p, names[i], items[i]->type, readonly);
+        d->value = items[i];
+        d->token = names[i];
+        prev = d;
+    }
+    return true;
+}
+
+/* `(a, b) = rhs;` snapshots the right-hand side before storing. */
+static bool tuple_assignment(Parser *p, Stmt *s) {
+    if (!at(p, "(")) return false;
+    Scanner saved = ch_position(p);
+    pop(p);
+    Lexeme names[8];
+    int count = 0;
+    do {
+        if (count == 8) { ch_restore_source(p, saved); return false; }
+        if (p->token.kind != IDENT) { ch_restore_source(p, saved); return false; }
+        names[count++] = pop(p);
+    } while (take(p, ","));
+    if (count < 2 || !take(p, ")") || !take(p, "=")) {
+        ch_restore_source(p, saved);
+        return false;
+    }
+    Symbol *targets[8];
+    for (int i = 0; i < count; i++) {
+        Symbol *t = lookup(p, names[i]);
+        if (t->immutable || t->domain || t->pointer || t->procedure || t->is_tuple ||
+            t->type <= VOID_TYPE)
+            ch_error(p, names[i], "expected mutable scalar tuple targets");
+        targets[i] = t;
+    }
+    Expr *items[8];
+    Symbol *tuple = p->token.kind == IDENT ? find_symbol(p, p->token) : NULL;
+    if (tuple && tuple->is_tuple) {
+        pop(p);
+        int k = 0;
+        for (Symbol *e = tuple->tuple_elements; e && k < count; e = e->tuple_next, k++) {
+            Expr *v = node(p, VARIABLE, names[k], e->type, NULL, NULL);
+            v->symbol = e;
+            items[k] = v;
+        }
+        if (k != count) ch_error(p, names[0], "tuple element count mismatch");
+    } else {
+        Expr *rhs = expression(p, 1);
+        if (rhs->kind != TUPLE_LITERAL) ch_error(p, rhs->token, "expected a tuple initializer");
+        int k = 0;
+        for (Expr *e = rhs->left; e && k < count; e = e->next) items[k++] = e;
+        if (k != count) ch_error(p, names[0], "tuple element count mismatch");
+    }
+    for (int i = 0; i < count; i++)
+        if (items[i]->type != targets[i]->type)
+            ch_error(p, names[i], "tuple element type mismatch");
+    Symbol *temps[8];
+    Stmt *first = NULL, **link = &first;
+    for (int i = 0; i < count; i++) {
+        Symbol *temp = ch_alloc(p, sizeof(*temp));
+        temp->id = ++p->next_id;
+        temp->type = targets[i]->type;
+        temps[i] = temp;
+        Stmt *d = ch_alloc(p, sizeof(*d));
+        d->kind = DECL;
+        d->symbol = temp;
+        d->value = items[i];
+        d->token = names[i];
+        *link = d;
+        link = &d->next;
+    }
+    for (int i = 0; i < count; i++) {
+        Stmt *a = ch_alloc(p, sizeof(*a));
+        a->kind = ASSIGN;
+        a->symbol = targets[i];
+        a->token = (Lexeme){.kind = PUNCT, .text = "="};
+        Expr *lhs = node(p, VARIABLE, names[i], targets[i]->type, NULL, NULL);
+        lhs->symbol = targets[i];
+        Expr *rhs = node(p, VARIABLE, names[i], targets[i]->type, NULL, NULL);
+        rhs->symbol = temps[i];
+        a->target = lhs;
+        a->value = rhs;
+        *link = a;
+        link = &a->next;
+    }
+    Stmt *rest = first->next;
+    *s = *first;
+    s->next = rest;
     return true;
 }
 
@@ -1461,7 +1638,8 @@ static Stmt *parse_statement(Parser *p) {
             expect(p, "(");
             expect(p, ")");
             s->kind = SYNC_THREADS;
-        } else if (location_decl(p, s)) { /* parsed both scalar bindings */ }
+        } else if (location_decl(p, s)) { /* location or tuple destructuring */ }
+        else if (tuple_assignment(p, s)) { /* snapshot tuple assignment */ }
         else if (at(p, "var") || at(p, "const") || at(p, "param")) {
             if (!scalar_declaration(p, s)) declaration(p, s, false);
         }

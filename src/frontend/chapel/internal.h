@@ -44,7 +44,8 @@ struct Symbol {
     Expr *param, *default_value;
     Domain *domain;      /* Named domain or array shape. */
     Domain *view;        /* Exported zero-based view with element strides. */
-    bool shared, stack_storage;
+    bool shared, stack_storage, is_tuple;
+    Symbol *tuple_elements, *tuple_next;
     bool strided;       /* The formal can receive noncontiguous storage. */
     Symbol *slice;       /* Parent of an allocation-free rectangular view. */
     Expr *fixed[MAX_RANK];
@@ -55,7 +56,7 @@ struct Symbol {
     Symbol *previous, *params, *next_param, *next_array;
 };
 
-typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, STRING_LENGTH, ARRAY_LITERAL, TERNARY, STRING_INDEX, MAXIMUM, MINIMUM, REDUCE } ExprKind;
+typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, STRING_LENGTH, ARRAY_LITERAL, TERNARY, STRING_INDEX, TUPLE_LITERAL, MAXIMUM, MINIMUM, REDUCE } ExprKind;
 struct Expr {
     ExprKind kind;
     Lexeme token;
