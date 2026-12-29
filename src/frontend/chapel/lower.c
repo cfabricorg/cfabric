@@ -31,7 +31,7 @@ static void emit(Parser *p, const char *fmt, ...) {
 
 static const char *ctype(Parser *p, Type type) {
     if (p->metal && type == I64) return "long";
-    static const char *const names[] = {"", "void", "unsigned short", "_Bool", "int", "long long", "float", "double"};
+    static const char *const names[] = {"", "void", "unsigned short", "_Bool", "int", "long long", "float", "double", "const char *"};
     return names[type];
 }
 
@@ -333,6 +333,7 @@ static void expr(Parser *p, Expr *e) {
         else if (e->type == I64 && !strcmp(text, "-9223372036854775808"))
             emit(p, p->metal ? "(-9223372036854775807L-1)" : "(-9223372036854775807LL-1)");
         else if (e->type == I64) emit(p, "%lld%s", strtoll(text, NULL, 10), p->metal ? "L" : "LL");
+        else if (e->type == STRING) emit(p, "%s", text);
         else if (e->type == F32) emit(p, "%sf", text);
         else emit(p, "%s%s", text, p->metal && e->type == F64 ? "f" : "");
         break;
@@ -688,7 +689,11 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
         case ON_GPU:
             ch_error(p, s->token, "on here.gpus requires --gpu=cuda --gpu-auto-loop --gpu-run");
         case OUTPUT:
-            if (value->type == BOOL) {
+            if (value->type == STRING) {
+                emit(p, "printf(\"%%s\\n\", ");
+                expr(p, value);
+                emit(p, ");\n");
+            } else if (value->type == BOOL) {
                 emit(p, "printf(\"%%s\\n\", ");
                 expr(p, value);
                 emit(p, " ? \"true\" : \"false\");\n");

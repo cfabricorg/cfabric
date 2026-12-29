@@ -5,14 +5,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-typedef enum { END, IDENT, INTEGER, REAL, PUNCT } Kind;
+typedef enum { END, IDENT, INTEGER, REAL, STRING_LIT, PUNCT } Kind;
 typedef struct {
     Kind kind;
     const char *text;
     int line, column;
 } Lexeme;
 
-typedef enum { UNKNOWN, VOID_TYPE, U16, BOOL, I32, I64, F32, F64 } Type;
+typedef enum { UNKNOWN, VOID_TYPE, U16, BOOL, I32, I64, F32, F64, STRING } Type;
 typedef struct Symbol Symbol;
 typedef struct Expr Expr;
 typedef struct Stmt Stmt;

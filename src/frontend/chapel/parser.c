@@ -72,6 +72,8 @@ static Expr *node(Parser *p, ExprKind kind, Lexeme t, Type type, Expr *a, Expr *
 }
 
 static void check_value(Parser *p, Type type, Expr *e) {
+    if (e->type == STRING || type == STRING)
+        ch_error(p, e->token, "string values are only supported by writeln");
     if (e->type <= VOID_TYPE || (type == BOOL) != (e->type == BOOL))
         ch_error(p, e->token, "incompatible value type");
     if (type < e->type && !(type == I32 && e->kind == LITERAL &&
@@ -318,7 +320,7 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
 
 static bool constant(Expr *e) {
     switch (e->kind) {
-    case LITERAL: return true;
+    case LITERAL: return e->type != STRING;
     case UNARY: case CAST: return constant(e->left);
     case BINARY: return constant(e->left) && constant(e->right);
     default: return false;
@@ -526,11 +528,16 @@ static Expr *primary(Parser *p) {
     }
     if (take(p, "-") || take(p, "+") || take(p, "!")) {
         Expr *arg = expression(p, 7);
-        if (arg->type <= VOID_TYPE || (arg->type == BOOL) != (*t.text == '!'))
+        if (arg->type <= VOID_TYPE || arg->type == STRING ||
+            (arg->type == BOOL) != (*t.text == '!'))
             ch_error(p, t, "invalid unary operand");
         return node(p, UNARY, t, arg->type, arg, NULL);
     }
     if (take(p, "true") || take(p, "false")) return node(p, LITERAL, t, BOOL, NULL, NULL);
+    if (t.kind == STRING_LIT) {
+        pop(p);
+        return node(p, LITERAL, t, STRING, NULL, NULL);
+    }
     if (t.kind == INTEGER || t.kind == REAL) {
         pop(p);
         if (t.kind == INTEGER) {
@@ -627,6 +634,7 @@ static Expr *expression(Parser *p, int min) {
         Expr *b = expression(p, level + 1);
         Type type = a->type > b->type ? a->type : b->type;
         if (a->type <= VOID_TYPE || b->type <= VOID_TYPE ||
+            a->type == STRING || b->type == STRING ||
             (a->type == BOOL) != (b->type == BOOL) ||
             (level < 3 && type != BOOL) || (level > 3 && type == BOOL) ||
             (*op.text == '%' && type > I64))

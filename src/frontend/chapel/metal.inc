@@ -4,7 +4,7 @@
 static bool metal_expr(Expr *e) {
     if (!e) return true;
     if (e->kind == CAST && e->type == F32 && e->left->kind == LITERAL) return true;
-    return e->type != F64 && e->type != BOOL &&
+    return e->type != F64 && e->type != BOOL && e->type != STRING &&
            metal_expr(e->left) && metal_expr(e->right);
 }
 

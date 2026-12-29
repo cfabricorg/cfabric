@@ -101,6 +101,15 @@ void ch_scan(Parser *p) {
             if (!isdigit((unsigned char)*p->cursor)) ch_error(p, t, "expected exponent");
             while (isdigit((unsigned char)*p->cursor)) p->cursor++;
         }
+    } else if (c == '"') {
+        t.kind = STRING_LIT;
+        while (*p->cursor != '"') {
+            if (!*p->cursor || *p->cursor == '\n')
+                ch_error(p, t, "unterminated string literal");
+            if (*p->cursor == '\\') step(p);
+            step(p);
+        }
+        step(p);
     } else {
         t.kind = PUNCT;
         if (!strchr("@(){}[]?;,:.+-*/%<>=!&|", c))
