@@ -2835,11 +2835,23 @@ static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
         for (;;) {
             uint32_t plus = axpy_last_plus(rhs);
             if (plus == rhs.e) break;
-            if (count == CF_AXPY_TERMS ||
-                !match_scaled_input((TokRange){plus + 1, rhs.e}, iv_name, iv_loc, bound_loc,
-                                    y.arr.base_ty, &x[count], &scale[count])) return false;
-            count++;
-            rhs = tok_strip_parens((TokRange){rhs.s, plus});
+            if (count == CF_AXPY_TERMS)
+                return false;
+            if (match_scaled_input((TokRange){plus + 1, rhs.e}, iv_name, iv_loc, bound_loc,
+                                   y.arr.base_ty, &x[count], &scale[count])) {
+                count++;
+                rhs = tok_strip_parens((TokRange){rhs.s, plus});
+                continue;
+            }
+            /* Scalar addition commutes: accept x*s + dst with the old
+             * destination on the right and the scaled row on the left. */
+            if (!count && match_scaled_input((TokRange){rhs.s, plus}, iv_name, iv_loc, bound_loc,
+                                             y.arr.base_ty, &x[0], &scale[0])) {
+                count = 1;
+                rhs = tok_strip_parens((TokRange){plus + 1, rhs.e});
+                break;
+            }
+            return false;
         }
     }
     bool overwrite = !count && g_cf.tokens[assign].kind == TOK_ASSIGN;
