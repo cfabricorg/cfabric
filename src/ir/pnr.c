@@ -807,7 +807,6 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                  cop == OP_OR || cop == OP_XOR || cop == OP_MUL) {
             if (width == 4 && (n->in1 == WIRE_NONE || n->in1 != WIRE_NONE)) {
                 uint16_t other = (un->in0 == i) ? un->in1 : un->in0;
-                int32_t cv;
                 const Node *om = (other != WIRE_NONE) ? &g_cf.nodes[other] : NULL;
                 bool oc = om && om->op == OP_CONST && !(om->flags & FLAG_FLOAT) &&
                           g_cf.consts[om->imm] >= INT32_MIN &&

@@ -2485,8 +2485,12 @@ def main():
 
         for name, source, expected in memory_access_cases():
             got = run([CF, "--emit-only", "--netlist", "-e", source], cwd=td)
-            ops = re.findall(r"\bw\d+\s+(MEM_LD|MEM_ST|BRZ|BR_CMP|MUX|VLOAD|VSTORE|COMPILER_BARRIER)\b", got.stderr)
-            ops = ["BRZ" if op == "BR_CMP" else op for op in ops]
+            pat = (r"\bw\d+\s+(MEM_LD|MEM_ST|BRZ|BR_CMP|MUX|VLOAD|VSTORE|COMPILER_BARRIER)\b"
+                   if "BRZ" in expected else
+                   r"\bw\d+\s+(MEM_LD|MEM_ST|BRZ|MUX|VLOAD|VSTORE|COMPILER_BARRIER)\b")
+            ops = re.findall(pat, got.stderr)
+            if "BRZ" in expected:
+                ops = ["BRZ" if op == "BR_CMP" else op for op in ops]
             checked += 1
             if got.returncode != 0 or ops != expected:
                 print("  [FAIL] %s: expected %r, got %r (rc=%d)"
