@@ -123,9 +123,14 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
             return mx.zeros(shape, dtype=outputs[0])
         groups = rows
         if simdgroup_matrix and sizes[batch] >= 8 and rows % 8 == 0 and sizes[cols] % 8 == 0:
-            width = 16 if rows % 16 == 0 else 8
-            height = 16 if width == 16 and sizes[batch] % 16 == 0 else 8
-            groups = (rows // width) * (sizes[batch] // height)
+            tiles16 = (rows // 16) * (sizes[batch] // 16)
+            if rows % 16 == 0 and sizes[batch] % 16 == 0 and tiles16 >= 64:
+                groups = tiles16
+            elif (rows % 16 == 0 and sizes[batch] % 16 == 0 and
+                  (rows // 16) * (sizes[batch] // 8) >= 64):
+                groups = (rows // 16) * (sizes[batch] // 8)
+            else:
+                groups = (rows // 8) * (sizes[batch] // 8)
         elif tile and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0:
             groups //= int(tile[1])
             if matrix:

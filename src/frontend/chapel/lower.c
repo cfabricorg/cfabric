@@ -345,14 +345,23 @@ static void metal_vector_load(Parser *p, Expr *operand, const char *vector) {
 
 static bool metal_dot(Parser *p, Expr *sum, int id) {
     if (!p->metal || !metal_dot_shape(sum)) return false;
-    emit(p, "if (ch_width == 32 && count%d > 0 && (count%d & 3) == 0) {\n", id, id);
+    int iv = sum->symbol->id;
+    /* Packed four-element loads work for one lane per row as well as for a
+     * 32-lane SIMD group, and the scalar tail covers any column count. */
+    emit(p, "if (count%d > 0) {\n%s v%d = 0;\nuint ch_vec = uint(count%d) / 4;\n"
+            "if (ch_vec > 0) {\n", id, ctype(p, I64), iv, id);
     metal_vectors(p, sum, false);
-    emit(p, "for (uint j = uint(ch_lane); j < uint(count%d) / 4; j += 32) {\n", id);
+    emit(p, "for (uint j = uint(ch_lane); j < ch_vec; j += uint(ch_width)) {\n");
     emit(p, "v%d += dot(", id);
     metal_vector_load(p, sum->left->left, "ch_x[j]");
     emit(p, ", ");
     metal_vector_load(p, sum->left->right, "ch_w[j]");
-    emit(p, ");\n}\n} else {\n");
+    emit(p, ");\n}\n}\n");
+    emit(p, "for (uint ch_i = ch_vec * 4 + uint(ch_lane); ch_i < uint(count%d); "
+            "ch_i += uint(ch_width)) {\n"
+            "v%d = ch_i;\nv%d += ", id, iv, id);
+    expr(p, sum->left);
+    emit(p, ";\n}\n} else {\n");
     return true;
 }
 
@@ -967,9 +976,11 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                 break;
             }
             if (s->accumulate) {
-                emit(p, "{ ");
+                /* Keep simple reductions as one loop body statement so the C
+                 * vectorizer can match the canonical reduction pattern. */
+                if (*s->accumulate == 'm') emit(p, "{ ");
                 fold_update(p, s->accumulate, value, sym->id);
-                emit(p, "; }\n");
+                emit(p, *s->accumulate == 'm' ? "; }\n" : ";\n");
             } else if (!s->target) {
                 int id = ++p->next_id;
                 bool snapshot = may_overlap(sym, value);

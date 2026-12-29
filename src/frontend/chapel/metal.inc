@@ -130,9 +130,14 @@ static void metal_matrix_mma(Parser *p, Stmt *rows, Stmt *store, Symbol *xs, Sym
             "device const %s *ch_x = (device const %s *)v%d;\n"
             "device const %s *ch_w = (device const %s *)v%d;\n",
             cols, xt, xt, xs->id, wt, wt, ws->id);
-    emit(p, "if ((ch_end & 15) == 0 && (v%d & 15) == 0) {\n", batch);
+    /* Prefer the 16x16 fragment block only when it already fills the GPU;
+     * narrower shapes use 8x16 or 8x8 tiles so more SIMD groups are active.
+     * The launchers mirror this choice when sizing the grid. */
+    emit(p, "if ((ch_end & 15) == 0 && (v%d & 15) == 0 && "
+            "(ch_end >> 4) * (v%d >> 4) >= 64) {\n", batch, batch);
     metal_mma_block(p, rows, store, 2, 2);
-    emit(p, "} else if ((ch_end & 15) == 0) {\n");
+    emit(p, "} else if ((ch_end & 15) == 0 && (v%d & 15) == 0 && "
+            "(ch_end >> 4) * (v%d >> 3) >= 64) {\n", batch, batch);
     metal_mma_block(p, rows, store, 1, 2);
     emit(p, "} else {\n");
     metal_mma_block(p, rows, store, 1, 1);

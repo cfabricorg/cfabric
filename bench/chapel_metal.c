@@ -317,9 +317,14 @@ int main(int argc, char **argv) {
     long long groups = grid;
     if (cooperative && simdgroup && have_matrix && batch >= 8 && rows % 8 == 0 &&
         cols % 8 == 0) {
-        long long width = rows % 16 == 0 ? 16 : 8;
-        long long height = width == 16 && batch % 16 == 0 ? 16 : 8;
-        groups = (rows / width) * (batch / height);
+        long long tiles16 = (rows / 16) * (batch / 16);
+        if (rows % 16 == 0 && batch % 16 == 0 && tiles16 >= 64)
+            groups = tiles16;
+        else if (rows % 16 == 0 && batch % 16 == 0 &&
+                 (rows / 16) * (batch / 8) >= 64)
+            groups = (rows / 16) * (batch / 8);
+        else
+            groups = (rows / 8) * (batch / 8);
     } else if (cooperative && row_tile && grid % row_tile == 0 &&
                (*row_tile_dim ? dim_value(row_tile_dim, 0) : cols) % 4 == 0) {
         groups /= row_tile;
