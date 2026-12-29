@@ -422,6 +422,22 @@ scratch row. Use `__has_builtin(__builtin_cfabric_bf16)` to guard the
 extension. The IEEE half counterpart is `__builtin_cfabric_fp16` on ARM64,
 CUDA and Metal. Chapel exposes both through typed extern declarations.
 
+For the backward pass, the native ARM64 and x64 vectorizers can update
+one contiguous FP32 or FP64 destination from up to four scaled rows.
+Keep the old destination first and bind each scale outside the loop.
+
+```chapel
+foreach i in 0..<n {
+    y[i] = y[i] + a*x0[i] + b*x1[i] + c*x2[i] + d*x3[i];
+}
+```
+
+The loop loads and stores each destination vector once. It accumulates
+the rows in the written order. Parenthesizing a sum of products before
+adding it to `y[i]` changes the rounding order and prevents this match.
+The compiler checks each source for forward overlap and uses the scalar
+loop when a store could affect a later lane in the same vector iteration.
+
 ### Selecting projection variants
 
 The three dense exports share [ProjectionConfig.chpl](../examples/chapel/ProjectionConfig.chpl).
