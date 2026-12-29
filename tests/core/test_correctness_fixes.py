@@ -563,6 +563,10 @@ def differential_cases():
             for (int i = 0; i < n; i++) y[i] -= 1.0f;
             for (int i = 0; i < n; i++) y[i] *= 0.5f;
         }
+        static void linmix(float *y, const float *x, const float *z, float a, int n) {
+            for (int i = 0; i < n; i++) y[i] = x[i] * a + z[i];
+            for (int i = 0; i < n; i++) y[i] = z[i] - x[i] * a;
+        }
         int main(void) {
             float f[70], g[70];
             double d[70], e[70];
@@ -587,6 +591,7 @@ def differential_cases():
                     negate(g + 20, f + 20, n);
                     negate64(e + 20, d + 20, n);
                     compound(g + 20, 1.5f, n);
+                    linmix(g + 20, f + 20, f + 10, 0.5f, n);
                     for (int i = 0; i < 50; i++)
                         printf("%d %d\n", (int)(g[i] * 256), (int)(e[i] * 256));
                 }
