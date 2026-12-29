@@ -2480,43 +2480,71 @@ static bool match_scaled_input(TokRange term, CfStr iv, LocalVar *iv_loc, LocalV
            (*scale)->global_idx < 0 && !(*scale)->type.volatile_quals && !(*scale)->type.atomic_level;
 }
 
+/* Split the left spine only. In y + (a*x + b*z) the parenthesized
+ * sum must round before adding y and cannot become two updates. */
+static uint32_t axpy_last_plus(TokRange r) {
+    uint32_t plus = r.e, depth = 0;
+    for (uint32_t i = r.s; i < r.e; i++) {
+        uint16_t k = g_cf.tokens[i].kind;
+        if (k == TOK_LPAREN || k == TOK_LBRACK) depth++;
+        else if (k == TOK_RPAREN || k == TOK_RBRACK) { if (depth) depth--; }
+        else if (k == TOK_PLUS && !depth) plus = i;
+    }
+    return plus;
+}
+
 static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
                            CfStr iv_name, LocalVar *iv_loc, bool bound_is_const,
                            int64_t bound_c, LocalVar *bound_loc) {
     uint32_t assign = tok_find_top((TokRange){start, end}, TOK_PLUSEQ);
     if (assign == end) assign = tok_find_top((TokRange){start, end}, TOK_ASSIGN);
     if (assign == end) return false;
-    SimdRow y, x;
-    LocalVar *scale, *decay = NULL;
+    SimdRow y, x[CF_AXPY_TERMS];
+    LocalVar *scale[CF_AXPY_TERMS], *decay = NULL;
     if (!match_simd_row((TokRange){start, assign}, iv_name, iv_loc, bound_loc, &y) ||
         (y.arr.base_ty != TY_F32 && y.arr.base_ty != TY_F64) ||
         !sum_register(iv_loc) || (!bound_is_const && !sum_register(bound_loc))) return false;
 
     TokRange rhs = tok_strip_parens((TokRange){assign + 1, end});
-    uint32_t plus = tok_find_top(rhs, TOK_PLUS);
-    if (plus != rhs.e) {
-        /* The first term must read the exact destination row, including
-         * its offset. Different rows need a third base and alias check. */
-        SimdRow old;
-        if (g_cf.tokens[assign].kind != TOK_ASSIGN ||
-            !match_scaled_input((TokRange){rhs.s, plus}, iv_name, iv_loc, bound_loc,
-                                y.arr.base_ty, &old, &decay) ||
-            old.arr.is_glob != y.arr.is_glob || old.arr.on_stack != y.arr.on_stack ||
-            old.arr.id != y.arr.id || old.offset != y.offset || old.literal_offset != y.literal_offset)
-            return false;
-        rhs.s = plus + 1;
+    int count = 0;
+    if (g_cf.tokens[assign].kind == TOK_ASSIGN) {
+        for (;;) {
+            uint32_t plus = axpy_last_plus(rhs);
+            if (plus == rhs.e) break;
+            if (count == CF_AXPY_TERMS ||
+                !match_scaled_input((TokRange){plus + 1, rhs.e}, iv_name, iv_loc, bound_loc,
+                                    y.arr.base_ty, &x[count], &scale[count])) return false;
+            count++;
+            rhs = tok_strip_parens((TokRange){rhs.s, plus});
+        }
     }
-    if (!match_scaled_input(rhs, iv_name, iv_loc, bound_loc, y.arr.base_ty, &x, &scale)) return false;
+    bool overwrite = !count && g_cf.tokens[assign].kind == TOK_ASSIGN;
+    if (count) {
+        SimdRow old;
+        if (!match_simd_row(rhs, iv_name, iv_loc, bound_loc, &old) &&
+            (count != 1 || !match_scaled_input(rhs, iv_name, iv_loc, bound_loc,
+                                               y.arr.base_ty, &old, &decay))) return false;
+        if (old.arr.base_ty != y.arr.base_ty || old.arr.is_glob != y.arr.is_glob ||
+            old.arr.on_stack != y.arr.on_stack || old.arr.id != y.arr.id ||
+            old.offset != y.offset || old.literal_offset != y.literal_offset) return false;
+    } else {
+        if (!match_scaled_input(rhs, iv_name, iv_loc, bound_loc, y.arr.base_ty, x, scale)) return false;
+        count = 1;
+    }
+    if (s_cur_core->num_locals + 10 + 2 * (count - 1) >= MAX_LOCALS) return false;
 
     int step = simd_step_elems(bound_is_const, bound_c, y.arr.lanes, 2);
     CfIrAxpy op = {0};
     op.kind = y.arr.vec_kind;
-    op.overwrite = !decay && g_cf.tokens[assign].kind == TOK_ASSIGN;
+    op.overwrite = overwrite;
+    op.count = count;
     op.chunks = step / y.arr.lanes;
     op.dst_slot = alloc_temp_int_slot();
-    op.src_slot = alloc_temp_int_slot();
     op.end_slot = alloc_temp_int_slot();
-    op.scale_slot = alloc_temp_vec_slot(op.kind);
+    for (int i = 0; i < count; i++) {
+        op.terms[i].src_slot = alloc_temp_int_slot();
+        op.terms[i].scale_slot = alloc_temp_vec_slot(op.kind);
+    }
     if (decay) op.dst_scale_slot = alloc_temp_vec_slot(op.kind);
     op.loop = alloc_label();
     uint32_t tail = alloc_label(), done = alloc_label();
@@ -2529,17 +2557,22 @@ static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
     flush_dirty_flops();
     emit_node(OP_BRZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, (int32_t)tail);
     op.dst = emit_simd_row_base(&y);
-    op.src = emit_simd_row_base(&x);
-    if (!(y.arr.is_glob && x.arr.is_glob && y.arr.id != x.arr.id))
-        emit_simd_alias_guard(op.dst, op.src, op.chunks * (int32_t)cf_vec_bytes(op.kind), tail);
-    op.scale = read_flop(scale->slot);
+    for (int i = 0; i < count; i++) {
+        /* Terms were matched from the rightmost plus back to y. */
+        int j = count - 1 - i;
+        CfIrAxpyTerm *term = &op.terms[i];
+        term->src = emit_simd_row_base(&x[j]);
+        if (!(y.arr.is_glob && x[j].arr.is_glob && y.arr.id != x[j].arr.id))
+            emit_simd_alias_guard(op.dst, term->src, op.chunks * (int32_t)cf_vec_bytes(op.kind), tail);
+        term->scale = read_flop(scale[j]->slot);
+    }
     op.dst_scale = decay ? read_flop(decay->slot) : WIRE_NONE;
     flush_and_invalidate_flops();
     cf_ir_emit_axpy(&op, emit_node);
 
     /* Resume the original scalar loop relative to the same effective row. */
-    uint16_t next = read_flop(op.src_slot);
-    uint16_t bytes = emit_node(OP_SUB, FLAG_PURE, 0, next, emit_simd_row_base(&x), WIRE_NONE, 0);
+    uint16_t next = read_flop(op.terms[0].src_slot);
+    uint16_t bytes = emit_node(OP_SUB, FLAG_PURE, 0, next, emit_simd_row_base(&x[count - 1]), WIRE_NONE, 0);
     uint8_t shift = ty_is_unsigned(iv_loc->type) ? OP_LSR_IMM : OP_ASR_IMM;
     write_flop(iv_loc->slot, emit_node(shift, FLAG_PURE, y.arr.elem_sh, bytes, WIRE_NONE, WIRE_NONE, 0));
     flush_and_invalidate_flops();

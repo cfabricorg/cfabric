@@ -456,6 +456,46 @@ def differential_cases():
         }
     """
 
+    # All source rows need overlap guards. Include a short scalar tail,
+    # nonzero initial induction variable, and a different grouping that
+    # must round before adding the old destination.
+    out["chained_axpy"] = r"""
+        #include <stdio.h>
+        static void four(float *y, float *u, float *v, float *w, float *x, long n) {
+            float a = 0.5f, b = -0.25f, c = 0.25f, d = -0.125f;
+            for (long i = 1; i < n; i++)
+                y[i] = (((y[i] + a*u[i]) + b*v[i]) + c*w[i]) + d*x[i];
+        }
+        static void two(double *y, double *x, long at, long n) {
+            double a = 1, b = -0.5;
+            for (long i = 0; i < n; i++)
+                y[at+i] = y[i+at] + a*x[i] + b*x[i+2];
+        }
+        static void grouped(float *y, float *x, float *z, long n) {
+            float a = 1, b = 1;
+            for (long i = 0; i < n; i++) y[i] = y[i] + (a*x[i] + b*z[i]);
+        }
+        int main(void) {
+            float f[96], g[96], z[96];
+            double d[96];
+            for (int k = 0; k < 5; k++) for (int n = 0; n <= 23; n++) {
+                for (int i = 0; i < 96; i++) {
+                    f[i] = d[i] = (i % 23) - 7;
+                    g[i] = 16777216;
+                    z[i] = 1;
+                }
+                four(f+8, k==0 ? f+7 : f+50, k==1 ? f+6 : f+51,
+                     k==2 ? f+5 : f+52, k==3 ? f+4 : f+53, n);
+                two(d,d,k,n);
+                for (int i = 0; i < 33; i++) printf("%d %d\n", (int)(f[i]*256), (int)(d[i]*256));
+                for (int i = 0; i < 96; i++) f[i] = -16777216;
+                grouped(f,g,z,n);
+                for (int i = 0; i < n; i++) if (f[i] != 0) return 1;
+            }
+            return 0;
+        }
+    """
+
     out["indexed_scale"] = r"""
         #include <stdio.h>
         static void scale(float *y, long dst, float k, const float *x, long src, long n) {
@@ -3209,15 +3249,15 @@ def main():
             else:
                 want = None
             variants = [("arm64", [CF, path]), ("x64", [CF_X64, path])]
-            if name in ("indexed_axpy", "indexed_scale"):
-                op = "VFMA" if name == "indexed_axpy" else "VMUL"
+            if name in ("indexed_axpy", "chained_axpy", "indexed_scale"):
+                op = "VMUL" if name == "indexed_scale" else "VFMA"
                 for arch in ("arm64", "x64"):
                     got = run([CF, "--arch=" + arch, "--emit-only", "--netlist", path], cwd=td)
                     checked += 1
                     if got.returncode or op not in got.stderr:
                         print("  [FAIL] %s [%s]: expected %s" % (name, arch, op))
                         fails += 1
-            if name in ("indexed_axpy", "indexed_scale", "count_byte_vectors", "loop_pair_broadcasts", "byte_pair_lanes", "scalar_popcount"):
+            if name in ("indexed_axpy", "chained_axpy", "indexed_scale", "count_byte_vectors", "loop_pair_broadcasts", "byte_pair_lanes", "scalar_popcount"):
                 variants += [(label + " scalar", [argv[0], "--no-simd", path]) for label, argv in variants]
                 for arch in ("arm64", "x64"):
                     got = run([CF, "--arch=" + arch, "--no-simd", "--emit-only", "--netlist", path], cwd=td)
