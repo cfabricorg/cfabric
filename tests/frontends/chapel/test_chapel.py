@@ -588,6 +588,18 @@ class Chapel(unittest.TestCase):
         self.assertEqual(gpu.returncode, 0, gpu.stderr)
         self.assertNotIn("shfl.sync", gpu.stdout)
 
+    def test_scans(self):
+        self.check("""
+            var a,b: [-2..2] int;
+            for i in a.domain do a[i]=i;
+            b = + scan (a*a);
+            writeln(b[-2]); writeln(b[0]); writeln(b[2]);
+            a = max scan a; writeln(a[-2]); writeln(a[2]);
+            a[-1..2] = + scan a[-2..1]; writeln(a[2]);
+            var empty: [0..<0] int; empty = * scan empty; writeln(empty.size);
+        """, "4\n5\n10\n-2\n2\n-2\n0")
+        self.reject("var a: [1..4] int; a = + scan 2;", "scan operand")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

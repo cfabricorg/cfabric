@@ -109,6 +109,14 @@ than sums use a scalar accumulator per output. On the host, destructure
 `minloc` also returns the first matching logical index, including on a
 view with a nonzero origin.
 
+## Inclusive scans
+
+On the host use `prefix = + scan (x*x);` with a rank-one array or slice
+destination. The same numerical and Boolean operators as for reductions
+are available. A serial pass consumes the expression directly and stores
+each inclusive prefix. Exact in-place scans are supported. Potentially
+overlapping slices use a snapshot.
+
 ## Compile-time settings
 
 Use `param` for scalar compile-time constants and `config param` for values

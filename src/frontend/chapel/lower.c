@@ -584,6 +584,8 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             if (!s->target) {
                 int id = ++p->next_id;
                 bool snapshot = may_overlap(sym, value);
+                if (s->scan)
+                    emit(p, "%s v%d = %s;\n", ctype(p, value->type), id, fold_identity(s->scan, value->type));
                 if (snapshot) {
                     const char *ty = ctype(p, value->type);
                     emit(p, "%s *copy%d = (%s*)ch_alloc(size%d, sizeof(%s));\n", ty, id, ty, sym->domain->id, ty);
@@ -596,10 +598,20 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                 }
                 emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
                      id, id, sym->domain->id, id);
+                p->reduce_id = id;
+                if (s->scan) {
+                    if (snapshot) {
+                        Symbol item = {.id = ++p->next_id};
+                        Expr input = {.kind = VARIABLE, .symbol = &item, .type = value->type};
+                        emit(p, "%s v%d = copy%d[r%d]; ", ctype(p, value->type), item.id, id, id);
+                        fold_update(p, s->scan, &input, id);
+                    } else fold_update(p, s->scan, value, id);
+                    emit(p, ";\n");
+                }
                 flat_element(p, sym, id);
                 emit(p, " %s ", s->token.text);
-                p->reduce_id = id;
-                if (snapshot) emit(p, "copy%d[r%d]", id, id);
+                if (s->scan) emit(p, "v%d", id);
+                else if (snapshot) emit(p, "copy%d[r%d]", id, id);
                 else expr(p, value);
                 p->reduce_id = 0;
                 emit(p, ";\n}\n");

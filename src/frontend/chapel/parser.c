@@ -854,6 +854,10 @@ static Stmt *statement(Parser *p) {
     return s;
 }
 
+static bool array_operand(Expr *e) {
+    return e && ((e->kind == VARIABLE && e->symbol->domain) || array_operand(e->left) || array_operand(e->right));
+}
+
 /* Destructure a location reduction without constructing an array of tuples. */
 static bool location_decl(Parser *p, Stmt *s) {
     if (!at(p, "var") && !at(p, "const")) return false;
@@ -973,8 +977,22 @@ static Stmt *parse_statement(Parser *p) {
                 s->token = p->token;
                 if (!take(p, "=") && !take(p, "+=") && !take(p, "-=") &&
                     !take(p, "*=") && !take(p, "/=")) ch_error(p, p->token, "expected assignment");
+                if (p->promotion && fold_operator(p)) {
+                    Scanner begin = ch_position(p);
+                    Lexeme op = pop(p);
+                    if (take(p, "scan")) {
+                        if (sym->domain->rank != 1 || strcmp(s->token.text, "="))
+                            ch_error(p, op, "scan requires a rank-one array assignment");
+                        s->scan = op.text;
+                    } else ch_restore_source(p, begin);
+                }
                 s->value = expression(p, 1);
                 check_value(p, sym->type, s->value);
+                if (s->scan) {
+                    bool logical = *s->scan == '&' || *s->scan == '|';
+                    if (logical != (s->value->type == BOOL) || !array_operand(s->value))
+                        ch_error(p, s->token, "expected compatible scan operand");
+                }
                 p->promotion = NULL;
             }
         }
