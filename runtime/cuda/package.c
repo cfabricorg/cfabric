@@ -179,7 +179,7 @@ static bool vector(const Json *j, size_t key, size_t times, unsigned version, bo
             if (!read_samples(j, times, name, timings[k][b])) return false;
         }
     }
-    ChCudaVectorChoice choice = ch_cuda_choose_vector(timings, count, m->cols, m->weights != CF_CUDA_FP32, paired);
+    ChCudaVectorChoice choice = ch_cuda_choose_vector(timings, count, m->cols, m->weights != CF_CUDA_FP32, paired, NULL);
     m->threads = choice.threads;
     m->warp = choice.warp;
     m->fixed_cols = choice.kernel >= CH_CUDA_FIXED_THREAD;

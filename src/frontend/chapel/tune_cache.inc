@@ -49,8 +49,12 @@ static char *tune_key(const TuneRun *run) {
     fputs(",\"ptx\":{", f);
     for (int k = 0; k < run->count; k++)
         fprintf(f, "%s\"%s\":\"%s\"", k ? "," : "", run->kernels[k].name, run->kernels[k].hash);
-    fprintf(f, "},\"repeats\":%u,\"rows\":%u,\"threads\":[64,128,256],\"trials\":%d,"
-            "\"version\":%d,\"weights\":\"%s\"}", t->repeats, p->rows, CF_TUNE_TRIALS, t->naxes ? 6 : 5, p->weights);
+    fprintf(f, "},\"repeats\":%u,\"rows\":%u,\"threads\":[", t->repeats, p->rows);
+    if (p->required[0]) {
+        for (int k = 0; k < run->count; k++) fprintf(f, "%s%u", k ? "," : "", p->required[k]);
+    } else fputs("64,128,256", f);
+    fprintf(f, "],\"trials\":%d,\"version\":%d,\"weights\":\"%s\"}", CF_TUNE_TRIALS,
+            p->required[0] ? 7 : t->naxes ? 6 : 5, p->weights);
     if (fclose(f)) cf_die(0, "cannot write tuning key");
     return data;
 }
@@ -63,8 +67,9 @@ static char *tune_record(const TuneRun *run, const char *key, ChCudaVectorChoice
     if (!f) cf_die(0, "cannot create tuning profile");
     fprintf(f, "{\"key\":%s,\"samples_ns\":{", key);
     for (int k = 0; k < run->count; k++) {
-        for (int b = 0; b < 3; b++) {
-            fprintf(f, "%s\"%s-%u\":[", k || b ? "," : "", run->kernels[k].name, ch_cuda_threads[b]);
+        unsigned required = run->profile.required[k];
+        for (int b = 0; b < (required ? 1 : 3); b++) {
+            fprintf(f, "%s\"%s-%u\":[", k || b ? "," : "", run->kernels[k].name, required ? required : ch_cuda_threads[b]);
             for (int i = 0; i < CF_TUNE_TRIALS; i++)
                 fprintf(f, "%s%llu", i ? "," : "", (unsigned long long)run->times[k][b][i]);
             fputc(']', f);
@@ -100,7 +105,7 @@ static char *tune_cached(TuneRun *run, const char *path, const char *key, ChCuda
     size_t samples = json_get(&j, 1, "samples_ns");
     bool valid = true;
     for (int k = 0; k < run->count && valid; k++)
-        valid = profile_samples(&j, samples, run->kernels[k].name, run->times[k]);
+        valid = profile_samples(&j, samples, run->kernels[k].name, run->times[k], run->profile.required[k]);
     char *expected = valid ? tune_record(run, key, choice) : NULL;
     json_free(&j);
     if (expected && strlen(expected) == (size_t)n && !memcmp(data, expected, n)) return expected;
@@ -142,9 +147,9 @@ static ChCudaVectorChoice tune_select(TuneRun *run, const char *directory) {
         cf_die(0, "cannot write --gpu-profile-out '%s'", t->profile_out);
     TuneKernel *k = &run->kernels[choice.kernel];
     int b = 0;
-    while (ch_cuda_threads[b] != choice.threads) b++;
+    while (!run->profile.required[0] && ch_cuda_threads[b] != choice.threads) b++;
     fprintf(stderr, "Chapel CUDA tune: %s gpu=%s candidates=%d selected=%s-%u median=%.3f us",
-            hit ? "cache hit" : "measured", run->gpu, 3 * run->count, k->name, choice.threads,
+            hit ? "cache hit" : "measured", run->gpu, (run->profile.required[0] ? 1 : 3) * run->count, k->name, choice.threads,
             cf_tune_median(run->times[choice.kernel][b]) / (1000.0 * t->repeats));
     for (unsigned i = 0; i < t->naxes; i++) fprintf(stderr, " -s%s", k->params[i]);
     fputc('\n', stderr);

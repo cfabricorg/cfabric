@@ -788,6 +788,15 @@ static Stmt *grid_function(Parser *p) {
     Stmt *loop = entry->body;
     if (loop && loop->kind == DECL && loop->domain && !loop->symbol->type && loop->next &&
         loop->next->kind == FOR_STMT && loop->next->domain == loop->domain) loop = loop->next;
+    if (loop && (loop->block_size || loop->iterations)) {
+        if (g_cf.target_arch != ARCH_CUDA)
+            ch_error(p, loop->token, "GPU loop attributes currently require CUDA");
+        if (loop->iterations && (loop->domain || g_cf.gpu_tensor_cores || p->options->schedule == CH_SCHEDULE_WARP))
+            ch_error(p, loop->token, "itersPerThread requires a one-dimensional thread schedule");
+        if (loop->block_size % 32 && p->options->schedule == CH_SCHEDULE_WARP)
+            ch_error(p, loop->token, "warp schedule requires a multiple of 32 threads");
+        g_cf.gpu_required_threads = loop->block_size;
+    }
     if (entry->symbol->type == VOID_TYPE && loop && !loop->next && loop->kind == FOR_STMT &&
         rectangular_grid(loop)) {
         if (p->options->tuning || p->options->schedule || g_cf.gpu_tensor_cores)
@@ -940,6 +949,19 @@ static void grid_loop(Parser *p, Stmt *loop) {
     expr(p, loop->high);
     emit(p, ";\nlong long ch_step = (long long)__cf_grid_threads();\n"
             "long long v%d = (long long)__cf_tid();\n", iv);
+    if (loop->iterations) {
+        /* Assign consecutive logical iterations to a single thread.
+         * Compute the final partial group's size before adding its base. */
+        emit(p, "if (ch_end <= 0) return;\n"
+                "long long ch_groups = 1 + (ch_end-1)/%u;\n"
+                "for (long long group=v%d; group<ch_groups; group+=ch_step) {\n"
+                "long long base = group * %u;\n"
+                "for (long long j=0; j<%u && j<ch_end-base; j++) { v%d = base+j;\n",
+             loop->iterations, iv, loop->iterations, loop->iterations, iv);
+        statements(p, loop->body);
+        emit(p, "} if (ch_step >= ch_groups-group) break; }\n");
+        return;
+    }
     /* Each full warp owns one output and walks adjacent reduction indices.
      * With a partial warp, use the regular one-thread-per-output schedule.
      * Every lane, including lanes with no elements, must reach the shuffle. */
@@ -1075,6 +1097,12 @@ static void check_profile_ptx(Parser *p) {
     cf_sha256(cf_gpu_source(), cf_gpu_source_len(), digest);
     char actual[65];
     for (int i = 0; i < 32; i++) sprintf(actual + 2*i, "%02x", digest[i]);
+    if (p->options->profile_threads) {
+        const char *directive = strstr(cf_gpu_source(), " .reqntid ");
+        unsigned threads = directive ? strtoul(directive + strlen(" .reqntid "), NULL, 10) : 0;
+        if (threads && threads != p->options->profile_threads)
+            ch_error(p, p->token, "--gpu-profile launch conflicts with @gpu.blockSize");
+    }
     if (strcmp(actual, p->options->profile_ptx))
         ch_error(p, p->token, "--gpu-profile does not match the generated PTX, retune this projection");
 }
@@ -1116,6 +1144,7 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
     }
     g_cf.structured_grid_body = structured.code;
     cf_compile_pipeline(p.code);
+    g_cf.gpu_required_threads = 0;
     g_cf.structured_grid_body = NULL;
     g_cf.gpu_bf16_batch = false;
     free(structured.code);

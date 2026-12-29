@@ -653,6 +653,23 @@ class Chapel(unittest.TestCase):
             code = src.read_text().replace("i*cols+j", "i*rows+j")
             self.assertNotEqual(run(*opts, "--lang=chapel", "-e", code).returncode, 0)
 
+    def test_gpu_loop_attributes(self):
+        code = """use CTypes; use GPU;
+            config param threads = 128;
+            export proc map(x:c_ptrConst(real(32)), y:c_ptr(real(32)), n:int(32)) {
+                @gpu.blockSize(threads)
+                @gpu.itersPerThread(3)
+                foreach i in 0..<n do y[i]=x[i]+1.0:real(32);
+            }"""
+        flags = ["--gpu=cuda", "--gpu-auto-loop", "--lang=chapel"]
+        for n in (32, 96, 512):
+            result = run(*flags, f"-sthreads={n}", "-e", code)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f".reqntid {n}, 1, 1", result.stdout)
+        for n in (0, 1025):
+            self.assertIn("invalid GPU attribute", run(*flags, f"-sthreads={n}", "-e", code).stderr)
+        self.reject(code.replace("itersPerThread(3)", "blockSize(3)"), "duplicate GPU")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

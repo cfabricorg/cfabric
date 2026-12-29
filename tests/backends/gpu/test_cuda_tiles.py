@@ -1047,6 +1047,18 @@ def native_compiler_tuning(tmp, gpu):
     replay(custom)
     assert 'candidates=3' in tune(*automatic, '--gpu-tune-param=specialized=true', source=custom)
     replay(custom)
+    custom.write_text(custom.read_text().replace("    forall row",
+        "    @gpu.blockSize(threads) @gpu.itersPerThread(3) forall row")
+        .replace("use CTypes;", "use CTypes; @tune(64, 128, 256) config param threads=128;")
+        .replace("@tune(false, true) ", "").replace("@cfabric.tune(8) ", ""))
+    report = tune('--gpu-cols=8', source=custom)
+    assert 'candidates=3' in report
+    record = json.loads(profile.read_bytes())
+    assert record['key']['version'] == 7 and record['key']['threads'] == [64, 128, 256]
+    assert set(record['samples_ns']) == {'case0-64', 'case1-128', 'case2-256'}
+    assert '.reqntid '+record['selected'].split('-')[1]+', 1, 1' in output.read_text()
+    replay(custom)
+    assert 'cache hit' in tune('--gpu-cols=8', source=custom)
     print('Native compiler tuning, custom axes, verification, cache and offline replay passed')
 
 

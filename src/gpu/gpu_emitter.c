@@ -1552,11 +1552,13 @@ static void emit_core(const IPCore *core) {
         if (g_cf.gpu_inline_args) {
             if (!core->num_params)
                 cf_die(0, "--gpu-inline-args requires at least one argument slot");
-            gpu_printf(".entry cf_k_%u (.param .align 8 .b8 cf_args[%u], .param .u64 cf_globals) {\n",
+            gpu_printf(".entry cf_k_%u (.param .align 8 .b8 cf_args[%u], .param .u64 cf_globals)",
                        cid, core->num_params * 8u);
         } else {
-            gpu_printf(".entry cf_k_%u (.param .u64 cf_args, .param .u64 cf_globals) {\n", cid);
+            gpu_printf(".entry cf_k_%u (.param .u64 cf_args, .param .u64 cf_globals)", cid);
         }
+        if (g_cf.gpu_required_threads) gpu_printf(" .reqntid %u, 1, 1", g_cf.gpu_required_threads);
+        gpu_printf(" {\n");
         ptx_registers(core);
         gpu_printf("  .reg .b64 %%cf_args, %%cf_globals, %%global_id;\n"
                    "  mov.u32 %%t0, %%ctaid.x;\n  mov.u32 %%t1, %%ntid.x;\n"

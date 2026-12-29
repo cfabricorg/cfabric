@@ -41,14 +41,15 @@ static inline int ch_cuda_mapping(const uint64_t *const *samples, int first, boo
 }
 
 static inline ChCudaVectorChoice ch_cuda_choose_vector(const ChCudaBlocks *times, int count,
-                                                       unsigned cols, bool packed, bool paired) {
+                                                       unsigned cols, bool packed, bool paired,
+                                                       const unsigned *required) {
     const uint64_t *selected[CH_CUDA_KERNELS] = {0};
     unsigned threads[CH_CUDA_KERNELS];
     for (int s = 0; s < count; s++) {
         const uint64_t (*samples)[CF_TUNE_TRIALS] = times[s];
-        size_t block = cf_tune_best(samples, 3, paired);
+        size_t block = required ? 0 : cf_tune_best(samples, 3, paired);
         selected[s] = samples[block];
-        threads[s] = ch_cuda_threads[block];
+        threads[s] = required ? required[s] : ch_cuda_threads[block];
     }
     bool warp = paired && cols > ch_cuda_thread_cutoff(packed);
     int dynamic = ch_cuda_mapping(selected, CH_CUDA_THREAD, warp, paired);

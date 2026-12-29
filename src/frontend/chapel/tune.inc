@@ -129,7 +129,7 @@ static void tune_variants(TuneRun *run, const ChapelOptions *options) {
     for (unsigned i = 0; i < t->naxes; i++) free(copies[i]);
 }
 
-static void tune_compile(TuneKernel *k, const ChapelOptions *options, const char *source, const char *path) {
+static unsigned tune_compile(TuneKernel *k, const ChapelOptions *options, const char *source, const char *path) {
     /* The compiler's IR arenas and target state are process-global. A fork
      * gives each compile the same pristine state without invoking a shell. */
     FILE *file = tmpfile();
@@ -159,6 +159,8 @@ static void tune_compile(TuneKernel *k, const ChapelOptions *options, const char
     fclose(file);
     k->ptx[n] = 0;
     profile_hash(k->ptx, n, k->hash);
+    const char *directive = strstr(k->ptx, " .reqntid ");
+    return directive ? (unsigned)strtoul(directive + strlen(" .reqntid "), NULL, 10) : 0;
 }
 
 #include "tune_cuda.inc"
@@ -188,7 +190,11 @@ static void chapel_tune(const ChapelTuneOptions *t, const ChapelOptions *options
     candidate.tuning = true;
     candidate.packed_features = strcmp(p->features, "FP32") != 0;
     candidate.packed_weights = strcmp(p->weights, "FP32") != 0;
-    for (int i = 0; i < run.count; i++) tune_compile(&run.kernels[i], &candidate, source, path);
+    for (int i = 0; i < run.count; i++) {
+        p->required[i] = tune_compile(&run.kernels[i], &candidate, source, path);
+        if (!!p->required[i] != !!p->required[0])
+            cf_die(0, "use @gpu.blockSize consistently across tuning candidates");
+    }
     void *library = NULL;
     const char *error = cf_cuda_driver_open(&run.cu, &library);
     if (error) cf_die(0, "--gpu-tune: %s", error);

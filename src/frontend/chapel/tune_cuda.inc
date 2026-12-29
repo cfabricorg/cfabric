@@ -81,7 +81,8 @@ static void tune_batch(TuneRun *run, TuneKernel *k, unsigned blocks, unsigned th
 static uint64_t tune_measure(void *context, size_t index) {
     TuneRun *run = context;
     TuneKernel *k = &run->kernels[index % run->count];
-    unsigned rows = run->profile.rows, threads = ch_cuda_threads[index / run->count];
+    unsigned rows = run->profile.rows, threads = run->profile.required[index % run->count];
+    if (!threads) threads = ch_cuda_threads[index / run->count];
     unsigned blocks = ((uint64_t)rows * (k->warp ? 32 : 1) + threads - 1) / threads;
     size_t bytes = rows * sizeof(float);
     tune_batch(run, k, blocks, threads);
@@ -108,13 +109,14 @@ static void tune_benchmark(TuneRun *run) {
     CfCudaPtr x, weights;
     tune_inputs(run, &x, &weights);
     uint64_t *samples[CH_TUNE_VARIANTS * 3];
+    int sizes = run->profile.required[0] ? 1 : 3;
     for (int i = 0; i < run->count; i++) {
         TuneKernel *k = &run->kernels[i];
         TUNE_CUDA(cu->load(&k->module, k->ptx));
         TUNE_CUDA(cu->function(&k->function, k->module, "cf_k_0"));
-        for (int b = 0; b < 3; b++) samples[b * run->count + i] = run->times[i][b];
+        for (int b = 0; b < sizes; b++) samples[b * run->count + i] = run->times[i][b];
     }
-    if (!cf_tune_trials(run->count * 3, samples, tune_measure, run)) cf_die(0, "invalid GPU timing");
+    if (!cf_tune_trials(run->count * sizes, samples, tune_measure, run)) cf_die(0, "invalid GPU timing");
     for (int i = 0; i < run->count; i++) TUNE_CUDA(cu->unload(run->kernels[i].module));
     TUNE_CUDA(cu->free(run->args));
     TUNE_CUDA(cu->free(x));

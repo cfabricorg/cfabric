@@ -80,6 +80,7 @@ struct Stmt {
     Domain *domain;
     Symbol *indices[MAX_RANK];
     const char *accumulate;
+    unsigned block_size, iterations;
     const char *scan;
     Expr *target;
     Stmt *body, *other, *next;

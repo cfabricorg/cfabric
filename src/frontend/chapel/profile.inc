@@ -4,7 +4,7 @@
 #include "lsp/json.h"
 
 typedef struct {
-    unsigned rows, cols, threads, sm, driver;
+    unsigned rows, cols, threads, sm, driver, required[CH_TUNE_VARIANTS];
     char uuid[33], ptx[65], settings[4][48];
     char params[CH_TUNE_AXES][CH_TUNE_SETTING];
     const char *features, *weights, *specialization;
@@ -39,10 +39,10 @@ static uint64_t profile_integer(const Json *j, size_t i, uint64_t limit) {
 }
 
 /* A malformed cache entry is a miss. Explicit profile inputs are strict. */
-static bool profile_samples(const Json *j, size_t samples, const char *kernel, ChCudaBlocks times) {
-    for (int b = 0; b < 3; b++) {
+static bool profile_samples(const Json *j, size_t samples, const char *kernel, ChCudaBlocks times, unsigned required) {
+    for (int b = 0; b < (required ? 1 : 3); b++) {
         char name[32];
-        snprintf(name, sizeof(name), "%s-%u", kernel, ch_cuda_threads[b]);
+        snprintf(name, sizeof(name), "%s-%u", kernel, required ? required : ch_cuda_threads[b]);
         size_t list = json_get(j, samples, name), item = json_first(j, list);
         for (int i = 0; i < CF_TUNE_TRIALS; i++) {
             times[b][i] = profile_positive(j, item, INT64_MAX);
@@ -128,13 +128,14 @@ static void profile_setting(ChapelOptions *options, char setting[48], const char
  * size of each tuple against the tuned first tuple, in command-line order. */
 static ChCudaVectorChoice profile_choose(const ChCudaBlocks *times, int count,
                                           const ChapelProfile *p, bool custom, bool warp) {
-    if (!custom) return ch_cuda_choose_vector(times, count, p->cols, strcmp(p->weights, "FP32") != 0, true);
+    if (!custom) return ch_cuda_choose_vector(times, count, p->cols, strcmp(p->weights, "FP32") != 0,
+                                                true, p->required[0] ? p->required : NULL);
     CfTuneSamples finalists[CH_TUNE_VARIANTS];
     unsigned threads[CH_TUNE_VARIANTS];
     for (int k = 0; k < count; k++) {
-        size_t b = cf_tune_best(times[k], 3, true);
+        size_t b = p->required[k] ? 0 : cf_tune_best(times[k], 3, true);
         memcpy(finalists[k], times[k][b], sizeof(finalists[k]));
-        threads[k] = ch_cuda_threads[b];
+        threads[k] = p->required[k] ? p->required[k] : ch_cuda_threads[b];
     }
     int best = cf_tune_best(finalists, count, true);
     return (ChCudaVectorChoice){best, threads[best], warp};
@@ -196,9 +197,10 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     size_t selected = json_get(&j, 1, "selected");
     profile_checksum(&j, key, samples, selected);
     unsigned version = profile_integer(&j, json_get(&j, key, "version"), INT32_MAX);
-    bool custom = version == 6, warp = false;
+    bool constrained = version == 7, warp = false;
+    bool custom = version == 6 || (constrained && json_get(&j, key, "params"));
     profile_object(&j, key, custom ? 12 : 10);
-    if ((version != 1 && version != 5 && !custom) || (version != 1) != (selected != 0) ||
+    if ((version != 1 && version != 5 && !custom && !constrained) || (version != 1) != (selected != 0) ||
         profile_integer(&j, json_get(&j, key, "trials"), INT32_MAX) != CF_TUNE_TRIALS)
         profile_invalid("unsupported version or trial count");
     profile_integer(&j, json_get(&j, key, "repeats"), INT32_MAX);
@@ -213,12 +215,6 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     profile->driver = profile_integer(&j, json_get(&j, gpu, "driver"), INT32_MAX);
     profile_hex(&j, json_get(&j, gpu, "uuid"), profile->uuid, 32);
     size_t threads = json_get(&j, key, "threads"), item = json_first(&j, threads);
-    for (unsigned t = 64; t <= 256; t *= 2) {
-        if (profile_integer(&j, item, 256) != t) profile_invalid("unexpected block sizes");
-        item = json_next(&j, threads, item);
-    }
-    if (item) profile_invalid("unexpected block sizes");
-
     ChCudaBlocks timings[CH_TUNE_VARIANTS];
     int count = ch_cuda_vector_count(version, profile->cols);
     ProfileParams param_rows[CH_TUNE_VARIANTS] = {0};
@@ -229,14 +225,21 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
         free(schedule);
         count = profile_params(&j, json_get(&j, key, "params"), param_rows);
     }
-    profile_object(&j, samples, count * 3);
+    for (int i = 0; i < (constrained ? count : 3); i++) {
+        unsigned n = profile_integer(&j, item, 1024);
+        if (constrained) profile->required[i] = n;
+        else if (n != (64u << i)) profile_invalid("unexpected block sizes");
+        item = json_next(&j, threads, item);
+    }
+    if (item) profile_invalid("unexpected block sizes");
+    profile_object(&j, samples, count * (constrained ? 1 : 3));
     char hashes[CH_TUNE_VARIANTS][65], label[16];
     size_t ptx = json_get(&j, key, "ptx");
     profile_object(&j, ptx, count);
     for (int k = 0; k < count; k++) {
         const char *kernel = profile_kernel(custom, k, label);
         profile_hex(&j, json_get(&j, ptx, kernel), hashes[k], 64);
-        if (!profile_samples(&j, samples, kernel, timings[k])) profile_invalid("expected seven positive samples");
+        if (!profile_samples(&j, samples, kernel, timings[k], profile->required[k])) profile_invalid("expected seven positive samples");
     }
     ChCudaVectorChoice choice = profile_choose(timings, count, profile, custom, warp);
     if (selected) {
@@ -260,6 +263,7 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     }
     profile->specialization = profile_specialization(custom, choice.kernel);
     json_free(&j);
+    options->profile_threads = choice.threads;
     options->profile_ptx = profile->ptx;
     if (!custom || strcmp(profile->features, "FP32"))
         profile_setting(options, profile->settings[0], "inputFormat", profile->features);

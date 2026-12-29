@@ -1,5 +1,6 @@
 #include "internal.h"
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -994,9 +995,32 @@ static bool location_decl(Parser *p, Stmt *s) {
     return true;
 }
 
+static void gpu_attributes(Parser *p, Stmt *s) {
+    while (take(p, "@")) {
+        expect(p, "gpu");
+        expect(p, ".");
+        Lexeme attr = identifier(p);
+        bool block = !strcmp(attr.text, "blockSize");
+        if (!block && strcmp(attr.text, "itersPerThread")) ch_error(p, attr, "unsupported GPU attribute");
+        unsigned *setting = block ? &s->block_size : &s->iterations;
+        if (*setting) ch_error(p, attr, "duplicate GPU attribute");
+        expect(p, "(");
+        Expr *e = expression(p, 1);
+        if (!constant(e) || (e->type != I32 && e->type != I64))
+            ch_error(p, attr, "GPU attribute requires an integer param");
+        long long value = strtoll(ch_eval(p, e, I64)->token.text, NULL, 10);
+        if (value <= 0 || value > (block ? 1024 : INT32_MAX))
+            ch_error(p, attr, "invalid GPU attribute value");
+        *setting = value;
+        expect(p, ")");
+    }
+    if (!at(p, "forall") && !at(p, "foreach")) ch_error(p, p->token, "expected GPU forall or foreach");
+}
+
 static Stmt *parse_statement(Parser *p) {
     enter(p);
     Stmt *s = ch_alloc(p, sizeof(*s));
+    if (at(p, "@")) gpu_attributes(p, s);
     s->token = p->token;
     if (take(p, "type")) {
         type_alias(p, false);
@@ -1408,7 +1432,13 @@ void chapel_tune_space(const char *source, const char *path, const ChapelOptions
 }
 
 static bool config_declaration(Parser *p) {
-    if (take(p, "@")) { tune_declaration(p); return true; }
+    if (at(p, "@")) {
+        Scanner saved = ch_position(p);
+        pop(p);
+        if (at(p, "gpu")) { ch_restore_source(p, saved); return false; }
+        tune_declaration(p);
+        return true;
+    }
     bool config = take(p, "config");
     if (at(p, "param")) {
         Stmt decl = {0};
@@ -1438,6 +1468,7 @@ static bool config_declaration(Parser *p) {
         conversion->intrinsic = true;
     } else if (take(p, "use")) {
         if (take(p, "CTypes")) p->ctypes = true;
+        else if (take(p, "GPU")) { /* GPU loop attributes are compiler-resolved. */ }
         else if (take(p, "Math")) p->math = p->math_used = true;
         else {
             use_module(p);

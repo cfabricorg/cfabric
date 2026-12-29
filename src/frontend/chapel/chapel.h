@@ -18,6 +18,7 @@ typedef struct {
     ChapelSchedule schedule;
     const char *cache_dir;
     const char *profile_path;
+    unsigned profile_threads;
     const char *profile_ptx;
     /* Check the buffer ABI before executing a tuning candidate. */
     bool tuning, packed_features, packed_weights;

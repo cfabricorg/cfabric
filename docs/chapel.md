@@ -431,6 +431,34 @@ cc -O2 -DPROJECT_HIP -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"
 /tmp/project-hip /tmp/project.hip
 ```
 
+### CUDA loop attributes
+
+The upstream [GPU module](https://chapel-lang.org/docs/modules/standard/GPU.html)
+is unstable. CFabric implements the following subset on the outer
+`forall` or `foreach` of a CUDA export.
+
+* `@gpu.blockSize(n)` requires a positive integer parameter through
+  1024. The generated PTX includes `.reqntid n, 1, 1`. Launch with that
+  exact one-dimensional block size.
+* `@gpu.itersPerThread(n)` groups consecutive iterations of a 1D loop.
+  This form uses a thread schedule and checks the partial final group.
+  The optional cyclic argument is unsupported.
+
+Use a CFabric tuning annotation to search actual launch sizes.
+
+```chapel
+@tune(64, 128, 256) config param threads = 128;
+// Inside the export, immediately before the loop
+@gpu.blockSize(threads)
+forall row in 0..<rows do
+    y[row] = + reduce [i in 0..<cols] x[i] * w[row*cols+i];
+```
+
+With a required block size, the compiler tests only the legal launch
+for each variant. Version 7 profiles record these sizes in kernel order.
+Offline replay verifies the selected PTX and the block requirement.
+CPU builds use ordinary loop semantics.
+
 ### Rectangular GPU loops
 
 [transpose.chpl](../examples/chapel/transpose.chpl) shows a two-dimensional
