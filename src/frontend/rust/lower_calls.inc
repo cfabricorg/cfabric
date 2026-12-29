@@ -1969,6 +1969,27 @@ static Value fmt_ok_result(Lower *l, Type rt) {
     return unit();
 }
 
+static void fmt_append_repeat(Lower *l, Wire *buf, Wire capw, Binding *pos,
+                             char ch, Wire count) {
+    (void)capw;
+    if (count == WIRE_NONE) return;
+    Binding k = temporary(l, scalar(RS_TY_USIZE));
+    set(l, k, value(scalar(RS_TY_USIZE), num(0)));
+    unsigned loop = label(), done = label();
+    mark(loop);
+    branch(OP_BRNZ, cmp(CC_GE, get(l, k).w, count), done);
+    {
+        Wire p = get(l, *pos).w;
+        store(scalar(RS_TY_U8), op2(OP_ADD, *buf, p), 0,
+              num((unsigned char)ch));
+        set(l, *pos, value(scalar(RS_TY_USIZE), op2(OP_ADD, p, num(1))));
+    }
+    set(l, k, value(scalar(RS_TY_USIZE),
+                    op2(OP_ADD, get(l, k).w, num(1))));
+    jump(loop);
+    mark(done);
+}
+
 static Value print_expr(Lower *l, const RsExpr *e) {
     const RsExprList *args = &e->u.println.args;
     if (args->count >= MAX_CALL_ARGS)
@@ -2232,8 +2253,9 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                 Type at = expr_type(args->items[use_argi]);
                 char sp_align = 0;
                 char sp_fill = 0;
-                (void)sp_fill;
                 bool sp_zero = false;
+                bool sp_plus = false;
+                bool sp_alt = false;
                 long sp_width = -1;
                 long sp_prec = -1;
                 bool sp_has = false;
@@ -2257,8 +2279,11 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     }
                     while (si < se &&
                            (s[spec_beg + si] == '+' || s[spec_beg + si] == '-' ||
-                            s[spec_beg + si] == '#'))
+                            s[spec_beg + si] == '#')) {
+                        if (s[spec_beg + si] == '+') sp_plus = true;
+                        if (s[spec_beg + si] == '#') sp_alt = true;
                         si++;
+                    }
                     if (si < se && s[spec_beg + si] == '0') {
                         sp_zero = true;
                         si++;
@@ -2342,15 +2367,21 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     }
                     if (pstr || (pv.type.kind >= RS_TY_I8 &&
                                  pv.type.kind <= RS_TY_F64)) {
+                        bool manual_pad = sp_align == '^' ||
+                            (sp_fill != 0 && sp_fill != ' ' && sp_align != 0);
                         char cfmt[48];
                         size_t cl = 0;
                         cfmt[cl++] = '%';
-                        if (sp_align == '<') cfmt[cl++] = '-';
-                        if (sp_zero && !pstr && sp_align != '<')
-                            cfmt[cl++] = '0';
-                        if (sp_width >= 0) {
-                            cl += (size_t)snprintf(cfmt + cl, sizeof(cfmt) - cl,
-                                                   "%ld", sp_width);
+                        if (sp_plus && !pstr) cfmt[cl++] = '+';
+                        if (sp_alt && !pstr) cfmt[cl++] = '#';
+                        if (!manual_pad) {
+                            if (sp_align == '<') cfmt[cl++] = '-';
+                            if (sp_zero && !pstr && sp_align != '<')
+                                cfmt[cl++] = '0';
+                            if (sp_width >= 0) {
+                                cl += (size_t)snprintf(cfmt + cl, sizeof(cfmt) - cl,
+                                                       "%ld", sp_width);
+                            }
                         }
                         if (pstr) {
                             cfmt[cl++] = '.';
@@ -2394,8 +2425,31 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                         }
                         Wire pn = call(l, true, runtime("snprintf", true),
                                        scalar(RS_TY_I32), tp, tn);
-                        fmt_append_range_grow(l, &buf, capw9, &pos, tbuf,
-                                              convert(l, scalar(RS_TY_USIZE), value(scalar(RS_TY_I32), pn)).w);
+                        Wire pnu = convert(l, scalar(RS_TY_USIZE),
+                                           value(scalar(RS_TY_I32), pn)).w;
+                        if (manual_pad) {
+                            Wire padw = num(0);
+                            if (sp_width >= 0)
+                                padw = mux(cmp(CC_GT, num(sp_width), pnu),
+                                           op2(OP_SUB, num(sp_width), pnu), num(0));
+                            Wire leftw = padw, rightw = num(0);
+                            if (sp_align == '<') {
+                                leftw = num(0);
+                                rightw = padw;
+                            } else if (sp_align == '>') {
+                                leftw = padw;
+                                rightw = num(0);
+                            } else {
+                                leftw = op2(OP_UDIV, padw, num(2));
+                                rightw = op2(OP_SUB, padw, leftw);
+                            }
+                            char fillc = sp_fill ? sp_fill : ' ';
+                            fmt_append_repeat(l, &buf, capw9, &pos, fillc, leftw);
+                            fmt_append_range_grow(l, &buf, capw9, &pos, tbuf, pnu);
+                            fmt_append_repeat(l, &buf, capw9, &pos, fillc, rightw);
+                        } else {
+                            fmt_append_range_grow(l, &buf, capw9, &pos, tbuf, pnu);
+                        }
                         i = spec_close;
                         continue;
                     }

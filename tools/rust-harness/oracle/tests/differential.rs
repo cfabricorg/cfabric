@@ -369,6 +369,34 @@ fn main() {
     print!("{:>4} {:04} {:.2}", 5, 5, 3.14159);
 }
 "#,
+        r#"use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+fn main() {
+    let v = vec![1, 2, 3, 4];
+    print!("{:?} ", v.iter().copied().find_map(|x| if x > 2 { Some(x * 10) } else { None }));
+    print!("{:?} {:?} ", v.iter().copied().min_by_key(|x| -x),
+           v.iter().copied().max_by_key(|x| x % 3));
+    print!("{:?} ", v.iter().copied().step_by(2).rev().collect::<Vec<_>>());
+    let x: Option<i32> = Some(3);
+    let n: Option<i32> = None;
+    print!("{:?} {:?} ", x.map_or_else(|| 0, |v| v + 1),
+           n.map_or_else(|| 0, |v| v + 1));
+    let mut m: HashMap<&str, i32> = HashMap::new();
+    *m.entry("a").or_default() += 2;
+    print!("{:?} {:?} ", m.remove_entry("a"), m.get("a"));
+    print!("{:?} ", "abc".get(1..3));
+    let mut w = vec![3, 1, 2];
+    w.sort_by(|a, b| b.cmp(a));
+    let mut a = [3, 1, 2];
+    a.sort_by_key(|x| -x);
+    print!("{:?} {:?} ", w, a);
+    let mut p = PathBuf::from("x/y.txt");
+    p.set_file_name("z.md");
+    print!("{} {} {} ", p.display(), Path::new("a/b").is_relative(),
+           Path::new("/a").has_root());
+    print!("[{:^6}] [{:*>5}] [{:0>4}] [{:+.2}]", "ab", "x", 7, 1.5);
+}
+"#,
         r#"trait State {
     fn request_review(self: Box<Self>) -> Box<dyn State>;
     fn content(&self) -> &str { "" }

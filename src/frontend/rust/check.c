@@ -82,6 +82,7 @@ static bool method_name_is_mutating(const char *name, size_t len) {
         "swap_remove", "sort", "sort_unstable", "reverse", "resize",
         "retain", "retain_mut", "append", "extend",
         "extend_from_slice", "dedup", "fill", "set_extension",
+        "set_file_name",
     };
     if (RS_STR_SUFFIX(name, len, "_mut")) return true;
     for (size_t i = 0; i < sizeof(k_mut_names) / sizeof(k_mut_names[0]); i++)
@@ -4716,6 +4717,43 @@ static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
         }
         e->type = RS_TY_ENUM;
         e->struct_id = rd->option_enum;
+        return true;
+    }
+    if (ac == 1 && RS_STR_EQ(mn, ml, "find_map")) {
+        const RsFn *cf = iter_closure(mod, e->u.method_call.args.items[0]);
+        if (cf) {
+            int cfidx = (int)(cf - mod->fns);
+            RsIterDef base = mod->iters[rdef];
+            iter_patch_closure(mod, &mod->fns[cfidx], &base, false, RS_TY_INFER, -1);
+            check_fn_once(mod, &mod->fns[cfidx]);
+            cf = &mod->fns[cfidx];
+            if (cf->ret_type == RS_TY_ENUM && cf->ret_struct_id >= 0 &&
+                (size_t)cf->ret_struct_id < mod->enum_count &&
+                type_name_starts_with_ident(mod->enums[cf->ret_struct_id].name,
+                                            mod->enums[cf->ret_struct_id].name_len,
+                                            "Option")) {
+                e->type = RS_TY_ENUM;
+                e->struct_id = cf->ret_struct_id;
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                return true;
+            }
+        }
+        e->type = RS_TY_ENUM;
+        e->struct_id = rd->option_enum;
+        return true;
+    }
+    if (ac == 1 && (RS_STR_EQ(mn, ml, "min_by_key") ||
+                    RS_STR_EQ(mn, ml, "max_by_key"))) {
+        const RsFn *cf = iter_closure(mod, e->u.method_call.args.items[0]);
+        if (cf) {
+            int cfidx = (int)(cf - mod->fns);
+            RsIterDef base = mod->iters[rdef];
+            iter_patch_closure(mod, &mod->fns[cfidx], &base, false, RS_TY_INFER, -1);
+            check_fn_once(mod, &mod->fns[cfidx]);
+        }
+        e->type = RS_TY_ENUM;
+        e->struct_id = rd->option_enum;
+        e->u.method_call.recv_struct_id = recv->struct_id;
         return true;
     }
     if (ac == 1 && RS_STR_EQ(mn, ml, "reduce")) {
@@ -13140,10 +13178,13 @@ static bool check_path_method(RsCheckCtx *ctx, RsExpr *e) {
     bool is_pathret = (ac == 0 && RS_STR_EQ(mn, ml, "to_path_buf")) ||
                       (ac == 1 && (RS_STR_EQ(mn, ml, "join") ||
                                    RS_STR_EQ(mn, ml, "with_extension")));
-    bool is_abs = ac == 0 && RS_STR_EQ(mn, ml, "is_absolute");
+    bool is_abs = ac == 0 && (RS_STR_EQ(mn, ml, "is_absolute") ||
+                              RS_STR_EQ(mn, ml, "is_relative") ||
+                              RS_STR_EQ(mn, ml, "has_root"));
     bool is_push = ac == 1 && RS_STR_EQ(mn, ml, "push");
     bool is_pop = ac == 0 && RS_STR_EQ(mn, ml, "pop");
-    bool is_setext = ac == 1 && RS_STR_EQ(mn, ml, "set_extension");
+    bool is_setext = ac == 1 && (RS_STR_EQ(mn, ml, "set_extension") ||
+                                 RS_STR_EQ(mn, ml, "set_file_name"));
     if (!is_display && !is_part && !is_pathret && !is_abs &&
         !is_push && !is_pop && !is_setext)
         return false;
@@ -14840,6 +14881,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     mcf->from_generic_template = false;
                 }
                 check_expr(ctx, e->u.method_call.args.items[0]);
+                e->u.method_call.recv_is_ref = true;
                 e->type = RS_TY_VOID;
                 e->struct_id = -1;
                 break;
@@ -16141,8 +16183,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                     sl->elem_struct_id, is_mut);
             if ((e->u.method_call.name_len == 3 ||
                  e->u.method_call.name_len == 7) && range_arg) {
-                int slid = rs_intern_slice(ctx->mod, sl->elem_type,
-                                           sl->elem_struct_id, is_mut);
+                int slid = (!is_mut && recv->struct_id >= 0 &&
+                            (size_t)recv->struct_id < ctx->mod->slice_count)
+                               ? recv->struct_id
+                               : rs_intern_slice(ctx->mod, sl->elem_type,
+                                                 sl->elem_struct_id, is_mut);
                 e->type = RS_TY_ENUM;
                 e->struct_id = find_or_intern_option_enum(ctx->mod,
                                                           RS_TY_SLICE, slid);
@@ -17424,6 +17469,25 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
                 break;
             }
+            if (is_map_container && csd->template_arg_count >= 2 &&
+                e->u.method_call.args.count == 1 &&
+                RS_STR_EQ(cmn, cml, "remove_entry")) {
+                RS_SHIM(RS_SHIM_CHECK_CONTAINER_METHODS, e->span);
+                RsTypeKind kt = csd->template_args[0];
+                int ksid = csd->template_arg_sids[0];
+                RsTypeKind vt = csd->template_args[1];
+                int vsid = csd->template_arg_sids[1];
+                contextualize_arg(ctx, e->u.method_call.args.items[0], kt, ksid);
+                check_expr(ctx, e->u.method_call.args.items[0]);
+                RsTypeKind tt[2] = { kt, vt };
+                int ts[2] = { ksid, vsid };
+                int tup = rs_intern_tuple(ctx->mod, tt, ts, 2);
+                e->type = RS_TY_ENUM;
+                e->struct_id = find_or_intern_option_enum(ctx->mod,
+                                                          RS_TY_TUPLE, tup);
+                e->u.method_call.recv_is_ref = true;
+                break;
+            }
             if (is_map_container &&
                 ((RS_STR_EQ(cmn, cml, "insert") &&
                   e->u.method_call.args.count == 2) ||
@@ -18615,6 +18679,44 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     } else {
                         e->type = def_e->type;
                         e->struct_id = def_e->struct_id;
+                    }
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+                if (pv >= 0 && ac == 2 && RS_STR_EQ(mn, ml, "map_or_else")) {
+                    const RsExpr *def_e = e->u.method_call.args.items[0];
+                    const RsExpr *map_e = e->u.method_call.args.items[1];
+                    const RsFn *cf = iter_closure(ctx->mod, map_e);
+                    if (cf && cf->param_count > cf->closure_cap_count) {
+                        patch_closure_item_type(ctx->mod, (RsFn *)cf, 0,
+                            ed->variants[pv].payload_type,
+                            ed->variants[pv].payload_struct_id);
+                        cf = iter_closure(ctx->mod, map_e);
+                    }
+                    const RsFn *df = iter_closure(ctx->mod, def_e);
+                    int map_err_v = rs_find_enum_variant(ed, "Err", 3);
+                    if (df && ok_v >= 0 && some_v < 0 && map_err_v >= 0 &&
+                        df->param_count > df->closure_cap_count) {
+                        patch_closure_item_type(ctx->mod, (RsFn *)df, 0,
+                            ed->variants[map_err_v].payload_type,
+                            ed->variants[map_err_v].payload_struct_id);
+                        df = iter_closure(ctx->mod, def_e);
+                    }
+                    if (cf && cf->inferred_ret && !cf->checked)
+                        check_fn_once(ctx->mod, (RsFn *)cf);
+                    if (df && df->inferred_ret && !df->checked)
+                        check_fn_once(ctx->mod, (RsFn *)df);
+                    if (cf && !rs_type_is_unresolved(cf->ret_type) &&
+                        cf->ret_type != RS_TY_VOID) {
+                        e->type = cf->ret_type;
+                        e->struct_id = cf->ret_struct_id;
+                    } else if (df && !rs_type_is_unresolved(df->ret_type) &&
+                               df->ret_type != RS_TY_VOID) {
+                        e->type = df->ret_type;
+                        e->struct_id = df->ret_struct_id;
+                    } else {
+                        e->type = def_e ? def_e->type : RS_TY_UNKNOWN;
+                        e->struct_id = def_e ? def_e->struct_id : -1;
                     }
                     e->u.method_call.recv_struct_id = recv->struct_id;
                     break;
