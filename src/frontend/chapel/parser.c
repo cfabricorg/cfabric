@@ -868,7 +868,9 @@ static Expr *expression(Parser *p, int min) {
         Expr *b = expression(p, !strcmp(op.text, "**") ? level : level + 1);
         if (a->type == STRING || b->type == STRING) {
             bool concat = !strcmp(op.text, "+");
-            bool equal = !strcmp(op.text, "==") || !strcmp(op.text, "!=");
+            bool equal = !strcmp(op.text, "==") || !strcmp(op.text, "!=") ||
+                         !strcmp(op.text, "<") || !strcmp(op.text, ">") ||
+                         !strcmp(op.text, "<=") || !strcmp(op.text, ">=");
             if (a->type != STRING || b->type != STRING || (!concat && !equal))
                 ch_error(p, op, "invalid operands for '%s'", op.text);
             a = node(p, BINARY, op, concat ? STRING : BOOL, a, b);
@@ -1866,6 +1868,15 @@ static Stmt *parse_statement(Parser *p) {
                     *tail = item;
                     tail = &item->next;
                 } while (take(p, ","));
+                expect(p, ")");
+            }
+        } else if (take(p, "halt")) {
+            s->kind = HALT_STMT;
+            p->halt_used = true;
+            expect(p, "(");
+            if (!take(p, ")")) {
+                s->value = expression(p, 1);
+                if (s->value->type != STRING) ch_error(p, s->token, "halt requires a string argument");
                 expect(p, ")");
             }
         } else if (take(p, "break") || take(p, "continue")) {

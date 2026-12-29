@@ -492,7 +492,7 @@ static void expr(Parser *p, Expr *e) {
                 expr(p, e->left);
                 emit(p, ", ");
                 expr(p, e->right);
-                emit(p, ") %s 0)", !strcmp(text, "==") ? "==" : "!=");
+                emit(p, ") %s 0)", text);
             }
             break;
         }
@@ -899,6 +899,14 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             emit(p, ";\n");
             statements(p, s->body);
             emit(p, "}\n");
+            break;
+        case HALT_STMT:
+            emit(p, "{ const char *ch_halt = ");
+            if (value) expr(p, value);
+            else emit(p, "\"halt\"");
+            emit(p, "; write(2, \"error: halt reached - \", 22); "
+                    "write(2, ch_halt, (unsigned long)strlen(ch_halt)); "
+                    "write(2, \"\\n\", 1); exit(1); }\n");
             break;
         case BREAK_STMT:
             emit(p, "break;\n");
@@ -1396,6 +1404,8 @@ void ch_lower(Parser *p) {
                           "extern float roundf(float); extern double round(double);\n"
                           "extern float truncf(float); extern double trunc(double);\n"
                           "extern long long llabs(long long);\n");
+    if (p->halt_used) emit(p, "extern long write(int, const void *, unsigned long);\n"
+        "extern unsigned long strlen(const char *);\n");
     if (p->strings) emit(p, "extern unsigned long strlen(const char *);\n"
         "extern int strcmp(const char *, const char *);\n"
         "extern void *malloc(unsigned long); extern void *memcpy(void *, const void *, unsigned long);\n"
