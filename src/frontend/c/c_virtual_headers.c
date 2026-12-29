@@ -19,6 +19,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#if defined(__APPLE__) || defined(__linux__)
+#include <ifaddrs.h>
+#endif
 #include <inttypes.h>
 #include <limits.h>
 #include <net/if.h>
@@ -123,7 +126,7 @@
 enum {
     VH_FLOAT = 17,
     VH_TERMIOS = 31, VH_RESOURCE, VH_SOCKET, VH_INET, VH_ARPA_INET, VH_UNIX, VH_IOCTL, VH_GRP,
-    VH_NETDB, VH_NET_IF, VH_SIGSET, VH_POLL, VH_PTRACE, VH_UIO, VH_SHM, VH_XATTR, VH_MALLOC,
+    VH_NETDB, VH_NET_IF, VH_IFADDRS, VH_SIGSET, VH_POLL, VH_PTRACE, VH_UIO, VH_SHM, VH_XATTR, VH_MALLOC,
     VH_ATOMICS, VH_PTRAUTH, VH_ARM64_PTRACE, VH_SPAWN, VH_WIN_TIME_T, VH_MOUNT, VH_WAIT,
     VH_COMPLEX, VH_CRT_EXTERNS, VH_PROCESS, VH_IO, VH_DIRENT, VH_FNMATCH, VH_GLOB, VH_SYSEXITS,
     VH_UNISTD, VH_MMAN, VH_DLFCN, VH_SETJMP, VH_STRINGS, VH_PTHREAD, VH_SIGNAL, VH_COUNT
@@ -2806,6 +2809,9 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_HOST_INT(ENOTTY);
             DEFINE_HOST_INT(EISDIR);
             DEFINE_HOST_INT(EINVAL);
+#ifdef ELOOP
+            DEFINE_HOST_INT(ELOOP);
+#endif
             DEFINE_HOST_INT(EPIPE);
             DEFINE_HOST_INT(ESPIPE);
             DEFINE_HOST_INT(ENOSPC);
@@ -2917,6 +2923,12 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
 #ifdef IFNAMSIZ
             DEFINE_HOST_INT(IFNAMSIZ);
 #endif
+#ifdef IFF_UP
+            DEFINE_HOST_INT(IFF_UP);
+#endif
+#ifdef IFF_LOOPBACK
+            DEFINE_HOST_INT(IFF_LOOPBACK);
+#endif
 #ifdef __linux__
             HostField fields[] = { HOST_ARRAY(ifreq, ifr_name, char), HOST_FIELD(ifreq, ifr_ifindex) };
             EMIT_HOST_STRUCT(ifreq, fields);
@@ -2925,6 +2937,26 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern unsigned int if_nametoindex(const char *);\n"
                         "extern char *if_indextoname(unsigned int, char *);\n");
         }
+#if defined(__APPLE__) || defined(__linux__)
+    } else if (cf_str_eq(hdr, CF_STR_LIT("ifaddrs.h"))) {
+        if (!s_vhdr_seen[VH_IFADDRS]) {
+            s_vhdr_seen[VH_IFADDRS] = 1;
+            inject_socket();
+            HostField fields[] = {
+                HOST_TYPED(ifaddrs, ifa_next, struct ifaddrs *),
+                HOST_TYPED(ifaddrs, ifa_name, char *),
+                HOST_FIELD(ifaddrs, ifa_flags),
+                HOST_TYPED(ifaddrs, ifa_addr, struct sockaddr *),
+                HOST_TYPED(ifaddrs, ifa_netmask, struct sockaddr *),
+                HOST_TYPED(ifaddrs, ifa_dstaddr, struct sockaddr *),
+                HOST_TYPED(ifaddrs, ifa_data, void *),
+            };
+            EMIT_HOST_STRUCT(ifaddrs, fields);
+            cf_pp_emit_str(
+                "extern int getifaddrs(struct ifaddrs **);\n"
+                "extern void freeifaddrs(struct ifaddrs *);\n");
+        }
+#endif
     } else if (cf_str_eq(hdr, CF_STR_LIT("sys/un.h"))) {
         if (!s_vhdr_seen[VH_UNIX]) {
             s_vhdr_seen[VH_UNIX] = 1;
