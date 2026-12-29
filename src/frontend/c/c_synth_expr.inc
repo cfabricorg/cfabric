@@ -5677,10 +5677,29 @@ static ExprVal synth_cond_tail(ExprVal first) {
             ? merge_volatile_pointee(tv.type, fv.type)
             : usual_arith_type(tv.type, fv.type);
     uint16_t fw = fv_is_ptr ? fv.wire : coerce_wire(fv.wire, fv.type, rt);
-    emit_node(OP_FFLOP_WR, type_wire_flags(fv_is_ptr ? fv.type : rt), 0, fw, WIRE_NONE, WIRE_NONE, tmp_slot);
+    /* The true value was saved before the false arm supplied its type.
+     * If the common type needs a different FP format, convert on the
+     * true edge and join in a slot of the common type. */
+    uint16_t result = tmp_slot;
+    if (ty_is_float(rt) && rt.base != tv.type.base) {
+        if (s_cur_core->num_locals == MAX_LOCALS)
+            cf_die((int)cur_line(), "too many locals for ternary");
+        result = cf_add_core_slot(s_cur_core, (FlopSlot){ .is_fp = true, .is_f32 = ty_is_f32(rt) });
+        cf_flop_count(s_cur_core, true);
+    }
+    emit_node(OP_FFLOP_WR, type_wire_flags(rt), 0, fw, WIRE_NONE, WIRE_NONE, result);
+    if (result != tmp_slot) {
+        uint32_t join = alloc_label();
+        flush_and_invalidate_flops();
+        emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)join);
+        emit_label(lbl_end);
+        uint16_t tw = coerce_wire(read_flop(tmp_slot), tv.type, rt);
+        emit_node(OP_FFLOP_WR, type_wire_flags(rt), 0, tw, WIRE_NONE, WIRE_NONE, result);
+        lbl_end = join;
+    }
     emit_block_label(lbl_end);
-    uint16_t rw = emit_node(OP_FFLOP_RD, FLAG_PURE | type_wire_flags(fv_is_ptr ? fv.type : rt), 0,
-                            WIRE_NONE, WIRE_NONE, WIRE_NONE, tmp_slot);
+    uint16_t rw = emit_node(OP_FFLOP_RD, FLAG_PURE | type_wire_flags(rt), 0,
+                            WIRE_NONE, WIRE_NONE, WIRE_NONE, result);
     if (!fv_is_ptr) rw = coerce_wire(rw, rt, rt);
     ExprVal r = { rw, rt };
     return r;
