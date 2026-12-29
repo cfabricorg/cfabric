@@ -1546,11 +1546,16 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
         SimdArr dst;
         LocalVar *scal = NULL;
         uint16_t aop = g_cf.tokens[in_s + 4].kind;
-        if (match_scalar_range(rs, re, &scalar_name, &literal, &literal_value) &&
-            resolve_simd_arr(n0, iv_loc, bound_loc, &dst) &&
-            (dst.base_ty == TY_F32 || dst.base_ty == TY_F64) &&
-            (literal || (simd_scalar_local(scalar_name, iv_loc, bound_loc, dst.base_ty, &scal) &&
-                         scal->global_idx < 0 && !scal->type.volatile_quals && !scal->type.atomic_level))) {
+        bool fp = false, integer = false;
+        if (resolve_simd_arr(n0, iv_loc, bound_loc, &dst)) {
+            fp = dst.base_ty == TY_F32 || dst.base_ty == TY_F64;
+            integer = dst.base_ty == TY_I32 || dst.base_ty == TY_I64;
+        }
+        if ((fp || integer) &&
+            match_scalar_range(rs, re, &scalar_name, &literal, &literal_value) &&
+            ((fp && literal) || (!literal &&
+             simd_scalar_local(scalar_name, iv_loc, bound_loc, dst.base_ty, &scal) &&
+             scal->global_idx < 0 && !scal->type.volatile_quals && !scal->type.atomic_level))) {
             int step_e = simd_step_elems(bound_is_const, bound_c, dst.lanes, 4);
             int chunks = step_e / dst.lanes;
             int d_slot = alloc_temp_int_slot();
@@ -1853,15 +1858,20 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             double literal_value = 0.0;
             SimdArr dst, src;
             LocalVar *scal = NULL;
-            if (match_scalar_range(ss, se, &scalar_name, &literal, &literal_value) &&
-                (op == TOK_PLUS || op == TOK_MINUS || (op == TOK_STAR && literal)) &&
-                resolve_simd_arr(n0, iv_loc, bound_loc, &dst) &&
+            bool fp = false, integer = false;
+            if (resolve_simd_arr(n0, iv_loc, bound_loc, &dst)) {
+                fp = dst.base_ty == TY_F32 || dst.base_ty == TY_F64;
+                integer = dst.base_ty == TY_I32 || dst.base_ty == TY_I64;
+            }
+            if ((fp || integer) &&
+                match_scalar_range(ss, se, &scalar_name, &literal, &literal_value) &&
+                (op == TOK_PLUS || op == TOK_MINUS || (op == TOK_STAR && (literal || integer))) &&
                 resolve_simd_arr(n1, iv_loc, bound_loc, &src) &&
-                (dst.base_ty == TY_F32 || dst.base_ty == TY_F64) &&
                 dst.elem_sz == src.elem_sz && dst.vec_kind == src.vec_kind &&
                 dst.base_ty == src.base_ty &&
-                (literal || (simd_scalar_local(scalar_name, iv_loc, bound_loc, dst.base_ty, &scal) &&
-                             scal->global_idx < 0 && !scal->type.volatile_quals && !scal->type.atomic_level))) {
+                ((fp && literal) || (!literal &&
+                 simd_scalar_local(scalar_name, iv_loc, bound_loc, dst.base_ty, &scal) &&
+                 scal->global_idx < 0 && !scal->type.volatile_quals && !scal->type.atomic_level))) {
                 int step_e = simd_step_elems(bound_is_const, bound_c, dst.lanes, 4);
                 int chunks = step_e / dst.lanes;
                 int d_slot = alloc_temp_int_slot();
