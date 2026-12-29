@@ -1539,6 +1539,27 @@ Check device support before enabling this option. The compiler accumulates
 in FP32 for all nine input and weight type pairs. Rounding can differ
 because matrix instructions change the reduction order.
 
+### Benchmarking on Metal
+
+[bench/chapel_metal.py](../bench/chapel_metal.py) (`make bench-chapel-metal`)
+compiles the projection examples to MSL, launches the kernels through the
+in-process Metal runtime and verifies each result against integer reference
+math. It needs neither MLX nor the `xcrun metal` toolchain: the MSL is compiled
+by the Metal framework, and `bench/chapel_metal.c` learns the device address of
+the globals arena with a one-line probe kernel before passing pointer
+arguments. Timed launches reuse the resident argument and globals buffers, and
+the reported GPU time comes from `MTLCommandBuffer.GPUStartTime..GPUEndTime`,
+separate from wall-clock launch latency. The table covers scalar and 32-lane
+SIMD launch groups, FP32 and packed BF16 weights, and the vector and
+`CFABRIC_SIMDGROUP_MATRIX` batched paths.
+
+The harness can also time a single kernel directly:
+
+```sh
+./cfabric --gpu=metal --gpu-auto-loop --gpu-kernel=project examples/chapel/project.chpl -o project.metal
+DYLD_LIBRARY_PATH=. ./build/chapel_metal project.metal rows=4096 cols=4096 --group=32
+```
+
 Each group computes a 16×16 tile when both batch and rows are multiples
 of 16. Otherwise it computes 8×16 for rows divisible by 16, or 8×8.
 Leftover inputs use the vector path. Shapes that fail the matrix checks

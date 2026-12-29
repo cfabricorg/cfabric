@@ -853,6 +853,20 @@ def main():
             else:
                 print("  [SKIP] launcher probe could not be compiled")
 
+    # 7. Chapel projection kernels run, verify and time on Metal
+    if sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64") and shutil.which("xcrun"):
+        script = os.path.join(ROOT, "bench", "chapel_metal.py")
+        r = subprocess.run([sys.executable, script, "--quick", "--reps", "3"],
+                           cwd=ROOT, capture_output=True, text=True, timeout=600)
+        rows = [line for line in r.stdout.splitlines() if line.strip().endswith(" ok")]
+        ok = r.returncode == 0 and len(rows) >= 8
+        print(f"  [{'PASS' if ok else 'FAIL'}] Chapel projection kernels verify on Metal ({len(rows)} configs)")
+        if not ok:
+            print(f"         rc={r.returncode} out={r.stdout[-300:]!r} err={r.stderr[-300:]!r}")
+            fails += 1
+    else:
+        print("  [SKIP] Chapel Metal benchmark (needs Apple Silicon and xcrun)")
+
     if fails:
         print(f"\n{fails} GPU target test(s) FAILED")
         return 1

@@ -925,6 +925,9 @@ test-gpu: all
 bench-gpu: all
 	python3 bench/gpu_vs_cpu.py
 
+bench-chapel-metal: all
+	python3 bench/chapel_metal.py
+
 bench-cpu-gpu-matrix: all
 	python3 bench/cpu_gpu_matrix.py
 
