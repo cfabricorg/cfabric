@@ -874,6 +874,8 @@ static void loop_intents(Parser *p) {
     expect(p, ")");
 }
 
+#include "iterators.inc"
+
 static void loop(Parser *p, Stmt *s) {
     s->kind = FOR_STMT;
     enum { MAX_ZIP = 16 };
@@ -887,8 +889,12 @@ static void loop(Parser *p, Stmt *s) {
     } while (tuple && take(p, ","));
     if (tuple) expect(p, ")");
     expect(p, "in");
-    bool zipped = take(p, "zip");
-    if (zipped) {
+    Symbol *iterator = find_symbol(p, p->token);
+    Stmt *yield = NULL;
+    if (iterator && (iterator->serial || iterator->standalone)) {
+        if (tuple) ch_error(p, names[0], "expected scalar iterator index");
+        yield = iterator_range(p, s, iterator);
+    } else if (take(p, "zip")) {
         expect(p, "(");
         for (int i = 0; i < count; i++) {
             if (i) expect(p, ",");
@@ -926,7 +932,7 @@ static void loop(Parser *p, Stmt *s) {
             }
         }
     }
-    if (!s->domain) {
+    if (!s->domain && !s->value) {
         if (tuple) ch_error(p, names[0], "expected rectangular domain");
         s->value = expression(p, 1);
         s->inclusive = take(p, "..");
@@ -934,7 +940,7 @@ static void loop(Parser *p, Stmt *s) {
         s->high = expression(p, 1);
         check_value(p, I64, s->value);
         check_value(p, I64, s->high);
-    } else if (!inputs[0] && s->domain->rank != count)
+    } else if (s->domain && !inputs[0] && s->domain->rank != count)
         ch_error(p, names[0], "domain rank mismatch");
     int scope = p->scope, capture = p->forall_scope;
     Symbol *saved = p->symbols;
@@ -951,7 +957,8 @@ static void loop(Parser *p, Stmt *s) {
     for (int i = 0; i < count; i++) {
         Symbol *a = inputs[i];
         Symbol *iv = bind(p, names[i], a && a->type ? a->type : I64, !a || !a->type || a->immutable);
-        if (!i) s->symbol = iv;
+        if (yield) yield->symbol = iv;
+        else if (!i) s->symbol = iv;
         if (a) {
             iv->element_of = a;
             iv->ordinal = s->symbol->id;
@@ -962,6 +969,7 @@ static void loop(Parser *p, Stmt *s) {
         }
     }
     s->body = body(p, take(p, "do"));
+    if (yield) { yield->next = s->body; s->body = yield; }
     p->symbols = saved;
     p->scope = scope;
     p->forall_scope = capture;
@@ -1514,6 +1522,7 @@ void ch_parse(Parser *p) {
     }
     while (p->token.kind != END && !(wrapped && at(p, "}"))) {
         if (config_declaration(p)) continue;
+        if (take(p, "iter")) { iterator_decl(p); continue; }
         bool exported = take(p, "export");
         if (exported || at(p, "proc")) {
             expect(p, "proc");

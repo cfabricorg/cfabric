@@ -685,6 +685,21 @@ class Chapel(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(msg, result.stderr)
 
+    def test_range_iterators(self):
+        self.check("""
+            iter evens(n: int) { for i in 0..<n do yield 2*i; }
+            iter evens(n: int, param tag: iterKind) where tag == iterKind.standalone {
+                forall i in 0..<n { yield 2*i; }
+            }
+            var a: [0..<11] int;
+            var n = 6;
+            for k in evens(n) { a[k] = 1; n=0; }
+            forall k in evens(6) do a[k] += k;
+            writeln(+ reduce a);
+        """, "36")
+        self.reject("iter s(n:int){for i in 1..n do yield i;} forall j in s(2) do writeln(j);",
+                    "missing standalone")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

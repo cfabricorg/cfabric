@@ -37,6 +37,7 @@ struct Symbol {
     bool immutable, procedure, exported, borrowed, query, pointer, alias;
     bool intrinsic, inline_proc, param_result;
     Expr *inline_body;
+    struct Iterator *serial, *standalone;
     struct Generic *generic;
     Module *imported;
     Symbol *conversion;  /* Packed storage interpretation for host bindings. */

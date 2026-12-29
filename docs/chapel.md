@@ -57,7 +57,7 @@ loops. Use `--parallel=N` to enable CFabric's automatic CPU loop dispatch.
 Only eligible loops are outlined. Check actual dispatch in diagnostics.
 This is not a general implementation of task intents or a race detector.
 
-General modules, full overload resolution, user-defined iterators,
+General modules, full overload resolution, arbitrary iterators,
 `coforall`, synchronization variables, distributed locales and general GPU placement
 remain open. Full Chapel compatibility and numerical parity across targets
 have not been established.
@@ -146,6 +146,25 @@ Arithmetic and inlined calls share one pass into the result. A value
 declaration such as `var copy = x[1..3];` owns its storage. Use `ref`
 when changes should reach the source. Initializers can also infer the
 array produced by `var prefix = + scan x;`.
+
+## Range-backed iterators
+
+CFabric inlines a single integer range and one scalar `yield` from
+a user-defined iterator. Provide a serial overload for `for` or `foreach`
+and a standalone parallel overload for `forall`. An iterator argument
+that may change is captured once. This subset does not support arbitrary
+suspension, leader/follower pairs or multiple yield sites.
+
+```chapel
+iter evens(n: int) { for i in 0..<n do yield 2*i; }
+iter evens(n: int, param tag: iterKind) where tag == iterKind.standalone {
+    forall i in 0..<n do yield 2*i;
+}
+var a: [0..<16] int;
+forall j in evens(8) do a[j] = j;
+```
+
+See the [Chapel parallel iterator primer](https://chapel-lang.org/docs/primers/parIters.html).
 
 ## Compile-time settings
 
