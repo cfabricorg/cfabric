@@ -543,6 +543,27 @@ class Chapel(unittest.TestCase):
         self.reject("""proc f(param n) where n>0 do return 1;
                        proc f(param n) where n<3 do return 2; writeln(f(1));""", "ambiguous where")
 
+    def test_zip_iteration(self):
+        self.check("""
+            const D = {2..5};
+            var x: [D] int;
+            var w: [0..<4, 1..3] int;
+            forall (i,j) in w.domain do w[i,j] = i+j;
+            foreach (a,i) in zip(x,D) do a = i;
+            forall (a,b,y) in zip(x, w[..,1], w[..,3]) do y = a*b;
+            writeln(+ reduce w[..,3]);
+            ref last = w[3,..];
+            for v in last do v += 2;
+            writeln(w[3,3]);
+            forall (i,j) in {0..<4,1..3} do w[i,j]=0;
+            writeln(+ reduce w);
+        """, "40\n22\n0")
+        self.reject("var a: [0..<2] int; const ref b=a[..]; for x in b do x=1;", "cannot modify")
+        result = run("--lang=chapel", "-e",
+                     "var x:[0..<2] int; var y:[0..<3] int; forall (a,b) in zip(x,y) do a=b;")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("shape mismatch", result.stdout)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

@@ -281,7 +281,11 @@ static void expr(Parser *p, Expr *e) {
         break;
     case VARIABLE: {
         Symbol *v = e->symbol;
-        if (v->iteration) emit(p, "(v%d + lo%d_%d)", v->id, v->iteration->id, v->axis);
+        if (v->element_of) {
+            Symbol *a = v->element_of;
+            if (a->type) flat_element(p, a, v->ordinal);
+            else emit(p, "(r%d + lo%d_0)", v->ordinal, a->domain->id);
+        } else if (v->iteration) emit(p, "(v%d + lo%d_%d)", v->id, v->iteration->id, v->axis);
         else if (v->domain) flat_element(p, v, p->reduce_id);
         else emit(p, "v%d", v->id);
         break;
@@ -406,6 +410,12 @@ static void block(Parser *p, Stmt *s) {
 }
 
 static void range_loop(Parser *p, Stmt *s) {
+    if (s->symbol->element_of) {
+        int id = s->symbol->id;
+        emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) ", id, id, s->domain->id, id);
+        block(p, s->body);
+        return;
+    }
     if (s->domain) {
         for (int i = 0; i < s->domain->rank; i++) {
             int v = s->indices[i]->id;

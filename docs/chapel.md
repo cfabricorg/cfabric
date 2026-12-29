@@ -85,6 +85,20 @@ do not own or free it. The reduction reads both inputs directly.
 A whole-slice assignment that might overwrite an input snapshots its
 right-hand side. Slice bounds and conforming shapes are checked at runtime.
 
+## Zippered and element iteration
+
+Host `for`, `foreach` and `forall` loops can iterate directly over dense
+arrays and their views. Use `A.domain` for indices. Use `zip` for up to
+16 same-shaped arrays, slices or one-dimensional named domains. Elements
+are paired by position even when lower bounds differ. Mutable array
+elements are writable aliases. The compiler emits one loop with no tuple
+array or intermediate product.
+
+```chapel
+var a, b, y: [0..<1024] real(32);
+forall (u, v, outVal) in zip(a, b, y) do outVal = u * v;
+```
+
 ## Compile-time settings
 
 Use `param` for scalar compile-time constants and `config param` for values

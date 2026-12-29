@@ -46,6 +46,8 @@ struct Symbol {
     bool strided;       /* The formal can receive noncontiguous storage. */
     Symbol *slice;       /* Parent of an allocation-free rectangular view. */
     Expr *fixed[MAX_RANK];
+    Symbol *element_of;  /* Array or domain yielded by zip, indexed by ordinal. */
+    int ordinal;
     Domain *iteration;   /* Coordinate of a rectangular domain loop. */
     int axis;
     Symbol *previous, *params, *next_param, *next_array;

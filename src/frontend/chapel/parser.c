@@ -749,19 +749,57 @@ static Stmt *param_loop(Parser *p) {
 
 static void loop(Parser *p, Stmt *s) {
     s->kind = FOR_STMT;
+    enum { MAX_ZIP = 16 };
     bool tuple = take(p, "(");
-    Lexeme names[MAX_RANK];
-    names[0] = identifier(p);
-    if (tuple) {
-        expect(p, ",");
-        names[1] = identifier(p);
-        expect(p, ")");
-    }
+    Lexeme names[MAX_ZIP];
+    Symbol *inputs[MAX_ZIP] = {0};
+    int count = 0;
+    do {
+        if (count == MAX_ZIP) ch_error(p, p->token, "too many zip components");
+        names[count++] = identifier(p);
+    } while (tuple && take(p, ","));
+    if (tuple) expect(p, ")");
     expect(p, "in");
-    s->domain = named_domain(p);
-    if (s->domain) {
-        if (s->domain->rank != 1 + tuple) ch_error(p, names[0], "domain rank mismatch");
+    bool zipped = take(p, "zip");
+    if (zipped) {
+        expect(p, "(");
+        for (int i = 0; i < count; i++) {
+            if (i) expect(p, ",");
+            Symbol *a = lookup(p, identifier(p));
+            if (!a->domain) ch_error(p, a->name, "zip requires arrays or domains");
+            if (a->type && at(p, "[")) a = subscript(p, a, NULL);
+            if (!a->type && a->domain->rank != 1) ch_error(p, a->name, "zip requires scalar indices");
+            inputs[i] = a;
+            if (i) conform(p, inputs[0], a, false);
+        }
+        expect(p, ")");
+        s->domain = inputs[0]->domain;
+    } else if (take(p, "{")) {
+        s->domain = domain_literal(p);
+        expect(p, "}");
+        Stmt *decl = ch_alloc(p, sizeof(*decl));
+        decl->kind = DECL;
+        decl->symbol = ch_alloc(p, sizeof(Symbol));
+        decl->symbol->domain = decl->domain = s->domain;
+        before_statement(p, decl);
     } else {
+        s->domain = named_domain(p);
+        Symbol *a = find_symbol(p, p->token);
+        if (!s->domain && a && a->domain && a->type) {
+            Scanner start = ch_position(p);
+            pop(p);
+            if (take(p, ".")) {
+                if (take(p, "domain")) s->domain = a->domain;
+                else ch_restore_source(p, start);
+            } else {
+                if (at(p, "[")) a = subscript(p, a, NULL);
+                inputs[0] = a;
+                s->domain = a->domain;
+                if (tuple) ch_error(p, a->name, "expected scalar array element");
+            }
+        }
+    }
+    if (!s->domain) {
         if (tuple) ch_error(p, names[0], "expected rectangular domain");
         s->value = expression(p, 1);
         s->inclusive = take(p, "..");
@@ -769,18 +807,25 @@ static void loop(Parser *p, Stmt *s) {
         s->high = expression(p, 1);
         check_value(p, I64, s->value);
         check_value(p, I64, s->high);
-    }
+    } else if (!inputs[0] && s->domain->rank != count)
+        ch_error(p, names[0], "domain rank mismatch");
     int scope = p->scope, capture = p->forall_scope;
     Symbol *saved = p->symbols;
     p->scope = p->next_id;
-    if (strcmp(s->token.text, "for")) p->forall_scope = p->next_id + 1;
-    for (int i = 0; i <= tuple; i++) {
-        Symbol *iv = bind(p, names[i], I64, true);
-        iv->iteration = s->domain;
-        iv->axis = i;
-        s->indices[i] = iv;
+    if (strcmp(s->token.text, "for")) p->forall_scope = p->next_id;
+    for (int i = 0; i < count; i++) {
+        Symbol *a = inputs[i];
+        Symbol *iv = bind(p, names[i], a && a->type ? a->type : I64, !a || !a->type || a->immutable);
+        if (!i) s->symbol = iv;
+        if (a) {
+            iv->element_of = a;
+            iv->ordinal = s->symbol->id;
+        } else {
+            iv->iteration = s->domain;
+            iv->axis = i;
+            s->indices[i] = iv;
+        }
     }
-    s->symbol = s->indices[0];
     s->body = body(p, take(p, "do"));
     p->symbols = saved;
     p->scope = scope;
