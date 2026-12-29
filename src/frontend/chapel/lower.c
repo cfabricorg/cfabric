@@ -432,6 +432,8 @@ static void expr(Parser *p, Expr *e) {
         emit(p, ")");
         break;
     }
+    case ARRAY_LITERAL:
+        ch_error(p, e->token, "array literal requires an array assignment");
     case REDUCE:
         ch_error(p, e->token, "unsupported nested reduction expression");
     case MAXIMUM:
@@ -678,6 +680,21 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             emit(p, ";\n");
             break;
         case ASSIGN:
+            if (!s->target && value && value->kind == ARRAY_LITERAL) {
+                if (!sym->domain || sym->domain->rank != 1 || sym->slice || s->scan)
+                    ch_error(p, value->token, "unsupported array literal assignment");
+                int count = 0;
+                for (Expr *item = value->left; item; item = item->next) count++;
+                emit(p, "if (size%d != %d) { printf(\"Chapel shape mismatch\\n\"); exit(1); }\n",
+                     sym->domain->id, count);
+                int index = 0;
+                for (Expr *item = value->left; item; item = item->next, index++) {
+                    emit(p, "v%d[%d] = ", sym->id, index);
+                    expr(p, item);
+                    emit(p, ";\n");
+                }
+                break;
+            }
             if (s->accumulate) {
                 emit(p, "{ ");
                 fold_update(p, s->accumulate, value, sym->id);

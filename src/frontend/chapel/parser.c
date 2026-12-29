@@ -503,6 +503,29 @@ static Expr *primary(Parser *p) {
         expect(p, ")");
         return e;
     }
+    if (take(p, "[")) {
+        Expr *head = NULL, **tail = &head;
+        Type elem = UNKNOWN;
+        int count = 0;
+        if (!take(p, "]")) {
+            do {
+                Expr *item = expression(p, 1);
+                if (item->type <= VOID_TYPE || item->type == STRING)
+                    ch_error(p, item->token, "unsupported array literal element");
+                if (elem == UNKNOWN) elem = item->type;
+                else if (elem != item->type)
+                    ch_error(p, item->token, "array literal elements must share one type");
+                *tail = item;
+                tail = &item->next;
+                count++;
+            } while (take(p, ","));
+            expect(p, "]");
+        }
+        if (elem == UNKNOWN) ch_error(p, t, "expected a nonempty array literal");
+        Expr *literal = node(p, ARRAY_LITERAL, t, elem, head, NULL);
+        literal->ordinal = count;
+        return literal;
+    }
     if (fold_operator(p)) {
         Scanner start = ch_position(p);
         pop(p);
@@ -848,6 +871,16 @@ static void declaration(Parser *p, Stmt *s, bool config) {
                 ch_restore_source(p, saved);
             }
             if (!type) type = s->value->type;
+            if (!shape && s->value->kind == ARRAY_LITERAL) {
+                shape = ch_alloc(p, sizeof(*shape));
+                shape->id = ++p->next_id;
+                shape->rank = 1;
+                shape->lo[0] = ch_index_param(p, name, 0);
+                shape->hi[0] = ch_index_param(p, name, s->value->ordinal - 1);
+                shape->inclusive[0] = true;
+                s->domain = shape;
+                p->arrays = true;
+            }
             if (param) {
                 if (!constant(s->value)) ch_error(p, name, "expected scalar param expression");
                 s->value = ch_eval(p, s->value, s->value->type);
