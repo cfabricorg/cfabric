@@ -416,9 +416,13 @@ static uint32_t global_id_at_offset(uint32_t offset) {
         if (g_cf.globals[mid].data_off <= offset) lo = mid + 1;
         else hi = mid;
     }
-    if (!lo || g_cf.globals[lo - 1].data_off != offset)
-        cf_die(0, "ARM64 object: no global at offset %u", offset);
-    return lo - 1;
+    if (lo && g_cf.globals[lo - 1].data_off == offset) return lo - 1;
+    /* Deferred static compound literals receive data_off after later globals,
+     * so globals[] is not always strictly ordered by data_off. */
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        if (g_cf.globals[i].data_off == offset) return i;
+    }
+    cf_die(0, "ARM64 object: no global at offset %u", offset);
 }
 
 /* Add/subtract an arbitrary immediate.
