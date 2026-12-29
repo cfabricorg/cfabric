@@ -2543,8 +2543,7 @@ class Chapel(unittest.TestCase):
         for bad in (source.replace("forall", "for"),
                     source.replace("y[row]", "y[0]"),
                     source.replace("x[i]", "y[i]"),
-                    source.replace("0..<rows", "1..rows"),
-                    source.replace("const base", "y[row] = 0; const base")):
+                    source.replace("0..<rows", "1..rows")):
             result = run("--gpu=cuda", *opts, "--lang=chapel", "-e", bad)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("forall", result.stderr)
@@ -2576,6 +2575,20 @@ class Chapel(unittest.TestCase):
         result = run("--gpu=cuda", *opts, updated)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("st.global.u32"), 2)
+        # A warp-shared reduction feeds both outputs through one lane.
+        reduced = """use CTypes;
+            export proc scale(x: c_ptrConst(real(32)), y: c_ptr(real(32)),
+                              z: c_ptr(real(32)), rows: int(32)) {
+                forall i in 0..<rows {
+                    const a = + reduce [j in 0..<4] x[i*4+j];
+                    y[i] = a;
+                    z[i] = a * 2.0:real(32);
+                }
+            }"""
+        result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", reduced)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("st.global.u32"), 2)
+        self.assertIn("shfl.sync.bfly", result.stdout)
         # Reading another lane's output remains invalid.
         cross = src.replace("z[i] = a + x[i];", "z[i] = y[i+1] + x[i];")
         result = run("--gpu=cuda", *opts, cross)

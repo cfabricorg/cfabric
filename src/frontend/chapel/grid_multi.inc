@@ -22,7 +22,10 @@ static bool grid_multi_expr(Expr *e, Symbol **outputs, int count, Symbol *iv,
         return e->symbol->pointer && (e->symbol->immutable || e->symbol->shared) &&
                grid_multi_expr(e->left, outputs, count, iv, inplace) &&
                grid_multi_expr(e->right, outputs, count, iv, inplace);
-    case REDUCE: return false;
+    case REDUCE:
+        return e->right &&
+               grid_multi_expr(e->left, outputs, count, iv, inplace) &&
+               grid_multi_expr(e->right, outputs, count, iv, inplace);
     case UNARY: case CAST: case PACKED_LOAD: case MATH_CALL: case BINARY:
     case MINIMUM: case MAXIMUM:
         return grid_multi_expr(e->left, outputs, count, iv, inplace) &&

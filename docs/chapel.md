@@ -501,13 +501,15 @@ The GPU driver remains responsible for compiling and loading the result.
 ## Chapel GPU projection
 
 Select a void export with a single `forall i in 0..<n`, optional scalar
-locals and one `output[i] = expression` using read-only inputs. A private
-`var` can accumulate results across unrolled iterations and resets for
-each output. Assignments to captured scalars are rejected. Use a
-one-dimensional launch, disjoint device buffers and validated extents.
-A CUDA elementwise loop may read its own `output[i]` before the final
-store, including through a local. Other mutable inputs, shifted
-indices and in-place warp reductions are rejected.
+locals and one or more `output[i] = expression` stores to distinct or
+repeated outputs. Each thread owns one loop index, so the stores stay
+disjoint and keep source order. A private `var` can accumulate results
+across unrolled iterations and resets for each output. Assignments to
+captured scalars are rejected. Use a one-dimensional launch, disjoint
+device buffers and validated extents. A CUDA elementwise loop may read
+its own `output[i]` or another output in the same loop at `i`, including
+through a local. Other mutable inputs, shifted indices and in-place warp
+reductions are rejected.
 The grid-stride loop covers more rows than threads. A CUDA block with a
 multiple of 32 threads distributes indexed FP32 sums over a warp for
 `int(32)`, `int(64)` and literal upper bounds. The sum can initialize a
