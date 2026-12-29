@@ -111,6 +111,23 @@ default = ["extra"]
 extra = ["dep:alias", "util/feature-name"]
 ```
 
+For a native C executable using the default CFabric toolchain, list
+additional C and Chapel files in the binary's `extra-sources`. Use paths
+relative to the package root. Export Chapel procedures with `export proc`
+and declare their C signatures in the calling code.
+
+```toml
+[package]
+name = "mixed"
+version = "0.1.0"
+language = "c"
+
+[[bin]]
+name = "mixed"
+path = "src/main.c"
+extra-sources = ["src/helper.c", "src/math.chpl"]
+```
+
 Common workflows:
 
 ```sh

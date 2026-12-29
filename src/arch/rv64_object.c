@@ -1947,20 +1947,6 @@ static bool rv64_elf_object_cb(void *ctx, const char *path) {
     return rv64_load_elf_object(ctx, path) == 0;
 }
 
-static bool cf_link_path_is_cpp(const char *p) {
-    static const char *exts[] = {".cc", ".cpp", ".cxx", ".c++", ".cp", ".C"};
-    size_t n = strlen(p);
-    for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
-        size_t m = strlen(exts[i]);
-        if (n > m && !strcmp(p + n - m, exts[i])) return true;
-    }
-    return false;
-}
-static bool cf_link_path_is_c(const char *p) {
-    size_t n = strlen(p);
-    return n >= 2 && (!strcmp(p + n - 2, ".c") || !strcmp(p + n - 2, ".i"));
-}
-
 int cf_rv64_link_files(const char *const *paths, int count, const char *out_path,
                        bool shared) {
     if (count <= 0) cf_die(0, "--link requires at least one input file");
@@ -1987,8 +1973,8 @@ int cf_rv64_link_files(const char *const *paths, int count, const char *out_path
             }
             continue;
         }
-        if (!cf_link_path_is_c(paths[i]) && !cf_link_path_is_cpp(paths[i])) {
-            fprintf(stderr, "cfabric: self-contained linking supports C sources, ELF objects or archives ('%s')\n",
+        if (cf_link_source_language(paths[i]) == CF_LANG_AUTO) {
+            fprintf(stderr, "cfabric: self-contained linking supports C, C++ or Chapel sources, ELF objects or archives ('%s')\n",
                     paths[i]);
             cf_dwarf_free(&dbg); rv64_free_agg(&agg); g_cf.cli_flags = saved;
             return 1;
@@ -2002,7 +1988,7 @@ int cf_rv64_link_files(const char *const *paths, int count, const char *out_path
             return 1;
         }
         uint32_t code_base = agg.code_len;
-        cf_frontend_compile(cf_link_path_is_cpp(paths[i]) ? CF_LANG_CPP : CF_LANG_C, src, paths[i]);
+        cf_frontend_compile(cf_link_source_language(paths[i]), src, paths[i]);
         if (rv64_snapshot(&agg)) {
             if (debug) cf_debug_end();
             cf_dwarf_free(&dbg); rv64_free_agg(&agg); g_cf.cli_flags = saved;

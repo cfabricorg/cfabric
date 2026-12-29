@@ -2562,8 +2562,11 @@ static int hash_declared_inputs(CfPkgSha256 *ctx, const char *root,
     if (dirlist_append(&files, cfpkg_manifest_name(root)) ||
         (m->lib_path && dirlist_append(&files, m->lib_path)) ||
         (m->build_script_path && dirlist_append(&files, m->build_script_path))) goto done;
-    for (size_t i = 0; i < m->bin_count; i++)
+    for (size_t i = 0; i < m->bin_count; i++) {
         if (dirlist_append(&files, m->bins[i].path)) goto done;
+        for (size_t j = 0; j < m->bins[i].extra_source_count; j++)
+            if (dirlist_append(&files, m->bins[i].extra_sources[j])) goto done;
+    }
     for (size_t i = 0; i < m->input_count; i++)
         if (expand_input(root, m->inputs[i], &files, error, error_size)) goto done;
     dirlist_sort(&files);

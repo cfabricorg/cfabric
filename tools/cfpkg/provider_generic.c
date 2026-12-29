@@ -21,7 +21,14 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
     const CfPkgPackageGraph *graph = r->graph;
     size_t nodes = graph ? graph->node_count : 0;
     int library = r->build_kind && !strcmp(r->build_kind, "lib");
-    int multi = nodes > 1;
+    const CfPkgBinary *bin = NULL;
+    if (!library && r->build_name) {
+        for (size_t i = 0; i < r->manifest->bin_count; i++)
+            if (!strcmp(r->manifest->bins[i].name, r->build_name))
+                bin = &r->manifest->bins[i];
+    }
+    size_t extra = bin ? bin->extra_source_count : 0;
+    int multi = nodes > 1 || (extra && !strcmp(lang, "c"));
     if (r->test_mode || r->env_count || r->extra_cfg_count || r->feature_count) {
         snprintf(error, size, "%s does not support the Rust/Python test, feature or build-script protocol", lang);
         return 1;
@@ -56,13 +63,6 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
         }
     }
     size_t pf = r->profile ? r->profile->flag_count : 0, tf = r->target ? r->target->flag_count : 0;
-    const CfPkgBinary *bin = NULL;
-    if (!library && r->build_name) {
-        for (size_t i = 0; i < r->manifest->bin_count; i++)
-            if (!strcmp(r->manifest->bins[i].name, r->build_name))
-                bin = &r->manifest->bins[i];
-    }
-    size_t extra = bin ? bin->extra_source_count : 0;
     char **argv = calloc(16 + pf + tf + nodes + extra, sizeof(*argv));
     if (!argv) { snprintf(error, size, "out of memory"); return 1; }
     char flag[48];

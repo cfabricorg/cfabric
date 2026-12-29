@@ -1764,20 +1764,6 @@ static bool elf_arm64_archive_cb(void *ctx, const char *path) {
     return ok;
 }
 
-static bool cf_link_path_is_cpp(const char *p) {
-    static const char *exts[] = {".cc", ".cpp", ".cxx", ".c++", ".cp", ".C"};
-    size_t n = strlen(p);
-    for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
-        size_t m = strlen(exts[i]);
-        if (n > m && !strcmp(p + n - m, exts[i])) return true;
-    }
-    return false;
-}
-static bool cf_link_path_is_c(const char *p) {
-    size_t n = strlen(p);
-    return n >= 2 && (!strcmp(p + n - 2, ".c") || !strcmp(p + n - 2, ".i"));
-}
-
 static int mx_merge_compile_files(const char *const *paths, int count, MachObject *acc,
                                   CfDwarf *dbg, bool allow_objects) {
     if (count <= 0) cf_die(0, "--link requires at least one input file");
@@ -1785,8 +1771,8 @@ static int mx_merge_compile_files(const char *const *paths, int count, MachObjec
         size_t n = strlen(paths[i]);
         if (allow_objects && n >= 2 && (!strcmp(paths[i] + n - 2, ".o") ||
                                         !strcmp(paths[i] + n - 2, ".a"))) continue;
-        if (!cf_link_path_is_c(paths[i]) && !cf_link_path_is_cpp(paths[i]))
-            cf_die(0, "self-contained linking supports C sources%s ('%s')",
+        if (cf_link_source_language(paths[i]) == CF_LANG_AUTO)
+            cf_die(0, "self-contained linking supports C, C++ or Chapel sources%s ('%s')",
                    allow_objects ? ", ELF objects or archives" : "", paths[i]);
     }
     mx_merge_init(acc);
@@ -1836,7 +1822,7 @@ static int mx_merge_compile_files(const char *const *paths, int count, MachObjec
             mx_merge_free(acc);
             return 1;
         }
-        cf_frontend_compile(cf_link_path_is_cpp(paths[i]) ? CF_LANG_CPP : CF_LANG_C, source, paths[i]);
+        cf_frontend_compile(cf_link_source_language(paths[i]), source, paths[i]);
         MachObject tu;
         if (!macho_build_object(&tu)) {
             macho_free_object(&tu);

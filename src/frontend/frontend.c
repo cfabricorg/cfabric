@@ -211,6 +211,17 @@ bool cf_frontend_enabled(CfLanguage language) {
     }
 }
 
+/* Restrict native source links to frontends that emit a single object per input. */
+CfLanguage cf_link_source_language(const char *path) {
+    const char *ext = strrchr(path, '.');
+    if (!ext) return CF_LANG_AUTO;
+    if (!strcmp(ext, ".c") || !strcmp(ext, ".i")) return CF_LANG_C;
+    if (!strcmp(ext, ".chpl")) return CF_LANG_CHAPEL;
+    if (!strcmp(ext, ".cc") || !strcmp(ext, ".cpp") || !strcmp(ext, ".cxx") ||
+        !strcmp(ext, ".c++") || !strcmp(ext, ".cp") || !strcmp(ext, ".C")) return CF_LANG_CPP;
+    return CF_LANG_AUTO;
+}
+
 CfLanguage cf_frontend_extension(const char *path) {
     const char *suffix = path ? strrchr(path, '.') : NULL;
     if (suffix) {

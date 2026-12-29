@@ -446,7 +446,10 @@ static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
         for (size_t i = 0; i < table->as.table.count; i++) {
             CfPkgTomlEntry *entry = &table->as.table.entries[i];
             int ok = manifest->use_cc && native_target_key(entry->key);
-            if (!strcmp(manifest->language, "swift") && !strcmp(entry->key, "extra-sources"))
+            if (!strcmp(entry->key, "extra-sources") &&
+                (!strcmp(manifest->language, "swift") ||
+                 (!strcmp(manifest->language, "c") && !manifest->use_cc && !manifest->use_make &&
+                  !manifest->use_configure && !manifest->use_meson && !manifest->use_cmake)))
                 ok = 1;
             for (size_t j = 0; allowed[j]; j++) {
                 if (entry->key_len == strlen(allowed[j]) &&
@@ -548,20 +551,23 @@ static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
     if (extra) {
         if (!extract_string_array(ctx, extra->value, "bin.extra-sources",
                                   &bin->extra_sources, &bin->extra_source_count)) return 0;
+        int is_c = !strcmp(manifest->language, "c");
+        const char *label = is_c ? "C/Chapel" : "Swift";
         if (bin->extra_source_count >= 256) {
-            fail(ctx, extra->line, extra->column, "at most 256 Swift sources per binary");
+            fail(ctx, extra->line, extra->column, "at most 256 %s sources per binary", label);
             return 0;
         }
         for (size_t i = 0; i < bin->extra_source_count; i++) {
             const char *src = bin->extra_sources[i];
             const char *ext = strrchr(src, '.');
-            if (!valid_relative_path(src) || *src == '-' || !ext || strcmp(ext, ".swift")) {
-                fail(ctx, extra->line, extra->column, "invalid Swift source '%s'", src);
+            if (!valid_relative_path(src) || *src == '-' || !ext ||
+                (is_c ? (strcmp(ext, ".c") && strcmp(ext, ".chpl")) : strcmp(ext, ".swift"))) {
+                fail(ctx, extra->line, extra->column, "invalid %s source '%s'", label, src);
                 return 0;
             }
             for (size_t j = 0; j <= i; j++) {
                 if (!strcmp(src, j == i ? path : bin->extra_sources[j])) {
-                    fail(ctx, extra->line, extra->column, "duplicate Swift source '%s'", src);
+                    fail(ctx, extra->line, extra->column, "duplicate %s source '%s'", label, src);
                     return 0;
                 }
             }

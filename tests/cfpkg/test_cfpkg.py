@@ -6725,6 +6725,40 @@ def test_import_swiftpm():
         assert dest.read_text() == expected
 
 
+def test_c_chapel_sources():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        manifest = root / "cfpkg.toml"
+        text = """[package]
+name = "mixed"
+version = "0.1.0"
+language = "c"
+inputs = ["main.c"]
+
+[[bin]]
+name = "mixed"
+path = "main.c"
+extra-sources = ["helper.c", "math.chpl"]
+"""
+        manifest.write_text(text)
+        (root / "main.c").write_text(
+            '#include <stdio.h>\nint helper(void);\n'
+            'int main(void) { printf("%d\\n", helper()); return 0; }\n')
+        (root / "helper.c").write_text("int add(int); int helper(void) { return add(40); }\n")
+        chapel = root / "math.chpl"
+        for n in (2, 3):
+            chapel.write_text(f"export proc add(n: int(32)): int(32) {{ return (n+{n}):int(32); }}\n")
+            result = run(["run"], root)
+            assert result.returncode == 0 and result.stdout.strip() == str(40 + n), result
+        chapel.write_text("invalid chapel")
+        result = run(["check"], root)
+        assert result.returncode and "chapel" in result.stderr.lower(), result
+        for bad in ("../math.chpl", "-flag.c", "main.c", "helper.c", "math.o"):
+            manifest.write_text(text.replace("math.chpl", bad))
+            result = run(["check"], root)
+            assert result.returncode and "C/Chapel source" in result.stderr, result
+
+
 def test_import_swiftpm_sources():
     if not shutil.which("swift"):
         return
@@ -6807,6 +6841,7 @@ def main():
     tests = [
         test_import_swiftpm,
         test_import_swiftpm_sources,
+        test_c_chapel_sources,
         test_frameworks,
         test_version,
         test_help,
