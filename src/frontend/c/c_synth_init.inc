@@ -1197,16 +1197,21 @@ static int alloc_temp_vec_slot(uint8_t kind) {
     return sl;
 }
 
-/* 256-bit FP32 vectors are only emitted for native x86-64 hosted
- * builds that asked for host features (CF_X64_CPU=native/v3/...),
+/* 256-bit FP32 vectors are opt-in (CF_X64_VEC8=1) for native x86-64
+ * hosted builds that requested host features (CF_X64_CPU=native/v3/...),
  * mirroring the x64 emitter's feature gate. The host probe matters:
- * the emitter enables AVX from the host too, so the two agree. */
+ * the emitter enables AVX from the host too, so the two agree.
+ * Opt-in because widening measured mixed: Chapel-heavy kernels with
+ * high register pressure regress (spills), while simple streaming
+ * loops gain. FMA emission is independent and stays on for native. */
 static bool simd_wide_ok(void) {
     static int cached = -1;
     if (cached >= 0) return cached != 0;
     int ok = 0;
+    const char *vec8 = cf_safe_getenv("CF_X64_VEC8");
     const char *cpu = cf_safe_getenv("CF_X64_CPU");
     if (!g_cf.no_simd && g_cf.target_arch == ARCH_X64 && cpu && strcmp(cpu, "baseline") &&
+        vec8 && strcmp(vec8, "0") && strcmp(vec8, "") &&
         !cf_safe_getenv("CF_X64_NO_AVX") &&
         !(g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_DUMP | CLI_GPU_KERNEL |
                              CLI_GPU_AUTOLOOP | CLI_GPU_PERSIST | CLI_VERILOG | CLI_DENSITY))) {
