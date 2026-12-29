@@ -637,6 +637,22 @@ static bool st_slot_written_between(uint32_t from, uint32_t to, int32_t slot) {
     return to - from >= ST_FUSE_SCAN;
 }
 
+/* Deferring a fused node also defers every fused OP_FFLOP_RD in its subtree,
+ * so none of their slots may be written between `from` and `to`. */
+static bool st_fused_slot_clobbered(uint32_t w, uint32_t start, uint32_t end,
+                                    uint32_t from, uint32_t to) {
+    const Node *n = &g_cf.nodes[w];
+    if (n->op == OP_FFLOP_RD) return st_slot_written_between(from, to, n->imm);
+    uint16_t ops[3] = { n->in0, n->in1, n->in2 };
+    for (int k = 0; k < 3; k++) {
+        uint16_t ow = ops[k];
+        if (ow == WIRE_NONE || ow < start || ow >= end) continue;
+        if (s_mat[ow - start]) continue;
+        if (st_fused_slot_clobbered(ow, start, end, from, to)) return true;
+    }
+    return false;
+}
+
 /* --- Temp allocation ------------------------------------------------------ */
 
 static uint8_t st_temp_kind(uint8_t type) {
@@ -743,8 +759,8 @@ static void st_analyze(Lower *L) {
                        s_user[idx] != 0xFFFFFFFFu &&
                        s_user[idx] > i &&
                        s_block[s_user[idx] - start] == s_block[idx];
-        if (fusable && n->op == OP_FFLOP_RD)
-            fusable = !st_slot_written_between(i, s_user[idx], n->imm);
+        if (fusable && st_fused_slot_clobbered(i, start, end, i, s_user[idx]))
+            fusable = false;
         if (fusable) {
             uint32_t depth = 1;
             uint16_t ops[3] = { n->in0, n->in1, n->in2 };
