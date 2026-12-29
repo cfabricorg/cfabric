@@ -72,8 +72,10 @@ static Expr *node(Parser *p, ExprKind kind, Lexeme t, Type type, Expr *a, Expr *
 }
 
 static void check_value(Parser *p, Type type, Expr *e) {
-    if (e->type == STRING || type == STRING)
-        ch_error(p, e->token, "string values are only supported by writeln");
+    if (e->type == STRING || type == STRING) {
+        if (e->type == STRING && type == STRING) return;
+        ch_error(p, e->token, "incompatible string value");
+    }
     if (e->type <= VOID_TYPE || (type == BOOL) != (e->type == BOOL))
         ch_error(p, e->token, "incompatible value type");
     if (type < e->type && !(type == I32 && e->kind == LITERAL &&
@@ -276,6 +278,13 @@ static Expr *view_element(Parser *p, Symbol *s, Expr *e) {
 }
 
 static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
+    if (s->type == STRING && !s->domain && take(p, ".")) {
+        if (!take(p, "size"))
+            ch_error(p, p->token, "unsupported string property");
+        Expr *str = node(p, VARIABLE, t, STRING, NULL, NULL);
+        str->symbol = s;
+        return node(p, STRING_LENGTH, t, I64, str, NULL);
+    }
     if (s->domain && take(p, ".")) {
         expect(p, "size");
         Expr *size = node(p, ARRAY_SIZE, t, I64, NULL, NULL);
@@ -413,6 +422,7 @@ static Type type_expr(Parser *p) {
         return chosen;
     }
     if (take(p, "bool")) return BOOL;
+    if (at(p, "string")) { pop(p); p->strings = true; return STRING; }
     Lexeme name = identifier(p);
     bool real = !strcmp(name.text, "real"), packed = !strcmp(name.text, "uint");
     if (!real && !packed && strcmp(name.text, "int")) {
@@ -545,6 +555,7 @@ static Expr *primary(Parser *p) {
     if (take(p, "true") || take(p, "false")) return node(p, LITERAL, t, BOOL, NULL, NULL);
     if (t.kind == STRING_LIT) {
         pop(p);
+        p->strings = true;
         return node(p, LITERAL, t, STRING, NULL, NULL);
     }
     if (t.kind == INTEGER || t.kind == REAL) {
@@ -651,6 +662,14 @@ static Expr *expression(Parser *p, int min) {
         Lexeme op = pop(p);
         if (!strcmp(op.text, "**")) p->pow_used = true;
         Expr *b = expression(p, !strcmp(op.text, "**") ? level : level + 1);
+        if (a->type == STRING || b->type == STRING) {
+            bool concat = !strcmp(op.text, "+");
+            bool equal = !strcmp(op.text, "==") || !strcmp(op.text, "!=");
+            if (a->type != STRING || b->type != STRING || (!concat && !equal))
+                ch_error(p, op, "invalid operands for '%s'", op.text);
+            a = node(p, BINARY, op, concat ? STRING : BOOL, a, b);
+            continue;
+        }
         Type type = a->type > b->type ? a->type : b->type;
         bool logical = !strcmp(op.text, "&&") || !strcmp(op.text, "||");
         bool bitwise = !strcmp(op.text, "&") || !strcmp(op.text, "|") || !strcmp(op.text, "^");

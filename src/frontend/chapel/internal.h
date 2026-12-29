@@ -55,7 +55,7 @@ struct Symbol {
     Symbol *previous, *params, *next_param, *next_array;
 };
 
-typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, MAXIMUM, MINIMUM, REDUCE } ExprKind;
+typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, STRING_LENGTH, MAXIMUM, MINIMUM, REDUCE } ExprKind;
 struct Expr {
     ExprKind kind;
     Lexeme token;
@@ -111,7 +111,7 @@ typedef struct {
     Expr *view_extent;
     Symbol *reduction, *promotion;
     bool infer_array, gpu_module;
-    bool metal, arrays, reducing, ctypes, math, math_used, pow_used;
+    bool metal, arrays, reducing, ctypes, math, math_used, pow_used, strings;
     int loop_depth;
     bool loop_parallel;
     bool min_used[F64 + 1], max_used[F64 + 1];

@@ -366,6 +366,11 @@ static void expr(Parser *p, Expr *e) {
     case ARRAY_SIZE:
         emit(p, "size%d", e->symbol->domain->id);
         break;
+    case STRING_LENGTH:
+        emit(p, "(long long)strlen(");
+        expr(p, e->left);
+        emit(p, ")");
+        break;
     case INDEX: {
         Domain *d = e->symbol->domain;
         emit(p, "v%d[", e->symbol->id);
@@ -446,6 +451,22 @@ static void expr(Parser *p, Expr *e) {
         emit(p, "))");
         break;
     case BINARY:
+        if (e->left->type == STRING) {
+            if (!strcmp(text, "+")) {
+                emit(p, "ch_strcat(");
+                expr(p, e->left);
+                emit(p, ", ");
+                expr(p, e->right);
+                emit(p, ")");
+            } else {
+                emit(p, "(strcmp(");
+                expr(p, e->left);
+                emit(p, ", ");
+                expr(p, e->right);
+                emit(p, ") %s 0)", !strcmp(text, "==") ? "==" : "!=");
+            }
+            break;
+        }
         if (!strcmp(text, "**")) {
             emit(p, e->type == F32 ? "powf(" : e->type == F64 ? "pow(" : "ch_pow_ll(");
             expr(p, e->left);
@@ -697,7 +718,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                 emit(p, ";\n}\n");
                 if (snapshot) emit(p, "free(copy%d);\n", id);
             } else {
-                if (s == warp_store) emit(p, "if (ch_lane == 0) ");
+                if (warp_store) emit(p, "if (ch_lane == 0) ");
                 expr(p, s->target);
                 emit(p, " %s ", s->token.text);
                 expr(p, value);
@@ -1040,7 +1061,8 @@ static Stmt *simd_store(Stmt *loop) {
                 (e->right->type != I32 && e->right->type != I64)) return NULL;
             found = true;
         }
-        if (!s->next && found) return s;
+        if (!s->next && found)
+            return s->kind == ASSIGN && s->target && s->symbol->pointer ? s : NULL;
     }
     return NULL;
 }
@@ -1247,6 +1269,17 @@ void ch_lower(Parser *p) {
                           "extern float roundf(float); extern double round(double);\n"
                           "extern float truncf(float); extern double trunc(double);\n"
                           "extern long long llabs(long long);\n");
+    if (p->strings) emit(p, "extern unsigned long strlen(const char *);\n"
+        "extern int strcmp(const char *, const char *);\n"
+        "extern void *malloc(unsigned long); extern void *memcpy(void *, const void *, unsigned long);\n"
+        "extern void exit(int);\n"
+        "static const char *ch_strcat(const char *a, const char *b) {\n"
+        "  unsigned long na = strlen(a), nb = strlen(b);\n"
+        "  char *r = (char *)malloc(na + nb + 1);\n"
+        "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
+        "  memcpy(r, a, na); memcpy(r + na, b, nb + 1);\n"
+        "  return r;\n"
+        "}\n");
     if (p->pow_used) emit(p, "extern float powf(float, float); extern double pow(double, double);\n"
         "static inline long long ch_pow_ll(long long a, long long b) {\n"
         "  if (b < 0) return a == 1 ? 1 : a == -1 ? ((b & 1) ? -1 : 1) : 0;\n"
