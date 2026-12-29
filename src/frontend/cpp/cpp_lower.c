@@ -9443,9 +9443,6 @@ static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
                 cpp_die(line, "list::insert first argument must be an iterator");
             CppValue pv2 = lower_expr(args[0]);
             uint16_t pos = rvalue_of(pv2);
-            CppType self_t = cpp_type_scalar(TY_VOID);
-            self_t.struct_id = sid;
-            self_t.template_param = -1;
             uint16_t diff = node(OP_SUB, FLAG_PURE, 0, pos, vec_load_data(addr, elem), 0);
             uint16_t idx = cpp_type_size(elem) > 1
                                ? node(OP_SDIV, FLAG_PURE, 0, diff,
