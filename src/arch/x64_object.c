@@ -13,6 +13,7 @@
 #include "cf_elf.h"
 #include "dwarf.h"
 #include "frontend/frontend.h"
+#include "policy.h"
 #include "util.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,6 +69,7 @@ typedef struct {
     CfNames definitions;
     X64TlsOff *tlsoff; uint32_t ntlsoff, tlsoff_cap;
     uint32_t *inits; uint32_t ninits, init_cap;
+    char **init_ext; uint32_t ninit_ext, init_ext_cap;
     uint32_t main_off;
     bool has_main;
 } X64Agg;
@@ -502,6 +504,8 @@ static void x64_free_agg(X64Agg *agg) {
     for (uint32_t i = 0; i < agg->nsym; i++) free(agg->sym[i].name);
     free(agg->refs); free(agg->ptr); free(agg->sym); free(agg->tlsoff);
     free(agg->inits);
+    for (uint32_t i = 0; i < agg->ninit_ext; i++) free(agg->init_ext[i]);
+    free(agg->init_ext);
     memset(agg, 0, sizeof(*agg));
 }
 
@@ -1015,9 +1019,225 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             }
         }
     }
+    /* Harvest .init_array/.preinit_array entries into the aggregate init
+     * list the synthesized entry calls before main (the same list
+     * CFabric-compiled units feed). Entries are the pointer relocations
+     * recorded above: defined code targets resolve now, extern targets
+     * are deferred and resolved against the final symbol table. */
+    for (uint32_t i = 1; i < shnum; i++) {
+        const char *name = x64_obj_shname(file, shoff, shentsize, i, shstr_off, shstr_size);
+        if (strcmp(name, ".init_array") && strcmp(name, ".preinit_array")) continue;
+        if (sec_base[i] == UINT32_MAX) continue;
+        uint64_t sz64 = x64rd64(X64_SH(i) + 32);
+        if (sz64 > UINT32_MAX) continue;
+        for (uint32_t off = 0; off + 8 <= (uint32_t)sz64; off += 8) {
+            uint32_t doff = sec_base[i] + off;
+            for (uint32_t pi = agg->nptr; pi-- > 0;) {
+                X64Ptr *p = &agg->ptr[pi];
+                if (p->off != doff || p->width != 8) continue;
+                if (p->space == 0) {
+                    uint32_t code_off = p->target + (uint32_t)p->addend;
+                    if (code_off < agg->code_len) {
+                        agg->inits = x64grow(agg->inits, &agg->init_cap, agg->ninits + 1, sizeof(*agg->inits));
+                        agg->inits[agg->ninits++] = code_off;
+                    }
+                } else if (p->space == 3 && p->name[0]) {
+                    agg->init_ext = x64grow(agg->init_ext, &agg->init_ext_cap, agg->ninit_ext + 1, sizeof(*agg->init_ext));
+                    agg->init_ext[agg->ninit_ext++] = x64strdup(p->name);
+                }
+                break;
+            }
+        }
+    }
     #undef X64_SH
     free(sec_kind); free(sec_tbss); free(sec_base); free(objs); free(sym_agg); free(file);
     return 0;
+}
+
+/* --- GCC __cpu_model synthesis -------------------------------------------
+ * Objects compiled with GCC/Clang that use __builtin_cpu_supports()
+ * reference the compiler-runtime globals __cpu_model and
+ * __cpu_features2 (plus __cpu_indicator_init for __builtin_cpu_init).
+ * A normal GCC link satisfies them from libgcc's cpuinfo.o; this
+ * linker does not pull libgcc, so they would become unresolved dynamic
+ * imports and fail at load time. This linker only produces native
+ * x86-64 images, so the linker process can probe the host CPU itself
+ * and bake equivalent feature words into the image at link time:
+ * __cpu_model word 0 at offset 12 and the __cpu_features2 array, using
+ * the same bit assignments libgcc uses (verified against GCC 14
+ * codegen). __cpu_indicator_init becomes a plain ret: the baked words
+ * need no runtime initialization. Opt out with CF_NO_CPU_MODEL=1 or
+ * CF_X64_CPU=baseline. Type/vendor fields stay zero, so
+ * __builtin_cpu_is() reports unknown; only supports() is faithful.
+ * A few features libgcc enables from its AMD family/model table
+ * rather than CPUID bits (e.g. RDPID and AVX512VPOPCNTDQ on Zen 4,
+ * whose CPUID bits read zero) stay clear here: a false negative is
+ * the safe direction for feature probes. */
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+static void x64_host_cpu_feats(uint32_t model[4], uint32_t f2[16]) {
+    memset(model, 0, 4 * sizeof(*model));
+    memset(f2, 0, 16 * sizeof(*f2));
+    unsigned eax, ebx, ecx, edx;
+    unsigned lo = 0, hi = 0;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1u), "c"(0u));
+    unsigned e1cx = ecx, e1dx = edx;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7u), "c"(0u));
+    unsigned e7bx = ebx, e7cx = ecx, e7dx = edx;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7u), "c"(1u));
+    unsigned e71ax = eax;
+    unsigned eDax = 0;
+    if (((e1cx >> 26) & 1u) && ((e1cx >> 27) & 1u)) {
+        __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0xDu), "c"(0u));
+        eDax = eax;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0u));
+    }
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000001u), "c"(0u));
+    unsigned e8cx = ecx;
+    (void)hi;
+    int osxsave = (e1cx >> 27) & 1u;
+    int avx_ok = osxsave && ((e1cx >> 28) & 1u) && (lo & 6u) == 6u;
+    int avx512_ok = avx_ok && (lo & 0xe6u) == 0xe6u;
+    uint32_t w = 0;
+    if ((e1dx >> 15) & 1u) w |= 1u << 0;              /* cmov */
+    if ((e1dx >> 23) & 1u) w |= 1u << 1;              /* mmx */
+    if ((e1cx >> 23) & 1u) w |= 1u << 2;              /* popcnt */
+    if ((e1dx >> 25) & 1u) w |= 1u << 3;              /* sse */
+    if ((e1dx >> 26) & 1u) w |= 1u << 4;              /* sse2 */
+    if (e1cx & 1u) w |= 1u << 5;                      /* sse3 */
+    if ((e1cx >> 9) & 1u) w |= 1u << 6;               /* ssse3 */
+    if ((e1cx >> 19) & 1u) w |= 1u << 7;              /* sse4.1 */
+    if ((e1cx >> 20) & 1u) w |= 1u << 8;              /* sse4.2 */
+    if (avx_ok) w |= 1u << 9;                         /* avx */
+    if (avx_ok && ((e7bx >> 5) & 1u)) w |= 1u << 10;  /* avx2 */
+    if ((e8cx >> 6) & 1u) w |= 1u << 11;              /* sse4a */
+    if (osxsave && ((e1cx >> 12) & 1u)) w |= 1u << 14; /* fma */
+    if (avx512_ok && ((e7bx >> 16) & 1u)) w |= 1u << 15; /* avx512f */
+    if ((e7bx >> 3) & 1u) w |= 1u << 16;              /* bmi */
+    if ((e7bx >> 8) & 1u) w |= 1u << 17;              /* bmi2 */
+    if ((e1cx >> 25) & 1u) w |= 1u << 18;             /* aes */
+    if ((e1cx >> 1) & 1u) w |= 1u << 19;              /* pclmul */
+    if (avx512_ok && ((e7bx >> 31) & 1u)) w |= 1u << 20; /* avx512vl */
+    if (avx512_ok && ((e7bx >> 30) & 1u)) w |= 1u << 21; /* avx512bw */
+    if (avx512_ok && ((e7bx >> 17) & 1u)) w |= 1u << 22; /* avx512dq */
+    if (avx512_ok && ((e7bx >> 28) & 1u)) w |= 1u << 23; /* avx512cd */
+    if (avx512_ok && ((e7bx >> 1) & 1u)) w |= 1u << 26;  /* avx512vbmi */
+    if (avx512_ok && ((e7bx >> 14) & 1u)) w |= 1u << 30; /* avx512vpopcntdq */
+    if (avx512_ok && ((e7cx >> 6) & 1u)) w |= 1u << 31;  /* avx512vbmi2 */
+    model[0] = w;
+    uint32_t v = 0;
+    if ((e7cx >> 8) & 1u) v |= 1u << 0;               /* gfni */
+    if ((e7cx >> 10) & 1u) v |= 1u << 1;              /* vpclmulqdq */
+    if (avx512_ok && ((e7cx >> 11) & 1u)) v |= 1u << 2; /* avx512vnni */
+    if (avx512_ok && ((e7cx >> 12) & 1u)) v |= 1u << 3; /* avx512bitalg */
+    if (avx512_ok && ((e71ax >> 5) & 1u)) v |= 1u << 4; /* avx512bf16 */
+    if (avx512_ok && ((e7dx >> 8) & 1u)) v |= 1u << 5;  /* avx512vp2intersect */
+    if ((e7cx >> 25) & 1u) v |= 1u << 10;             /* cldemote */
+    if ((e7cx >> 29) & 1u) v |= 1u << 16;             /* enqcmd */
+    if (osxsave && ((lo & 2u) != 0) && ((e1cx >> 29) & 1u)) v |= 1u << 17; /* f16c */
+    if ((e8cx >> 5) & 1u) v |= 1u << 25;              /* lzcnt */
+    if ((e1cx >> 22) & 1u) v |= 1u << 26;             /* movbe */
+    if ((e7cx >> 28) & 1u) v |= 1u << 27;             /* movdir64b */
+    if ((e7cx >> 27) & 1u) v |= 1u << 28;             /* movdiri */
+    if (osxsave) v |= 1u << 30;                       /* osxsave */
+    f2[0] = v;
+    uint32_t v1 = 0;
+    if ((e7bx >> 22) & 1u) v1 |= 1u << 4;             /* rdpid */
+    if ((e1cx >> 30) & 1u) v1 |= 1u << 5;             /* rdrnd */
+    if ((e7bx >> 18) & 1u) v1 |= 1u << 6;             /* rdseed */
+    if ((e7bx >> 29) & 1u) v1 |= 1u << 10;            /* sha */
+    if (avx_ok && ((e7cx >> 9) & 1u)) v1 |= 1u << 14; /* vaes */
+    if ((e1cx >> 26) & 1u) v1 |= 1u << 17;            /* xsave */
+    if (eDax & 2u) v1 |= 1u << 18;                    /* xsavec */
+    if (eDax & 1u) v1 |= 1u << 19;                    /* xsaveopt */
+    /* xsaves: leafD.0 EAX bit3 on Intel; AMD Zen3+ reports it absent
+     * there while libgcc enables it by family, so also accept the
+     * xsaveopt+xsavec+xgetbvecx combination those parts report. */
+    if ((eDax & 8u) || ((eDax & 7u) == 7u && ((e1cx >> 26) & 1u))) v1 |= 1u << 20;
+    if ((e7dx >> 24) & 1u) v1 |= 1u << 21;            /* amx-tile */
+    if ((e7dx >> 25) & 1u) v1 |= 1u << 22;            /* amx-int8 */
+    if ((e7dx >> 22) & 1u) v1 |= 1u << 23;            /* amx-bf16 */
+    if ((e71ax >> 4) & 1u) v1 |= 1u << 29;            /* avxvnni */
+    f2[1] = v1;
+}
+#else
+static void x64_host_cpu_feats(uint32_t model[4], uint32_t f2[16]) {
+    memset(model, 0, 4 * sizeof(*model));
+    memset(f2, 0, 16 * sizeof(*f2));
+}
+#endif
+
+static void x64_agg_add_sym(X64Agg *agg, const char *name, uint8_t is_code,
+                            uint32_t offset, uint32_t size) {
+    X64Sym s;
+    memset(&s, 0, sizeof(s));
+    s.name = x64strdup(name);
+    s.is_code = is_code;
+    s.is_export = 1;
+    s.offset = offset;
+    s.size = size;
+    agg->sym = x64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
+    agg->sym[agg->nsym++] = s;
+}
+
+static bool x64_agg_defined(X64Agg *agg, const char *name) {
+    for (uint32_t i = 0; i < agg->nsym; i++)
+        if (!agg->sym[i].is_static && !strcmp(agg->sym[i].name, name)) return true;
+    return false;
+}
+
+static void x64_synth_cpu_model(X64Agg *agg) {
+    static const char *const names[3] = {
+        "__cpu_model", "__cpu_features2", "__cpu_indicator_init" };
+    bool need[3] = {false, false, false};
+    const char *cpu = cf_safe_getenv("CF_X64_CPU");
+    if (cf_safe_getenv("CF_NO_CPU_MODEL")) return;
+    if (cpu && !strcmp(cpu, "baseline")) return;
+    for (uint32_t i = 0; i < agg->nref; i++)
+        if (agg->refs[i].space == 3 && agg->refs[i].name)
+            for (int k = 0; k < 3; k++)
+                if (!strcmp(agg->refs[i].name, names[k])) need[k] = true;
+    for (uint32_t i = 0; i < agg->nptr; i++)
+        if (agg->ptr[i].space == 3 && agg->ptr[i].name)
+            for (int k = 0; k < 3; k++)
+                if (!strcmp(agg->ptr[i].name, names[k])) need[k] = true;
+    for (int k = 0; k < 3; k++)
+        if (need[k] && x64_agg_defined(agg, names[k])) need[k] = false;
+    if (!need[0] && !need[1] && !need[2]) return;
+    uint32_t model[4], f2[16];
+    x64_host_cpu_feats(model, f2);
+    uint8_t z[32] = {0};
+    /* __cpu_model: 12 header bytes (left zero) + feature words. */
+    uint32_t model_off = 0, f2_off = 0;
+    if (need[0]) {
+        uint32_t at = x64_obj_align(agg->data_len, 32);
+        if (at > agg->data_len) x64append(&agg->data, &agg->data_len, &agg->data_cap, z, at - agg->data_len);
+        model_off = agg->data_len;
+        uint8_t blob[128];
+        memset(blob, 0, sizeof(blob));
+        memcpy(blob + 12, model, sizeof(model));
+        x64_agg_add_sym(agg, names[0], 0, model_off, (uint32_t)sizeof(blob));
+        x64append(&agg->data, &agg->data_len, &agg->data_cap, blob, (uint32_t)sizeof(blob));
+    }
+    (void)model_off;
+    if (need[1]) {
+        uint32_t at = x64_obj_align(agg->data_len, 32);
+        if (at > agg->data_len) x64append(&agg->data, &agg->data_len, &agg->data_cap, z, at - agg->data_len);
+        f2_off = agg->data_len;
+        uint8_t blob[64];
+        memset(blob, 0, sizeof(blob));
+        memcpy(blob, f2, sizeof(f2));
+        x64_agg_add_sym(agg, names[1], 0, f2_off, (uint32_t)sizeof(blob));
+        x64append(&agg->data, &agg->data_len, &agg->data_cap, blob, (uint32_t)sizeof(blob));
+    }
+    if (need[2]) {
+        uint32_t at = x64_obj_align(agg->code_len, 16);
+        if (at > agg->code_len)
+            x64append(&agg->code, &agg->code_len, &agg->code_cap, z, at - agg->code_len);
+        uint32_t code_off = agg->code_len;
+        uint8_t ret = 0xC3;
+        x64_agg_add_sym(agg, names[2], 1, code_off, 1);
+        x64append(&agg->code, &agg->code_len, &agg->code_cap, &ret, 1);
+    }
 }
 
 static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char *soname) {
@@ -1025,6 +1245,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         fprintf(stderr, "cfabric: --exe requires main()\n");
         return 1;
     }
+    x64_synth_cpu_model(agg);
     x64_index_symbols(agg, false);
     X64Imports imports = {0};
     int cxa_atexit_idx = -1;
@@ -1060,6 +1281,18 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             fprintf(stderr, "cfabric: imported data pointer '%s' is not supported in x86-64 ELF\n",
                     p->name);
             return 1;
+        }
+    }
+    /* Deferred .init_array entries naming extern functions: resolve
+     * against the final symbol table and join the entry init list. */
+    for (uint32_t i = 0; i < agg->ninit_ext; i++) {
+        int sid = x64_lookup(agg, agg->init_ext[i]);
+        if (sid >= 0 && agg->sym[sid].is_code) {
+            agg->inits = x64grow(agg->inits, &agg->init_cap, agg->ninits + 1, sizeof(*agg->inits));
+            agg->inits[agg->ninits++] = agg->sym[sid].offset;
+        } else {
+            fprintf(stderr, "cfabric: init_array entry '%s' is not a defined function; skipped\n",
+                    agg->init_ext[i]);
         }
     }
     bool freebsd_entry = !shared && g_cf.target_os == CF_OS_FREEBSD;
