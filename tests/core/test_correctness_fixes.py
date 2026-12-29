@@ -537,6 +537,12 @@ def differential_cases():
             for (int i = 0; i < n; i++) y[i] = x[i] * 2.0f;
             for (int i = 0; i < n; i++) y[i] = x[i] + 1.0f;
         }
+        static void fma_scalar(float *y, const float *x, float a, float b, int n) {
+            for (int i = 0; i < n; i++) y[i] = x[i] * a + b;
+        }
+        static void fma_lit(double *y, const double *x, int n) {
+            for (int i = 0; i < n; i++) y[i] = x[i] * 1.5 - 0.25;
+        }
         int main(void) {
             float f[70], g[70];
             double d[70], e[70];
@@ -552,6 +558,8 @@ def differential_cases():
                     subk(e + 12 + delta, d + 12, -0.75, n);
                     revsub(g + 10, f + 10, 2.0f, n);
                     lits(g + 20, f + 20, n);
+                    fma_scalar(g + 20, f + 20, 0.5f, -0.25f, n);
+                    fma_lit(e + 20, d + 20, n);
                     for (int i = 0; i < 50; i++)
                         printf("%d %d\n", (int)(g[i] * 256), (int)(e[i] * 256));
                 }
