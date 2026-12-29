@@ -572,6 +572,14 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                  id, id, minimum ? "<" : ">", id, id, id, loc, d, id);
             break;
         }
+        case REINDEX:
+            emit(p, "%s *v%d = v%d;\n", ctype(p, sym->type), sym->id, sym->slice->id);
+            for (int i = 0; i < sym->domain->rank; i++) {
+                emit(p, "long long stride%d_%d = ", sym->id, i);
+                stride(p, sym->slice, i);
+                emit(p, ";\n");
+            }
+            break;
         case CHECK_SHAPE:
             for (int i = 0; i < s->domain->rank; i++) {
                 emit(p, "if (n%d_%d != n%d_%d", sym->domain->id, i, s->domain->id, i);

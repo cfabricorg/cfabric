@@ -74,12 +74,35 @@ static bool ref_declaration(Parser *p) {
     Symbol *base = lookup(p, identifier(p));
     if (!base->domain || !base->type) ch_error(p, name, "expected an array slice");
     if (!readonly && base->immutable) ch_error(p, name, "cannot take mutable ref to constant array");
-    Symbol *s = subscript(p, base, NULL);
-    Symbol *binding = bind(p, name, s->type, readonly);
-    binding->id = s->id;
-    binding->domain = s->domain;
-    binding->strided = binding->borrowed = true;
-    binding->slice = base;
+    Symbol *s = at(p, "[") ? subscript(p, base, NULL) : base;
+    Domain *d = s->domain;
+    if (take(p, ".")) {
+        expect(p, "reindex");
+        expect(p, "(");
+        d = named_domain(p);
+        if (!d) {
+            bool braces = take(p, "{");
+            d = domain_literal(p);
+            if (braces) expect(p, "}");
+            Stmt *decl = ch_alloc(p, sizeof(*decl));
+            decl->kind = DECL;
+            decl->symbol = ch_alloc(p, sizeof(Symbol));
+            decl->symbol->domain = decl->domain = d;
+            before_statement(p, decl);
+        }
+        expect(p, ")");
+        if (d->rank != s->domain->rank) ch_error(p, name, "reindex requires the same rank");
+    }
     expect(p, ";");
+    Symbol *binding = bind(p, name, s->type, readonly);
+    binding->domain = d;
+    binding->strided = binding->borrowed = true;
+    binding->slice = s;
+    conform(p, s, binding, false);
+    Stmt *alias = ch_alloc(p, sizeof(*alias));
+    alias->kind = REINDEX;
+    alias->symbol = binding;
+    alias->token = name;
+    before_statement(p, alias);
     return true;
 }

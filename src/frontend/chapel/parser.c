@@ -83,6 +83,8 @@ static void check_value(Parser *p, Type type, Expr *e) {
 static Expr *expression(Parser *p, int min);
 static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs);
 
+static Domain *domain_literal(Parser *p);
+static Domain *named_domain(Parser *p);
 #include "slices.inc"
 
 static Expr *packed_input(Parser *p) {
@@ -295,6 +297,14 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
             return e;
         }
         e->symbol = s = slice;
+        if (take(p, ".")) {
+            if (lhs) ch_error(p, t, "cannot modify slice properties");
+            if (take(p, "rank")) return ch_index_param(p, t, s->domain->rank);
+            expect(p, "size");
+            e->kind = ARRAY_SIZE;
+            e->type = I64;
+            return e;
+        }
     }
     if (!p->reducing && !p->promotion && p->infer_array) p->promotion = s;
     if (p->promotion) conform(p, p->promotion, s, false);
@@ -962,14 +972,23 @@ static void loop(Parser *p, Stmt *s) {
         if (!s->domain && a && a->domain && a->type) {
             Scanner start = ch_position(p);
             pop(p);
-            if (take(p, ".")) {
-                if (take(p, "domain")) s->domain = a->domain;
-                else ch_restore_source(p, start);
-            } else {
+            /* A subscript may instead start a scalar range bound.
+             * Look ahead without binding or evaluating its selectors. */
+            if (at(p, "[")) skip_group(p);
+            bool domain = take(p, ".") && take(p, "domain");
+            bool elements = at(p, "do") || at(p, "{") || at(p, "with");
+            ch_restore_source(p, start);
+            if (elements) {
+                pop(p);
                 if (at(p, "[")) a = subscript(p, a, NULL);
-                inputs[0] = a;
                 s->domain = a->domain;
-                if (tuple) ch_error(p, a->name, "expected scalar array element");
+                if (domain) {
+                    expect(p, ".");
+                    expect(p, "domain");
+                } else {
+                    if (tuple) ch_error(p, a->name, "expected scalar array element");
+                    inputs[0] = a;
+                }
             }
         }
     }

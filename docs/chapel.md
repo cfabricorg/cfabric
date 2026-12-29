@@ -96,6 +96,14 @@ forall row in 0..<3 do y[row] = + reduce (w[row, ..] * x);
 writeln(+ reduce y);  // 18
 ```
 
+Use [`reindex`](https://chapel-lang.org/docs/language/spec/arrays.html)
+to give a borrowed array or slice new logical indices. For example,
+`ref samples = w[.., 1].reindex(1..3);` maps `samples[1]` to `w[0,1]`
+in the example above. Supply a constant rectangular domain or one
+range per dimension. The shape must match on every axis. CFabric
+also accepts `ref allRows = w;` for a whole-array alias and supports
+`.size`, `.rank` and iteration over `.domain` on unnamed slices.
+
 For exported strided inputs, use one whole vector or one retained
 axis in a reduction. [project_views.chpl](../examples/chapel/project_views.chpl)
 uses `+ reduce (x * w[row, ..])`. Both operands use the same extent

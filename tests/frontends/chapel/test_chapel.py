@@ -766,6 +766,26 @@ class Chapel(unittest.TestCase):
         self.reject("""proc f(ref x:[?D] ?T, const ref y:[D] T) { x = y; }
                        var a:[1..2,1..2] int; f(a,a[1,..]);""", "rank-two array")
 
+    def test_reindex_views(self):
+        self.check("""
+            var a: [1..3, 5..8] int;
+            ref whole = a;
+            const B = {0..<3};
+            ref x = whole[..,6].reindex(B);
+            forall i in B do x[i]=i+1;
+            ref tile = a[1..3, 6..7].reindex(-2..0, 0..1);
+            tile[-1,0] += 8;
+            const ref read = tile.reindex({1..3, 1..2});
+            writeln(read[2,1]); writeln(+ reduce a);
+            writeln(a[1..2, ..].size); writeln(a[..,6].rank);
+            for i in a[1..2,6].domain do writeln(a[i,6]);
+            for i in x[0]..<3 do writeln(i);
+        """, "10\n14\n8\n1\n1\n10\n1\n2")
+        self.reject("var a:[0..<2] int; ref x=a.reindex(1..1,1..2);", "same rank")
+        bad = run("--lang=chpl", "-e", "var a:[0..<2] int; ref x=a.reindex(0..2);")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("shape mismatch", bad.stdout)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):
