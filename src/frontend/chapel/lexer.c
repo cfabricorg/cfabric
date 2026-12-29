@@ -103,7 +103,7 @@ void ch_scan(Parser *p) {
         }
     } else {
         t.kind = PUNCT;
-        if (!strchr("(){}[]?;,:.+-*/%<>=!&|", c))
+        if (!strchr("@(){}[]?;,:.+-*/%<>=!&|", c))
             ch_error(p, t, "unsupported character '%c'", c);
         if (c == '.' && *p->cursor == '.') {
             p->cursor++;

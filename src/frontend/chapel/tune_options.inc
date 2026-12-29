@@ -1,5 +1,4 @@
 /* CLI state stays out of normal frontend and library builds. */
-enum { CH_TUNE_AXES = 6, CH_TUNE_VARIANTS = 16, CH_TUNE_SETTING = 64 };
 typedef struct {
     bool enabled, requested, retune;
     unsigned rows, cols, repeats, device, naxes;

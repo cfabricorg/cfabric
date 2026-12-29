@@ -4,6 +4,11 @@
 #include <stdbool.h>
 
 enum { CH_MAX_SETTINGS = 64, CH_MAX_DIRS = 64 };
+enum { CH_TUNE_AXES = 6, CH_TUNE_VARIANTS = 16, CH_TUNE_SETTING = 64 };
+typedef struct {
+    unsigned count;
+    char axes[CH_TUNE_AXES][CH_TUNE_VARIANTS * CH_TUNE_SETTING];
+} ChapelTuneSpace;
 typedef enum { CH_SCHEDULE_DEFAULT, CH_SCHEDULE_AUTO, CH_SCHEDULE_THREAD, CH_SCHEDULE_WARP } ChapelSchedule;
 typedef struct {
     const char *settings[CH_MAX_SETTINGS];
@@ -21,6 +26,7 @@ typedef struct {
 } ChapelOptions;
 
 extern ChapelOptions chapel_options;
+void chapel_tune_space(const char *source, const char *path, const ChapelOptions *options, ChapelTuneSpace *space);
 void chapel_compile_pipeline(const char *source, const char *path, const ChapelOptions *options);
 
 #endif

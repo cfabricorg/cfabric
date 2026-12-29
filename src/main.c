@@ -411,6 +411,7 @@ static void print_usage(void) {
         "  --gpu-tune              Benchmark a Chapel CUDA vector projection (off by default)\n"
         "  --gpu-rows=N --gpu-cols=N  Set the projection shape for --gpu-tune\n"
         "  --gpu-device=N --gpu-repeats=N  Tuning device and launches per trial (0 and 64)\n"
+        "  @tune(v1,v2)            CFabric Chapel config param choices for --gpu-tune\n"
         "  --gpu-tune-param=NAME=v1,v2  Search explicit Chapel settings (repeat for more axes)\n"
         "  --gpu-retune            Remeasure even when cached timings exist\n"
         "  --gpu-profile-out=<file>  Save measurements for offline --gpu-profile replay\n"

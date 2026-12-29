@@ -19,7 +19,7 @@ static void chapel_tune_validate(const ChapelTuneOptions *t, const ChapelOptions
     if (!t->rows || !t->cols) cf_die(0, "--gpu-tune requires --gpu-rows=N and --gpu-cols=N");
     if (t->rows > INT32_MAX / t->cols || (uint64_t)t->rows * t->cols > SIZE_MAX / sizeof(float))
         cf_die(0, "--gpu-tune shape exceeds vector indexing limits");
-    if ((!t->naxes && options->schedule) || options->schedule == CH_SCHEDULE_AUTO)
+    if (options->schedule == CH_SCHEDULE_AUTO)
         cf_die(0, "--gpu-tune selects the schedule, use thread or warp only with --gpu-tune-param");
     if (input && output && same_file(input, output)) cf_die(0, "PTX output is the input source file");
     if (t->profile_out && ((output && tune_same_output(output, t->profile_out)) ||
@@ -166,6 +166,15 @@ static void tune_compile(TuneKernel *k, const ChapelOptions *options, const char
 
 static void chapel_tune(const ChapelTuneOptions *t, const ChapelOptions *options,
                         const char *source, const char *path) {
+    ChapelTuneSpace space = {0};
+    ChapelTuneOptions search = *t;
+    if (!t->naxes) {
+        chapel_tune_space(source, path, options, &space);
+        for (unsigned i = 0; i < space.count; i++) search.axes[search.naxes++] = space.axes[i];
+    }
+    t = &search;
+    if (!t->naxes && options->schedule)
+        cf_die(0, "--gpu-tune selects the schedule unless @tune or --gpu-tune-param supplies the search");
     TuneRun run = {.options = t};
     ChapelProfile *p = &run.profile;
     p->rows = t->rows;

@@ -774,6 +774,19 @@ class Chapel(unittest.TestCase):
             self.assertEqual(len(summary["median_us"]), 6)
             self.assertEqual(tune().steps, short.steps)
 
+    def test_tune_declarations(self):
+        src = """param base = 4;
+            @tune(base, 2*base) config param width = 16;
+            @cfabric.tune(false, true) config param debug = false;
+            writeln(width); writeln(debug);"""
+        self.check(src, "16\nfalse")
+        self.check(src, "8\ntrue", "-swidth=8", "-sdebug")
+        self.reject("@tune() config param x=1;", "expected @tune value")
+        self.reject("@tune(1,1) config param x=1;", "duplicate @tune")
+        self.reject("@tune(1) var x=1;", "requires a config param")
+        self.reject("@tune(1,true) config param x=1;", "incompatible value")
+        self.reject("@tune(1,2) config type T=int;", "requires a config param")
+
     def test_native_search_primitives(self):
         with tempfile.TemporaryDirectory() as d:
             probe = Path(d)/"autotune"

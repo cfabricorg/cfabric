@@ -1,5 +1,6 @@
 #include "internal.h"
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1110,7 +1111,58 @@ static void use_module(Parser *p) {
     expect(p, ";");
 }
 
+/* CFabric-specific metadata. Parse with the regular scanner, including
+ * module resolution. Only the explicit tuning discovery pass collects it. */
+static void tune_declaration(Parser *p) {
+    if (take(p, "cfabric")) expect(p, ".");
+    expect(p, "tune");
+    expect(p, "(");
+    Expr *values[CH_TUNE_VARIANTS];
+    int count = 0;
+    do {
+        if (count == CH_TUNE_VARIANTS) ch_error(p, p->token, "too many @tune choices");
+        if (at(p, ")")) ch_error(p, p->token, "expected @tune value");
+        Expr *e = expression(p, 1);
+        if (!constant(e)) ch_error(p, e->token, "@tune requires compile-time values");
+        values[count++] = ch_eval(p, e, e->type);
+    } while (take(p, ","));
+    expect(p, ")");
+    if (!take(p, "config") || !at(p, "param"))
+        ch_error(p, p->token, "@tune requires a config param");
+    Stmt decl = {0};
+    declaration(p, &decl, true);
+    expect(p, ";");
+    Symbol *s = decl.symbol;
+    char axis[CH_TUNE_VARIANTS * CH_TUNE_SETTING];
+    int n = snprintf(axis, sizeof(axis), "%s%s%s", p->module ? p->module->name : "",
+                     p->module ? "." : "", s->name.text);
+    int prefix = n;
+    for (int i = 0; i < count; i++) {
+        check_value(p, s->type, values[i]);
+        values[i] = ch_eval(p, values[i], s->type);
+        const char *value = values[i]->token.text;
+        if (prefix + 1 + strlen(value) >= CH_TUNE_SETTING)
+            ch_error(p, s->name, "@tune setting too long");
+        for (int j = 0; j < i; j++)
+            if (!strcmp(values[j]->token.text, value)) ch_error(p, s->name, "duplicate @tune value");
+        n += snprintf(axis + n, sizeof(axis) - n, "%c%s", i ? ',' : '=', value);
+    }
+    ChapelTuneSpace *space = p->tune_space;
+    if (space) {
+        if (space->count == CH_TUNE_AXES) ch_error(p, s->name, "too many @tune axes");
+        strcpy(space->axes[space->count++], axis);
+    }
+}
+
+void chapel_tune_space(const char *source, const char *path, const ChapelOptions *options, ChapelTuneSpace *space) {
+    Parser p = {.options = options, .path = path, .cursor = source, .line_start = source, .line = 1,
+                .tune_space = space};
+    ch_parse(&p);
+    ch_destroy(&p);
+}
+
 static bool config_declaration(Parser *p) {
+    if (take(p, "@")) { tune_declaration(p); return true; }
     bool config = take(p, "config");
     if (at(p, "param")) {
         Stmt decl = {0};

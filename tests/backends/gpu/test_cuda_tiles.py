@@ -1025,6 +1025,15 @@ def native_compiler_tuning(tmp, gpu):
     assert (profile.read_bytes(), output.read_bytes()) == snapshot
     assert len(list((root/'custom').glob('tune-*.json'))) == 1
     assert 'tune: cache hit' in tune(*flags, '--gpu-tune-param=width=8', source=custom)
+    custom.write_text(custom.read_text().replace("config param specialized",
+        "@tune(false, true) config param specialized").replace("config param width",
+        "@cfabric.tune(8) config param width"))
+    automatic = ['--gpu-cols=8', '--gpu-schedule=warp', '--gpu-cache='+str(root/'custom')]
+    assert 'tune: cache hit' in tune(*automatic, source=custom)
+    assert json.loads(profile.read_bytes())['key'] == key
+    replay(custom)
+    assert 'candidates=3' in tune(*automatic, '--gpu-tune-param=specialized=true', source=custom)
+    replay(custom)
     print('Native compiler tuning, custom axes, verification, cache and offline replay passed')
 
 

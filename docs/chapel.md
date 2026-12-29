@@ -1466,6 +1466,42 @@ winner with `--gpu-profile`. Repeat any additional source-specific
 `-s` settings and module paths on replay. The standard automatic search
 writes version 5 profiles that also work with the Python adapter.
 
+#### CFabric extension for source-level tuning
+
+`@tune` is a **CFabric-specific extension** to Chapel. It attaches choices
+to a module-level `config param`. For example, in a copy of
+[`project.chpl`](../examples/chapel/project.chpl), replace the two settings
+for a projection with eight columns.
+
+```chapel
+config param fixedCols: int = 8;
+@tune(false, true)
+config param unroll = false;
+```
+
+Compile that file with `--gpu=cuda --gpu-auto-loop --gpu-tune
+--gpu-rows=4096 --gpu-cols=8`. CFabric benchmarks both choices at each
+of the three block sizes and prints the winning `-s` settings. Ordinary
+builds validate the attribute, use the declared default or an explicit
+`-s` value, and perform no tuning. The attribute describes a Chapel
+parameter only. A setting named `blockSize` does not set the CUDA launch
+geometry.
+
+Each list contains distinct compile-time scalar expressions compatible
+with its declaration. The first choice is the baseline. Multiple lists
+use the same limits and schedule rules as `--gpu-tune-param`. Giving
+any explicit `--gpu-tune-param` flags replaces the complete source search.
+Avoid `-s` overrides of searched parameters during tuning. Without either
+form of metadata the compiler uses automatic width specialization.
+`--gpu-profile` replays the chosen settings without running a search.
+
+The upstream Chapel compiler reserves top-level attribute names. Use
+`@cfabric.tune(false, true)` for the equivalent
+[tool-qualified spelling](https://chapel-lang.org/docs/technotes/attributes.html)
+in shared sources. Upstream `chpl` can suppress its unknown tool warning
+with `--using-attribute-toolname=cfabric`. Only CFabric interprets the
+choices as tuning instructions.
+
 #### Tuning from Python
 
 The [CUDA adapter](../examples/chapel/project_cuda.py) exposes the same

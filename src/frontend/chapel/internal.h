@@ -82,6 +82,7 @@ typedef struct {
     const ChapelOptions *options;
     const char *path;
     Module *module, *modules;
+    ChapelTuneSpace *tune_space;
     bool configured[CH_MAX_SETTINGS];
     const char *cursor, *line_start;
     int line, depth, scope, next_id;
