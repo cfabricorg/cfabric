@@ -47,17 +47,29 @@ static void sw_foundation_field_types(SwiftParser *p, const char *source) {
 
 void sw_compile_unit(const char *source, const char *path) {
     int64_t start = cf_now_ns();
-    /* The fixed tables are several MiB. Keep them off the host stack and
-     * reset them for each compilation, as with the shared IR state. */
-    static SwiftParser p;
-    /* Type records contain large method tables. Clear each record at
-     * allocation so small programs touch only the pages they use. */
-    static SwStruct structs[SW_MAX_STRUCTS];
-    static SwEnum enums[SW_MAX_ENUMS];
-    static SwProtocol protocols[SW_MAX_PROTOCOLS];
-    static SwClass classes[SW_MAX_CLASSES];
-    static SwActor actors[SW_MAX_ACTORS];
-    static SwInitializer initializers[SW_MAX_STRUCTS];
+    /* The fixed tables are hundreds of MiB. Allocate them lazily on the heap
+     * so they stay out of static .bss (keeping PC-relative relocations within
+     * range on RISC-V 64) and small programs touch only the pages they use. */
+    static SwiftParser *pp;
+    static SwStruct *structs;
+    static SwEnum *enums;
+    static SwProtocol *protocols;
+    static SwClass *classes;
+    static SwActor *actors;
+    static SwInitializer *initializers;
+    if (!pp) {
+        pp = calloc(1, sizeof(*pp));
+        structs = calloc(SW_MAX_STRUCTS, sizeof(*structs));
+        enums = calloc(SW_MAX_ENUMS, sizeof(*enums));
+        protocols = calloc(SW_MAX_PROTOCOLS, sizeof(*protocols));
+        classes = calloc(SW_MAX_CLASSES, sizeof(*classes));
+        actors = calloc(SW_MAX_ACTORS, sizeof(*actors));
+        initializers = calloc(SW_MAX_STRUCTS, sizeof(*initializers));
+        if (!pp || !structs || !enums || !protocols || !classes || !actors || !initializers)
+            sw_die(0, "out of memory allocating Swift compiler state");
+    }
+    SwiftParser *p_ptr = pp;
+    #define p (*p_ptr)
     memset(&p, 0, sizeof(p));
     p.structs = structs;
     p.enums = enums;

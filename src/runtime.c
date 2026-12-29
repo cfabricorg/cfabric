@@ -1382,18 +1382,30 @@ struct CfLinkState {
     uint8_t    *code;
 };
 
-static CfLinkState default_link_state;
-static CfLinkState *link_state = &default_link_state;
+static CfLinkState *default_link_state;
+static CfLinkState *link_state;
+
+static CfLinkState *ensure_link_state(void) {
+    if (!link_state) {
+        if (!default_link_state) {
+            default_link_state = calloc(1, sizeof(CfLinkState));
+            if (!default_link_state) cf_die(0, "out of memory allocating link state");
+        }
+        link_state = default_link_state;
+    }
+    return link_state;
+}
 
 CfLinkState *cf_new_link_state(void) { return calloc(1, sizeof(CfLinkState)); }
 
 CfLinkState *cf_select_link_state(CfLinkState *state) {
-    CfLinkState *previous = link_state;
+    CfLinkState *previous = ensure_link_state();
     link_state = state;
     return previous;
 }
 
 void cf_link_begin(void) {
+    ensure_link_state();
     cf_x64_reset_fixups();
     g_cf.jit_unit_data = NULL;
     cf_retire_tls(g_cf.data_arena, DATA_ARENA_SIZE);
@@ -1417,13 +1429,13 @@ void cf_link_begin(void) {
  * where OP_STR_ADDR resolves.  Leaving it set made a cf_compile() *after* a
  * link skip the W^X transition entirely, emit `blr` to address 0 for any
  * extern it could not resolve, and read string literals from the wrong place. */
-void cf_link_end(void) { link_state->active = 0; }
+void cf_link_end(void) { if (link_state) link_state->active = 0; }
 
-int cf_link_active(void) { return link_state->active; }
+int cf_link_active(void) { return link_state ? link_state->active : 0; }
 
-uint32_t cf_link_data_end(void) { return link_state->data_end; }
-uint32_t cf_link_reloc_count(void) { return link_state->reloc_count; }
-void cf_link_set_data_end(uint32_t end) { link_state->data_end = end; }
+uint32_t cf_link_data_end(void) { return link_state ? link_state->data_end : 0; }
+uint32_t cf_link_reloc_count(void) { return link_state ? link_state->reloc_count : 0; }
+void cf_link_set_data_end(uint32_t end) { ensure_link_state()->data_end = end; }
 
 /* CF_LINK_TRACE gates a per-symbol trace, so it must not cost a getenv() per
  * symbol; read it once per process. */
