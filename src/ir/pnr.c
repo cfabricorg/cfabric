@@ -2105,7 +2105,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 }
             }
             if (cal_got) continue;
-            const uint16_t sp_need = cf_wire_is_vec(core, n) ? 2u : 1u;
+            const uint16_t sp_need = (uint16_t)cf_wire_vec_units(core, n);
             uint16_t sp_slot = 0;
             bool reused = false;
             for (uint16_t sp = 0; sp_need == 1u && sp < num_spills && sp < 256u; sp++) {
@@ -2133,14 +2133,16 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             if (!reused) {
                 /* Same rule as slot spills: a 16-byte value must start on an even
                  * 8-byte index or `str q` lands 8 bytes past a 16-byte boundary. */
-                if (sp_need == 2u && (num_spills & 1u)) num_spills++;
+                if (sp_need == 4u) num_spills = (uint16_t)((num_spills + 3u) & ~3u);
+                else if (sp_need == 2u && (num_spills & 1u)) num_spills++;
                 sp_slot = num_spills;
                 num_spills = (uint16_t)(num_spills + sp_need);
             }
             if (sp_slot < 256u) {
                 if ((int32_t)end_use > spill_free_at[sp_slot])
                     spill_free_at[sp_slot] = (int32_t)end_use;
-                if (sp_need == 2u && sp_slot + 1u < 256u) spill_free_at[sp_slot + 1u] = (int32_t)end_use;
+                for (uint16_t su = 1; su < sp_need && sp_slot + su < 256u; su++)
+                    spill_free_at[sp_slot + su] = (int32_t)end_use;
             }
             n->reg  = REG_SPILLED;
             n->next = sp_slot;
@@ -2380,7 +2382,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         }
         if (!got) {
 ppc_spill_only:;
-            const uint16_t sp_need = cf_wire_is_vec(core, n) ? 2u : 1u;
+            const uint16_t sp_need = (uint16_t)cf_wire_vec_units(core, n);
             uint16_t sp_slot = 0;
             bool reused = false;
             for (uint16_t sp = 0; sp_need == 1u && sp < num_spills && sp < 256u; sp++) {
@@ -2408,14 +2410,16 @@ ppc_spill_only:;
             if (!reused) {
                 /* Same rule as slot spills: a 16-byte value must start on an even
                  * 8-byte index or `str q` lands 8 bytes past a 16-byte boundary. */
-                if (sp_need == 2u && (num_spills & 1u)) num_spills++;
+                if (sp_need == 4u) num_spills = (uint16_t)((num_spills + 3u) & ~3u);
+                else if (sp_need == 2u && (num_spills & 1u)) num_spills++;
                 sp_slot = num_spills;
                 num_spills = (uint16_t)(num_spills + sp_need);
             }
             if (sp_slot < 256u) {
                 if ((int32_t)end_use > spill_free_at[sp_slot])
                     spill_free_at[sp_slot] = (int32_t)end_use;
-                if (sp_need == 2u && sp_slot + 1u < 256u) spill_free_at[sp_slot + 1u] = (int32_t)end_use;
+                for (uint16_t su = 1; su < sp_need && sp_slot + su < 256u; su++)
+                    spill_free_at[sp_slot + su] = (int32_t)end_use;
             }
             n->reg  = REG_SPILLED;
             n->next = sp_slot;
@@ -2637,8 +2641,9 @@ ppc_spill_only:;
         }
         for (int oi = 0; oi < n_order; oi++) {
             uint16_t s = order[oi];
-            uint32_t width = core->slots[s].is_vec ? 2u : 1u;
-            uint32_t align = core->slots[s].is_vec ? 2u : 1u;
+            uint32_t width = !core->slots[s].is_vec ? 1u :
+                             core->slots[s].vec_kind == VEC_F32x8 ? 4u : 2u;
+            uint32_t align = width;
             uint32_t chosen = UINT32_MAX;
             for (uint32_t cand = 0;; cand += align) {
                 int conflict = 0;
@@ -2646,11 +2651,12 @@ ppc_spill_only:;
                     uint16_t os = active[a];
                     if (slot_last[os] < slot_first[s]) continue; /* expired */
                     uint32_t oidx = active_idx[a];
-                    uint32_t owidth = core->slots[os].is_vec ? 2u : 1u;
+                    uint32_t owidth = !core->slots[os].is_vec ? 1u :
+                                      core->slots[os].vec_kind == VEC_F32x8 ? 4u : 2u;
                     if (cand < oidx + owidth && oidx < cand + width) {
                         conflict = 1;
                         cand = oidx + owidth;
-                        if (align == 2 && (cand & 1u)) cand++;
+                        cand = (cand + align - 1u) & ~(align - 1u);
                         break;
                     }
                 }

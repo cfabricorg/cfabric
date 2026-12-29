@@ -1190,11 +1190,39 @@ static int alloc_temp_int_slot(void) {
     return sl;
 }
 
-static int alloc_temp_vec_slot(void) {
+static int alloc_temp_vec_slot(uint8_t kind) {
     if (s_cur_core->num_locals == MAX_LOCALS) cf_die((int)cur_line(), "too many locals");
-    uint16_t sl = cf_add_core_slot(s_cur_core, (FlopSlot){.is_fp = 1, .is_vec = 1});
+    uint16_t sl = cf_add_core_slot(s_cur_core, (FlopSlot){.is_fp = 1, .is_vec = 1, .vec_kind = kind});
     cf_flop_count(s_cur_core, 1);
     return sl;
+}
+
+/* 256-bit FP32 vectors are only emitted for native x86-64 hosted
+ * builds that asked for host features (CF_X64_CPU=native/v3/...),
+ * mirroring the x64 emitter's feature gate. The host probe matters:
+ * the emitter enables AVX from the host too, so the two agree. */
+static bool simd_wide_ok(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached != 0;
+    int ok = 0;
+    const char *cpu = cf_safe_getenv("CF_X64_CPU");
+    if (!g_cf.no_simd && g_cf.target_arch == ARCH_X64 && cpu && strcmp(cpu, "baseline") &&
+        !cf_safe_getenv("CF_X64_NO_AVX") &&
+        !(g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_DUMP | CLI_GPU_KERNEL |
+                             CLI_GPU_AUTOLOOP | CLI_GPU_PERSIST | CLI_VERILOG | CLI_DENSITY))) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+        unsigned eax, ebx, ecx, edx;
+        __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1u), "c"(0u));
+        ok = ((ecx >> 27) & 1u) && ((ecx >> 28) & 1u);
+        if (ok) {
+            unsigned lo, hi;
+            __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0u));
+            ok = (lo & 6u) == 6u;
+        }
+#endif
+    }
+    cached = ok;
+    return ok != 0;
 }
 
 /* ============================================================================
@@ -1259,7 +1287,11 @@ static bool resolve_simd_arr(CfStr name, const LocalVar *iv_loc,
     case TY_U8:  case TY_I8:  out->elem_sz = 1; out->elem_sh = 0; out->vec_kind = VEC_I8x16; out->lanes = 16; return true;
     case TY_I32: case TY_U32: out->elem_sz = 4; out->elem_sh = 2; out->vec_kind = VEC_I32x4; out->lanes = 4;  return true;
     case TY_I64: case TY_U64: out->elem_sz = 8; out->elem_sh = 3; out->vec_kind = VEC_I64x2; out->lanes = 2;  return true;
-    case TY_F32:              out->elem_sz = 4; out->elem_sh = 2; out->vec_kind = VEC_F32x4; out->lanes = 4;  return true;
+    case TY_F32:
+        out->elem_sz = 4; out->elem_sh = 2;
+        if (simd_wide_ok()) { out->vec_kind = VEC_F32x8; out->lanes = 8; }
+        else { out->vec_kind = VEC_F32x4; out->lanes = 4; }
+        return true;
     case TY_F64:              out->elem_sz = 8; out->elem_sh = 3; out->vec_kind = VEC_F64x2; out->lanes = 2;  return true;
     default: return false;
     }
@@ -1453,7 +1485,7 @@ static bool try_synth_simd_blit(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
     }
 
     int cur_end = alloc_temp_int_slot();
-    int vec_slot = mask_mode ? alloc_temp_vec_slot() : 0;
+    int vec_slot = mask_mode ? alloc_temp_vec_slot(dst.vec_kind) : 0;
     uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
 
     flush_dirty_flops();

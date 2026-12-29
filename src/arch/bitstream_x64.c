@@ -100,6 +100,7 @@ static uint32_t x64_add_fp_pool(uint64_t val) {
 /* Per-core RBP-negative frame offsets (everything addressed as [rbp - off]) */
 static int32_t  s_extra_flop_off;  /* spilled Flip-Flops (int or FP) */
 static int32_t  s_spill_off;       /* spilled combinational wires */
+static const IPCore *s_cur_core;   /* core being emitted (vec slot widths) */
 static int32_t  s_local_mem_off;   /* &local, local arrays, structs */
 static int32_t  s_va_off;          /* distance from rbp to the variadic save area */
 static uint32_t s_frame_below;     /* total bytes between rbp and rsp (steady state) */
@@ -377,6 +378,22 @@ static void vex128(uint8_t map, uint8_t pp, int dst, int src1, int src2, bool w)
         eb((uint8_t)((r << 7) | (1u << 6) | (b << 5) | map));  /* X=1 (no index) */
         eb((uint8_t)((w ? 1u : 0u) << 7) | (uint8_t)(v << 3) | pp);
     }
+}
+
+/* 256-bit VEX prefix (L=1), always the 3-byte form. */
+static void vex256(uint8_t map, uint8_t pp, int dst, int src1, int src2, bool w) {
+    uint8_t r = (uint8_t)(((dst >> 3) ^ 1) & 1);
+    uint8_t b = (uint8_t)(((src2 >> 3) ^ 1) & 1);
+    uint8_t v = (src1 < 0) ? 0xFu : (uint8_t)(~src1 & 0xF);
+    eb(0xC4);
+    eb((uint8_t)((r << 7) | (1u << 6) | (b << 5) | map));  /* X=1 (no index) */
+    eb((uint8_t)((w ? 1u : 0u) << 7) | (uint8_t)(v << 3) | (1u << 2) | pp);
+}
+
+static void x_mov_ymm_rr(int dst, int src) {
+    if (dst == src) return;
+    vex256(1, 0, dst, -1, src, false);
+    eb(0x28); modrm_rr(dst, src); /* vmovaps ymm, ymm */
 }
 
 /* Unified ModR/M + SIB + disp emitter for [base + disp] or [base + idx*(1<<scale) + disp] */
@@ -830,6 +847,16 @@ static void x_ldr_xmm16_rbp(int dst, int32_t neg_off) {
     modrm_mem(dst, X_RBP, -1, 0, -neg_off);
 }
 
+static void x_ldr_ymm32_rbp(int dst, int32_t neg_off) {
+    vex256(1, 1, dst, -1, X_RBP, false);
+    eb(0x10); modrm_mem(dst, X_RBP, -1, 0, -neg_off); /* vmovups ymm, [rbp - off] */
+}
+
+static void x_str_ymm32_rbp(int src, int32_t neg_off) {
+    vex256(1, 1, src, -1, X_RBP, false);
+    eb(0x11); modrm_mem(src, X_RBP, -1, 0, -neg_off); /* vmovups [rbp - off], ymm */
+}
+
 static void x_str_xmm16_rbp(int src, int32_t neg_off) {
     eb(0xF3);
     rex(false, src, 0, X_RBP);
@@ -890,10 +917,18 @@ static void store_xfp(const Node *n, int x) {
     }
 }
 
+static bool node_is_wide(const Node *n) {
+    if (n->aux == VEC_F32x8) return true;
+    return n->op == OP_FFLOP_RD && s_cur_core &&
+           s_cur_core->slots[n->imm].vec_kind == VEC_F32x8;
+}
+
 static int load_xvec(uint16_t w, int scratch_xmm) {
     Node *n = &g_cf.nodes[w];
     if (n->reg == REG_SPILLED) {
-        x_ldr_xmm16_rbp(scratch_xmm, s_spill_off + (int32_t)n->next * x64_spill_stride());
+        int32_t off = s_spill_off + (int32_t)n->next * x64_spill_stride();
+        if (node_is_wide(n)) x_ldr_ymm32_rbp(scratch_xmm, off);
+        else x_ldr_xmm16_rbp(scratch_xmm, off);
         return scratch_xmm;
     }
     return REG_FP_NUM(n->reg);
@@ -901,7 +936,9 @@ static int load_xvec(uint16_t w, int scratch_xmm) {
 
 static void store_xvec(const Node *n, int x) {
     if (n->reg == REG_SPILLED) {
-        x_str_xmm16_rbp(x, s_spill_off + (int32_t)n->next * x64_spill_stride());
+        int32_t off = s_spill_off + (int32_t)n->next * x64_spill_stride();
+        if (node_is_wide(n)) x_str_ymm32_rbp(x, off);
+        else x_str_xmm16_rbp(x, off);
     }
 }
 
@@ -1817,6 +1854,7 @@ static void x64_emit_ctx_switch(const Node *n) {
 }
 
 static void emit_one_core_x64(IPCore *core) {
+    s_cur_core = core;
     s_emit_core_id = (int32_t)(core - g_cf.cores);
     s_dynamic_stack = core->dynamic_stack;
     core->jit_offset = s_off;
@@ -3022,9 +3060,15 @@ static void emit_one_core_x64(IPCore *core) {
             uint8_t phys = core->slots[slot].phys;
             if (core->slots[slot].is_fp) {
                 int xd = dst_xfp(n, 0);
-                if (phys != REG_SPILLED && phys != REG_NONE) x_movsd_rr(xd, REG_FP_NUM(phys), is_f32);
-                else if (core->slots[slot].is_vec)
-                    x_ldr_xmm16_rbp(xd, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
+                bool wide_slot = core->slots[slot].vec_kind == VEC_F32x8;
+                if (phys != REG_SPILLED && phys != REG_NONE) {
+                    if (wide_slot) x_mov_ymm_rr(xd, REG_FP_NUM(phys));
+                    else x_movsd_rr(xd, REG_FP_NUM(phys), is_f32);
+                }
+                else if (core->slots[slot].is_vec) {
+                    if (wide_slot) x_ldr_ymm32_rbp(xd, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
+                    else x_ldr_xmm16_rbp(xd, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
+                }
                 else
                     x_ldr_xmm_rbp(xd, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
                 if (core->slots[slot].is_vec) store_xvec(n, xd);
@@ -3042,9 +3086,15 @@ static void emit_one_core_x64(IPCore *core) {
             uint8_t phys = core->slots[slot].phys;
             if (core->slots[slot].is_fp) {
                 int xn = core->slots[slot].is_vec ? load_xvec(n->in0, 0) : load_xfp(n->in0, 0);
-                if (phys != REG_SPILLED && phys != REG_NONE) x_movsd_rr(REG_FP_NUM(phys), xn, is_f32);
-                else if (core->slots[slot].is_vec)
-                    x_str_xmm16_rbp(xn, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
+                bool wide_slot = core->slots[slot].vec_kind == VEC_F32x8;
+                if (phys != REG_SPILLED && phys != REG_NONE) {
+                    if (wide_slot) x_mov_ymm_rr(REG_FP_NUM(phys), xn);
+                    else x_movsd_rr(REG_FP_NUM(phys), xn, is_f32);
+                }
+                else if (core->slots[slot].is_vec) {
+                    if (wide_slot) x_str_ymm32_rbp(xn, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
+                    else x_str_xmm16_rbp(xn, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
+                }
                 else
                     x_str_xmm_rbp(xn, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
             } else {
@@ -3580,8 +3630,13 @@ static void emit_one_core_x64(IPCore *core) {
             int base = load_xint(n->in0, X_RAX);
             int idx  = (n->in1 != WIRE_NONE) ? load_xint(n->in1, X_RDX) : -1;
             int xd   = dst_xfp(n, 0);
-            eb(0xF3); rex(false, xd, idx >= 0 ? idx : 0, base); eb(0x0F); eb(0x6F);
-            modrm_mem(xd, base, idx, 0, n->imm); /* movdqu xd, [mem] */
+            if (n->aux == VEC_F32x8) {
+                vex256(1, 1, xd, -1, base, false);
+                eb(0x10); modrm_mem(xd, base, idx, 0, n->imm); /* vmovups ymm, [mem] */
+            } else {
+                eb(0xF3); rex(false, xd, idx >= 0 ? idx : 0, base); eb(0x0F); eb(0x6F);
+                modrm_mem(xd, base, idx, 0, n->imm); /* movdqu xd, [mem] */
+            }
             store_xvec(n, xd);
             break;
         }
@@ -3589,13 +3644,21 @@ static void emit_one_core_x64(IPCore *core) {
             int base = load_xint(n->in0, X_RAX);
             int idx  = (n->in1 != WIRE_NONE) ? load_xint(n->in1, X_RDX) : -1;
             int xs   = load_xvec(n->in2, 0);
-            eb(0xF3); rex(false, xs, idx >= 0 ? idx : 0, base); eb(0x0F); eb(0x7F);
-            modrm_mem(xs, base, idx, 0, n->imm); /* movdqu [mem], xs */
+            if (n->aux == VEC_F32x8) {
+                vex256(1, 1, xs, -1, base, false);
+                eb(0x11); modrm_mem(xs, base, idx, 0, n->imm); /* vmovups [mem], ymm */
+            } else {
+                eb(0xF3); rex(false, xs, idx >= 0 ? idx : 0, base); eb(0x0F); eb(0x7F);
+                modrm_mem(xs, base, idx, 0, n->imm); /* movdqu [mem], xs */
+            }
             break;
         }
         case OP_VSPLAT: {
             int xd = dst_xfp(n, 0);
-            if (n->aux == VEC_F32x4) {
+            if (n->aux == VEC_F32x8) {
+                int xn = load_xfp(n->in0, 0);
+                vex256(2, 1, xd, -1, xn, false); eb(0x18); modrm_rr(xd, xn); /* vbroadcastss ymm, xmm */
+            } else if (n->aux == VEC_F32x4) {
                 int xn = load_xfp(n->in0, 0);
                 x_movsd_rr(xd, xn, false);
                 rex(false, xd, 0, xd); eb(0x0F); eb(0xC6); modrm_rr(xd, xd); eb(0x00); /* shufps xd, xd, 0 */
@@ -3632,7 +3695,7 @@ static void emit_one_core_x64(IPCore *core) {
             int xd = dst_xfp(n, 0);
             /* Decode the operation once; the VEX path reuses it. */
             int vmap = 1;
-            uint8_t vpp = (n->aux == VEC_F32x4) ? 0 : 1;
+            uint8_t vpp = (n->aux == VEC_F32x4 || n->aux == VEC_F32x8) ? 0 : 1;
             uint8_t opc = 0;
             bool sse2_lanes = false;
             if (op == OP_VBIT) {
@@ -3664,7 +3727,8 @@ static void emit_one_core_x64(IPCore *core) {
                 /* Three-operand VEX form: no staging copy, and xd may alias
                  * either source because all inputs are read before the
                  * destination is written. */
-                vex128((uint8_t)vmap, vpp, xd, xn, xm, false);
+                if (n->aux == VEC_F32x8) vex256((uint8_t)vmap, vpp, xd, xn, xm, false);
+                else vex128((uint8_t)vmap, vpp, xd, xn, xm, false);
                 eb(opc); modrm_rr(xd, xm);
                 store_xvec(n, xd);
                 break;
@@ -3706,15 +3770,19 @@ static void emit_one_core_x64(IPCore *core) {
                  * it, emit bare); when xd aliases a multiplicand, stage in
                  * emitter scratch xmm2 instead (never an operand here). */
                 bool is_ps = !need_66;
+                bool wide = n->aux == VEC_F32x8;
                 if (xd == xa) {
-                    vex128(2, 1, xd, xn, xm, !is_ps); eb(0xB8); modrm_rr(xd, xm);
+                    if (wide) vex256(2, 1, xd, xn, xm, false); else vex128(2, 1, xd, xn, xm, !is_ps);
+                    eb(0xB8); modrm_rr(xd, xm);
                 } else if (xd != xn && xd != xm) {
-                    x_movsd_rr(xd, xa, is_ps);
-                    vex128(2, 1, xd, xn, xm, !is_ps); eb(0xB8); modrm_rr(xd, xm);
+                    if (wide) x_mov_ymm_rr(xd, xa); else x_movsd_rr(xd, xa, is_ps);
+                    if (wide) vex256(2, 1, xd, xn, xm, false); else vex128(2, 1, xd, xn, xm, !is_ps);
+                    eb(0xB8); modrm_rr(xd, xm);
                 } else {
-                    x_movsd_rr(2, xa, is_ps);
-                    vex128(2, 1, 2, xn, xm, !is_ps); eb(0xB8); modrm_rr(2, xm);
-                    x_movsd_rr(xd, 2, is_ps);
+                    if (wide) x_mov_ymm_rr(2, xa); else x_movsd_rr(2, xa, is_ps);
+                    if (wide) vex256(2, 1, 2, xn, xm, false); else vex128(2, 1, 2, xn, xm, !is_ps);
+                    eb(0xB8); modrm_rr(2, xm);
+                    if (wide) x_mov_ymm_rr(xd, 2); else x_movsd_rr(xd, 2, is_ps);
                 }
                 store_xvec(n, xd);
                 break;
@@ -3724,8 +3792,13 @@ static void emit_one_core_x64(IPCore *core) {
                 /* xmm2 = xn * xm ; xd = xmm2 + xa.  Both are three-operand
                  * VEX forms, so nothing is copied and xd may alias any
                  * source (xmm2 is emitter scratch, never an operand). */
-                vex128(1, pp, 2, xn, xm, false); eb(0x59); modrm_rr(2, xm);
-                vex128(1, pp, xd, 2, xa, false); eb(0x58); modrm_rr(xd, xa);
+                if (n->aux == VEC_F32x8) {
+                    vex256(1, pp, 2, xn, xm, false); eb(0x59); modrm_rr(2, xm);
+                    vex256(1, pp, xd, 2, xa, false); eb(0x58); modrm_rr(xd, xa);
+                } else {
+                    vex128(1, pp, 2, xn, xm, false); eb(0x59); modrm_rr(2, xm);
+                    vex128(1, pp, xd, 2, xa, false); eb(0x58); modrm_rr(xd, xa);
+                }
                 store_xvec(n, xd);
                 break;
             }
@@ -3869,6 +3942,19 @@ static void emit_one_core_x64(IPCore *core) {
                     x_movsd_rr(xd, xn, false);
                     eb(0xF2); rex(false, xd, 0, 1); eb(0x0F); eb(0x58); modrm_rr(xd, 1); /* addsd xd, xmm1 */
                 }
+                store_xfp(n, xd);
+            } else if (n->aux == VEC_F32x8) {
+                int xd = dst_xfp(n, 0);
+                /* Fold the high 128-bit half into the low: xmm2 = hi + lo,
+                 * then the F32x4 reduction sequence on xmm2. xmm1/xmm2 are
+                 * emitter scratch, never allocated. */
+                /* vextractf128: reg field is the ymm source, r/m the xmm dest. */
+                vex256(3, 1, xn, -1, 2, false); eb(0x19); modrm_rr(xn, 2); eb(0x01); /* vextractf128 xmm2, xn, 1 */
+                vex128(1, 0, 2, xn, 2, false); eb(0x58); modrm_rr(2, 2);              /* vaddps xmm2, xn, xmm2 */
+                vex128(1, 0, 1, 2, 2, false); eb(0xC6); modrm_rr(1, 2); eb(0x4E);      /* vshufps xmm1, xmm2, xmm2, 0x4E */
+                vex128(1, 0, xd, 2, 1, false); eb(0x58); modrm_rr(xd, 1);              /* vaddps xd, xmm2, xmm1 */
+                vex128(1, 1, 1, -1, xd, false); eb(0x70); modrm_rr(1, xd); eb(0x01);   /* vpshufd xmm1, xd, 1 */
+                vex128(1, 2, xd, xd, 1, false); eb(0x58); modrm_rr(xd, 1);             /* vaddss xd, xd, xmm1 */
                 store_xfp(n, xd);
             } else if (n->aux == VEC_F32x4) {
                 int xd = dst_xfp(n, 0);

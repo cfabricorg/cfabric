@@ -1290,7 +1290,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 int chunks = step_e / dst.lanes;
                 int cur_slot = alloc_temp_int_slot();
                 int end_slot = alloc_temp_int_slot();
-                int vec_slot = alloc_temp_vec_slot();
+                int vec_slot = alloc_temp_vec_slot(dst.vec_kind);
                 uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
 
                 uint16_t bw0   = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
@@ -1325,9 +1325,9 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     uint16_t cp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cur_slot);
                     uint16_t vv = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, vec_slot);
                     for (int u = 0; u < chunks; u++) {
-                        emit_node(OP_VSTORE, 0, dst.vec_kind, cp, WIRE_NONE, vv, u * 16);
+                        emit_node(OP_VSTORE, 0, dst.vec_kind, cp, WIRE_NONE, vv, u * (int32_t)cf_vec_bytes(dst.vec_kind));
                     }
-                    uint16_t kstp = emit_const_int(chunks * 16);
+                    uint16_t kstp = emit_const_int(chunks * (int32_t)cf_vec_bytes(dst.vec_kind));
                     uint16_t np  = emit_node(OP_ADD, FLAG_PURE, 0, cp, kstp, WIRE_NONE, 0);
                     uint16_t ep  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end_slot);
                     emit_node(OP_FFLOP_WR, 0, 0, np, WIRE_NONE, WIRE_NONE, cur_slot);
@@ -1384,7 +1384,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             uint16_t db = emit_simd_arr_base(&dst);
             uint16_t sb = emit_simd_arr_base(&src);
             if (!(dst.is_glob && src.is_glob && dst.id != src.id)) {
-                emit_simd_alias_guard(db, sb, chunks * 16, lbl_rem_check);
+                emit_simd_alias_guard(db, sb, chunks * (int32_t)cf_vec_bytes(dst.vec_kind), lbl_rem_check);
             }
             uint16_t scaled_iv  = emit_simd_scaled_iv(iv0, dst.elem_sh);
             uint16_t scaled_lim = emit_simd_scaled_iv(lim, dst.elem_sh);
@@ -1399,7 +1399,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t dp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, d_slot);
                 uint16_t sp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, s_slot);
                 for (int u = 0; u < chunks; u++) {
-                    int32_t off = u * 16;
+                    int32_t off = u * (int32_t)cf_vec_bytes(dst.vec_kind);
                     uint16_t vs = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst.vec_kind, sp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vo = vs;
                     if (aop != TOK_ASSIGN) {
@@ -1414,7 +1414,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     }
                     emit_node(OP_VSTORE, 0, dst.vec_kind, dp, WIRE_NONE, vo, off);
                 }
-                uint16_t kstp = emit_const_int(chunks * 16);
+                uint16_t kstp = emit_const_int(chunks * (int32_t)cf_vec_bytes(dst.vec_kind));
                 uint16_t ndp = emit_node(OP_ADD, FLAG_PURE, 0, dp, kstp, WIRE_NONE, 0);
                 uint16_t nsp = emit_node(OP_ADD, FLAG_PURE, 0, sp, kstp, WIRE_NONE, 0);
                 uint16_t ep  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
@@ -1477,18 +1477,22 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         if (!bound_is_const || bound_c >= 16) pairs = 2;
                         if (y.arr.base_ty == TY_U16 && (!bound_is_const || bound_c >= 32)) pairs = 4;
                     }
-                    int step_e = a_arr.lanes * 2 * pairs;
+                    /* Packed-weight widening yields 128-bit vectors, so
+                     * that form stays at 4 lanes even when a_arr widened. */
+                    bool packed_weights = is_dot && y.arr.base_ty == TY_U16;
+                    uint8_t ekind = packed_weights ? VEC_F32x4 : a_arr.vec_kind;
+                    int elanes = packed_weights ? 4 : a_arr.lanes;
+                    int step_e = elanes * 2 * pairs;
                     int p0_slot = alloc_temp_int_slot();
                     /* A sum of squares needs just one input stream. Slot numbers
                      * are unique only within the same storage class. */
-                    bool packed_weights = is_dot && y.arr.base_ty == TY_U16;
                     bool square = is_dot && !packed_weights && x.arr.is_glob == y.arr.is_glob &&
                                   x.arr.on_stack == y.arr.on_stack && x.arr.id == y.arr.id &&
                                   x.offset == y.offset && x.literal_offset == y.literal_offset;
                     int p1_slot = is_dot && !square ? alloc_temp_int_slot() : -1;
                     int e_slot  = alloc_temp_int_slot();
                     int accum[8];
-                    for (int i = 0; i < 2 * pairs; i++) accum[i] = alloc_temp_vec_slot();
+                    for (int i = 0; i < 2 * pairs; i++) accum[i] = alloc_temp_vec_slot(ekind);
                     uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
 
                     uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
@@ -1504,7 +1508,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     /* 32-bit lanes wrap exactly like a 32-bit accumulator; a
                      * 64-bit one needs 64-bit lanes. */
                     bool wide_sum = u8_sum && (acc_loc->type.base == TY_I64 || acc_loc->type.base == TY_U64);
-                    uint8_t acc_kind = wide_sum ? VEC_I64x2 : u8_sum ? VEC_I32x4 : a_arr.vec_kind;
+                    uint8_t acc_kind = wide_sum ? VEC_I64x2 : u8_sum ? VEC_I32x4 : ekind;
                     uint8_t pad_kind = wide_sum ? VEC_I64x2 : VEC_I8x16;
                     uint16_t z_sc = is_fp ? (a_arr.base_ty == TY_F32 ? emit_const_f32(0.0f) : emit_const_f64(0))
                                           : emit_const_int(0);
@@ -1528,8 +1532,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         for (int pair = 0; pair < pairs; pair++) {
                             uint16_t ac0 = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, accum[2 * pair]);
                             uint16_t ac1 = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, accum[2 * pair + 1]);
-                            uint16_t a0  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p0, WIRE_NONE, WIRE_NONE, pair * 32);
-                            uint16_t a1  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p0, WIRE_NONE, WIRE_NONE, pair * 32 + 16);
+                            uint16_t a0  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, ekind, p0, WIRE_NONE, WIRE_NONE, pair * 2 * (int32_t)cf_vec_bytes(ekind));
+                            uint16_t a1  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, ekind, p0, WIRE_NONE, WIRE_NONE, pair * 2 * (int32_t)cf_vec_bytes(ekind) + (int32_t)cf_vec_bytes(ekind));
                             if (is_dot) {
                                 uint16_t b0 = a0, b1 = a1;
                                 if (packed_weights) {
@@ -1539,29 +1543,29 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                                     b0 = emit_node(widen, flags, VEC_F32x4, packed, WIRE_NONE, WIRE_NONE, 0);
                                     b1 = emit_node(widen, flags, VEC_F32x4, packed, WIRE_NONE, WIRE_NONE, 1);
                                 } else if (!square) {
-                                    b0 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p1, WIRE_NONE, WIRE_NONE, pair * 32);
-                                    b1 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, p1, WIRE_NONE, WIRE_NONE, pair * 32 + 16);
+                                    b0 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, ekind, p1, WIRE_NONE, WIRE_NONE, pair * 2 * (int32_t)cf_vec_bytes(ekind));
+                                    b1 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, ekind, p1, WIRE_NONE, WIRE_NONE, pair * 2 * (int32_t)cf_vec_bytes(ekind) + (int32_t)cf_vec_bytes(ekind));
                                 }
                                 if (is_fp) {
-                                    ac0 = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, a0, b0, ac0, 0);
-                                    ac1 = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, a1, b1, ac1, 0);
+                                    ac0 = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, ekind, a0, b0, ac0, 0);
+                                    ac1 = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, ekind, a1, b1, ac1, 0);
                                 } else {
-                                    uint16_t m0 = emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, a0, b0, WIRE_NONE, 0);
-                                    uint16_t m1 = emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, a1, b1, WIRE_NONE, 0);
-                                    ac0 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, ac0, m0, WIRE_NONE, 0);
-                                    ac1 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, ac1, m1, WIRE_NONE, 0);
+                                    uint16_t m0 = emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, ekind, a0, b0, WIRE_NONE, 0);
+                                    uint16_t m1 = emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, ekind, a1, b1, WIRE_NONE, 0);
+                                    ac0 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, ekind, ac0, m0, WIRE_NONE, 0);
+                                    ac1 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, ekind, ac1, m1, WIRE_NONE, 0);
                                 }
                             } else if (u8_sum) {
                                 ac0 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, pad_kind, ac0, a0, WIRE_NONE, 0);
                                 ac1 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, pad_kind, ac1, a1, WIRE_NONE, 0);
                             } else {
-                                ac0 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, ac0, a0, WIRE_NONE, 0);
-                                ac1 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, ac1, a1, WIRE_NONE, 0);
+                                ac0 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, ekind, ac0, a0, WIRE_NONE, 0);
+                                ac1 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, ekind, ac1, a1, WIRE_NONE, 0);
                             }
                             emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, ac0, WIRE_NONE, WIRE_NONE, accum[2 * pair]);
                             emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, ac1, WIRE_NONE, WIRE_NONE, accum[2 * pair + 1]);
                         }
-                        uint16_t step_bytes = emit_const_int(32 * pairs);
+                        uint16_t step_bytes = emit_const_int(2 * pairs * (int32_t)cf_vec_bytes(ekind));
                         uint16_t np0 = emit_node(OP_ADD, FLAG_PURE, 0, p0, step_bytes, WIRE_NONE, 0);
                         emit_node(OP_FFLOP_WR, 0, 0, np0, WIRE_NONE, WIRE_NONE, p0_slot);
                         if (p1_slot >= 0) {
@@ -1647,8 +1651,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 int step_e = a_arr.lanes * 2; /* 32 bytes/iter */
                 int p0_slot = alloc_temp_int_slot();
                 int e_slot  = alloc_temp_int_slot();
-                int va0_sl = alloc_temp_vec_slot(), va1_sl = alloc_temp_vec_slot();
-                int vc0_sl = alloc_temp_vec_slot(), vk_sl  = alloc_temp_vec_slot();
+                int va0_sl = alloc_temp_vec_slot(a_arr.vec_kind), va1_sl = alloc_temp_vec_slot(a_arr.vec_kind);
+                int vc0_sl = alloc_temp_vec_slot(a_arr.vec_kind), vk_sl  = alloc_temp_vec_slot(a_arr.vec_kind);
                 uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
 
                 uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
@@ -1812,10 +1816,10 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     int p0_slot = alloc_temp_int_slot();
                     int p1_slot = alloc_temp_int_slot();
                     int e_slot  = alloc_temp_int_slot();
-                    int vr_sl = alloc_temp_vec_slot();
-                    int vi_sl = alloc_temp_vec_slot();
-                    int vx_sl = alloc_temp_vec_slot();
-                    int vy_sl = alloc_temp_vec_slot();
+                    int vr_sl = alloc_temp_vec_slot(x_arr.vec_kind);
+                    int vi_sl = alloc_temp_vec_slot(x_arr.vec_kind);
+                    int vx_sl = alloc_temp_vec_slot(x_arr.vec_kind);
+                    int vy_sl = alloc_temp_vec_slot(x_arr.vec_kind);
                     uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
                     uint16_t bw0 = emit_const_int(bound_c);
                     uint16_t kst = emit_const_int(step_e - 1);
@@ -1862,7 +1866,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         ac1 = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, x_arr.vec_kind, yr, vx, s0, 0);
                         emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, ac0, WIRE_NONE, WIRE_NONE, vr_sl);
                         emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, ac1, WIRE_NONE, WIRE_NONE, vi_sl);
-                        uint16_t k16 = emit_const_int(16);
+                        uint16_t k16 = emit_const_int((int32_t)cf_vec_bytes(x_arr.vec_kind));
                         emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, p0, k16, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p0_slot);
                         emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, p1, k16, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p1_slot);
                         uint16_t ep = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
@@ -1978,8 +1982,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             int x_slot = alloc_temp_int_slot();
             int y_slot = alloc_temp_int_slot();
             int e_slot = alloc_temp_int_slot();
-            int vs1_sl = pair ? -1 : alloc_temp_vec_slot();
-            int vs2_sl = pair || one_scale ? -1 : alloc_temp_vec_slot();
+            int vs1_sl = pair ? -1 : alloc_temp_vec_slot(d_arr.vec_kind);
+            int vs2_sl = pair || one_scale ? -1 : alloc_temp_vec_slot(d_arr.vec_kind);
             uint8_t f32f = (d_arr.base_ty == TY_F32) ? FLAG_F32 : 0;
             uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
             uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
@@ -1994,7 +1998,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             uint16_t xb = emit_simd_arr_base(&x_arr);
             uint16_t yb = emit_simd_arr_base(&y_arr);
             if (!(d_arr.is_glob && x_arr.is_glob && d_arr.id != x_arr.id)) {
-                emit_simd_alias_guard(db, xb, chunks * 16, lbl_rem_check);
+                emit_simd_alias_guard(db, xb, chunks * (int32_t)cf_vec_bytes(d_arr.vec_kind), lbl_rem_check);
             }
             /* The packed stream advances by half as many bytes. A fixed
              * distance at entry cannot prove non-overlap across iterations. */
@@ -2008,7 +2012,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t safe = emit_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, before, after, WIRE_NONE, 0);
                 emit_node(OP_BRZ, 0, 0, safe, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem_check);
             } else if (!(d_arr.is_glob && y_arr.is_glob && d_arr.id != y_arr.id)) {
-                emit_simd_alias_guard(db, yb, chunks * 16, lbl_rem_check);
+                emit_simd_alias_guard(db, yb, chunks * (int32_t)cf_vec_bytes(d_arr.vec_kind), lbl_rem_check);
             }
             if (!pair) {
                 uint16_t s1w = coerce_wire(read_flop(s1_loc->slot), s1_loc->type, make_type(d_arr.base_ty));
@@ -2042,7 +2046,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t halves = narrow ? emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, VEC_I8x16,
                                                       yp, WIRE_NONE, WIRE_NONE, 0) : WIRE_NONE;
                 for (int u = 0; u < chunks; u++) {
-                    int32_t off = u * 16;
+                    int32_t off = u * (int32_t)cf_vec_bytes(d_arr.vec_kind);
                     uint16_t vd = pair || scaled_row ? WIRE_NONE : emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, dp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vx = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, xp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vy = narrow
@@ -2071,7 +2075,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     }
                     emit_node(OP_VSTORE, 0, d_arr.vec_kind, dp, WIRE_NONE, vr, off);
                 }
-                uint16_t kstp = emit_const_int(chunks * 16);
+                uint16_t kstp = emit_const_int(chunks * (int32_t)cf_vec_bytes(d_arr.vec_kind));
                 uint16_t ndp = emit_node(OP_ADD, FLAG_PURE, 0, dp, kstp, WIRE_NONE, 0);
                 uint16_t nxp = emit_node(OP_ADD, FLAG_PURE, 0, xp, kstp, WIRE_NONE, 0);
                 uint16_t nyp = emit_node(OP_ADD, FLAG_PURE, 0, yp, narrow ? emit_const_int(16) : kstp, WIRE_NONE, 0);
@@ -2227,7 +2231,7 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
     int d_slot = alloc_temp_int_slot();
     int s_slot = alloc_temp_int_slot();
     int e_slot = alloc_temp_int_slot();
-    int v_slot = has_scalar ? alloc_temp_vec_slot() : -1;
+    int v_slot = has_scalar ? alloc_temp_vec_slot(dst_arr.vec_kind) : -1;
     uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
 
     uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
@@ -2241,7 +2245,7 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
     uint16_t db = emit_simd_arr_base(&dst_arr);
     uint16_t sb = emit_simd_arr_base(&src_arr);
     if (!(dst_arr.is_glob && src_arr.is_glob && dst_arr.id != src_arr.id)) {
-        emit_simd_alias_guard(db, sb, 32, lbl_rem_check);
+        emit_simd_alias_guard(db, sb, 2 * (int32_t)cf_vec_bytes(dst_arr.vec_kind), lbl_rem_check);
     }
     if (has_scalar) {
         uint16_t sw = coerce_wire(read_flop(sc_loc->slot), sc_loc->type, make_type(dst_arr.base_ty));
@@ -2258,20 +2262,20 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
     uint16_t sp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, s_slot);
     uint16_t ep  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
     uint16_t v0  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, sp, WIRE_NONE, WIRE_NONE, 0);
-    uint16_t v1  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, sp, WIRE_NONE, WIRE_NONE, 16);
+    uint16_t v1  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, sp, WIRE_NONE, WIRE_NONE, (int32_t)cf_vec_bytes(dst_arr.vec_kind));
     if (has_scalar) {
         uint16_t vs = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, v_slot);
         v0 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, v0, vs, WIRE_NONE, 0);
         v1 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, v1, vs, WIRE_NONE, 0);
     }
     uint16_t d0  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, dp, WIRE_NONE, WIRE_NONE, 0);
-    uint16_t d1  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, dp, WIRE_NONE, WIRE_NONE, 16);
+    uint16_t d1  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, dp, WIRE_NONE, WIRE_NONE, (int32_t)cf_vec_bytes(dst_arr.vec_kind));
     uint8_t  mop = is_max ? OP_VMAX : OP_VMIN;
     d0 = emit_node(mop, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, v0, d0, WIRE_NONE, 0);
     d1 = emit_node(mop, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, v1, d1, WIRE_NONE, 0);
     emit_node(OP_VSTORE, 0, dst_arr.vec_kind, dp, WIRE_NONE, d0, 0);
-    emit_node(OP_VSTORE, 0, dst_arr.vec_kind, dp, WIRE_NONE, d1, 16);
-    uint16_t k32 = emit_const_int(32);
+    emit_node(OP_VSTORE, 0, dst_arr.vec_kind, dp, WIRE_NONE, d1, (int32_t)cf_vec_bytes(dst_arr.vec_kind));
+    uint16_t k32 = emit_const_int(2 * (int32_t)cf_vec_bytes(dst_arr.vec_kind));
     uint16_t dpn = emit_node(OP_ADD, FLAG_PURE, 0, dp, k32, WIRE_NONE, 0);
     uint16_t spn = emit_node(OP_ADD, FLAG_PURE, 0, sp, k32, WIRE_NONE, 0);
     emit_node(OP_FFLOP_WR, 0, 0, dpn, WIRE_NONE, WIRE_NONE, d_slot);
@@ -2512,8 +2516,8 @@ static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
     op.dst_slot = alloc_temp_int_slot();
     op.src_slot = alloc_temp_int_slot();
     op.end_slot = alloc_temp_int_slot();
-    op.scale_slot = alloc_temp_vec_slot();
-    if (decay) op.dst_scale_slot = alloc_temp_vec_slot();
+    op.scale_slot = alloc_temp_vec_slot(op.kind);
+    if (decay) op.dst_scale_slot = alloc_temp_vec_slot(op.kind);
     op.loop = alloc_label();
     uint32_t tail = alloc_label(), done = alloc_label();
 
@@ -2527,7 +2531,7 @@ static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
     op.dst = emit_simd_row_base(&y);
     op.src = emit_simd_row_base(&x);
     if (!(y.arr.is_glob && x.arr.is_glob && y.arr.id != x.arr.id))
-        emit_simd_alias_guard(op.dst, op.src, op.chunks * 16, tail);
+        emit_simd_alias_guard(op.dst, op.src, op.chunks * (int32_t)cf_vec_bytes(op.kind), tail);
     op.scale = read_flop(scale->slot);
     op.dst_scale = decay ? read_flop(decay->slot) : WIRE_NONE;
     flush_and_invalidate_flops();
@@ -2634,7 +2638,7 @@ static bool try_synth_simd_minmax_reduce_for(uint32_t in_s, uint32_t in_e, uint3
 
     uint8_t mop = is_max ? OP_VMAX : OP_VMIN;
     int p_slot = alloc_temp_int_slot(), e_slot = alloc_temp_int_slot();
-    int v_slot[2] = { alloc_temp_vec_slot(), alloc_temp_vec_slot() };
+    int v_slot[2] = { alloc_temp_vec_slot(arr.vec_kind), alloc_temp_vec_slot(arr.vec_kind) };
     uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
 
     uint16_t bound = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
@@ -2656,11 +2660,11 @@ static bool try_synth_simd_minmax_reduce_for(uint32_t in_s, uint32_t in_e, uint3
     uint16_t ptr = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p_slot);
     for (int k = 0; k < 2; k++) {
         uint16_t best = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, v_slot[k]);
-        uint16_t val  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, arr.vec_kind, ptr, WIRE_NONE, WIRE_NONE, 16 * k);
+        uint16_t val  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, arr.vec_kind, ptr, WIRE_NONE, WIRE_NONE, (int32_t)cf_vec_bytes(arr.vec_kind) * k);
         best = emit_node(mop, FLAG_PURE | FLAG_FLOAT, arr.vec_kind, best, val, WIRE_NONE, 0);
         emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, best, WIRE_NONE, WIRE_NONE, v_slot[k]);
     }
-    uint16_t next = emit_node(OP_ADD, FLAG_PURE, 0, ptr, emit_const_int(32), WIRE_NONE, 0);
+    uint16_t next = emit_node(OP_ADD, FLAG_PURE, 0, ptr, emit_const_int(2 * (int32_t)cf_vec_bytes(arr.vec_kind)), WIRE_NONE, 0);
     emit_node(OP_FFLOP_WR, 0, 0, next, WIRE_NONE, WIRE_NONE, p_slot);
     uint16_t stop = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
     uint16_t more = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, next, stop, WIRE_NONE, 0);
@@ -2776,7 +2780,7 @@ static bool try_synth_simd_shift_max_for(uint32_t in_s, uint32_t in_e, uint32_t 
     int step_e = dst_arr.lanes * 2; /* 32 bytes/iter */
     int d_slot = alloc_temp_int_slot(), s_slot = alloc_temp_int_slot();
     int e_slot = alloc_temp_int_slot(), c_slot = alloc_temp_int_slot();
-    int v_slot = alloc_temp_vec_slot();
+    int v_slot = alloc_temp_vec_slot(dst_arr.vec_kind);
     uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
 
     uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
@@ -2791,10 +2795,10 @@ static bool try_synth_simd_shift_max_for(uint32_t in_s, uint32_t in_e, uint32_t 
     uint16_t sb = emit_simd_arr_base(&src_arr);
     uint16_t cb = emit_simd_arr_base(&cmp_arr);
     if (!(dst_arr.is_glob && src_arr.is_glob && dst_arr.id != src_arr.id)) {
-        emit_simd_alias_guard(db, sb, 32, lbl_rem_check);
+        emit_simd_alias_guard(db, sb, 2 * (int32_t)cf_vec_bytes(dst_arr.vec_kind), lbl_rem_check);
     }
     if (!(dst_arr.is_glob && cmp_arr.is_glob && dst_arr.id != cmp_arr.id)) {
-        emit_simd_alias_guard(db, cb, 32, lbl_rem_check);
+        emit_simd_alias_guard(db, cb, 2 * (int32_t)cf_vec_bytes(dst_arr.vec_kind), lbl_rem_check);
     }
     uint16_t sw = coerce_wire(read_flop(c_loc->slot), c_loc->type, make_type(dst_arr.base_ty));
     uint16_t vs = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, sw, WIRE_NONE, WIRE_NONE, 0);
@@ -2820,18 +2824,18 @@ static bool try_synth_simd_shift_max_for(uint32_t in_s, uint32_t in_e, uint32_t 
     uint16_t ep = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
     uint16_t cp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, c_slot);
     uint16_t a0 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, sp, WIRE_NONE, WIRE_NONE, 0);
-    uint16_t a1 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, sp, WIRE_NONE, WIRE_NONE, 16);
+    uint16_t a1 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, sp, WIRE_NONE, WIRE_NONE, (int32_t)cf_vec_bytes(dst_arr.vec_kind));
     uint16_t bc = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, v_slot);
     a0 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, a0, bc, WIRE_NONE, 0);
     a1 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, a1, bc, WIRE_NONE, 0);
     uint16_t d0 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, cp, WIRE_NONE, WIRE_NONE, 0);
-    uint16_t d1 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, cp, WIRE_NONE, WIRE_NONE, 16);
+    uint16_t d1 = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, cp, WIRE_NONE, WIRE_NONE, (int32_t)cf_vec_bytes(dst_arr.vec_kind));
     uint8_t mop = is_max ? OP_VMAX : OP_VMIN;
     d0 = emit_node(mop, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, a0, d0, WIRE_NONE, 0);
     d1 = emit_node(mop, FLAG_PURE | FLAG_FLOAT, dst_arr.vec_kind, a1, d1, WIRE_NONE, 0);
     emit_node(OP_VSTORE, 0, dst_arr.vec_kind, dp, WIRE_NONE, d0, 0);
-    emit_node(OP_VSTORE, 0, dst_arr.vec_kind, dp, WIRE_NONE, d1, 16);
-    uint16_t k32 = emit_const_int(32);
+    emit_node(OP_VSTORE, 0, dst_arr.vec_kind, dp, WIRE_NONE, d1, (int32_t)cf_vec_bytes(dst_arr.vec_kind));
+    uint16_t k32 = emit_const_int(2 * (int32_t)cf_vec_bytes(dst_arr.vec_kind));
     uint16_t dpn = emit_node(OP_ADD, FLAG_PURE, 0, dp, k32, WIRE_NONE, 0);
     uint16_t spn = emit_node(OP_ADD, FLAG_PURE, 0, sp, k32, WIRE_NONE, 0);
     uint16_t cpn = emit_node(OP_ADD, FLAG_PURE, 0, cp, k32, WIRE_NONE, 0);

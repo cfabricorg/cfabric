@@ -509,14 +509,20 @@ enum CondCode {
     CC_NLE = 13       /* !(<=) */
 };
 
-/* 128-bit SIMD Vector Lane Kinds (stored in aux of OP_V*) */
+/* SIMD Vector Lane Kinds (stored in aux of OP_V*). VEC_F32x8 is
+ * 256-bit and only produced for x86-64 targets with AVX enabled. */
 enum VecKind {
     VEC_I8x16 = 0,
     VEC_I32x4 = 1,
     VEC_F32x4 = 2,
     VEC_F64x2 = 3,
-    VEC_I64x2 = 4
+    VEC_I64x2 = 4,
+    VEC_F32x8 = 5
 };
+
+static inline uint32_t cf_vec_bytes(uint8_t kind) {
+    return kind == VEC_F32x8 ? 32u : 16u;
+}
 
 /* Memory width & signedness kinds (stored in aux & 0x0F of OP_MEM_LD/ST) */
 enum MemKind {
@@ -1083,7 +1089,8 @@ typedef struct {
 typedef struct {
     uint8_t  is_fp;
     uint8_t  is_f32;
-    uint8_t  is_vec;     /* 128-bit SIMD slot */
+    uint8_t  is_vec;     /* SIMD slot */
+    uint8_t  vec_kind;   /* VecKind when is_vec (0 for legacy 128-bit slots) */
     uint8_t  phys;       /* Assigned physical register or REG_SPILLED */
     uint16_t spill_idx;  /* Overflow stack slot when spilled */
 } FlopSlot;
@@ -1184,6 +1191,15 @@ static inline bool cf_wire_is_vec(const IPCore *core, const Node *n) {
            op == OP_VMUL || op == OP_VFMA || op == OP_VBIT || op == OP_VMIN ||
            op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VPADAL ||
            op == OP_VPACK2 || op == OP_VFCMP_LE || op == OP_VBF16_F32 || op == OP_VF16_F32;
+}
+
+/* Spill-slot units (8 bytes each on x64) a wire occupies: 4 for
+ * 256-bit vectors, 2 for 128-bit vectors, 1 otherwise. */
+static inline uint32_t cf_wire_vec_units(const IPCore *core, const Node *n) {
+    if (!cf_wire_is_vec(core, n)) return 1;
+    if (n->op == OP_FFLOP_RD)
+        return core->slots[n->imm].vec_kind == VEC_F32x8 ? 4u : 2u;
+    return n->aux == VEC_F32x8 ? 4u : 2u;
 }
 
 static inline bool cf_core_has_body(const IPCore *core) {

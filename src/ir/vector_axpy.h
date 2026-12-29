@@ -19,7 +19,9 @@ typedef struct {
 
 static inline void cf_ir_emit_axpy(const CfIrAxpy *op,
         uint16_t (*emit)(uint8_t, uint8_t, uint8_t, uint16_t, uint16_t, uint16_t, int32_t)) {
-    const uint8_t kind = op->kind, shift = kind == VEC_F32x4 ? 2 : 3;
+    const uint8_t kind = op->kind;
+    const uint8_t shift = (kind == VEC_F32x4 || kind == VEC_F32x8) ? 2 : 3;
+    const int32_t vec_bytes = (int32_t)cf_vec_bytes(kind);
     const uint8_t vec = FLAG_PURE | FLAG_FLOAT;
     uint16_t a = emit(OP_VSPLAT, vec, kind, op->scale, WIRE_NONE, WIRE_NONE, 0);
     uint16_t first = emit(OP_SHL_IMM, FLAG_PURE, shift, op->first, WIRE_NONE, WIRE_NONE, 0);
@@ -43,7 +45,7 @@ static inline void cf_ir_emit_axpy(const CfIrAxpy *op,
     uint16_t b = op->dst_scale == WIRE_NONE ? WIRE_NONE :
         emit(OP_FFLOP_RD, vec, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, op->dst_scale_slot);
     for (int u = 0; u < op->chunks; u++) {
-        int32_t off = u * 16;
+        int32_t off = u * vec_bytes;
         uint16_t x = emit(OP_VLOAD, vec, kind, src, WIRE_NONE, WIRE_NONE, off);
         uint16_t result;
         if (op->overwrite) {
@@ -61,7 +63,7 @@ static inline void cf_ir_emit_axpy(const CfIrAxpy *op,
         emit(OP_VSTORE, 0, kind, dst, WIRE_NONE, result, off);
     }
     uint16_t step = emit(OP_CONST, FLAG_PURE | FLAG_NONNEG, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-                         (int32_t)cf_add_const(op->chunks * 16));
+                         (int32_t)cf_add_const(op->chunks * vec_bytes));
     dst = emit(OP_ADD, FLAG_PURE, 0, dst, step, WIRE_NONE, 0);
     src = emit(OP_ADD, FLAG_PURE, 0, src, step, WIRE_NONE, 0);
     end = emit(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, op->end_slot);
