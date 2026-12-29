@@ -64,5 +64,8 @@ int main(void) {
 
     /* INT64_MIN is the one boundary value that needs its own macro. */
     printf("i64min=%d,%d\n", (int)(INT64_MIN < 0), (int)((INT64_MIN + 1) < 0));
+
+    /* RAND_MAX is part of the hosted stdlib.h surface. */
+    printf("rand_max=%d\n", (int)(RAND_MAX >= 32767));
     return 0;
 }
