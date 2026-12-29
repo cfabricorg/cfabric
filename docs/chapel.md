@@ -514,10 +514,11 @@ On Linux with CUDA, run it directly with the CFabric driver.
 ./cfabric --gpu=cuda --gpu-auto-loop --gpu-run examples/chapel/resident.chpl
 ```
 
-The example allocates two zero-initialized arrays on the selected GPU.
-Three loops execute in stream order over those same buffers. Only the
-four bytes for `writeln(x[n-1])` return to the host. The example prints
-`390` and reports the allocation, launch and readback counts on stderr.
+The example fuses three pointwise loops into a single launch with 64
+threads per block. Each thread keeps its element of `y` locally. Only
+`x` needs a device buffer, and the host reads four bytes for
+`writeln(x[n-1])`. The example prints `390` and reports the allocation,
+launch and readback counts on stderr.
 Use `-sdevice=1` to select the second visible GPU.
 
 CFabric accepts one `on here.gpus[device] { ... }` block at module scope
@@ -526,7 +527,9 @@ and up to 16 local arrays of 32- or 64-bit signed integers or reals.
 The ordinal and bounds must be known at compile time. Up to 64 `forall`
 or `foreach` loops over this domain may assign individual elements and
 use `@gpu.blockSize`. Each array access in a loop must use its index
-directly. Final `writeln` calls accept individual elements with constant
+directly. Conflicting explicit block sizes start separate launches in
+stream order. Values used across launches remain in device buffers.
+Reads before assignment see zero. Final `writeln` calls accept individual elements with constant
 indices. An empty domain with no reads skips CUDA entirely.
 
 This execution mode owns the launch sizes and argument buffers. It

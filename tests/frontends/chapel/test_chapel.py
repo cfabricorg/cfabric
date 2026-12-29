@@ -877,6 +877,17 @@ class Chapel(unittest.TestCase):
             writeln(+ reduce x);
         """, "34")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires CUDA frontend")
+    def test_gpu_locale_loop_limit_before_fusion(self):
+        src = "on here.gpus[0] {const D={0..<0}; var x:[D] int; "
+        args = ("--gpu=cuda", "--gpu-auto-loop", "--gpu-run", "--lang=chpl", "-e")
+        for count in (64, 65):
+            result = run(*args, src + "forall i in D do x[i]+=i; " * count + "}")
+            if count == 64:
+                self.assertEqual(result.returncode, 0, result.stderr)
+            else:
+                self.assertIn("up to 64", result.stderr)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

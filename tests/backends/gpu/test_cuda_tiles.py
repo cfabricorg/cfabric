@@ -967,14 +967,27 @@ def chapel_resident(gpu):
     mixed = ('proc main() {on here.gpus[0] {const D={0..<17}; var a:[D] int; var b:[D] real; '
              'forall i in D do a[i]+=i; foreach i in D do b[i]=a[i]:real; '
              'writeln(a[15]); writeln(b[16]);}}')
+    split = mixed.replace('forall', '@gpu.blockSize(64) forall').replace(
+        'foreach', '@gpu.blockSize(128) foreach')
+    chain = """on here.gpus[0] {
+        const D = {0..<131};
+        var a,b,c,z: [D] int(32);
+        @gpu.blockSize(32) forall i in D do a[i] = i:int(32);
+        foreach j in D do b[j] = a[j]+1:int(32);
+        @gpu.blockSize(64) foreach k in D do b[k] += a[k];
+        @gpu.blockSize(32) forall m in D do c[m] = b[m]+a[m]+z[m];
+        writeln(c[130]); writeln(z[1]);
+    }"""
     for src, output, stats in (
-        ([ROOT/'examples/chapel/resident.chpl'], '390', '3 launches, 4 bytes'),
-        (['--lang=chpl', '-e', mixed], '15\n16', '2 launches, 16 bytes'),
+        ([ROOT/'examples/chapel/resident.chpl'], '390', '1 resident array, 1 launch, 4 bytes'),
+        (['--lang=chpl', '-e', mixed], '15\n16', '2 resident arrays, 1 launch, 16 bytes'),
+        (['--lang=chpl', '-e', split], '15\n16', '2 resident arrays, 2 launches, 16 bytes'),
+        (['--lang=chpl', '-e', chain], '391\n0', '4 resident arrays, 3 launches, 8 bytes'),
     ):
         result = subprocess.run([*args, *src], check=True, text=True, capture_output=True,
                                 env=dict(os.environ, PATH=''), timeout=30)
         assert result.stdout.strip() == output, result
-        assert '2 resident arrays, ' + stats in result.stderr, result
+        assert stats in result.stderr, result
     print('Chapel GPU locale buffer reuse and scalar readback passed')
 
 
