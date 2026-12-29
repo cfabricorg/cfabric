@@ -115,7 +115,7 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     profile_checksum(&j, key, samples, selected);
     unsigned version = profile_integer(&j, json_get(&j, key, "version"), INT32_MAX);
     if ((version != 1 && version != 5) || (version == 5) != (selected != 0) ||
-        profile_integer(&j, json_get(&j, key, "trials"), INT32_MAX) != CH_CUDA_TRIALS)
+        profile_integer(&j, json_get(&j, key, "trials"), INT32_MAX) != CF_TUNE_TRIALS)
         profile_invalid("unsupported version or trial count");
     profile_integer(&j, json_get(&j, key, "repeats"), INT32_MAX);
     profile->rows = profile_integer(&j, json_get(&j, key, "rows"), INT32_MAX);
@@ -149,7 +149,7 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
             snprintf(name, sizeof(name), "%s-%u", kernel, ch_cuda_threads[b]);
             size_t times = json_get(&j, samples, name);
             item = json_first(&j, times);
-            for (int i = 0; i < CH_CUDA_TRIALS; i++) {
+            for (int i = 0; i < CF_TUNE_TRIALS; i++) {
                 timings.ns[k][b][i] = profile_integer(&j, item, INT64_MAX);
                 item = json_next(&j, times, item);
             }

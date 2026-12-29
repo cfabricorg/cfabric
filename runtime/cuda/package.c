@@ -105,7 +105,7 @@ static bool device_key(const Json *j, size_t key, CfCudaPackage *p) {
     char name[256], uuid[33];
     unsigned sm = dimension(j, json_get(j, gpu, "sm"));
     unsigned driver = dimension(j, json_get(j, gpu, "driver"));
-    if (!driver || !sm || fields(j, gpu) != 4 || number(j, json_get(j, key, "trials")) != CH_CUDA_TRIALS ||
+    if (!driver || !sm || fields(j, gpu) != 4 || number(j, json_get(j, key, "trials")) != CF_TUNE_TRIALS ||
         !text(j, json_get(j, gpu, "name"), name, sizeof(name)) ||
         !hex_id(j, json_get(j, gpu, "uuid"), uuid, 32)) return false;
     if (!p->sm) {
@@ -199,8 +199,8 @@ static bool activation_choice(const Json *j, size_t times, const char *fused, co
     uint64_t split[CF_CUDA_GRAPH_TRIALS];
     if (!read_samples(j, times, fused, choice->samples) || !read_samples(j, times, separate, split))
         return false;
-    choice->separate = (!paired || ch_cuda_paired_wins(split, choice->samples)) &&
-                       ch_cuda_median(split) < ch_cuda_median(choice->samples);
+    choice->separate = (!paired || cf_tune_paired_wins(split, choice->samples)) &&
+                       cf_tune_median(split) < cf_tune_median(choice->samples);
     if (choice->separate) memcpy(choice->samples, split, sizeof(split));
     return true;
 }
@@ -241,7 +241,7 @@ static bool residual(const Json *j, size_t key, size_t times, size_t uses, unsig
             fields(j, times) != 5 || !candidates(j, map, names, 6)) return false;
         if (version == 3) {
             /* The old pack samples were collected before all projection trials. */
-            uint64_t fee = ch_cuda_median(pack);
+            uint64_t fee = cf_tune_median(pack);
             for (int i = 0; i < CF_CUDA_GRAPH_TRIALS; i++) pack[i] = fee;
         }
         uint64_t threshold = cf_package_reuse_threshold(row.samples, packed.samples, pack, NULL, paired);

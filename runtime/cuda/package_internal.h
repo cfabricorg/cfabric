@@ -43,8 +43,8 @@ static inline uint64_t cf_package_break_even(uint64_t baseline, uint64_t candida
 static inline uint64_t cf_package_reuse_threshold(const uint64_t *baseline, const uint64_t *candidate,
                                                   const uint64_t *setup, const uint64_t *first,
                                                   bool paired) {
-    uint64_t median = cf_package_break_even(ch_cuda_median(baseline), ch_cuda_median(candidate),
-                                            ch_cuda_median(setup), first ? ch_cuda_median(first) : 0);
+    uint64_t median = cf_package_break_even(cf_tune_median(baseline), cf_tune_median(candidate),
+                                            cf_tune_median(setup), first ? cf_tune_median(first) : 0);
     if (!median || !paired) return median;
     uint64_t limits[CF_CUDA_GRAPH_TRIALS];
     int count = 0;
@@ -52,8 +52,8 @@ static inline uint64_t cf_package_reuse_threshold(const uint64_t *baseline, cons
         uint64_t n = cf_package_break_even(baseline[i], candidate[i], setup[i], first ? first[i] : 0);
         if (n) limits[count++] = n;
     }
-    if (count < CH_CUDA_REQUIRED_WINS) return 0;
-    uint64_t limit = ch_cuda_nth(limits, count, CH_CUDA_REQUIRED_WINS - 1);
+    if (count < CF_TUNE_REQUIRED_WINS) return 0;
+    uint64_t limit = cf_tune_nth(limits, count, CF_TUNE_REQUIRED_WINS - 1);
     return median > limit ? median : limit;
 }
 
