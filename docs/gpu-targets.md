@@ -157,7 +157,10 @@ tile up. Missing channels borrow a valid weight row and skip their stores.
 
 ### Warp routing
 
-[route_top8.c](../examples/gpu/route_top8.c) selects eight experts from
+Include [cf_cuda_route.h](../include/cf_cuda_route.h) and call
+`cf_cuda_route_top8(scores, ids, weights, keep, rows, count, percent)`
+from a CUDA grid, as in [route_top8.c](../examples/gpu/route_top8.c).
+The helper indexes rows by global warp ID. It selects eight experts from
 8 to 256 finite logits per row, breaking ties by lowest ID. Launch one
 full warp per row in blocks divisible by 32. The GPU writes a count and
 a prefix of up to eight IDs and normalized weights per row. A zero count

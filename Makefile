@@ -1760,6 +1760,7 @@ install: all install-cfdoc
 	$(INSTALL) -m 755 $(CFPKG_TARGET) $(DESTDIR)$(PREFIX)/bin/$(CFPKG_TARGET)
 	$(INSTALL) -m 644 include/cfabric.h $(DESTDIR)$(PREFIX)/include/cfabric.h
 	$(INSTALL) -m 644 include/cf_cuda.h $(DESTDIR)$(PREFIX)/include/cf_cuda.h
+	$(INSTALL) -m 644 include/cf_cuda_route.h $(DESTDIR)$(PREFIX)/include/cf_cuda_route.h
 	$(INSTALL) -m 644 include/cfabric-ts.h $(DESTDIR)$(PREFIX)/include/cfabric-ts.h
 	$(INSTALL) -m 644 include/cfabric-native.d.ts $(DESTDIR)$(PREFIX)/include/cfabric-native.d.ts
 	$(INSTALL) -m 644 $(LIB_REAL) $(DESTDIR)$(PREFIX)/lib/$(LIB_REAL)
@@ -1776,6 +1777,7 @@ uninstall:
 	      $(DESTDIR)$(PREFIX)/bin/$(CFPKG_TARGET) \
 	      $(DESTDIR)$(PREFIX)/include/cfabric.h \
 	      $(DESTDIR)$(PREFIX)/include/cf_cuda.h \
+	      $(DESTDIR)$(PREFIX)/include/cf_cuda_route.h \
 	      $(DESTDIR)$(PREFIX)/include/cfabric-ts.h \
 	      $(DESTDIR)$(PREFIX)/include/cfabric-native.d.ts \
 	      $(DESTDIR)$(PREFIX)/lib/$(LIB_TARGET) \
