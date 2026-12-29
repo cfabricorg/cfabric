@@ -432,7 +432,11 @@ static uint16_t quad_result_slot(CType type) {
  * returns (an interrupt or signal landing between `ret` and the caller's
  * copy overwrites the dead frame, pt_regs included). */
 static uint16_t call_result_slot(CType type) {
+#ifdef CF_EMBED
+    if (g_cf.target_arch == ARCH_LLVM && ty_is_struct(type))
+#else
     if ((g_cf.target_arch == ARCH_LLVM || g_cf.target_arch == ARCH_X64) && ty_is_struct(type))
+#endif
         return emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                          (int32_t)reserve_local_storage(type, 0));
     return quad_result_slot(type);
@@ -1491,9 +1495,11 @@ static CF_NOINLINE ExprVal finish_indirect_call(ExprVal fn_ev, uint32_t line, co
     /* LLVM indirect calls need the exact integer widths and pointer types. */
     if (g_cf.target_arch == ARCH_LLVM)
         g_cf.nodes[call_w].imm |= (int32_t)fn_ev.type.fn_sig << 8;
+#ifndef CF_EMBED
     /* x86-64: mark the r10 caller-buffer struct return for the backend. */
     if (g_cf.target_arch == ARCH_X64 && ty_is_struct(sig->ret_type))
         g_cf.nodes[call_w].imm |= (int32_t)(1 << 28);
+#endif
     /* A wide integer result is an address.  On IA-32 the call writes the pair to
      * the hidden result slot and leaves nothing in a register, so the slot is
      * the value; elsewhere the call's own result wire already carries it. */
@@ -4381,10 +4387,14 @@ static CF_NOINLINE ExprVal emit_extern_call(CfStr name, uint32_t line, int eid, 
 #endif
     uint16_t quad = quad_result_slot(ef->ret_type);
     uint16_t wide = wide_result_slot(ef->ret_type);
+#ifdef CF_EMBED
+    uint16_t sret = WIRE_NONE;
+#else
     /* x86-64 struct returns use the r10 caller buffer (see
      * call_result_slot), for cross-TU CF callees too. */
     uint16_t sret = (g_cf.target_arch == ARCH_X64 && ty_is_struct(ef->ret_type))
                         ? call_result_slot(ef->ret_type) : WIRE_NONE;
+#endif
     uint16_t slot = sret != WIRE_NONE ? sret : quad != WIRE_NONE ? quad : wide;
     uint8_t int_idx = 0, fp_idx = 0;
     uint16_t vararg_cnt = 0;

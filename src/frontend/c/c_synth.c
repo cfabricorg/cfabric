@@ -5391,7 +5391,9 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 cf_reset_core(c);
                 cf_str_terminate(c->name, name);
                 c->ret_type    = ty;
+#ifndef CF_EMBED
                 c->sret_r10    = (g_cf.target_arch == ARCH_X64 && ty_is_struct(ty));
+#endif
                 c->param_offset = sig.param_offset;
                 c->body_param_offset = cf_save_body_params(pnames, nparams);
                 c->num_params  = nparams;
