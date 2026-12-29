@@ -423,12 +423,13 @@ static void expr(Parser *p, Expr *e) {
         const char *fn = text;
         bool single = e->type == F32;
         if (!strcmp(text, "abs")) fn = e->type > I64 ? "fabs" : "llabs";
-        else if (strcmp(text, "sqrt") && strcmp(text, "exp"))
-            fn = !strcmp(text, "floor") ? "floor" : !strcmp(text, "ceil") ? "ceil" :
-                 !strcmp(text, "round") ? "round" : "trunc";
         if (p->metal) emit(p, "metal::%s(", text);
         else emit(p, "%s%s(", fn, single && e->type > I64 ? "f" : "");
         expr(p, e->left);
+        if (e->right) {
+            emit(p, ", ");
+            expr(p, e->right);
+        }
         emit(p, ")");
         break;
     }
@@ -1339,6 +1340,14 @@ void ch_lower(Parser *p) {
     emit(p, "extern void exit(int);\n");
     if (p->math_used) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
                           "extern float expf(float); extern double exp(double);\n"
+                          "extern float sinf(float); extern double sin(double);\n"
+                          "extern float cosf(float); extern double cos(double);\n"
+                          "extern float tanf(float); extern double tan(double);\n"
+                          "extern float logf(float); extern double log(double);\n"
+                          "extern float log2f(float); extern double log2(double);\n"
+                          "extern float log10f(float); extern double log10(double);\n"
+                          "extern float atan2f(float, float); extern double atan2(double, double);\n"
+                          "extern float powf(float, float); extern double pow(double, double);\n"
                           "extern float fabsf(float); extern double fabs(double);\n"
                           "extern float floorf(float); extern double floor(double);\n"
                           "extern float ceilf(float); extern double ceil(double);\n"

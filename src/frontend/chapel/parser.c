@@ -620,16 +620,24 @@ static Expr *primary(Parser *p) {
         }
         return node(p, LITERAL, t, t.kind == INTEGER ? I64 : F64, NULL, NULL);
     }
-    if ((p->math && (take(p, "sqrt") || take(p, "exp"))) ||
+    if ((p->math && (take(p, "sqrt") || take(p, "exp") || take(p, "sin") || take(p, "cos") ||
+                     take(p, "tan") || take(p, "log") || take(p, "log2") || take(p, "log10") ||
+                     take(p, "atan2") || take(p, "pow"))) ||
         take(p, "abs") || take(p, "floor") || take(p, "ceil") || take(p, "round") || take(p, "trunc")) {
         expect(p, "(");
         Expr *x = expression(p, 1);
+        Expr *y = NULL;
+        if (!strcmp(t.text, "pow") || !strcmp(t.text, "atan2")) {
+            expect(p, ",");
+            y = expression(p, 1);
+        }
         expect(p, ")");
         bool absolute = !strcmp(t.text, "abs");
         if (absolute ? (x->type < I32 || x->type > F64) : (x->type != F32 && x->type != F64))
             ch_error(p, t, "expected numeric argument");
+        if (y && y->type != x->type) ch_error(p, t, "expected matching real arguments");
         p->math_used = true;
-        return node(p, MATH_CALL, t, x->type, x, NULL);
+        return node(p, MATH_CALL, t, x->type, x, y);
     }
     if (take(p, "max") || take(p, "min")) {
         expect(p, "(");
