@@ -342,8 +342,14 @@ static void expr(Parser *p, Expr *e) {
             Symbol *a = v->element_of;
             if (a->type) flat_element(p, a, v->ordinal);
             else emit(p, "(r%d + lo%d_0)", v->ordinal, a->domain->id);
-        } else if (v->iteration) emit(p, "(v%d + lo%d_%d)", v->id, v->iteration->id, v->axis);
-        else if (v->domain) flat_element(p, v, p->reduce_id);
+        } else if (v->iteration) {
+            /* Keep zero-based coordinates visible as induction variables
+             * when they index a separate pointer alongside a local array. */
+            Expr *lo = v->iteration->lo[v->axis];
+            if (lo && lo->kind == LITERAL && !strcmp(lo->token.text, "0"))
+                emit(p, "v%d", v->id);
+            else emit(p, "(v%d + lo%d_%d)", v->id, v->iteration->id, v->axis);
+        } else if (v->domain) flat_element(p, v, p->reduce_id);
         else emit(p, "v%d", v->id);
         break;
     }

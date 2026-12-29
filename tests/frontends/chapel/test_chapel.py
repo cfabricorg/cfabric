@@ -854,6 +854,29 @@ class Chapel(unittest.TestCase):
             writeln(mixed(3));
         """, "11")
 
+    @unittest.skipUnless(platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"), "requires SIMD")
+    def test_domain_pointer_simd(self):
+        src = """
+            use CTypes;
+            export proc update(x: c_ptrConst(real(32)), y: c_ptr(real(32)), scale: real(32)) {
+                const D = {0..<35};
+                foreach i in D do y[i] += scale*x[i];
+            }
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "update.chpl"
+            path.write_text(src)
+            for flags in ([], ["--no-simd"]):
+                result = run("--netlist", *flags, "-c", path, "-o", path.with_suffix(".o"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(bool(re.search("VFMA|VMUL", result.stderr)), not flags)
+        self.check("""
+            const D = {7..<11};
+            var x: [D] int;
+            foreach i in D do x[i] = i;
+            writeln(+ reduce x);
+        """, "34")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):
