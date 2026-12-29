@@ -61,19 +61,24 @@ class PackedRows(unittest.TestCase):
                 if kind == "fp16" and not arm:
                     continue
                 code = CHECK if kind == "bf16" else CHECK.replace("0x3f80", "0x3c00").replace("0xbf00", "0xb800")
-                src.write_text(code)
-                for lang, source in (("chapel", CHPL), ("c", C)):
-                    for flags in ([], ["--no-simd"]):
-                        with self.subTest(kind=kind, lang=lang, flags=flags):
-                            res = subprocess.run([CF, *flags, "--lang="+lang, "--netlist", "-c",
-                                                  "-o", obj, "-e", source.replace("bf16", kind)],
-                                                 capture_output=True, text=True, check=True)
-                            if arm or platform.machine() in ("x86_64", "AMD64"):
-                                self.assertEqual("VFMA" in res.stderr, not flags)
-                            if platform.system() == "Linux":
-                                exe = src.with_suffix("")
-                                subprocess.run([CF, "--link", "-o", exe, src, obj], check=True)
-                                subprocess.run([exe], check=True, timeout=5)
+                for residual in (True, False):
+                    source_check = code if residual else code.replace("1.0f : 0.25f", "0.5f : -0.25f")
+                    src.write_text(source_check)
+                    for lang, source in (("chapel", CHPL), ("c", C)):
+                        if not residual:
+                            source = source.replace("z + z *", "z *").replace("z+z*", "z*")
+                        for flags in ([], ["--no-simd"]):
+                            with self.subTest(kind=kind, lang=lang, flags=flags, residual=residual):
+                                res = subprocess.run([CF, *flags, "--lang="+lang, "--netlist", "-c",
+                                                      "-o", obj, "-e", source.replace("bf16", kind)],
+                                                     capture_output=True, text=True, check=True)
+                                if arm or platform.machine() in ("x86_64", "AMD64"):
+                                    self.assertEqual("VMUL" in res.stderr, not flags)
+                                    self.assertEqual("VFMA" in res.stderr, residual and not flags)
+                                if platform.system() == "Linux":
+                                    exe = src.with_suffix("")
+                                    subprocess.run([CF, "--link", "-o", exe, src, obj], check=True)
+                                    subprocess.run([exe], check=True, timeout=5)
 
 
 if __name__ == "__main__":

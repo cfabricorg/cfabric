@@ -1227,7 +1227,7 @@ static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
 
 static bool match_scaled_row(uint32_t start, uint32_t end, CfStr iv, CfStr *dst,
                              CfStr *x, CfStr *weight, CfStr *scale,
-                             LocalVar *iv_loc, SimdRow *packed);
+                             LocalVar *iv_loc, SimdRow *packed, bool *residual);
 
 static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                CfStr iv_name, LocalVar *iv_loc,
@@ -1916,7 +1916,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
         bool form_b = !pair && !scaled_row && g_cf.tokens[in_s + 5].kind == TOK_LPAREN;
         bool one_scale = form_b || scaled_row;
         CfStr xa = {0}, ya = {0}, sa = {0}, sb = {0};
-        bool sub_term = false, shape_ok = false;
+        bool sub_term = false, shape_ok = false, residual = false;
         SimdRow packed = {0};
         uint8_t pair_op = 0;
         if (pair) {
@@ -1928,7 +1928,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                        sum_register(iv_loc) && (bound_is_const || sum_register(bound_loc));
         } else if (scaled_row) {
             shape_ok = match_scaled_row(in_s, in_e - 1, iv_name, &n0, &xa, &ya, &sa,
-                                        iv_loc, &packed);
+                                        iv_loc, &packed, &residual);
         } else if (form_b) {
             shape_ok = tok_is_arr_iv(in_s + 6, iv_name, &xa) &&
                        (g_cf.tokens[in_s + 10].kind == TOK_PLUS ||
@@ -2057,7 +2057,9 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                          * The output is write-only, including on an in-place row. */
                         uint16_t z = emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind,
                                                vx, vs1, WIRE_NONE, 0);
-                        vr = emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, z, vy, z, 0);
+                        vr = residual
+                            ? emit_node(OP_VFMA, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, z, vy, z, 0)
+                            : emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, z, vy, WIRE_NONE, 0);
                     } else if (form_b) {
                         uint16_t sum = emit_node(sub_term ? OP_VSUB : OP_VADD,
                                                  FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, vx, vy, WIRE_NONE, 0);
@@ -2329,14 +2331,14 @@ static uint32_t tok_find_top(TokRange r, uint16_t kind) {
 
 static bool match_packed_input(TokRange r, CfStr iv, LocalVar *iv_loc, SimdRow *row);
 
-/* A local product reused in a pointwise residual, including the C
- * emitted for Chapel forall. Keep additional stores and other statements
- * out of the pattern. end excludes the final semicolon. */
+/* Direct and zero-centered RMSNorm rows share the scaled input z.
+ * Match only y[i] = z*w[i] or y[i] = z + z*w[i] after its definition.
+ * end excludes the final semicolon. */
 static bool match_scaled_row(uint32_t start, uint32_t end, CfStr iv, CfStr *dst,
                              CfStr *x, CfStr *weight, CfStr *scale,
-                             LocalVar *iv_loc, SimdRow *packed) {
+                             LocalVar *iv_loc, SimdRow *packed, bool *residual) {
     const Token *t = g_cf.tokens;
-    if (end < start + 23 || t[start + 1].kind != TOK_IDENT || t[start + 2].kind != TOK_ASSIGN)
+    if (end < start + 21 || t[start + 1].kind != TOK_IDENT || t[start + 2].kind != TOK_ASSIGN)
         return false;
     CfStr tmp = tok_name(&t[start + 1]);
     uint32_t cut = tok_find_top((TokRange){start + 3, end}, TOK_SEMI);
@@ -2347,9 +2349,9 @@ static bool match_scaled_row(uint32_t start, uint32_t end, CfStr iv, CfStr *dst,
         t[init.s + 4].kind != TOK_STAR || t[init.s + 5].kind != TOK_IDENT) return false;
     *scale = tok_name(&t[init.s + 5]);
     TokRange rhs = tok_strip_parens((TokRange){cut + 6, end});
-    if (rhs.e < rhs.s + 8 || !tok_is_ident_eq(&t[rhs.s], tmp) || t[rhs.s + 1].kind != TOK_PLUS)
-        return false;
-    TokRange product = tok_strip_parens((TokRange){rhs.s + 2, rhs.e});
+    if (rhs.e < rhs.s + 6 || !tok_is_ident_eq(&t[rhs.s], tmp)) return false;
+    *residual = t[rhs.s + 1].kind == TOK_PLUS;
+    TokRange product = *residual ? tok_strip_parens((TokRange){rhs.s + 2, rhs.e}) : rhs;
     if (product.e < product.s + 6 || !tok_is_ident_eq(&t[product.s], tmp) ||
         t[product.s + 1].kind != TOK_STAR) return false;
     TokRange w = tok_strip_parens((TokRange){product.s + 2, product.e});
