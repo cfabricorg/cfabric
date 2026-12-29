@@ -520,6 +520,41 @@ def differential_cases():
         }
     """
 
+    # Scalar broadcast add/sub must stay vectorized with alias guards and
+    # exact scalar tails, including the reversed scalar-minus-array form.
+    out["broadcast_ops"] = r"""
+        #include <stdio.h>
+        static void addk(float *y, const float *x, float k, int n) {
+            for (int i = 0; i < n; i++) y[i] = x[i] + k;
+        }
+        static void subk(double *y, const double *x, double k, int n) {
+            for (int i = 0; i < n; i++) y[i] = x[i] - k;
+        }
+        static void revsub(float *y, const float *x, float k, int n) {
+            for (int i = 0; i < n; i++) y[i] = k - x[i];
+        }
+        int main(void) {
+            float f[70], g[70];
+            double d[70], e[70];
+            for (int delta = -5; delta <= 5; delta++) {
+                for (int n = 0; n <= 37; n++) {
+                    for (int i = 0; i < 70; i++) {
+                        f[i] = (float)(i % 17 - 8) * 0.25f;
+                        d[i] = (double)(i % 13 - 6) * 0.125;
+                        g[i] = 0.0f;
+                        e[i] = 0.0;
+                    }
+                    addk(g + 12 + delta, f + 12, 1.5f, n);
+                    subk(e + 12 + delta, d + 12, -0.75, n);
+                    revsub(g + 10, f + 10, 2.0f, n);
+                    for (int i = 0; i < 50; i++)
+                        printf("%d %d\n", (int)(g[i] * 256), (int)(e[i] * 256));
+                }
+            }
+            return 0;
+        }
+    """
+
     # unsigned and size_t counters reach the SIMD templates; mixed-sign and
     # mixed-width comparisons must keep their C meaning.
     out["unsigned_simd_counters"] = r"""
@@ -3249,15 +3284,15 @@ def main():
             else:
                 want = None
             variants = [("arm64", [CF, path]), ("x64", [CF_X64, path])]
-            if name in ("indexed_axpy", "chained_axpy", "indexed_scale"):
-                op = "VMUL" if name == "indexed_scale" else "VFMA"
+            if name in ("indexed_axpy", "chained_axpy", "indexed_scale", "broadcast_ops"):
+                op = "VMUL" if name == "indexed_scale" else "VADD" if name == "broadcast_ops" else "VFMA"
                 for arch in ("arm64", "x64"):
                     got = run([CF, "--arch=" + arch, "--emit-only", "--netlist", path], cwd=td)
                     checked += 1
                     if got.returncode or op not in got.stderr:
                         print("  [FAIL] %s [%s]: expected %s" % (name, arch, op))
                         fails += 1
-            if name in ("indexed_axpy", "chained_axpy", "indexed_scale", "count_byte_vectors", "loop_pair_broadcasts", "byte_pair_lanes", "scalar_popcount"):
+            if name in ("indexed_axpy", "chained_axpy", "indexed_scale", "broadcast_ops", "count_byte_vectors", "loop_pair_broadcasts", "byte_pair_lanes", "scalar_popcount"):
                 variants += [(label + " scalar", [argv[0], "--no-simd", path]) for label, argv in variants]
                 for arch in ("arm64", "x64"):
                     got = run([CF, "--arch=" + arch, "--no-simd", "--emit-only", "--netlist", path], cwd=td)
