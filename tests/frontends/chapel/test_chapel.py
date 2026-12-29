@@ -2589,6 +2589,20 @@ class Chapel(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("st.global.u32"), 2)
         self.assertIn("shfl.sync.bfly", result.stdout)
+        rect = """use CTypes;
+            export proc add(x: c_ptrConst(real(32)), y: c_ptr(real(32)),
+                            z: c_ptr(real(32)), rows: int(32), cols: int(32)) {
+                forall (i, j) in {0..<rows, 0..<cols} {
+                    const v = x[i*cols+j];
+                    y[i*cols+j] = v + 1.0:real(32);
+                    z[i*cols+j] = v * 2.0:real(32);
+                }
+            }"""
+        for backend in ("cuda", "metal", "hip"):
+            result = run("--gpu=" + backend, "--gpu-auto-loop", "--lang=chapel", "-e", rect)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if backend == "cuda":
+                self.assertEqual(result.stdout.count("st.global.u32"), 2)
         # Reading another lane's output remains invalid.
         cross = src.replace("z[i] = a + x[i];", "z[i] = y[i+1] + x[i];")
         result = run("--gpu=cuda", *opts, cross)
