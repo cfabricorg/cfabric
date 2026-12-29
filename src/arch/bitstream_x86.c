@@ -2544,7 +2544,17 @@ static void emit_core_code(IPCore *core) {
                 add_fixup(op == OP_EXTERN_CALL ? XF_EXTERN_REL32 : XF_CORE_REL32,
                           (uint32_t)n->imm);
             }
-            if (cleanup) { p_op32(); eb(0x81); eb(0xC4); e32(cleanup); } /* add esp, cleanup */
+            if (cleanup) {
+                if (op == OP_EXTERN_CALL && cf_target_windows() &&
+                    !s_frame_omit && !core->dynamic_stack) {
+                    /* Win32 API imports are __stdcall and pop their own
+                     * arguments; restoring esp from ebp handles both cdecl
+                     * and __stdcall externs without drifting into frame slots. */
+                    p_op32(); eb(0x8D); eb(0xA5); e32((uint32_t)(-s_frame)); /* lea esp, [ebp - s_frame] */
+                } else {
+                    p_op32(); eb(0x81); eb(0xC4); e32(cleanup); /* add esp, cleanup */
+                }
+            }
             if (n->in2 != WIRE_NONE &&
                 (op == OP_CALL_IND ? n->imm == 12 :
                  op == OP_EXTERN_CALL ? ty_is_quad(g_cf.externs[n->imm].ret_type) :
