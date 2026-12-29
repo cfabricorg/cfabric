@@ -7307,7 +7307,7 @@ static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t t
 
 
 
-            "Unpin", "Sized"
+            "Unpin", "Sized", "UnwindSafe", "RefUnwindSafe"
 
 
 
@@ -7516,7 +7516,9 @@ static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t t
 
 
 
-            (RS_STR_EQ(bn, bl, "Unpin")))
+            (RS_STR_EQ(bn, bl, "Unpin")) ||
+            (RS_STR_EQ(bn, bl, "UnwindSafe")) ||
+            (RS_STR_EQ(bn, bl, "RefUnwindSafe")))
 
 
 
@@ -10487,7 +10489,21 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
     const RsFn *tpl = &mod->fns[tpl_idx];
 
-
+    if (getenv("CF_TRACE_TYPE") && (memmem(tpl->name, tpl->name_len, "Tree", 4) ||
+                                    memmem(tpl->name, tpl->name_len, "render", 6))) {
+        fprintf(stderr, "TRACE monoinst tpl=%.*s ntp=%zu curfn=%.*s\n",
+                (int)tpl->name_len, tpl->name, (size_t)tpl->type_param_count,
+                (int)(s_mono_cur_fn_len ? s_mono_cur_fn_len : 0),
+                s_mono_cur_fn ? s_mono_cur_fn : "");
+        for (size_t z = 0; z < tpl->type_param_count; z++) {
+            const char *nm9 = "?";
+            if (tp_types[z] == RS_TY_STRUCT && tp_sids[z] >= 0 &&
+                (size_t)tp_sids[z] < mod->struct_count)
+                nm9 = mod->structs[tp_sids[z]].name;
+            fprintf(stderr, "TRACE  arg%d ty=%d sid=%d sname=%s\n", (int)z,
+                    (int)tp_types[z], tp_sids[z], nm9);
+        }
+    }
 
     RsTypeKind ltypes[8];
 
@@ -10649,7 +10665,7 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
-            "Debug", "Display", "Default", "Sized", "Send", "Sync", "Unpin",
+            "Debug", "Display", "Default", "Sized", "Send", "Sync", "Unpin", "UnwindSafe", "RefUnwindSafe",
 
 
 
@@ -10854,6 +10870,34 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
             if (rs_slice_eq(mod->blanket_impls[ii9].trait_name, mod->blanket_impls[ii9].trait_len, tb, tbl))
                 any_impl_info9 = true;
 
+        if (getenv("CF_TRACE_TYPE") && any_impl_info9 && !has_trait_impl(mod, tb, tbl, tn, tl, 0) && trait_declared) {
+            fprintf(stderr, "TRACE typefail tpl=%.*s tp[%zu]=%.*s sid=%d ty=%d\n",
+                    (int)tpl->name_len, tpl->name, i, (int)tl, tn, tp_sids[i], (int)tp_types[i]);
+            if (tp_types[i] == RS_TY_STRUCT && tp_sids[i] >= 0 &&
+                (size_t)tp_sids[i] < mod->struct_count) {
+                const RsStructDef *sd9 = &mod->structs[tp_sids[i]];
+                fprintf(stderr, "TRACE  struct=%.*s inst=%d tmpl_sid=%d targs=%zu\n",
+                        (int)sd9->name_len, sd9->name, sd9->is_instance,
+                        sd9->template_sid, sd9->template_arg_count);
+                for (size_t z = 0; z < sd9->template_arg_count && z < 4; z++) {
+                    const char *an9 = "?";
+                    if (sd9->template_args[z] == RS_TY_STRUCT &&
+                        sd9->template_arg_sids[z] >= 0 &&
+                        (size_t)sd9->template_arg_sids[z] < mod->struct_count)
+                        an9 = mod->structs[sd9->template_arg_sids[z]].name;
+                    fprintf(stderr, "TRACE   arg[%zu] ty=%d sid=%d name=%s\n",
+                            z, (int)sd9->template_args[z],
+                            sd9->template_arg_sids[z], an9);
+                }
+            }
+            for (size_t ii9 = 0; ii9 < mod->trait_impl_count; ii9++) {
+                const RsTraitImpl *imp9 = &mod->trait_impls[ii9];
+                if (rs_slice_eq(imp9->trait_name, imp9->trait_len, tb, tbl))
+                    fprintf(stderr, "TRACE  impl for %.*s -> %.*s\n",
+                            (int)imp9->type_len, imp9->type_name,
+                            (int)imp9->trait_len, imp9->trait_name);
+            }
+        }
         if (any_impl_info9 && !dyn_satisfies9 && !constructed_ok9 && !(is_builtin_scalar && is_copy_clone) &&
 
 
@@ -11039,6 +11083,7 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
     inst.diverges = tpl->diverges;
 
     inst.is_unsafe = tpl->is_unsafe;
+    inst.body_unsafe = tpl->body_unsafe;
 
     inst.attrs = tpl->attrs;
 
@@ -11137,6 +11182,7 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
+            bool param_specialized = false;
             if (tpl->params[i].type_param) {
 
 
@@ -11190,6 +11236,7 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
                             inst.params[i].struct_id = abs;
+                            param_specialized = true;
 
 
 
@@ -11202,6 +11249,7 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
                             inst.params[i].struct_id = tp_sids[k];
+                            param_specialized = true;
 
 
 
@@ -11233,7 +11281,8 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
-            rs_subst_generic_type_ex(mod, &inst.params[i].type,
+            if (!param_specialized)
+                rs_subst_generic_type_ex(mod, &inst.params[i].type,
                                      &inst.params[i].struct_id,
                                      inst.params[i].type == RS_TY_ARRAY ? &inst.params[i].elem_type : NULL,
                                      inst.params[i].type == RS_TY_ARRAY ? &inst.params[i].elem_struct_id : NULL,
@@ -11261,6 +11310,14 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
+    if (getenv("CF_TRACE_TYPE") && (memmem(tpl->name, tpl->name_len, "Tree", 4) ||
+                                    memmem(tpl->name, tpl->name_len, "render", 6))) {
+        for (size_t pi9 = 0; pi9 < inst.param_count; pi9++)
+            fprintf(stderr, "TRACE  instparam[%zu] name=%.*s ty=%d sid=%d isref=%d\n",
+                    pi9, (int)inst.params[pi9].name_len, inst.params[pi9].name,
+                    (int)inst.params[pi9].type, inst.params[pi9].struct_id,
+                    inst.params[pi9].is_ref);
+    }
     inst.ret_type = tpl->ret_type;
 
 
@@ -11275,6 +11332,7 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
         inst.ret_array_len = const_args[tpl->ret_array_len_param1 - 1];
     inst.ret_array_len_param1 = tpl->ret_array_len_param1;
 
+    bool ret_specialized = false;
     if (tpl->ret_type_param) {
 
 
@@ -11292,8 +11350,7 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
                 inst.ret_struct_id = tp_sids[k];
-
-
+                ret_specialized = true;
 
                 break;
 
@@ -11311,7 +11368,8 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
-    rs_subst_generic_type_ex(mod, &inst.ret_type, &inst.ret_struct_id,
+    if (!ret_specialized)
+        rs_subst_generic_type_ex(mod, &inst.ret_type, &inst.ret_struct_id,
                               inst.ret_type == RS_TY_ARRAY ? &inst.ret_elem_type : NULL,
                               inst.ret_type == RS_TY_ARRAY ? &inst.ret_elem_struct_id : NULL,
                               inst.ret_type == RS_TY_ARRAY ? &inst.ret_array_len : NULL,
@@ -14698,6 +14756,25 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
+            if (getenv("CF_TRACE_TYPE") && memmem(tpl->name, tpl->name_len, "Tree", 4)) {
+                fprintf(stderr, "TRACE call tpl=%.*s infn=%.*s nargs=%zu ntp=%zu\n",
+                        (int)tpl->name_len, tpl->name,
+                        (int)(s_mono_cur_fn_len ? s_mono_cur_fn_len : 0),
+                        s_mono_cur_fn ? s_mono_cur_fn : "",
+                        (size_t)e->u.call.args.count, (size_t)tpl->type_param_count);
+                for (size_t z = 0; z < tpl->type_param_count; z++)
+                    fprintf(stderr, "TRACE  tp[%zu] ty=%d sid=%d\n", z,
+                            (int)tp_types[z], tp_sids[z]);
+                for (size_t z = 0; z < e->u.call.args.count; z++) {
+                    const RsExpr *a9 = e->u.call.args.items[z];
+                    RsTypeKind at9 = infer_arg_type(ctx, a9, NULL);
+                    int as9 = -1;
+                    at9 = infer_arg_type(ctx, a9, &as9);
+                    fprintf(stderr, "TRACE  arg[%zu] kind=%d ety=%d esid=%d inf=%d isid=%d\n",
+                            z, (int)a9->kind, (int)a9->type, a9->struct_id,
+                            (int)at9, as9);
+                }
+            }
             if (!has_fn_target) {
 
 
@@ -14923,6 +15000,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.diverges = tpl->diverges;
 
                     inst.is_unsafe = tpl->is_unsafe;
+                    inst.body_unsafe = tpl->body_unsafe;
+    inst.body_unsafe = tpl->body_unsafe;
 
                     inst.attrs = tpl->attrs;
 
@@ -17550,6 +17629,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.diverges = tpl->diverges;
 
                     inst.is_unsafe = tpl->is_unsafe;
+                    inst.body_unsafe = tpl->body_unsafe;
+    inst.body_unsafe = tpl->body_unsafe;
 
                     inst.attrs = tpl->attrs;
 

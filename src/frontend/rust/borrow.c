@@ -2,6 +2,7 @@
 #include "diag.h"
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 typedef enum {
     RS_STATE_UNINIT = 0,
@@ -614,7 +615,16 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                                                     (size_t)base->struct_id < ctx->mod->ptr_count &&
                                                     ctx->mod->ptrs[base->struct_id].is_mut)
                                      : slot_mut;
-            if (!mutable)
+            if (!mutable) {
+                if (getenv("CF_TRACE_BORROW")) {
+                    fprintf(stderr, "TRACE borrow-bad fn=%s var=%.*s binding=%u slots=%zu muts=",
+                            s_borrow_fn ? s_borrow_fn : "",
+                            (int)base->u.var.len, base->u.var.name,
+                            base->binding, ctx->count);
+                    for (size_t si9 = 0; si9 < ctx->count; si9++)
+                        fprintf(stderr, "%d", ctx->slots[si9].is_mut ? 1 : 0);
+                    fprintf(stderr, "\n");
+                }
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "cannot borrow immutable variable as mutable (fn=%s var=%.*s type=%d/%d slot_mut=%d ptr_mut=%d)",
                                        s_borrow_fn ? s_borrow_fn : "",
@@ -624,6 +634,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                                        base->type == RS_TY_PTR && base->struct_id >= 0 &&
                                        (size_t)base->struct_id < ctx->mod->ptr_count
                                            ? (int)ctx->mod->ptrs[base->struct_id].is_mut : -1);
+            }
         }
         borrow_expr(ctx, e->u.borrow.expr, false);
         break;
@@ -857,6 +868,7 @@ void rs_borrow_check_crate(RsModule *mod, int crate) {
             const RsFn *fn = &mod->fns[i];
             if ((pass == 0) != borrow_is_closure_fn(fn)) continue;
             if (fn->is_test && !mod->test_mode) continue;
+            if (fn->type_param_count > 0) continue;
             if (!rs_module_crate_active(fn->module_id)) continue;
             if (rs_module_crate_index(fn->module_id) != crate) continue;
             borrow_check_fn(mod, fn);

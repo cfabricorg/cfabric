@@ -421,7 +421,7 @@ static bool is_known_builtin_trait(const char *name, size_t len) {
         "LowerHex", "UpperHex", "Octal", "LowerExp", "UpperExp", "Pointer",
         "Write", "Send", "Sync", "Extend", "FromStr", "ToString", "Future",
         "Stream", "Serialize", "Deserialize", "Visitor", "Wake", "Fn",
-        "FnMut", "FnOnce", "Unpin", "Sized", "Any", "Error"
+        "FnMut", "FnOnce", "Unpin", "Sized", "UnwindSafe", "RefUnwindSafe", "UnwindSafe", "RefUnwindSafe", "Any", "Error"
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if (strlen(names[i]) == len && memcmp(names[i], name, len) == 0)
@@ -568,6 +568,31 @@ static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
                                                 fpd9->fn_arg_sids[pi9]);
                 }
                 break;
+            }
+        }
+    }
+    if (e->kind == RS_EXPR_PATH && e->u.path.is_call &&
+        ty == RS_TY_STRUCT && sid >= 0 &&
+        (size_t)sid < mod->struct_count &&
+        e->u.path.args.count == 1 &&
+        (RS_STR_EQ(e->u.path.member, e->u.path.member_len, "new") ||
+         RS_STR_EQ(e->u.path.member, e->u.path.member_len, "pin") ||
+         RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from"))) {
+        const RsStructDef *bsd9 = &mod->structs[sid];
+        if (type_name_starts_with_ident(bsd9->name, bsd9->name_len, "Box") &&
+            bsd9->template_arg_count >= 1) {
+            RsTypeKind aty9 = bsd9->template_args[0];
+            int asid9 = bsd9->template_arg_sids[0];
+            RsExpr *arg9 = e->u.path.args.items[0];
+            if (aty9 == RS_TY_SLICE && asid9 >= 0 &&
+                (size_t)asid9 < mod->slice_count) {
+                RsTypeKind ety9 = mod->slices[asid9].elem_type;
+                int esid9 = mod->slices[asid9].elem_struct_id;
+                if (arg9->kind == RS_EXPR_ARRAY_LIT) {
+                    for (size_t ai9 = 0; ai9 < arg9->u.array_lit.elems.count; ai9++)
+                        contextualize_expr(mod, arg9->u.array_lit.elems.items[ai9],
+                                           ety9, esid9);
+                }
             }
         }
     }
@@ -1673,6 +1698,35 @@ static bool check_simd_intrinsic(RsCheckCtx *ctx, RsExpr *e) {
     else if (RS_STR_EQ(n, nl, "vshrq_n_u8")) { ret = "uint8x16_t"; argc = 2; }
     else if (RS_STR_EQ(n, nl, "vextq_u8")) { ret = "uint8x16_t"; argc = 3; }
     else if (RS_STR_EQ(n, nl, "vqtbl1q_u8")) { ret = "uint8x16_t"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm_set1_epi8")) { ret = "__m128i"; argc = 1; }
+    else if (RS_STR_EQ(n, nl, "_mm_load_si128")) { ret = "__m128i"; argc = 1; }
+    else if (RS_STR_EQ(n, nl, "_mm_loadu_si128")) { ret = "__m128i"; argc = 1; }
+    else if (RS_STR_EQ(n, nl, "_mm_cmpeq_epi8")) { ret = "__m128i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm_movemask_epi8")) { rk = RS_TY_I32; argc = 1; }
+    else if (RS_STR_EQ(n, nl, "_mm_and_si128")) { ret = "__m128i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm_or_si128")) { ret = "__m128i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm_srli_epi16")) { ret = "__m128i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm_alignr_epi8")) { ret = "__m128i"; argc = 3; }
+    else if (RS_STR_EQ(n, nl, "_mm_shuffle_epi8")) { ret = "__m128i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm_extract_epi8")) { rk = RS_TY_I32; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm_extract_epi64")) { rk = RS_TY_I64; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm256_set1_epi8")) { ret = "__m256i"; argc = 1; }
+    else if (RS_STR_EQ(n, nl, "_mm256_load_si256")) { ret = "__m256i"; argc = 1; }
+    else if (RS_STR_EQ(n, nl, "_mm256_loadu_si256")) { ret = "__m256i"; argc = 1; }
+    else if (RS_STR_EQ(n, nl, "_mm256_cmpeq_epi8")) { ret = "__m256i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm256_movemask_epi8")) { rk = RS_TY_I32; argc = 1; }
+    else if (RS_STR_EQ(n, nl, "_mm256_and_si256")) { ret = "__m256i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm256_or_si256")) { ret = "__m256i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm256_srli_epi16")) { ret = "__m256i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm256_alignr_epi8")) { ret = "__m256i"; argc = 3; }
+    else if (RS_STR_EQ(n, nl, "_mm256_shuffle_epi8")) { ret = "__m256i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm256_permute2x128_si256")) { ret = "__m256i"; argc = 3; }
+    else if (RS_STR_EQ(n, nl, "_mm256_permute4x64_epi64")) { ret = "__m256i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm256_broadcastsi128_si256")) { ret = "__m256i"; argc = 1; }
+    else if (RS_STR_EQ(n, nl, "_mm256_unpacklo_epi8")) { ret = "__m256i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm256_unpackhi_epi8")) { ret = "__m256i"; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm256_extract_epi64")) { rk = RS_TY_I64; argc = 2; }
+    else if (RS_STR_EQ(n, nl, "_mm256_extract_epi8")) { rk = RS_TY_I32; argc = 2; }
     else return false;
     RS_SHIM(RS_SHIM_CHECK_CORE_SIMD_INTRINSICS, e->span);
     for (size_t i = 0; i < e->u.call.args.count; i++)
@@ -2887,7 +2941,6 @@ static bool find_poll_ready_payload_expr(const RsExpr *e, RsTypeKind *out_ty,
 static int iter_option_enum(RsModule *mod, RsTypeKind ty, int sid) {
     return find_or_intern_option_enum(mod, ty, sid);
 }
-
 static int push_iter_type(RsModule *mod, RsIterDef def) {
     if (def.kind == RS_ITER_RANGE) {
         for (size_t i = 0; i < mod->iter_count; i++) {
@@ -2927,6 +2980,21 @@ static int push_iter_type(RsModule *mod, RsIterDef def) {
     mod->structs[mod->struct_count++] = sd;
     mod->iters[mod->iter_count++] = def;
     return sid;
+}
+
+static int rs_intern_chars_iter(RsModule *mod) {
+    for (size_t i = 0; i < mod->iter_count; i++) {
+        const RsIterDef *d = &mod->iters[i];
+        if (d->kind == RS_ITER_CHARS && d->item_type == RS_TY_U32)
+            return d->struct_id;
+    }
+    RsIterDef def;
+    memset(&def, 0, sizeof(def));
+    def.kind = RS_ITER_CHARS;
+    def.item_type = RS_TY_U32;
+    def.item_sid = -1;
+    def.option_enum = iter_option_enum(mod, RS_TY_U32, -1);
+    return push_iter_type(mod, def);
 }
 
 int rs_intern_split_ws_iter(RsModule *mod) {
@@ -4693,7 +4761,9 @@ static bool type_has_trait_for_dispatch(const RsModule *mod,
         if ((RS_STR_EQ(bn, bl, "Send")) ||
             (RS_STR_EQ(bn, bl, "Sync")) ||
             (RS_STR_EQ(bn, bl, "Sized")) ||
-            (RS_STR_EQ(bn, bl, "Unpin")))
+            (RS_STR_EQ(bn, bl, "Unpin")) ||
+            (RS_STR_EQ(bn, bl, "UnwindSafe")) ||
+            (RS_STR_EQ(bn, bl, "RefUnwindSafe")))
             return true;
         if (type_has_trait_for_dispatch(mod, bn, bl, type_name, type_len,
                                         depth + 1))
@@ -4712,7 +4782,7 @@ static bool type_has_trait_for_dispatch(const RsModule *mod,
         static const char *const prim_traits[] = {
             "Copy", "Clone", "PartialEq", "Eq", "PartialOrd", "Ord",
             "Hash", "Debug", "Display", "Default", "Send", "Sync",
-            "Unpin", "Sized"
+            "Unpin", "Sized", "UnwindSafe", "RefUnwindSafe"
         };
         for (size_t pi = 0; pi < sizeof(prim_traits) / sizeof(prim_traits[0]); pi++)
             if (strlen(prim_traits[pi]) == trait_len &&
@@ -5560,6 +5630,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 all_ok = false;
                         if (all_ok) {
                             size_t mlen = 0;
+                            if (getenv("CF_TRACE_TYPE") && tpl && memmem(tpl->name, tpl->name_len, "Tree", 4))
+                                fprintf(stderr, "TRACE check-site 5563 tpl=%.*s\n", (int)tpl->name_len, tpl->name);
                             const char *mname = rs_mono_instantiate_fn(
                                 ctx->mod, tpl->module_id, tpl_idx, tpt, tpsid,
                                 tpnet, tpnesid, tpnal, NULL, &mlen);
@@ -6962,6 +7034,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                     int tpl_idx = fn->template_fidx;
                     int owner = fn->module_id;
                     size_t mlen = 0;
+                    if (getenv("CF_TRACE_TYPE") && fn && memmem(fn->name, fn->name_len, "Tree", 4))
+                        fprintf(stderr, "TRACE check-site 6965 tpl=%.*s\n", (int)fn->name_len, fn->name);
                     const char *mname = rs_mono_instantiate_fn(
                         ctx->mod, owner, tpl_idx, nargs, nsids, netys,
                         nesids, nalens, fn->template_const_args, &mlen);
@@ -7135,6 +7209,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                                : (int)(fn - ctx->mod->fns);
                 int owner7 = fn->module_id;
                 size_t mlen7 = 0;
+                if (getenv("CF_TRACE_TYPE") && fn && memmem(fn->name, fn->name_len, "Tree", 4))
+                    fprintf(stderr, "TRACE check-site 7138 tpl=%.*s\n", (int)fn->name_len, fn->name);
                 const char *mname7 = rs_mono_instantiate_fn(
                     ctx->mod, owner7, tpl_idx7, gt7, gs7, ge7, ges7, ga7,
                     fn->template_const_args, &mlen7);
@@ -7518,6 +7594,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 all9 = false;
                         if (all9) {
                             size_t mlen9 = 0;
+                            if (getenv("CF_TRACE_TYPE") && tpl9 && memmem(tpl9->name, tpl9->name_len, "Tree", 4))
+                                fprintf(stderr, "TRACE check-site 7521 tpl=%.*s\n", (int)tpl9->name_len, tpl9->name);
                             const char *mname9 = rs_mono_instantiate_fn(
                                 ctx->mod, tpl9->module_id, tpl_idx9, ta9, ts9,
                                 te9, tes9, tal9, NULL, &mlen9);
@@ -8939,6 +9017,23 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
         }
+        if (base_ty == RS_TY_STRUCT && base_sid >= 0 &&
+            (size_t)base_sid < ctx->mod->struct_count &&
+            type_name_starts_with_ident(ctx->mod->structs[base_sid].name,
+                                        ctx->mod->structs[base_sid].name_len,
+                                        "String")) {
+            if (e->u.index.is_range) {
+                bool range_mut = check_expr_is_mut_place(ctx, e->u.index.base);
+                e->type = RS_TY_SLICE;
+                e->elem_type = RS_TY_U8;
+                e->elem_struct_id = -1;
+                e->struct_id = rs_intern_slice(ctx->mod, RS_TY_U8, -1, range_mut);
+            } else {
+                e->type = RS_TY_U8;
+                e->struct_id = -1;
+            }
+            break;
+        }
         if (base_ty != RS_TY_ARRAY && base_ty != RS_TY_SLICE) {
             bool container_struct = false;
             if (base_ty == RS_TY_STRUCT && base_sid >= 0 &&
@@ -9818,6 +9913,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 ga6[ti6] = 0;
                             }
                             size_t mlen6 = 0;
+                            if (getenv("CF_TRACE_TYPE") && ifn4 && memmem(ifn4->name, ifn4->name_len, "Tree", 4))
+                                fprintf(stderr, "TRACE check-site 9821 tpl=%.*s\n", (int)ifn4->name_len, ifn4->name);
                             const char *mname6 = rs_mono_instantiate_fn(
                                 ctx->mod, ifn4->module_id,
                                 (int)(ifn4 - ctx->mod->fns),
@@ -10732,9 +10829,27 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 RsExpr *arg = e->u.path.args.items[0];
                 check_expr(ctx, arg);
                 if (arg->type != RS_TY_PTR || arg->struct_id < 0 ||
-                    (size_t)arg->struct_id >= ctx->mod->ptr_count)
+                    (size_t)arg->struct_id >= ctx->mod->ptr_count) {
+                    if (getenv("CF_TRACE_TYPE")) {
+                        const RsExpr *ra = arg;
+                        while (ra && (ra->kind == RS_EXPR_BORROW || ra->kind == RS_EXPR_UNARY))
+                            ra = ra->kind == RS_EXPR_BORROW ? ra->u.borrow.expr : ra->u.unary.operand;
+                        fprintf(stderr, "TRACE from_raw argkind=%d ty=%d sid=%d rootkind=%d rootvar=%.*s\n",
+                                (int)arg->kind, (int)arg->type, arg->struct_id,
+                                ra ? (int)ra->kind : -1,
+                                ra && ra->kind == RS_EXPR_VAR ? (int)ra->u.var.len : 0,
+                                ra && ra->kind == RS_EXPR_VAR ? ra->u.var.name : "");
+                        if (ra && ra->kind == RS_EXPR_VAR &&
+                            ra->binding < ctx->sym_count)
+                            fprintf(stderr, "TRACE from_raw symty=%d symsid=%d symname=%.*s\n",
+                                    (int)ctx->syms[ra->binding].type,
+                                    ctx->syms[ra->binding].struct_id,
+                                    (int)ctx->syms[ra->binding].len,
+                                    ctx->syms[ra->binding].name);
+                    }
                     rs_check_error_at(e->span.line, e->span.col,
                                            "Box::from_raw expects a raw pointer");
+                }
                 const RsPtrDef *pd = &ctx->mod->ptrs[arg->struct_id];
                 int box_tpl = rs_find_struct(ctx->mod, "Box", 3);
                 int bsid = rs_intern_generic_struct1(ctx->mod, box_tpl, pd->elem_type,
@@ -10901,6 +11016,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                     ga5[ti5] = 0;
                 }
                 size_t mlen5 = 0;
+                if (getenv("CF_TRACE_TYPE") && fn && memmem(fn->name, fn->name_len, "Tree", 4))
+                    fprintf(stderr, "TRACE check-site 10904 tpl=%.*s\n", (int)fn->name_len, fn->name);
                 const char *mname5 = rs_mono_instantiate_fn(
                     ctx->mod, fn->module_id, (int)(fn - ctx->mod->fns),
                     gt5, gs5, ge5, ges5, ga5, NULL, &mlen5);
@@ -14092,18 +14209,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     if (cpd->elem_type == RS_TY_STRUCT && cpd->elem_struct_id >= 0 &&
                         (size_t)cpd->elem_struct_id < ctx->mod->struct_count) {
                         const RsStructDef *csd3 = &ctx->mod->structs[cpd->elem_struct_id];
+                        bool is_unsafe_cell3 =
+                            RS_STR_PREFIX(csd3->name, csd3->name_len, "UnsafeCell") &&
+                            (csd3->name_len == 10 || csd3->name[10] == '_');
                         bool is_cell3 =
                             (RS_STR_PREFIX(csd3->name, csd3->name_len, "Cell") &&
                              (csd3->name_len == 4 || csd3->name[4] == '_')) ||
-                            (RS_STR_PREFIX(csd3->name, csd3->name_len, "UnsafeCell") &&
-                             (csd3->name_len == 10 || csd3->name[10] == '_'));
+                            is_unsafe_cell3;
                         if (is_cell3 && csd3->is_instance &&
                             csd3->template_arg_count >= 1 &&
                             !rs_type_is_unresolved(csd3->template_args[0])) {
-                            e->type = csd3->template_args[0];
-                            e->struct_id = csd3->template_arg_sids[0];
-                            e->elem_type = csd3->template_arg_elem_types[0];
-                            e->elem_struct_id = csd3->template_arg_elem_sids[0];
+                            if (is_unsafe_cell3) {
+                                e->type = RS_TY_PTR;
+                                e->struct_id = rs_intern_ptr(ctx->mod,
+                                    csd3->template_args[0],
+                                    csd3->template_arg_sids[0], true);
+                                e->elem_type = csd3->template_args[0];
+                                e->elem_struct_id = csd3->template_arg_sids[0];
+                            } else {
+                                e->type = csd3->template_args[0];
+                                e->struct_id = csd3->template_arg_sids[0];
+                                e->elem_type = csd3->template_arg_elem_types[0];
+                                e->elem_struct_id = csd3->template_arg_elem_sids[0];
+                            }
                             cell_get = true;
                         }
                     }
@@ -14803,10 +14931,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if ((recv->type == RS_TY_SLICE || recv->type == RS_TY_ARRAY) &&
             e->u.method_call.args.count == 0 &&
             RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len, "chars")) {
-            e->type = RS_TY_SLICE;
-            e->elem_type = RS_TY_U32;
-            e->elem_struct_id = -1;
-            e->struct_id = rs_intern_slice(ctx->mod, RS_TY_U32, -1, false);
+            e->type = RS_TY_STRUCT;
+            e->struct_id = rs_intern_chars_iter(ctx->mod);
             break;
         }
         if ((recv->type == RS_TY_SLICE || recv->type == RS_TY_ARRAY) &&
@@ -17911,8 +18037,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     } else if (ac == 0 && RS_STR_EQ(mn, ml, "is_empty")) {
                         rty = RS_TY_BOOL; matched = true;
                     } else if (ac == 0 && RS_STR_EQ(mn, ml, "chars")) {
-                        rty = RS_TY_SLICE;
-                        rsid = rs_intern_slice(ctx->mod, RS_TY_U32, -1, false);
+                        rty = RS_TY_STRUCT;
+                        rsid = rs_intern_chars_iter(ctx->mod);
                         matched = true;
                     } else if ((ac == 0 && ((RS_STR_EQ(mn, ml, "iter")) ||
                                             (RS_STR_EQ(mn, ml, "iter_mut")))) ||
@@ -18336,6 +18462,31 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->u.method_call.recv_struct_id = recv->struct_id;
                 break;
             }
+            {
+                int chars_sid = -1;
+                if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+                    (size_t)recv->struct_id < ctx->mod->struct_count &&
+                    RS_STR_PREFIX(ctx->mod->structs[recv->struct_id].name,
+                                  ctx->mod->structs[recv->struct_id].name_len, "String"))
+                    chars_sid = recv->struct_id;
+                else if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                         (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                         ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_STRUCT &&
+                         ctx->mod->ptrs[recv->struct_id].elem_struct_id >= 0 &&
+                         (size_t)ctx->mod->ptrs[recv->struct_id].elem_struct_id < ctx->mod->struct_count &&
+                         RS_STR_PREFIX(ctx->mod->structs[ctx->mod->ptrs[recv->struct_id].elem_struct_id].name,
+                                       ctx->mod->structs[ctx->mod->ptrs[recv->struct_id].elem_struct_id].name_len,
+                                       "String"))
+                    chars_sid = ctx->mod->ptrs[recv->struct_id].elem_struct_id;
+                if (chars_sid >= 0 &&
+                    e->u.method_call.args.count == 0 &&
+                    RS_STR_EQ(mn, ml, "chars")) {
+                    e->type = RS_TY_STRUCT;
+                    e->struct_id = rs_intern_chars_iter(ctx->mod);
+                    e->u.method_call.recv_struct_id = chars_sid;
+                    break;
+                }
+            }
             if (e->u.method_call.args.count == 1 &&
                 recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
                 (size_t)recv->struct_id < ctx->mod->struct_count &&
@@ -18344,6 +18495,17 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 /* String::push_str is lowered against the stored
                  * length in method()'s container block; keep the
                  * METHOD_CALL instead of erasing it to DEFAULT. */
+                check_expr(ctx, e->u.method_call.args.items[0]);
+                e->type = RS_TY_VOID;
+                e->struct_id = -1;
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                break;
+            }
+            if (e->u.method_call.args.count == 1 &&
+                recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+                (size_t)recv->struct_id < ctx->mod->struct_count &&
+                RS_STR_PREFIX(ctx->mod->structs[recv->struct_id].name, ctx->mod->structs[recv->struct_id].name_len, "String") &&
+                RS_STR_EQ(mn, ml, "push")) {
                 check_expr(ctx, e->u.method_call.args.items[0]);
                 e->type = RS_TY_VOID;
                 e->struct_id = -1;
@@ -18364,11 +18526,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 if (rkind == RS_TY_STRUCT && rsid2 >= 0 &&
                     (size_t)rsid2 < ctx->mod->struct_count) {
                     const RsStructDef *csd2 = &ctx->mod->structs[rsid2];
+                    bool is_unsafe_cell2 =
+                        RS_STR_PREFIX(csd2->name, csd2->name_len, "UnsafeCell") &&
+                        (csd2->name_len == 10 || csd2->name[10] == '_');
                     bool is_cell =
                         (RS_STR_PREFIX(csd2->name, csd2->name_len, "Cell") &&
                          (csd2->name_len == 4 || csd2->name[4] == '_')) ||
-                        (RS_STR_PREFIX(csd2->name, csd2->name_len, "UnsafeCell") &&
-                         (csd2->name_len == 10 || csd2->name[10] == '_'));
+                        is_unsafe_cell2;
                     bool is_get = RS_STR_EQ(mn, ml, "get");
                     bool is_get_mut = RS_STR_EQ(mn, ml, "get_mut");
                     bool is_set = RS_STR_EQ(mn, ml, "set");
@@ -18388,7 +18552,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         if (is_set) {
                             e->type = RS_TY_VOID;
                             e->struct_id = -1;
-                        } else if (is_get_mut) {
+                        } else if (is_get_mut || (is_get && is_unsafe_cell2)) {
                             e->type = RS_TY_PTR;
                             e->struct_id = rs_intern_ptr(ctx->mod,
                                 ity == RS_TY_INFER ? RS_TY_U8 : ity, isid, true);
@@ -20403,7 +20567,7 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
     memset(&ctx, 0, sizeof(ctx));
     ctx.mod = mod;
     ctx.fn = fn;
-    ctx.unsafe_context = fn->is_unsafe;
+    ctx.unsafe_context = fn->is_unsafe || fn->body_unsafe;
     if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_")) {
         for (size_t j = 0; j < fn->param_count; j++) {
             RsParam *p = &fn->params[j];
@@ -20590,6 +20754,10 @@ static void check_trait_impls(RsModule *mod) {
             }
             if (is_builtin_any_trait_name(sn, sl)) continue;
             if (is_builtin_any_trait_name(suf, suflen)) continue;
+            if (getenv("CF_TRACE_TYPE"))
+                fprintf(stderr, "TRACE supertrait-fail trait=%.*s super=%.*s line=%d\n",
+                        (int)td2->name_len, td2->name, (int)sl, sn,
+                        td2->span.line);
             rs_check_error_at(td2->span.line, td2->span.col,
                                    "unknown supertrait '%.*s'", (int)sl, sn);
         }
@@ -20609,10 +20777,16 @@ static void check_trait_impls(RsModule *mod) {
         }
         const RsTraitDef *td = &mod->traits[tid];
         if (ti->negative) continue;
-        if (td->is_unsafe != ti->is_unsafe)
+        if (td->is_unsafe != ti->is_unsafe) {
+            if (getenv("CF_TRACE_TYPE"))
+                fprintf(stderr, "TRACE unsafe-fail trait=%.*s type=%.*s td_unsafe=%d ti_unsafe=%d line=%d\n",
+                        (int)ti->trait_len, ti->trait_name,
+                        (int)ti->type_len, ti->type_name,
+                        td->is_unsafe, ti->is_unsafe, ti->span.line);
             rs_check_error_at(ti->span.line, ti->span.col,
                                    td->is_unsafe ? "trait requires unsafe impl"
                                                  : "unexpected unsafe impl for safe trait");
+        }
         if (rs_parse_type_name(ti->type_name, ti->type_len) != RS_TY_INFER &&
             !ti->method_prefix) {
             bool concrete_args = ti->trait_arg_count > 0;
@@ -20633,9 +20807,10 @@ static void check_trait_impls(RsModule *mod) {
                         other->trait_arg_sids[k] != ti->trait_arg_sids[k])
                         same_args = false;
                 if (same_args && rs_slice_eq(other->trait_name, other->trait_len, ti->trait_name, ti->trait_len) &&
-                    rs_slice_eq(other->type_name, other->type_len, ti->type_name, ti->type_len))
+                    rs_slice_eq(other->type_name, other->type_len, ti->type_name, ti->type_len) &&
+                    ti->span.pos != other->span.pos)
                     rs_check_error_at(ti->span.line, ti->span.col,
-                                           "duplicate generic trait implementation");
+                                      "duplicate generic trait implementation");
             }
         }
         for (size_t m = 0; m < td->method_count; m++) {
@@ -20709,10 +20884,18 @@ static void check_trait_impls(RsModule *mod) {
                 if (!matched_overload)
                     rs_check_error_at(fn->span.line, fn->span.col, "trait return type mismatch");
             }
-            if (fn->is_unsafe != sig->is_unsafe)
+            if (fn->is_unsafe != sig->is_unsafe) {
+                if (getenv("CF_TRACE_TYPE"))
+                    fprintf(stderr, "TRACE safety-fail trait=%.*s type=%.*s method=%.*s fnunsafe=%d sigunsafe=%d fn=%.*s line=%d\n",
+                            (int)ti->trait_len, ti->trait_name,
+                            (int)ti->type_len, ti->type_name,
+                            (int)sig->name_len, sig->name,
+                            fn->is_unsafe, sig->is_unsafe,
+                            (int)fn->name_len, fn->name, fn->span.line);
                 rs_check_error_at(fn->span.line, fn->span.col,
                                        "method '%.*s' safety differs from trait declaration",
                                        (int)sig->name_len, sig->name);
+            }
             if (fn->param_count != sig->param_count) {
                 rs_check_error_at(fn->span.line, fn->span.col,
                                        "method '%.*s::%.*s' has %zu parameter(s), trait '%.*s' expects %zu",

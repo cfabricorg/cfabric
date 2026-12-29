@@ -1,6 +1,7 @@
 #include "internal.h"
 #include "diag.h"
 #include "cfabric_ir.h"
+#include <stdlib.h>
 
 /* First-class Rust frontend entry point (CF_FRONTEND_RUST).
  * Lowers the typed, borrow-checked, folded AST directly to netlist IR
@@ -28,8 +29,12 @@ void rust_compile_pipeline(const char *source, const char *path) {
     RsModule mod;
     rs_module_init(&mod);
     rs_set_parse_path(path);
+    const char *tr9 = getenv("CF_RUST_TRACE");
+    if (tr9 && *tr9) { fprintf(stderr, "TRACE parse-start %s\n", path); fflush(stderr); }
     rs_parse_program(source, path, &mod);
+    if (tr9 && *tr9) { fprintf(stderr, "TRACE parse-done\n"); fflush(stderr); }
     rs_mono_module(&mod);
+    if (tr9 && *tr9) { fprintf(stderr, "TRACE mono-done\n"); fflush(stderr); }
     if (rs_check_cache_active() && !mod.test_mode) {
         /* cfpkg check mode: run per-crate frontend analysis so completed
          * dependency crates can be cached as trusted. No machine-code lowering

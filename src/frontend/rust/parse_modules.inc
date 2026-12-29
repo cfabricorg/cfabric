@@ -767,6 +767,16 @@ static unsigned mparse_visibility(RsLexer *lex) {
 }
 
 static void mskip_braces(RsLexer *lex) {
+    if (mcur(lex)->kind != RS_TOK_LBRACE) {
+        fprintf(stderr, "TRACE BADBRACE scanmod=%d path=%s line=%d col=%d tok=%s\n",
+                s_mg_scan_current_module,
+                (s_mg_scan_current_module >= 0 && s_mg_scan_current_module < s_mg.module_count &&
+                 s_mg.modules[s_mg_scan_current_module].path)
+                    ? s_mg.modules[s_mg_scan_current_module].path : "?",
+                mcur(lex)->span.line, mcur(lex)->span.col,
+                rs_tok_name(mcur(lex)->kind));
+        fflush(stderr);
+    }
     RsTok open = mexpect_tok(lex, RS_TOK_LBRACE, "'{'");
     (void)open;
     int depth = 1;
@@ -1009,6 +1019,8 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
             fprintf(stderr, "TRACE expand-module %s\n", candidate ? candidate : "(inline)");
             fflush(stderr);
         }
+        source = mg_expand_bitflags(&mod->arena, source);
+        source = mg_expand_bitflags(&mod->arena, source);
         const char *expanded = expand_macro_rules(source, &mod->arena);
         if (cf_safe_getenv("CF_RUST_TRACE")) {
             fprintf(stderr, "TRACE expanded-module %s\n", candidate ? candidate : "(inline)");
@@ -1214,6 +1226,16 @@ static void mscan_extern_block(RsModule *mod, RsLexer *lex, int module_id,
 static void mg_scan_module(RsModule *mod, int module_id) {
     s_mg_scan_current_module = module_id;
     RsMgModule *module = &s_mg.modules[module_id];
+    if (module->path && module->source) {
+        const char *ds9 = cf_safe_getenv("CF_DUMP_SUBSTR");
+        if (ds9 && strstr(module->path, ds9)) {
+            char dp9[256];
+            snprintf(dp9, sizeof(dp9), "/tmp/opencode/mod_%d_dump.rs", module_id);
+            FILE *df = fopen(dp9, "w");
+            if (df) { fputs(module->source, df); fclose(df); }
+            fprintf(stderr, "TRACE DUMPMOD %d %s len=%zu\n", module_id, module->path, strlen(module->source));
+        }
+    }
     if (cf_safe_getenv("CF_RUST_TRACE")) {
         fprintf(stderr, "TRACE scan-module %d %s%s len=%zu\n", module_id,
                 module->path ? module->path : "(inline)",
@@ -1221,7 +1243,8 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 module->source ? strlen(module->source) : 0);
         fflush(stderr);
         if ((module_id == 2 || module_id == 50 || module_id == 45 ||
-             module_id == 43 || module_id == 48 || module_id == 52) &&
+             module_id == 43 || module_id == 48 || module_id == 52 ||
+             (module->path && strstr(module->path, "iocraft-0.9.7/src/event.rs"))) &&
             module->source) {
             char dp[64];
             snprintf(dp, sizeof(dp), "/tmp/opencode/mod%d.rs", module_id);
@@ -1721,7 +1744,8 @@ static RsModule *s_parse_current_mod;
 static int s_mg_scope_path[32];
 static int mg_lookup_scope_depth_ns(int from_module, int module, const char *name,
                                     size_t len, RsMgResolved *out, int depth,
-                                    int want, char *err, size_t errsz) {
+                                    int want, char *err, size_t errsz,
+                                    bool follow_parent) {
     if (depth > 16) return 0;
     /* Glob re-exports can form cycles and diamonds; do not revisit a
      * module already on the active lookup path. */
@@ -1775,7 +1799,8 @@ static int mg_lookup_scope_depth_ns(int from_module, int module, const char *nam
             !mg_is_descendant(from_module, module))
             continue;
         int found = mg_lookup_scope_depth_ns(from_module, use->target_module, name,
-                                             len, out, depth + 1, want, err, errsz);
+                                             len, out, depth + 1, want, err, errsz,
+                                             false);
         if (found > 0) return 1;
         if (found < 0) glob_private = 1;
         /* Glob re-exports of enum variants (`pub use Bar::*`). */
@@ -1807,12 +1832,12 @@ static int mg_lookup_scope_depth_ns(int from_module, int module, const char *nam
         }
     }
     /* Lexical scope chain: enclosing modules are in scope. */
-    {
+    if (follow_parent) {
         int parent = s_mg.modules[module].parent;
         if (parent >= 0) {
             int found = mg_lookup_scope_depth_ns(from_module, parent, name,
                                                  len, out, depth + 1, want,
-                                                 err, errsz);
+                                                 err, errsz, true);
             if (found > 0) return 1;
             if (found < 0) glob_private = 1;
         }
@@ -1827,11 +1852,17 @@ static int mg_lookup_scope_depth_ns(int from_module, int module, const char *nam
     return 0;
 }
 
+static int mg_lookup_scope_ns_ex(int from_module, int module, const char *name,
+                                 size_t len, int want, RsMgResolved *out,
+                                 char *err, size_t errsz, bool follow_parent) {
+    return mg_lookup_scope_depth_ns(from_module, module, name, len, out, 0, want,
+                                    err, errsz, follow_parent);
+}
 static int mg_lookup_scope_ns(int from_module, int module, const char *name,
                               size_t len, int want, RsMgResolved *out, char *err,
                               size_t errsz) {
     return mg_lookup_scope_depth_ns(from_module, module, name, len, out, 0, want,
-                                    err, errsz);
+                                    err, errsz, true);
 }
 
 __attribute__((unused))
@@ -1839,7 +1870,7 @@ static int mg_lookup_scope(int from_module, int module, const char *name,
                            size_t len, RsMgResolved *out, char *err,
                            size_t errsz) {
     return mg_lookup_scope_depth_ns(from_module, module, name, len, out, 0, 0,
-                                    err, errsz);
+                                    err, errsz, true);
 }
 
 /* Resolve a path from from_module. Returns 1 on success, 0 when the path is
@@ -1895,6 +1926,17 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
         RsMgResolved first;
         int found = mg_lookup_scope_ns(from_module, from_module, segs[0], lens[0],
                                        count == 1 ? (want == 2 ? 4 : want) : 2, &first, err, errsz);
+        /* A child module's parent-scope items are not unqualified in
+         * Rust; if the only hit came from an ancestor module and the
+         * name also refers to a dependency crate, resolve the crate. */
+        if (found > 0 && count > 1 && first.kind == RS_MG_ITEM_MODULE &&
+            first.home_module != from_module &&
+            mg_is_descendant(from_module, first.home_module)) {
+            int dep_ci = mg_find_crate(segs[0], lens[0]);
+            if (dep_ci >= 0 && dep_ci != crate &&
+                (s_mg.crates[crate].deps_mask & (1UL << dep_ci)))
+                found = 0;
+        }
         if (found == 0) {
             int prelude_index = mg_prelude_use(crate);
             if (prelude_index) {
@@ -2018,14 +2060,14 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
     }
     for (; idx < count; idx++) {
         RsMgResolved item;
-        int found = mg_lookup_scope_ns(from_module, module, segs[idx], lens[idx],
-                                       idx + 1 == count ? (want == 2 ? 4 : want) : 2, &item, err,
-                                       errsz);
+        int found = mg_lookup_scope_ns_ex(from_module, module, segs[idx], lens[idx],
+                                          idx + 1 == count ? (want == 2 ? 4 : want) : 2,
+                                          &item, err, errsz, false);
         if (found == 0 && idx + 1 == count && want == 2) {
 
-            found = mg_lookup_scope_ns(from_module, module, segs[idx],
+            found = mg_lookup_scope_ns_ex(from_module, module, segs[idx],
 
-                                       lens[idx], 2, &item, err, errsz);
+                                          lens[idx], 2, &item, err, errsz, false);
 
         }
 
@@ -2034,9 +2076,9 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
 
             RsMgResolved tres;
 
-            if (mg_lookup_scope_ns(from_module, module, segs[idx], lens[idx],
+            if (mg_lookup_scope_ns_ex(from_module, module, segs[idx], lens[idx],
 
-                                 4, &tres, err, errsz) > 0)
+                                      4, &tres, err, errsz, false) > 0)
 
                 item = tres;
 
@@ -2169,7 +2211,7 @@ static int mg_builtin_trait_name(const char *name, size_t len) {
         "ExactSizeIterator", "DoubleEndedIterator", "FusedIterator", "Binary",
         "LowerHex", "UpperHex", "Octal", "LowerExp", "UpperExp", "Pointer",
         "Write", "Send", "Sync", "Extend", "FromStr", "ToString", "Future",
-        "Stream", "Fn", "FnMut", "FnOnce", "Unpin", "Sized", "Any", "Error"
+        "Stream", "Fn", "FnMut", "FnOnce", "Unpin", "Sized", "UnwindSafe", "RefUnwindSafe", "UnwindSafe", "RefUnwindSafe", "Any", "Error"
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
         if (strlen(names[i]) == len && memcmp(names[i], name, len) == 0)
@@ -2671,16 +2713,60 @@ static char *mg_expand_bitflags(RsArena *arena, const char *src) {
     if (!out) cf_die(0, "out of memory");
     const char *p = src;
     while (*p) {
-        const char *hit = strstr(p, "bitflags!");
-        if (!hit) {
-            mg_buf_append(&out, &len, &cap, p, strlen(p));
-            break;
+        if (p[0] == '/' && p[1] == '/') {
+            const char *ls = p;
+            while (*p && *p != '\n') p++;
+            if (*p == '\n') p++;
+            mg_buf_append(&out, &len, &cap, ls, (size_t)(p - ls));
+            continue;
         }
+        if (p[0] == '/' && p[1] == '*') {
+            const char *ls = p;
+            p += 2;
+            int cd = 1;
+            while (*p && cd > 0) {
+                if (p[0] == '/' && p[1] == '*') { cd++; p += 2; }
+                else if (p[0] == '*' && p[1] == '/') { cd--; p += 2; }
+                else p++;
+            }
+            mg_buf_append(&out, &len, &cap, ls, (size_t)(p - ls));
+            continue;
+        }
+        if (*p == '"' || (*p == 'b' && p[1] == '"')) {
+            const char *ls = p;
+            if (*p == 'b') p++;
+            p++;
+            while (*p) {
+                if (*p == '\\' && p[1]) { p += 2; continue; }
+                if (*p == '"') { p++; break; }
+                p++;
+            }
+            mg_buf_append(&out, &len, &cap, ls, (size_t)(p - ls));
+            continue;
+        }
+        const char *q0 = p;
+        while (*q0) {
+            if (q0[0] == '/' && (q0[1] == '/' || q0[1] == '*')) break;
+            if (q0[0] == '"' || (q0[0] == 'b' && q0[1] == '"')) break;
+            if (strncmp(q0, "bitflags!", 9) == 0) break;
+            q0++;
+        }
+        if (q0 > p) {
+            mg_buf_append(&out, &len, &cap, p, (size_t)(q0 - p));
+            p = q0;
+            continue;
+        }
+        const char *hit = p;
         bool ok_start = (hit == src) || !(isalnum((unsigned char)hit[-1]) || hit[-1] == '_');
+        if (ok_start && hit > src) {
+            const char *pb = hit - 1;
+            while (pb >= src && (*pb == ' ' || *pb == '\t' || *pb == '\n' || *pb == '\r')) pb--;
+            if (pb >= src && (*pb == ':' || *pb == '$')) ok_start = false;
+        }
         const char *q = hit + 9;
         while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
         if (!ok_start || *q != '{') {
-            mg_buf_append(&out, &len, &cap, p, (size_t)((hit + 9) - p));
+            mg_buf_append(&out, &len, &cap, hit, 9);
             p = hit + 9;
             continue;
         }
@@ -2889,7 +2975,8 @@ static void mg_build_single(RsModule *mod, const char *source,
     crate->name_len = 4;
     crate->deps_mask = 0;
     const char *with_inc = mg_expand_includes(&mod->arena, source ? source : "", path, 0);
-    const char *expanded = expand_macro_rules(with_inc, &mod->arena);
+    const char *bf_inc = mg_expand_bitflags(&mod->arena, with_inc);
+    const char *expanded = expand_macro_rules(bf_inc, &mod->arena);
     char *dir = mg_path_dirname(&mod->arena, path);
     int root = mg_new_module(mod, -1, 0, "main", 4, dir, path, expanded, 1, 1);
     crate->root_module = root;

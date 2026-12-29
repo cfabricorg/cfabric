@@ -788,6 +788,7 @@ typedef struct RsFn {
     bool checked;      /* type-checked (closures can be checked on demand) */
     bool is_public;
     bool is_unsafe;
+    bool body_unsafe; /* body is lexically in an unsafe fn/block context */
     const char *extern_name;
     bool is_trait_impl; /* method defined in a trait impl (externally reachable) */
     bool export_symbol; /* referenced from another crate; must have external linkage */
@@ -883,6 +884,7 @@ typedef struct {
 
 typedef enum {
     RS_ITER_CHAR_INDICES,
+    RS_ITER_CHARS,
     RS_ITER_MAP,
     RS_ITER_FILTER,
     RS_ITER_FILTER_MAP,

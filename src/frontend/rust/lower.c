@@ -3525,7 +3525,9 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         !rs_type_is_unresolved(fn->body.tail->type))
         ret = expr_type(fn->body.tail);
     unsigned slot = 0;
-    l->result = indirect_result(l, ret) ? read_slot(scalar(RS_TY_PTR), slot++) : WIRE_NONE;
+    bool lower_is_main = l->core - g_cf.cores == g_cf.main_core_id;
+    l->result = (!lower_is_main && indirect_result(l, ret))
+                    ? read_slot(scalar(RS_TY_PTR), slot++) : WIRE_NONE;
     for (size_t j = 0; j < fn->param_count; j++) {
         const RsParam *p = &fn->params[j];
         Type t = param_type(p);

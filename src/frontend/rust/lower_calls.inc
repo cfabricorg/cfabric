@@ -33,9 +33,19 @@ static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
     bool is_main = !l->mod->test_mode && !strcmp(c->name, "main");
     if (is_main) g_cf.main_core_id = id;
     Type ret = type(fn->ret_type, fn->ret_struct_id);
+    bool main_result = false;
+    if (is_main && ret.kind == RS_TY_ENUM && ret.id >= 0 &&
+        (size_t)ret.id < l->mod->enum_count) {
+        const RsEnumDef *med = &l->mod->enums[ret.id];
+        if (rs_find_enum_variant(med, "Ok", 2) >= 0 &&
+            rs_find_enum_variant(med, "Err", 3) >= 0)
+            main_result = true;
+    }
     bool hidden = indirect_result(l, ret);
-    if (is_main && hidden) cf_micro_diag_error_at(fn->span.line, fn->span.col, "invalid main return type");
+    if (is_main && hidden && !main_result)
+        cf_micro_diag_error_at(fn->span.line, fn->span.col, "invalid main return type");
     if (is_main) ret = scalar(RS_TY_I32);
+    if (is_main) hidden = false;
     if (hidden) ret = scalar(RS_TY_VOID);
     c->ret_type = abi_type(ret);
     c->is_defined = true;
@@ -2729,11 +2739,28 @@ static void return_value(Lower *l, Value v) {
      * convert/put below; their elements now belong to the caller. */
     temp_unregister(l, v.w);
     Type ret = type(l->fn->ret_type, l->fn->ret_struct_id);
+    bool main_done = false;
     if (l->core - g_cf.cores == g_cf.main_core_id) {
+        Type declared = ret;
         ret = scalar(RS_TY_I32);
-        if (v.type.kind == RS_TY_VOID) v = value(ret, num(0));
+        if (declared.kind == RS_TY_ENUM && declared.id >= 0 &&
+            (size_t)declared.id < l->mod->enum_count && v.type.kind == RS_TY_ENUM &&
+            v.type.id >= 0 && (size_t)v.type.id < l->mod->enum_count) {
+            const RsEnumDef *med = &l->mod->enums[declared.id];
+            int okv = rs_find_enum_variant(med, "Ok", 2);
+            int errv = rs_find_enum_variant(med, "Err", 3);
+            if (okv >= 0 && errv >= 0) {
+                Wire tv = tag(l, v);
+                v = value(ret, mux(cmp(CC_EQ, tv, num(okv)), num(0), num(1)));
+                main_done = true;
+            }
+        }
+        if (!main_done && v.type.kind == RS_TY_VOID) {
+            v = value(ret, num(0));
+            main_done = true;
+        }
     }
-    v = convert(l, ret, v);
+    if (!main_done) v = convert(l, ret, v);
     if (l->result != WIRE_NONE) {
         put(l, l->result, 0, v);
         v = unit();

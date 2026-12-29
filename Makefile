@@ -1166,6 +1166,11 @@ test-swift-all: all
 	python3 tests/frontends/swift/test_swift.py --tier all --jobs $(SWIFT_TEST_JOBS)
 test-rust: all
 	python3 tests/frontends/micro/test_microrust.py
+	python3 tests/frontends/rust/test_book.py
+.PHONY: test-rust-book
+test-rust-book: $(TARGET)
+	python3 tests/frontends/rust/test_book.py
+
 .PHONY: test-cfdoc
 test-cfdoc: cfdoc
 	python3 tests/integration/test_cfdoc.py "$(filter c,$(FRONTENDS))"

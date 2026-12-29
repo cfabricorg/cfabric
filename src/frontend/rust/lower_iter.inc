@@ -101,6 +101,8 @@ static Value iter_slice_from_def(Lower *l, Value s, int def_id) {
     return value(rt, dest);
 }
 
+static Value iter_utf8_decode(Lower *l, Wire ptr, Wire pos, Binding next_out, bool want_next);
+
 static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
     if (def_id < 0 || (size_t)def_id >= l->mod->iter_count)
         return unit();
@@ -177,6 +179,34 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
                          convert(l, it, value(scalar(RS_TY_USIZE), idx))));
         mark(done_lbl);
         return get(l, v);
+    }
+    if (idf->kind == RS_ITER_CHARS) {
+        Wire ptr = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
+        Wire blen = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_LEN), 0);
+        Binding i = temporary(l, scalar(RS_TY_USIZE));
+        Binding ord = temporary(l, scalar(RS_TY_USIZE));
+        Binding cp = temporary(l, scalar(RS_TY_U32));
+        set(l, i, value(scalar(RS_TY_USIZE), num(0)));
+        set(l, ord, value(scalar(RS_TY_USIZE), num(0)));
+        set(l, cp, value(scalar(RS_TY_U32), num(0)));
+        unsigned lp = label(), have = label(), done = label();
+        mark(lp);
+        branch(OP_BRNZ, cmp(CC_GE, get(l, i).w, blen), done);
+        {
+            Binding next_out = temporary(l, scalar(RS_TY_USIZE));
+            Wire cv = iter_utf8_decode(l, ptr, get(l, i).w, next_out, true).w;
+            unsigned not_target = label();
+            branch(OP_BRZ, cmp(CC_EQ, get(l, ord).w, idx), not_target);
+            set(l, cp, value(scalar(RS_TY_U32), cv));
+            jump(done);
+            mark(not_target);
+            set(l, i, value(scalar(RS_TY_USIZE), get(l, next_out).w));
+            set(l, ord, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, ord).w, num(1))));
+        }
+        jump(lp);
+        mark(done);
+        return convert(l, type(idf->item_type, idf->item_sid),
+                       value(scalar(RS_TY_U32), get(l, cp).w));
     }
     if (idf->kind == RS_ITER_SLICE) {
         Type elem = type(idf->base_elem_type, idf->base_elem_sid);
