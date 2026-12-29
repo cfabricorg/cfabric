@@ -668,7 +668,7 @@ static Expr *primary(Parser *p) {
         if (!take(p, "]")) {
             do {
                 Expr *item = expression(p, 1);
-                if (item->type <= VOID_TYPE || item->type == STRING)
+                if (item->type <= VOID_TYPE)
                     ch_error(p, item->token, "unsupported array literal element");
                 if (elem == UNKNOWN) elem = item->type;
                 else if (elem != item->type)
@@ -1500,7 +1500,7 @@ static bool scalar_declaration(Parser *p, Stmt *s) {
         p->infer_array = saved_infer;
         if (value->kind == COMPREHENSION && !at(p, ",") && !p->promotion && !array_operand(value)) {
             Type elem_type = value->left->type;
-            if (elem_type <= VOID_TYPE || elem_type == STRING)
+            if (elem_type <= VOID_TYPE)
                 ch_error(p, value->token, "unsupported comprehension element");
             Domain *shape = ch_alloc(p, sizeof(*shape));
             shape->id = ++p->next_id;
@@ -1688,29 +1688,29 @@ static bool location_decl(Parser *p, Stmt *s) {
     return true;
 }
 
-/* `(a, b) = rhs;` snapshots the right-hand side before storing. */
+/* `(a, b) = rhs;` snapshots the right-hand side before storing. Targets
+ * may be scalars or array elements, so swaps work like Chapel. */
 static bool tuple_assignment(Parser *p, Stmt *s) {
     if (!at(p, "(")) return false;
     Scanner saved = ch_position(p);
     pop(p);
-    Lexeme names[8];
+    Expr *targets[8];
     int count = 0;
     do {
-        if (count == 8) { ch_restore_source(p, saved); return false; }
-        if (p->token.kind != IDENT) { ch_restore_source(p, saved); return false; }
-        names[count++] = pop(p);
+        if (count == 8 || p->token.kind != IDENT) { ch_restore_source(p, saved); return false; }
+        targets[count++] = expression(p, 1);
     } while (take(p, ","));
     if (count < 2 || !take(p, ")") || !take(p, "=")) {
         ch_restore_source(p, saved);
         return false;
     }
-    Symbol *targets[8];
     for (int i = 0; i < count; i++) {
-        Symbol *t = lookup(p, names[i]);
-        if (t->immutable || t->domain || t->pointer || t->procedure || t->is_tuple ||
-            t->type <= VOID_TYPE)
-            ch_error(p, names[i], "expected mutable scalar tuple targets");
-        targets[i] = t;
+        Expr *t = targets[i];
+        Symbol *sym = t->symbol;
+        bool element = t->kind == INDEX && sym && sym->domain && sym->type;
+        bool scalar = t->kind == VARIABLE && sym && !sym->domain;
+        if (!sym || sym->immutable || sym->is_tuple || sym->procedure || (!element && !scalar))
+            ch_error(p, t->token, "expected mutable scalar or array element targets");
     }
     Expr *items[8];
     Symbol *tuple = p->token.kind == IDENT ? find_symbol(p, p->token) : NULL;
@@ -1718,21 +1718,21 @@ static bool tuple_assignment(Parser *p, Stmt *s) {
         pop(p);
         int k = 0;
         for (Symbol *e = tuple->tuple_elements; e && k < count; e = e->tuple_next, k++) {
-            Expr *v = node(p, VARIABLE, names[k], e->type, NULL, NULL);
+            Expr *v = node(p, VARIABLE, targets[k]->token, e->type, NULL, NULL);
             v->symbol = e;
             items[k] = v;
         }
-        if (k != count) ch_error(p, names[0], "tuple element count mismatch");
+        if (k != count) ch_error(p, targets[0]->token, "tuple element count mismatch");
     } else {
         Expr *rhs = expression(p, 1);
         if (rhs->kind != TUPLE_LITERAL) ch_error(p, rhs->token, "expected a tuple initializer");
         int k = 0;
         for (Expr *e = rhs->left; e && k < count; e = e->next) items[k++] = e;
-        if (k != count) ch_error(p, names[0], "tuple element count mismatch");
+        if (k != count) ch_error(p, targets[0]->token, "tuple element count mismatch");
     }
     for (int i = 0; i < count; i++)
         if (items[i]->type != targets[i]->type)
-            ch_error(p, names[i], "tuple element type mismatch");
+            ch_error(p, targets[i]->token, "tuple element type mismatch");
     Symbol *temps[8];
     Stmt *first = NULL, **link = &first;
     for (int i = 0; i < count; i++) {
@@ -1744,20 +1744,18 @@ static bool tuple_assignment(Parser *p, Stmt *s) {
         d->kind = DECL;
         d->symbol = temp;
         d->value = items[i];
-        d->token = names[i];
+        d->token = targets[i]->token;
         *link = d;
         link = &d->next;
     }
     for (int i = 0; i < count; i++) {
         Stmt *a = ch_alloc(p, sizeof(*a));
         a->kind = ASSIGN;
-        a->symbol = targets[i];
+        a->symbol = targets[i]->symbol;
         a->token = (Lexeme){.kind = PUNCT, .text = "="};
-        Expr *lhs = node(p, VARIABLE, names[i], targets[i]->type, NULL, NULL);
-        lhs->symbol = targets[i];
-        Expr *rhs = node(p, VARIABLE, names[i], targets[i]->type, NULL, NULL);
+        a->target = targets[i];
+        Expr *rhs = node(p, VARIABLE, targets[i]->token, targets[i]->type, NULL, NULL);
         rhs->symbol = temps[i];
-        a->target = lhs;
         a->value = rhs;
         *link = a;
         link = &a->next;
