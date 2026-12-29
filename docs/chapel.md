@@ -6,6 +6,10 @@ and emits internal C for CFabric's existing compiler pipeline. It needs no
 external Chapel compiler. It implements a numerical subset of standard
 Chapel. The [roadmap](../src/frontend/chapel/PLAN.md) tracks compatibility.
 
+[Source-level tuning](#cfabric-extension-for-source-level-tuning) with
+`@tune` and `--gpu-tune` is an optional CFabric extension. The compiler
+only benchmarks the GPU when explicitly requested.
+
 ## Run the examples
 
 From the repository root, use the default build or build with only C
@@ -1746,9 +1750,27 @@ writes version 5 profiles that also work with the Python adapter.
 #### CFabric extension for source-level tuning
 
 `@tune` is a **CFabric-specific extension** to Chapel. It attaches choices
-to a module-level `config param`. For example, in a copy of
-[`project.chpl`](../examples/chapel/project.chpl), replace the two settings
-for a projection with eight columns.
+to a module-level `config param`. Run
+[`tuned_rows.chpl`](../examples/chapel/tuned_rows.chpl) to try three
+CUDA block sizes and three choices for rows per thread. The two
+parameters feed `@gpu.blockSize` and `@gpu.itersPerThread` directly.
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-tune \
+  --gpu-rows=4096 --gpu-cols=17 --gpu-profile-out=rows.json \
+  -o rows.ptx examples/chapel/tuned_rows.chpl
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-profile=rows.json \
+  -o replay.ptx examples/chapel/tuned_rows.chpl
+```
+
+The first command measures the nine combinations or reads a matching
+cache entry. The second rebuilds the selected PTX offline. Omitting
+both options compiles the declared defaults of 128 threads and one row
+per thread. Use a thread schedule for `@gpu.itersPerThread`.
+
+You can also compare algorithm variants. In a copy of
+[`project.chpl`](../examples/chapel/project.chpl), replace the two
+settings for a projection with eight columns.
 
 ```chapel
 config param fixedCols: int = 8;

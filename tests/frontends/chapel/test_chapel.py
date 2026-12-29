@@ -819,6 +819,13 @@ class Chapel(unittest.TestCase):
             # [3, 8, 10, 6] dotted with [4, 10, 12, 7] after scaling.
             self.assertEqual(result.stdout.strip(), "254")
 
+    def test_tuned_rows_default(self):
+        for opts, threads in (([], 128), (["-sthreads=64", "-srowsPerThread=2"], 64)):
+            result = run("--gpu=cuda", "--gpu-auto-loop", *opts, EXAMPLES / "tuned_rows.chpl")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f".reqntid {threads}, 1, 1", result.stdout)
+            self.assertNotIn("Chapel CUDA tune", result.stderr)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

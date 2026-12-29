@@ -24,6 +24,11 @@ implementations. Provide portable reference paths for conformance fixtures.
 Do not require CFabric annotations or Fab syntax in Chapel source. Extra
 ownership and race diagnostics are opt-in checks.
 
+The optional [`@tune` attribute](../../../docs/chapel.md#cfabric-extension-for-source-level-tuning)
+is CFabric-specific. Keep the equivalent command-line parameter search
+available to unmodified Chapel programs. Regular compilation must not
+benchmark hardware.
+
 ## First vertical slice
 
 The [executable ReLU test](../../../examples/chapel/relu.chpl) wraps the

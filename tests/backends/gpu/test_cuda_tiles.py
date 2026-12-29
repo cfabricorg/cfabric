@@ -1092,6 +1092,10 @@ def native_compiler_tuning(tmp, gpu):
     assert '.reqntid '+record['selected'].split('-')[1]+', 1, 1' in output.read_text()
     replay(custom)
     assert 'cache hit' in tune('--gpu-cols=8', source=custom)
+    rows = ROOT/'examples/chapel/tuned_rows.chpl'
+    report = tune('--gpu-cols=17', source=rows)
+    assert 'candidates=9' in report and '-srowsPerThread=' in report
+    replay(rows)
     batch = ROOT/'examples/chapel/project_batch.chpl'
     flags = ['--gpu-cols=17', '--gpu-batch=9']
     report = tune(*flags, source=batch)
