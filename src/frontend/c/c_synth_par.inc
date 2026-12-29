@@ -1905,14 +1905,28 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
      * float and double arrays; `-=` on the destination stays scalar. */
     bool scaled_row = g_cf.tokens[in_s].kind == TOK_KW_FLOAT ||
                       g_cf.tokens[in_s].kind == TOK_KW_DOUBLE;
-    if (scaled_row || (in_len == 19 && tok_is_arr_iv(in_s, iv_name, &n0) &&
+    /* A zip or promoted expression is a write-only map of two arrays.
+     * Share the two input streams, alias guards and exact tail below. */
+    bool pair = (in_len == 15 || (in_len == 17 && g_cf.tokens[in_s+5].kind == TOK_LPAREN &&
+                                g_cf.tokens[in_s+15].kind == TOK_RPAREN)) &&
+                tok_is_arr_iv(in_s, iv_name, &n0) && g_cf.tokens[in_s+4].kind == TOK_ASSIGN &&
+                g_cf.tokens[in_s+in_len-1].kind == TOK_SEMI;
+    if (pair || scaled_row || (in_len == 19 && tok_is_arr_iv(in_s, iv_name, &n0) &&
                        g_cf.tokens[in_s + 4].kind == TOK_PLUSEQ)) {
-        bool form_b = !scaled_row && g_cf.tokens[in_s + 5].kind == TOK_LPAREN;
+        bool form_b = !pair && !scaled_row && g_cf.tokens[in_s + 5].kind == TOK_LPAREN;
         bool one_scale = form_b || scaled_row;
         CfStr xa = {0}, ya = {0}, sa = {0}, sb = {0};
         bool sub_term = false, shape_ok = false;
         SimdRow packed = {0};
-        if (scaled_row) {
+        uint8_t pair_op = 0;
+        if (pair) {
+            uint32_t first = in_s + (in_len == 17 ? 6 : 5);
+            uint16_t op = g_cf.tokens[first + 4].kind;
+            pair_op = op == TOK_PLUS ? OP_VADD : op == TOK_MINUS ? OP_VSUB : OP_VMUL;
+            shape_ok = (op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR) &&
+                       tok_is_arr_iv(first, iv_name, &xa) && tok_is_arr_iv(first + 5, iv_name, &ya) &&
+                       sum_register(iv_loc) && (bound_is_const || sum_register(bound_loc));
+        } else if (scaled_row) {
             shape_ok = match_scaled_row(in_s, in_e - 1, iv_name, &n0, &xa, &ya, &sa,
                                         iv_loc, &packed);
         } else if (form_b) {
@@ -1953,8 +1967,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             (narrow || resolve_simd_arr(ya, iv_loc, bound_loc, &y_arr)) &&
             d_arr.base_ty == x_arr.base_ty && d_arr.base_ty == (narrow ? TY_F32 : y_arr.base_ty) &&
             (d_arr.base_ty == TY_F32 || d_arr.base_ty == TY_F64) &&
-            simd_scalar_local(sa, iv_loc, bound_loc, d_arr.base_ty, &s1_loc) &&
-            (one_scale || simd_scalar_local(sb, iv_loc, bound_loc, d_arr.base_ty, &s2_loc))) {
+            (pair || simd_scalar_local(sa, iv_loc, bound_loc, d_arr.base_ty, &s1_loc)) &&
+            (pair || one_scale || simd_scalar_local(sb, iv_loc, bound_loc, d_arr.base_ty, &s2_loc))) {
             if (scaled_row && (d_arr.base_ty != (g_cf.tokens[in_s].kind == TOK_KW_FLOAT ? TY_F32 : TY_F64) ||
                 s1_loc->global_idx >= 0 || s1_loc->type.volatile_quals || s1_loc->type.atomic_level ||
                 !sum_register(iv_loc) || (!bound_is_const && !sum_register(bound_loc)))) return false;
@@ -1964,8 +1978,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             int x_slot = alloc_temp_int_slot();
             int y_slot = alloc_temp_int_slot();
             int e_slot = alloc_temp_int_slot();
-            int vs1_sl = alloc_temp_vec_slot();
-            int vs2_sl = one_scale ? -1 : alloc_temp_vec_slot();
+            int vs1_sl = pair ? -1 : alloc_temp_vec_slot();
+            int vs2_sl = pair || one_scale ? -1 : alloc_temp_vec_slot();
             uint8_t f32f = (d_arr.base_ty == TY_F32) ? FLAG_F32 : 0;
             uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
             uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
@@ -1996,7 +2010,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             } else if (!(d_arr.is_glob && y_arr.is_glob && d_arr.id != y_arr.id)) {
                 emit_simd_alias_guard(db, yb, chunks * 16, lbl_rem_check);
             }
-            {
+            if (!pair) {
                 uint16_t s1w = coerce_wire(read_flop(s1_loc->slot), s1_loc->type, make_type(d_arr.base_ty));
                 uint16_t v1  = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT | f32f, d_arr.vec_kind,
                                          s1w, WIRE_NONE, WIRE_NONE, 0);
@@ -2022,21 +2036,23 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t dp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, d_slot);
                 uint16_t xp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, x_slot);
                 uint16_t yp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, y_slot);
-                uint16_t vs1 = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, vs1_sl);
-                uint16_t vs2 = one_scale ? WIRE_NONE
+                uint16_t vs1 = pair ? WIRE_NONE : emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, vs1_sl);
+                uint16_t vs2 = pair || one_scale ? WIRE_NONE
                              : emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, vs2_sl);
                 uint16_t halves = narrow ? emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, VEC_I8x16,
                                                       yp, WIRE_NONE, WIRE_NONE, 0) : WIRE_NONE;
                 for (int u = 0; u < chunks; u++) {
                     int32_t off = u * 16;
-                    uint16_t vd = scaled_row ? WIRE_NONE : emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, dp, WIRE_NONE, WIRE_NONE, off);
+                    uint16_t vd = pair || scaled_row ? WIRE_NONE : emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, dp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vx = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, xp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vy = narrow
                         ? emit_node(packed.fp16 ? OP_VF16_F32 : OP_VBF16_F32, FLAG_PURE | FLAG_FLOAT,
                                     VEC_F32x4, halves, WIRE_NONE, WIRE_NONE, u)
                         : emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, yp, WIRE_NONE, WIRE_NONE, off);
                     uint16_t vr;
-                    if (scaled_row) {
+                    if (pair) {
+                        vr = emit_node(pair_op, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind, vx, vy, WIRE_NONE, 0);
+                    } else if (scaled_row) {
                         /* Round the scaled value once and reuse both operands.
                          * The output is write-only, including on an in-place row. */
                         uint16_t z = emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, d_arr.vec_kind,

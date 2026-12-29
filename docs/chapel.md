@@ -98,7 +98,11 @@ arrays and their views. Use `A.domain` for indices. Use `zip` for up to
 16 same-shaped arrays, slices or one-dimensional named domains. Elements
 are paired by position even when lower bounds differ. Mutable array
 elements are writable aliases. The compiler emits one loop with no tuple
-array or intermediate product.
+array or intermediate product. For contiguous FP32 and FP64 pairs,
+the CPU vectorizer recognizes elementwise addition, subtraction and
+multiplication. It guards potential aliasing and handles a scalar tail.
+Use `--netlist` to check for `VADD`, `VSUB` or `VMUL` and compare against
+`--no-simd`.
 
 ```chapel
 var a, b, y: [0..<1024] real(32);

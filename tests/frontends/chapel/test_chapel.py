@@ -626,6 +626,24 @@ class Chapel(unittest.TestCase):
             writeln(+ reduce other);
         """, "4\n23\n46\n92\n16")
 
+    @unittest.skipUnless(platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"), "requires SIMD")
+    def test_zip_simd(self):
+        for bits in (32, 64):
+            for op, instruction, expected in (("*", "VMUL", "114"), ("+", "VADD", "95"), ("-", "VSUB", "-19")):
+                src = """
+                    proc mapPair(const ref x: [?D] real(BITS), const ref y: [D] real(BITS), ref z: [D] real(BITS)) {
+                        foreach (a,b,c) in zip(x,y,z) do c = a OP b;
+                    }
+                    const D = {0..<19};
+                    var x,y,z: [D] real(BITS);
+                    x=2.0:real(BITS); y=3.0:real(BITS);
+                    mapPair(x,y,z);
+                    writeln(+ reduce z);
+                """.replace("BITS", str(bits)).replace("OP", op)
+                for flags in ([], ["--no-simd"]):
+                    result = self.check(src, expected, "--netlist", *flags)
+                    self.assertEqual(instruction in result.stderr, not flags)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):
