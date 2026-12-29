@@ -1324,6 +1324,27 @@ static bool match_broadcast_term(uint32_t s, uint32_t e, CfStr iv_name,
     return false;
 }
 
+static bool match_int_scalar_range(uint32_t s, uint32_t e, CfStr *name,
+                                   bool *literal, int64_t *value) {
+    *literal = false;
+    *name = (CfStr){0};
+    *value = 0;
+    strip_range_parens(&s, &e);
+    bool negative = false;
+    if (s + 1 < e && g_cf.tokens[s].kind == TOK_MINUS) { negative = true; s++; }
+    if (s + 1 != e) return false;
+    if (!negative && g_cf.tokens[s].kind == TOK_IDENT) {
+        *name = tok_name(&g_cf.tokens[s]);
+        return true;
+    }
+    if (g_cf.tokens[s].kind == TOK_INT) {
+        *value = negative ? -g_cf.tokens[s].val : g_cf.tokens[s].val;
+        *literal = true;
+        return true;
+    }
+    return false;
+}
+
 static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                CfStr iv_name, LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
@@ -1543,6 +1564,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
         CfStr scalar_name = {0};
         bool literal = false;
         double literal_value = 0.0;
+        int64_t int_value = 0;
         SimdArr dst;
         LocalVar *scal = NULL;
         uint16_t aop = g_cf.tokens[in_s + 4].kind;
@@ -1552,8 +1574,11 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             integer = dst.base_ty == TY_I32 || dst.base_ty == TY_I64;
         }
         if ((fp || integer) &&
-            match_scalar_range(rs, re, &scalar_name, &literal, &literal_value) &&
-            ((fp && literal) || (!literal &&
+            (fp ? match_scalar_range(rs, re, &scalar_name, &literal, &literal_value)
+                : match_int_scalar_range(rs, re, &scalar_name, &literal, &int_value)) &&
+            !(literal && dst.base_ty == TY_I32 &&
+              (int_value < INT32_MIN || int_value > INT32_MAX)) &&
+            ((literal && (fp || integer)) || (!literal &&
              simd_scalar_local(scalar_name, iv_loc, bound_loc, dst.base_ty, &scal) &&
              scal->global_idx < 0 && !scal->type.volatile_quals && !scal->type.atomic_level))) {
             int step_e = simd_step_elems(bound_is_const, bound_c, dst.lanes, 4);
@@ -1574,7 +1599,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             uint16_t scalar_w;
             if (literal) {
                 if (dst.base_ty == TY_F32) scalar_w = emit_const_f32((float)literal_value);
-                else { int64_t bits = 0; memcpy(&bits, &literal_value, 8); scalar_w = emit_const_f64(bits); }
+                else if (dst.base_ty == TY_F64) { int64_t bits = 0; memcpy(&bits, &literal_value, 8); scalar_w = emit_const_f64(bits); }
+                else scalar_w = emit_const_int(int_value);
             } else scalar_w = read_flop(scal->slot);
             uint16_t vv = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, dst.vec_kind, scalar_w, WIRE_NONE, WIRE_NONE, 0);
             emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, vv, WIRE_NONE, WIRE_NONE, v_slot);
@@ -1856,6 +1882,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             CfStr scalar_name = {0};
             bool literal = false;
             double literal_value = 0.0;
+            int64_t int_value = 0;
             SimdArr dst, src;
             LocalVar *scal = NULL;
             bool fp = false, integer = false;
@@ -1864,12 +1891,15 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 integer = dst.base_ty == TY_I32 || dst.base_ty == TY_I64;
             }
             if ((fp || integer) &&
-                match_scalar_range(ss, se, &scalar_name, &literal, &literal_value) &&
+                (fp ? match_scalar_range(ss, se, &scalar_name, &literal, &literal_value)
+                    : match_int_scalar_range(ss, se, &scalar_name, &literal, &int_value)) &&
                 (op == TOK_PLUS || op == TOK_MINUS || (op == TOK_STAR && (literal || integer))) &&
+                !(literal && dst.base_ty == TY_I32 &&
+                  (int_value < INT32_MIN || int_value > INT32_MAX)) &&
                 resolve_simd_arr(n1, iv_loc, bound_loc, &src) &&
                 dst.elem_sz == src.elem_sz && dst.vec_kind == src.vec_kind &&
                 dst.base_ty == src.base_ty &&
-                ((fp && literal) || (!literal &&
+                ((literal && (fp || integer)) || (!literal &&
                  simd_scalar_local(scalar_name, iv_loc, bound_loc, dst.base_ty, &scal) &&
                  scal->global_idx < 0 && !scal->type.volatile_quals && !scal->type.atomic_level))) {
                 int step_e = simd_step_elems(bound_is_const, bound_c, dst.lanes, 4);
@@ -1895,7 +1925,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t scalar_w;
                 if (literal) {
                     if (dst.base_ty == TY_F32) scalar_w = emit_const_f32((float)literal_value);
-                    else { int64_t bits = 0; memcpy(&bits, &literal_value, 8); scalar_w = emit_const_f64(bits); }
+                    else if (dst.base_ty == TY_F64) { int64_t bits = 0; memcpy(&bits, &literal_value, 8); scalar_w = emit_const_f64(bits); }
+                    else scalar_w = emit_const_int(int_value);
                 } else scalar_w = read_flop(scal->slot);
                 uint16_t vs = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, dst.vec_kind,
                                         scalar_w, WIRE_NONE, WIRE_NONE, 0);
