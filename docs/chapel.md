@@ -431,6 +431,16 @@ cc -O2 -DPROJECT_HIP -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"
 /tmp/project-hip /tmp/project.hip
 ```
 
+### Rectangular GPU loops
+
+[transpose.chpl](../examples/chapel/transpose.chpl) shows a two-dimensional
+`forall (i,j) in {0..<rows, 0..<cols}`. The GPU frontend flattens this
+domain onto a one-dimensional grid. Supply read-only inputs and a single
+row-major output `y[i*cols+j]`. Bounds are nonnegative literals or
+`int(32)` arguments. The kernel uses wide element offsets and covers
+tails even when the grid has fewer threads than elements. A named local
+domain or `foreach` loop also works. This path uses elementwise scheduling.
+
 ### CUDA Tensor Core projections
 
 ```sh

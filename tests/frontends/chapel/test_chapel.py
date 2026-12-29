@@ -644,6 +644,15 @@ class Chapel(unittest.TestCase):
                     result = self.check(src, expected, "--netlist", *flags)
                     self.assertEqual(instruction in result.stderr, not flags)
 
+    def test_rectangular_gpu(self):
+        src = EXAMPLES / "transpose.chpl"
+        for target in ("cuda", "metal", "hip"):
+            opts = ["--gpu="+target, "--gpu-auto-loop"]
+            result = run(*opts, src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            code = src.read_text().replace("i*cols+j", "i*rows+j")
+            self.assertNotEqual(run(*opts, "--lang=chapel", "-e", code).returncode, 0)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

@@ -770,6 +770,8 @@ static bool grid_local(Stmt *s) {
     return !s->symbol->domain && !s->symbol->pointer;
 }
 
+#include "rect_grid.inc"
+
 static Stmt *grid_function(Parser *p) {
     if (!cf_target_gpu() || !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)) return NULL;
     if (g_cf.cli_flags & (CLI_GPU_PERSIST | CLI_GPU_RUN))
@@ -784,6 +786,15 @@ static Stmt *grid_function(Parser *p) {
     if (!entry) ch_error(p, p->token, "Chapel GPU forall needs an exported kernel");
     if (!*name) cf_gpu_set_kernel_filter(entry->symbol->name.text);
     Stmt *loop = entry->body;
+    if (loop && loop->kind == DECL && loop->domain && !loop->symbol->type && loop->next &&
+        loop->next->kind == FOR_STMT && loop->next->domain == loop->domain) loop = loop->next;
+    if (entry->symbol->type == VOID_TYPE && loop && !loop->next && loop->kind == FOR_STMT &&
+        rectangular_grid(loop)) {
+        if (p->options->tuning || p->options->schedule || g_cf.gpu_tensor_cores)
+            ch_error(p, loop->token, "rectangular GPU grid requires elementwise scheduling");
+        entry->body = loop;
+        return entry;
+    }
     if (entry->symbol->type != VOID_TYPE || !loop || loop->next || loop->kind != FOR_STMT ||
         (strcmp(loop->token.text, "forall") && strcmp(loop->token.text, "foreach")) ||
         loop->domain || loop->inclusive ||
@@ -922,6 +933,7 @@ static Expr *cuda_row_bound(Stmt *loop, int *cutoff) {
 }
 
 static void grid_loop(Parser *p, Stmt *loop) {
+    if (loop->domain) { rectangular_loop(p, loop); return; }
     if (g_cf.gpu_tensor_cores) cuda_matrix(p, loop);
     int iv = loop->symbol->id;
     emit(p, "long long ch_end = ");
@@ -1004,7 +1016,7 @@ void ch_lower(Parser *p) {
     emit(p, "extern int printf(const char *, ...);\n");
     if (p->math_used) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
                           "extern float expf(float); extern double exp(double);\n");
-    if (p->arrays) emit(p, "%s", array_runtime);
+    if (p->arrays && !grid) emit(p, "%s", array_runtime);
     for (Type t = I32; t <= F64; t++) {
         const char *ty = ctype(p, t);
         if (p->max_used[t]) emit(p, "static inline %s ch_max%d(%s a, %s b) { return a > b ? a : b; }\n", ty, t, ty, ty);
@@ -1097,8 +1109,10 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
     Parser structured = {.metal = g_cf.target_arch == ARCH_METAL, .options = options, .next_id = p.next_id};
     if ((structured.metal || g_cf.target_arch == ARCH_HIP) && !(g_cf.cli_flags & CLI_OVERFLOW)) {
         Stmt *grid = grid_function(&p);
-        if (grid && structured.metal) metal_grid(&structured, grid);
-        else if (grid) hip_matrix(&structured, grid);
+        if (grid && !grid->body->domain) {
+            if (structured.metal) metal_grid(&structured, grid);
+            else hip_matrix(&structured, grid);
+        }
     }
     g_cf.structured_grid_body = structured.code;
     cf_compile_pipeline(p.code);

@@ -945,6 +945,19 @@ def chapel_vector_cli(tmp):
             assert not row['unrolled_thread_64_ns0'] and not row['fresh_unrolled_us']
 
 
+def chapel_rectangular_grid(tmp, gpu):
+    ptx = compile_ptx(tmp/'transpose.ptx', ROOT/'examples/chapel/transpose.chpl', '--gpu-auto-loop')
+    if not gpu:
+        return
+    rows, cols = 13, 37
+    values = (C.c_float*(rows*cols))(*range(rows*cols))
+    out = (C.c_float*(rows*cols+2))(*([-1]*(rows*cols+2)))
+    for blocks, threads in ((1, 64), (8, 128)):
+        gpu.run(ptx, [values, out], [(0, 0), (1, 4), rows, cols], blocks, threads)
+        assert list(out) == [-1] + [j*rows+i for i in range(rows) for j in range(cols)] + [-1]
+    print('Rectangular Chapel transpose and grid-stride tails passed')
+
+
 def native_compiler_tuning(tmp, gpu):
     if not gpu or not sys.platform.startswith('linux'):
         return
@@ -1678,6 +1691,7 @@ def test_cuda_tiles():
         nvfp4_matrix(Path(d), gpu)
         chapel_formats(Path(d), gpu)
         chapel_schedule(Path(d), gpu)
+        chapel_rectangular_grid(Path(d), gpu)
         native_compiler_tuning(Path(d), gpu)
         chapel_tuning(Path(d), gpu)
         chapel_fusion_tuning(Path(d), gpu)
