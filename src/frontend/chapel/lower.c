@@ -1010,7 +1010,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                 emit(p, "{ int ch_read = 0; if (scanf(\"%%d\", &ch_read) != 1) { printf(\"Chapel readln failed\\n\"); exit(1); } v%d = ch_read != 0; }\n", sym->id);
             else
                 emit(p, "{ char *ch_buf = (char *)malloc(1024); if (!ch_buf) { printf(\"Chapel allocation failed\\n\"); exit(1); } "
-                        "ch_buf[0] = 0; if (scanf(\" %%1023[^\\n]\", ch_buf) != 1) ch_buf[0] = 0; v%d = ch_buf; }\n", sym->id);
+                        "ch_buf[0] = 0; if (scanf(\" %%1023s\", ch_buf) != 1) ch_buf[0] = 0; v%d = ch_buf; }\n", sym->id);
             break;
         case HALT_STMT:
             emit(p, "{ const char *ch_halt = ");
