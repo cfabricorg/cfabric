@@ -1296,6 +1296,10 @@ static void compute_const_fold(IPCore *core) {
                     bool pos_ok = pos == 1 || (n->op != OP_SUB);
                     if (pos_ok && !other_const && !s_mem_fold[other]) ok = true;
                 }
+                /* mem_ld_address() does not handle s_abs_fold bases; only
+                 * OP_CALL_IND consumes them via abs_mem_info(). */
+                if (ok && n->op != OP_CALL_IND && m->in0 != WIRE_NONE && s_abs_fold[m->in0])
+                    ok = false;
                 if (ok) s_mem_fold[w] = 1;
             }
             if (m->op != OP_CONST || (m->flags & FLAG_FLOAT)) continue;

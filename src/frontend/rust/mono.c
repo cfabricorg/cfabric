@@ -281,7 +281,7 @@ static int mono_fn_ptr_type(RsModule *mod, const RsFn *cf) {
 
 
 
-                cf->params[i].type, cf->params[i].struct_id, NULL, 0, RS_TY_INFER, -1
+                cf->params[i].type, cf->params[i].struct_id, NULL, 0, RS_TY_INFER, -1, 0, 0
 
 
 
@@ -2357,7 +2357,7 @@ static void mono_push_pat_sym(RsMonoCtx *ctx, const char *name, size_t len,
 
 
 
-    ctx->syms[ctx->sym_count++] = (RsMonoSym){ name, len, ty, sid, NULL, 0, RS_TY_INFER, -1 };
+    ctx->syms[ctx->sym_count++] = (RsMonoSym){ name, len, ty, sid, NULL, 0, RS_TY_INFER, -1, 0, 0 };
 
 
 
@@ -2861,7 +2861,7 @@ static RsTypeKind infer_closure_return(const RsMonoCtx *ctx, const RsExpr *arg,
 
 
 
-            cf->params[i].name, cf->params[i].name_len, pt, psid, NULL, 0, RS_TY_INFER, -1
+            cf->params[i].name, cf->params[i].name_len, pt, psid, NULL, 0, RS_TY_INFER, -1, 0, 0
 
 
 
@@ -18541,7 +18541,7 @@ void rs_mono_functions_from(RsModule *mod, size_t start) {
 
                     ctx.syms[ctx.sym_count++] = (RsMonoSym){
 
-                        p->name, p->name_len, sty9, ssid9, NULL, 0, RS_TY_INFER, -1
+                        p->name, p->name_len, sty9, ssid9, NULL, 0, RS_TY_INFER, -1, 0, 0
 
                     };
                 }
@@ -18750,7 +18750,7 @@ void rs_mono_module(RsModule *mod) {
                         sty9 = RS_TY_PTR;
                     }
 
-                    ctx.syms[ctx.sym_count++] = (RsMonoSym){ p->name, p->name_len, sty9, ssid9, NULL, 0, RS_TY_INFER, -1 };
+                    ctx.syms[ctx.sym_count++] = (RsMonoSym){ p->name, p->name_len, sty9, ssid9, NULL, 0, RS_TY_INFER, -1, 0, 0 };
                 }
 
 

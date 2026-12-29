@@ -257,6 +257,11 @@ else
     LIB_REAL       := $(LIB_TARGET).$(LIB_VERSION)
     LIB_ABI        := $(LIB_TARGET).$(LIB_SOVERSION)
     CFLAGS         += -fPIC -D_GNU_SOURCE
+    ifneq ($(filter riscv64%,$(shell $(CC) -dumpmachine 2>/dev/null)),)
+        # Avoid R_RISCV_PCREL_HI20 relocation overflow against .LANCHOR0
+        # in large frontends (e.g. src/frontend/v/v.c) on riscv64 GCC.
+        CFLAGS     += -fno-section-anchors
+    endif
     # Keep libm/libdl as NEEDED even though the compiler itself only reaches
     # them through dlsym: with GNU ld's default --as-needed they were dropped,
     # so a gcc-built cfabric could not resolve sin/cos/... at JIT time.

@@ -6225,7 +6225,7 @@ static Value method(Lower *l, const RsExpr *e) {
             memcmp(eed->name, "hash_map::Entry", 15) == 0) {
             int ov = rs_find_enum_variant(eed, "Occupied", 8);
             if (ov < 0) ov = 0;
-            if (ov < eed->variant_count && eed->variants[ov].has_payload) {
+            if ((size_t)ov < eed->variant_count && eed->variants[ov].has_payload) {
                 Type pt = variant_type(&eed->variants[ov]);
                 if (pt.kind == RS_TY_STRUCT && pt.id >= 0 &&
                     (size_t)pt.id < l->mod->struct_count &&

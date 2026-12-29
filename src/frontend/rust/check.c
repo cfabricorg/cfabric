@@ -12692,7 +12692,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const RsEnumDef *eed = &ctx->mod->enums[mrecv->struct_id];
             int ov = rs_find_enum_variant(eed, "Occupied", 8);
             if (ov < 0) ov = 0;
-            if (ov < eed->variant_count && eed->variants[ov].has_payload &&
+            if ((size_t)ov < eed->variant_count && eed->variants[ov].has_payload &&
                 eed->variants[ov].payload_type == RS_TY_STRUCT &&
                 eed->variants[ov].payload_struct_id >= 0 &&
                 (size_t)eed->variants[ov].payload_struct_id < ctx->mod->struct_count) {

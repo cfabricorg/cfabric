@@ -2472,18 +2472,18 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
         if (type->ndims > 0) {
             CppType sub = elem_type(type);
             uint32_t sub_size = cpp_type_size(&sub);
-            int idx = 0;
+            uint32_t idx = 0;
             for (int i = 0; i < init->nargs; i++) {
                 CppExpr *arg = init->args[i];
                 if (arg->kind == CE_INITLIST && (sub.ndims > 0 || sub.struct_id >= 0)) {
-                    store_init(add_off(addr, (int32_t)((uint32_t)idx * sub_size)), &sub, arg, line);
+                    store_init(add_off(addr, (int32_t)(idx * sub_size)), &sub, arg, line);
                     idx++;
                 } else if (sub.ndims == 0 && sub.struct_id < 0) {
                     /* brace-elided scalars */
-                    store_init(add_off(addr, (int32_t)((uint32_t)idx * sub_size)), &sub, arg, line);
+                    store_init(add_off(addr, (int32_t)(idx * sub_size)), &sub, arg, line);
                     idx++;
                 } else {
-                    store_init(add_off(addr, (int32_t)((uint32_t)idx * sub_size)), &sub, arg, line);
+                    store_init(add_off(addr, (int32_t)(idx * sub_size)), &sub, arg, line);
                     idx++;
                 }
             }

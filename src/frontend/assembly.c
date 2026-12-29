@@ -1483,7 +1483,6 @@ static void asm_expand_macros(AsmLines *ls) {
             rest = asm_trim(cf_str((const char *)norm.data, norm.len - 1));
             const char *p = rest.ptr;
             size_t rem = rest.len;
-            bool has_comma = memchr(p, ',', rem) != NULL;
             while (rem && positional < 8) {
                 const char *delim = NULL;
                 {
