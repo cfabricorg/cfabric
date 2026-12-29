@@ -1172,6 +1172,95 @@ static void loop(Parser *p, Stmt *s) {
 }
 
 static Stmt *parse_statement(Parser *p);
+static bool array_operand(Expr *e);
+
+/* Scalar var/const declarations, including `var a = 1, b = 2;` and
+ * `var a, b: int = 0;`. Arrays and params stay with declaration(). */
+static bool scalar_declaration(Parser *p, Stmt *s) {
+    if (p->token.kind != IDENT) return false;
+    Scanner saved = ch_position(p);
+    bool immutable = !at(p, "var");
+    if (at(p, "param")) return false;
+    pop(p);
+    typedef struct Item { Lexeme name; Expr *value; struct Item *next; } Item;
+    Item *head = NULL, **tail = &head;
+    Type shared = UNKNOWN;
+    Expr *shared_value = NULL;
+    Lexeme name = identifier(p);
+    if (take(p, "=")) {
+        if (at(p, "{") || at(p, "[") || at(p, "createSharedArray")) {
+            ch_restore_source(p, saved);
+            return false;
+        }
+        if (fold_operator(p)) {
+            Scanner op = ch_position(p);
+            pop(p);
+            bool scan = at(p, "scan");
+            p->cursor = op.cursor; p->line_start = op.line_start; p->line = op.line;
+            p->token = op.token;
+            if (scan) { ch_restore_source(p, saved); return false; }
+        }
+        bool saved_infer = p->infer_array;
+        p->infer_array = true;
+        Expr *value = expression(p, 1);
+        p->infer_array = saved_infer;
+        if (!at(p, ",") || value->kind == ARRAY_LITERAL || p->promotion || array_operand(value)) {
+            p->promotion = NULL;
+            ch_restore_source(p, saved);
+            return false;
+        }
+        Item *it = ch_alloc(p, sizeof(*it));
+        it->name = name;
+        it->value = value;
+        *tail = it;
+        tail = &it->next;
+        while (take(p, ",")) {
+            Lexeme n = identifier(p);
+            expect(p, "=");
+            Expr *v = expression(p, 1);
+            Item *j = ch_alloc(p, sizeof(*j));
+            j->name = n;
+            j->value = v;
+            *tail = j;
+            tail = &j->next;
+        }
+    } else {
+        if (!at(p, ",")) { ch_restore_source(p, saved); return false; }
+        Item *it = ch_alloc(p, sizeof(*it));
+        it->name = name;
+        *tail = it;
+        tail = &it->next;
+        while (take(p, ",")) {
+            Item *j = ch_alloc(p, sizeof(*j));
+            j->name = identifier(p);
+            *tail = j;
+            tail = &j->next;
+        }
+        if (!take(p, ":") || at(p, "[")) { ch_restore_source(p, saved); return false; }
+        shared = parse_type(p);
+        if (take(p, "=")) shared_value = expression(p, 1);
+    }
+    Stmt *prev = NULL;
+    for (Item *it = head; it; it = it->next) {
+        Expr *value = it->value ? it->value : shared_value;
+        Type type = shared;
+        if (!type) {
+            if (!value || value->type <= VOID_TYPE)
+                ch_error(p, it->name, "expected an initializer or type");
+            type = value->type;
+        }
+        if (immutable && !value) ch_error(p, it->name, "expected initializer");
+        if (value) check_value(p, type, value);
+        Stmt *d = prev ? ch_alloc(p, sizeof(*d)) : s;
+        if (prev) prev->next = d;
+        d->kind = DECL;
+        d->symbol = bind(p, it->name, type, immutable);
+        d->value = value;
+        d->token = it->name;
+        prev = d;
+    }
+    return true;
+}
 
 static Stmt *statement(Parser *p) {
     Stmt *saved = p->prelude;
@@ -1355,7 +1444,9 @@ static Stmt *parse_statement(Parser *p) {
             expect(p, ")");
             s->kind = SYNC_THREADS;
         } else if (location_decl(p, s)) { /* parsed both scalar bindings */ }
-        else if (at(p, "var") || at(p, "const") || at(p, "param")) declaration(p, s, false);
+        else if (at(p, "var") || at(p, "const") || at(p, "param")) {
+            if (!scalar_declaration(p, s)) declaration(p, s, false);
+        }
         else if (take(p, "writeln") || take(p, "write")) {
             s->kind = OUTPUT;
             s->newline = !strcmp(s->token.text, "writeln");

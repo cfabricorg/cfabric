@@ -727,7 +727,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             }
             emit(p, "%s v%d = ", ctype(p, sym->type), sym->id);
             if (value) expr(p, value);
-            else emit(p, "0");
+            else emit(p, sym->type == STRING ? "\"\"" : "0");
             emit(p, ";\n");
             break;
         case ASSIGN:
