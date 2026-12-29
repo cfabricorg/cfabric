@@ -1560,6 +1560,15 @@ The harness can also time a single kernel directly:
 DYLD_LIBRARY_PATH=. ./build/chapel_metal project.metal rows=4096 cols=4096 --group=32
 ```
 
+`// cf_grid <extent> <lanes>` is the launch contract for cooperative kernels:
+the grid is `extent × lanes` threads, one 32-thread SIMD group per extent
+element. `// cf_row_tile N cols` divides the group count by `N` when both
+extents are multiples of four, and `// cf_matrix` batched kernels multiply the
+groups by `min((batch + 3) / 4, 1024 / groups)` for narrow projections. The
+harness and the MLX adapter follow this geometry; launching only `extent`
+threads silently takes the uncoalesced scalar fallback. Use `--group=1` to
+force that scalar path for comparison.
+
 Each group computes a 16×16 tile when both batch and rows are multiples
 of 16. Otherwise it computes 8×16 for rows divisible by 16, or 8×8.
 Leftover inputs use the vector path. Shapes that fail the matrix checks
