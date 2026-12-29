@@ -945,6 +945,89 @@ def chapel_vector_cli(tmp):
             assert not row['unrolled_thread_64_ns0'] and not row['fresh_unrolled_us']
 
 
+def native_compiler_tuning(tmp, gpu):
+    if not gpu or not sys.platform.startswith('linux'):
+        return
+    root = tmp/'native-compiler'
+    root.mkdir()
+    src = ROOT/'examples/chapel/project.chpl'
+    profile, output = root/'profile.json', root/'winner.ptx'
+    base = [CF, '--gpu=cuda', '--gpu-auto-loop']
+    env = dict(os.environ, PATH='', PYTHONPATH='', XDG_CACHE_HOME=str(root))
+
+    def tune(*args, source=src, failure=False):
+        result = subprocess.run([*base, '--gpu-tune', '--gpu-rows=131', '--gpu-repeats=3',
+                                 '--gpu-profile-out='+str(profile), '-o', output, *args, source],
+                                capture_output=True, env=env, text=True, timeout=60)
+        assert bool(result.returncode) == failure, result.stderr
+        return result.stderr
+
+    def replay(source):
+        result = subprocess.run([*base, '--gpu-profile='+str(profile), source], capture_output=True,
+                                env=dict(env, CUDA_VISIBLE_DEVICES=''), check=True)
+        assert result.stdout == output.read_bytes()
+
+    cache = root/'cfabric/chapel/native'
+    for cols, features, weights in [(8, 'FP16', 'BF16'), (33, 'BF16', 'FP16')]:
+        flags = [f'--gpu-cols={cols}', '-sinputFormat='+features, '-sweightFormat='+weights]
+        report = tune(*flags)
+        assert 'tune: measured' in report and f'candidates={15 if cols == 8 else 12}' in report
+        snapshot = profile.read_bytes(), output.read_bytes()
+        record = json.loads(snapshot[0])
+        assert record['key']['gpu'] == gpu.identity() and record['key']['version'] == 5
+        assert all(len(trials) == 7 and min(trials) > 0 for trials in record['samples_ns'].values())
+        assert 'selected='+record['selected'] in report
+        replay(src)
+        plan = compile_projection(131, cols, features=features, weights=weights, repeats=3,
+                                  cache_dir=root/'python', profile_in=profile)
+        assert plan.ptx.encode() == snapshot[1] and f'blocks={plan.blocks} threads={plan.threads}' in report
+        x, w, reference = project_cuda.reference_inputs(131, cols, weights, features)
+        assert bytes(plan(x, w)) == reference
+        profile.unlink()
+        assert 'tune: cache hit' in tune(*flags)
+        assert (profile.read_bytes(), output.read_bytes()) == snapshot
+    assert len(list(cache.glob('tune-*.json'))) == 2
+    cached, = [f for f in cache.glob('tune-*.json') if f.read_bytes() == profile.read_bytes()]
+    cached.write_bytes(cached.read_bytes().replace(b'"cols":33', b'"cols":32'))
+    assert 'tune: measured' in tune(*flags)
+    assert 'tune: cache hit' in tune(*flags)
+    assert 'tune: measured' in tune(*flags, '--gpu-retune')
+    snapshot = profile.read_bytes(), output.read_bytes()
+    assert 'CUDA error' in tune(*flags, '--gpu-device=99999', failure=True)
+    assert (profile.read_bytes(), output.read_bytes()) == snapshot
+
+    # A different Chapel export supplies its own axes and no ProjectionConfig.
+    custom = root/'dot.chpl'
+    custom.write_text('''use CTypes;
+        config param specialized = false;
+        config param width = 8;
+        export proc dot(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
+                        y: c_ptr(real(32)), rows: int(32), cols: int(32)) {
+            forall row in 0..<rows {
+                const base = row * cols;
+                y[row] = + reduce [i in 0..<(if specialized then width else cols)]
+                    (x[i] * w[base + i]);
+            }
+        }
+    ''')
+    flags = ['--gpu-cols=8', '--gpu-schedule=warp', '--gpu-tune-param=specialized=false,true',
+             '--gpu-cache='+str(root/'custom')]
+    report = tune(*flags, '--gpu-tune-param=width=8', source=custom)
+    assert 'candidates=6' in report and 'schedule=warp' in report
+    key = json.loads(profile.read_bytes())['key']
+    assert key['version'] == 6 and key['params'] == [['specialized=false', 'width=8'],
+                                                     ['specialized=true', 'width=8']]
+    replay(custom)
+    snapshot = profile.read_bytes(), output.read_bytes()
+    # Candidate 2 omits the last element. Keep both previous outputs and the cache.
+    failure = tune(*flags, '--gpu-tune-param=width=7,8', source=custom, failure=True)
+    assert 'verification failed for case2' in failure
+    assert (profile.read_bytes(), output.read_bytes()) == snapshot
+    assert len(list((root/'custom').glob('tune-*.json'))) == 1
+    assert 'tune: cache hit' in tune(*flags, '--gpu-tune-param=width=8', source=custom)
+    print('Native compiler tuning, custom axes, verification, cache and offline replay passed')
+
+
 def chapel_tuning(tmp, gpu):
     if not gpu:
         return
@@ -1586,6 +1669,7 @@ def test_cuda_tiles():
         nvfp4_matrix(Path(d), gpu)
         chapel_formats(Path(d), gpu)
         chapel_schedule(Path(d), gpu)
+        native_compiler_tuning(Path(d), gpu)
         chapel_tuning(Path(d), gpu)
         chapel_fusion_tuning(Path(d), gpu)
         chapel_chain(Path(d), gpu)

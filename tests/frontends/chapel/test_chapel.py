@@ -774,6 +774,101 @@ class Chapel(unittest.TestCase):
             self.assertEqual(len(summary["median_us"]), 6)
             self.assertEqual(tune().steps, short.steps)
 
+    def test_native_search_primitives(self):
+        with tempfile.TemporaryDirectory() as d:
+            probe = Path(d)/"autotune"
+            subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Werror", "-Isrc",
+                            "tests/backends/gpu/autotune_probe.c", "-o", probe], cwd=ROOT, check=True)
+            subprocess.run([probe], check=True)
+
+    def test_native_tune_options(self):
+        src = EXAMPLES / "project.chpl"
+        flags = ["--gpu=cuda", "--gpu-auto-loop"]
+        shape = ["--gpu-rows=131", "--gpu-cols=8"]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"unchanged"
+            path.write_text("unchanged")
+            cache = "--gpu-cache=" + str(Path(d)/"cache")
+            plain = run(*flags, src)
+            self.assertEqual(plain.returncode, 0, plain.stderr)
+            self.assertNotIn("Chapel CUDA tune", plain.stderr)
+            for args in (shape, ["--gpu-device=0"], ["--gpu-retune"], ["--gpu-profile-out=" + str(path)],
+                         ["--gpu-tune-param=fixedCols=0,8"]):
+                result = run(*flags, *args, src)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("require --gpu-tune", result.stderr)
+            self.assertIn("requires --gpu-rows", run(*flags, "--gpu-tune", src).stderr)
+            self.assertIn("requires Chapel", run("--gpu-tune", *shape, src).stderr)
+            failures = [
+                (["--safe"], "--safe"),
+                (["--gpu-profile=" + str(path)], "conflicts"),
+                (["--gpu-profile-out=" + str(path)], "separate"),
+                (["--gpu-profile-out=" + str(src)], "separate"),
+                (["--gpu-rows=0"], "invalid GPU tuning"),
+                (["--gpu-cols=-1"], "invalid GPU tuning"),
+                (["--gpu-device=-1"], "invalid GPU tuning"),
+                (["--gpu-repeats=3x"], "invalid GPU tuning"),
+                (["--gpu-rows=2147483647"], "indexing limits"),
+                (["--gpu-inline-args"], "standard vector"),
+                (["--gpu-threads=128"], "launch geometry"),
+                (["--gpu-schedule=auto"], "selects the schedule"),
+            ]
+            if sys.platform.startswith("linux"):
+                failures += [
+                    (["-sColumnCount=int(64)"], "expects a vector projection"),
+                    (["-sunroll"], "controls -sunroll"),
+                    (["--gpu-tune-param=unroll=true,"], "invalid --gpu-tune-param"),
+                    (["--gpu-tune-param=fixedCols=8,9"], "fixedCols must be"),
+                    (["--gpu-tune-param=weightFormat=FP16,BF16"], "storage formats"),
+                    (["--gpu-tune-param=x=1,2,3,4,5", "--gpu-tune-param=y=1,2,3,4"], "at most 16"),
+                    (["--gpu-tune-param=x=1", "--gpu-tune-param=x=2"], "duplicate tuning"),
+                ]
+            for args, reason in failures:
+                with self.subTest(args=args):
+                    result = run(*flags, "--gpu-tune", cache, *shape, *args, "-o", path, src)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(reason, result.stderr)
+                    self.assertEqual(path.read_text(), "unchanged")
+            result = run(*flags, "--gpu-tune", *shape, "--gpu-profile-out=" + d + "/./alias",
+                         "-o", Path(d)/"alias", src)
+            self.assertIn("separate", result.stderr)
+            self.assertFalse(list(Path(d).rglob("tune-*.json")))
+
+    def test_native_parameter_profile(self):
+        # Use real PTX with synthetic trials so custom selection and replay
+        # are covered on build hosts without a CUDA device.
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        src = EXAMPLES / "project.chpl"
+        flags = ["--gpu=cuda", "--gpu-auto-loop"]
+        params = [["fixedCols=8", "unroll=false"], ["fixedCols=8", "unroll=true"]]
+        code = {}
+        for k, settings in enumerate(params):
+            result = run(*flags, "--gpu-schedule=thread", *("-s" + s for s in settings), src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            code[f"case{k}"] = result.stdout
+        self.assertNotEqual(code["case0"], code["case1"])
+        key = dict(version=6, rows=131, cols=8, features="FP32", weights="FP32", repeats=5,
+                   trials=7, threads=[64, 128, 256], schedule="thread", params=params,
+                   gpu=dict(name="Test GPU", uuid="ab"*16, sm=90, driver=12000), ptx=tuner._ptx_hashes(code))
+        samples = {f"{name}-{b}": [100]*7 for name in code for b in key["threads"]}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"params.json"
+            for wins, selected in ((5, "case0-128"), (6, "case1-64"), (6, "case0-128")):
+                samples["case1-64"] = [70]*wins + [120]*(7-wins)
+                record = dict(key=key, samples_ns=samples, selected=selected,
+                              checksum=tuner._digest([key, samples, selected]))
+                path.write_text(json.dumps(record))
+                result = run(*flags, "--gpu-profile=" + str(path), src)
+                if wins == 6 and selected == "case0-128":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("selection does not match", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    name, threads = selected.split("-")
+                    self.assertEqual(result.stdout, code[name])
+                    self.assertIn(f"threads={threads}", result.stderr)
+
     def test_native_cuda_profile(self):
         # Use the real compiler and profile writer with synthetic timing
         # data so this cross-compilation test also runs without a GPU.
