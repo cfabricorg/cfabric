@@ -158,7 +158,8 @@ static const uint8_t X64_WIN_ARG_GPR[4] = { X_RCX, X_RDX, X_R8, X_R9 };
 enum {
     X64F_AVX  = 1u << 0,
     X64F_BMI2 = 1u << 1,
-    X64F_ABM  = 1u << 2   /* lzcnt / tzcnt */
+    X64F_ABM  = 1u << 2,  /* lzcnt / tzcnt */
+    X64F_FMA  = 1u << 3
 };
 
 static uint32_t x64_host_features(void) {
@@ -171,7 +172,7 @@ static uint32_t x64_host_features(void) {
     uint32_t f = 0, eax, ebx, ecx, edx;
     __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
                      : "a"(1u), "c"(0u));
-    bool osxsave = (ecx >> 27) & 1u, avx_hw = (ecx >> 28) & 1u;
+    bool osxsave = (ecx >> 27) & 1u, avx_hw = (ecx >> 28) & 1u, fma_hw = (ecx >> 12) & 1u;
     if (osxsave && avx_hw) {
         uint32_t lo, hi;
         __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0u));
@@ -180,6 +181,7 @@ static uint32_t x64_host_features(void) {
     __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
                      : "a"(7u), "c"(0u));
     if ((ebx >> 8) & 1u) f |= X64F_BMI2;
+    if ((f & X64F_AVX) && fma_hw) f |= X64F_FMA;
     __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
                      : "a"(0x80000001u), "c"(0u));
     if ((ecx >> 5) & 1u) f |= X64F_ABM;
@@ -202,9 +204,11 @@ static uint32_t x64_allowed_features(void) {
     allowed = want ? x64_host_features() : 0;
     if (cf_safe_getenv("CF_X64_NO_AVX"))  allowed &= ~X64F_AVX;
     if (cf_safe_getenv("CF_X64_NO_BMI2")) allowed &= ~X64F_BMI2;
+    if (cf_safe_getenv("CF_X64_NO_FMA"))  allowed &= ~X64F_FMA;
     if (cf_safe_getenv("CF_X64_DEBUG"))
-        fprintf(stderr, "[x64] features=0x%x (avx=%d bmi2=%d abm=%d)\n", allowed,
-                !!(allowed & X64F_AVX), !!(allowed & X64F_BMI2), !!(allowed & X64F_ABM));
+        fprintf(stderr, "[x64] features=0x%x (avx=%d bmi2=%d abm=%d fma=%d)\n", allowed,
+                !!(allowed & X64F_AVX), !!(allowed & X64F_BMI2), !!(allowed & X64F_ABM),
+                !!(allowed & X64F_FMA));
     return allowed;
 }
 static uint32_t s_allowed_features;
@@ -2743,6 +2747,29 @@ static void emit_one_core_x64(IPCore *core) {
          * expansion (same operations, same order per value). */
         case OP_DSP_FMADD: case OP_DSP_FMSUB: {
             bool is_madd = (op == OP_DSP_FMADD);
+            if (X64_CAN(X64F_AVX) && X64_CAN(X64F_FMA) && is_madd && n->reg != REG_SPILLED) {
+                /* xd = in0*in1 + in2 as one vfmadd231ss/sd (single rounding).
+                 * Same staging discipline as OP_VFMA: 132 form reads xd as
+                 * the addend, so stage in2 there unless xd aliases a
+                 * multiplicand, in which case use scratch xmm2 with 231. */
+                int xd = REG_FP_NUM(n->reg);
+                int xn = load_xfp(n->in0, 0);
+                int xm = load_xfp(n->in1, 1);
+                int xa = load_xfp(n->in2, 2);
+                /* Scalar 231 opcode 0xB9, W=0 for SS, W=1 for SD:
+                 * xd = xn*xm + xd, addend staged into xd as above. */
+                if (xd == xa) {
+                    vex128(2, 1, xd, xn, xm, !is_f32); eb(0xB9); modrm_rr(xd, xm);
+                } else if (xd != xn && xd != xm) {
+                    x_movsd_rr(xd, xa, is_f32);
+                    vex128(2, 1, xd, xn, xm, !is_f32); eb(0xB9); modrm_rr(xd, xm);
+                } else {
+                    x_movsd_rr(2, xa, is_f32);
+                    vex128(2, 1, 2, xn, xm, !is_f32); eb(0xB9); modrm_rr(2, xm);
+                    x_movsd_rr(xd, 2, is_f32);
+                }
+                break;
+            }
             if (X64_CAN(X64F_AVX) && n->reg != REG_SPILLED) {
                 /* xd = in0*in1 +|- in2 in two non-destructive VEX ops.  xd is a
                  * real home register (>= 3), so no scratch is needed and the
@@ -3672,6 +3699,26 @@ static void emit_one_core_x64(IPCore *core) {
             int xa = load_xvec(n->in2, 2);
             int xd = dst_xfp(n, 2);
             bool need_66 = (n->aux == VEC_F64x2);
+            if (X64_CAN(X64F_AVX) && X64_CAN(X64F_FMA)) {
+                /* Hardware vfmadd231 (VEX.128.66.0F38.W0/W1 opcode 0xB8;
+                 * W=0 selects PS, W=1 PD): xd = xn*xm + xd in one rounding.
+                 * Stage the addend xa into xd first (when xd already holds
+                 * it, emit bare); when xd aliases a multiplicand, stage in
+                 * emitter scratch xmm2 instead (never an operand here). */
+                bool is_ps = !need_66;
+                if (xd == xa) {
+                    vex128(2, 1, xd, xn, xm, !is_ps); eb(0xB8); modrm_rr(xd, xm);
+                } else if (xd != xn && xd != xm) {
+                    x_movsd_rr(xd, xa, is_ps);
+                    vex128(2, 1, xd, xn, xm, !is_ps); eb(0xB8); modrm_rr(xd, xm);
+                } else {
+                    x_movsd_rr(2, xa, is_ps);
+                    vex128(2, 1, 2, xn, xm, !is_ps); eb(0xB8); modrm_rr(2, xm);
+                    x_movsd_rr(xd, 2, is_ps);
+                }
+                store_xvec(n, xd);
+                break;
+            }
             if (X64_CAN(X64F_AVX)) {
                 uint8_t pp = need_66 ? 1 : 0;
                 /* xmm2 = xn * xm ; xd = xmm2 + xa.  Both are three-operand
