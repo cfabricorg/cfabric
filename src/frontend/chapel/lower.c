@@ -527,11 +527,32 @@ static void expr(Parser *p, Expr *e) {
         emit(p, ")");
         break;
     case UNARY:
-    case CAST:
-        if (e->kind == CAST) emit(p, "((%s)(", ctype(p, e->type));
-        else emit(p, "(%s(", text);
+        emit(p, "(%s(", text);
         expr(p, e->left);
         emit(p, "))");
+        break;
+    case CAST:
+        if (e->type == STRING && e->left->type > I64) {
+            emit(p, "ch_real_to_str((double)(");
+            expr(p, e->left);
+            emit(p, "))");
+        } else if (e->type == STRING && e->left->type >= I32) {
+            emit(p, "ch_int_to_str((long long)(");
+            expr(p, e->left);
+            emit(p, "))");
+        } else if (e->left->type == STRING && e->type > I64) {
+            emit(p, "ch_str_to_real(");
+            expr(p, e->left);
+            emit(p, ")");
+        } else if (e->left->type == STRING && e->type >= I32) {
+            emit(p, "ch_str_to_int(");
+            expr(p, e->left);
+            emit(p, ")");
+        } else {
+            emit(p, "((%s)(", ctype(p, e->type));
+            expr(p, e->left);
+            emit(p, "))");
+        }
         break;
     case BINARY:
         if (e->left->type == STRING) {
@@ -615,9 +636,12 @@ static void range_loop(Parser *p, Stmt *s) {
     if (s->symbol->element_of) {
         int id = s->symbol->id;
         for (Domain *d = s->zip_domains; d; d = d->next) domain(p, d);
-        for (int i = 1; i < s->zip_count; i++)
+        for (int i = 1; i < s->zip_count; i++) {
+            int other = s->zip_components[i]->domain->id;
+            if (other == s->domain->id) continue;
             emit(p, "if (size%d != size%d) { printf(\"Chapel zippered iterations have non-equal lengths\\n\"); exit(1); }\n",
-                 s->zip_components[i]->domain->id, s->domain->id);
+                 other, s->domain->id);
+        }
         /* Preserve the checked int extent on rank-one zip loops. The
          * CPU dispatcher can prove these iteration bounds directly. */
         const char *header = s->domain->rank == 1
@@ -1489,6 +1513,38 @@ void ch_lower(Parser *p) {
         "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
         "  memcpy(r, a, na); memcpy(r + na, b, nb + 1);\n"
         "  return r;\n"
+        "}\n"
+        "extern int sprintf(char *, const char *, ...);\n"
+        "extern long long strtoll(const char *, char **, int);\n"
+        "extern double strtod(const char *, char **);\n"
+        "static const char *ch_int_to_str(long long v) {\n"
+        "  char *r = (char *)malloc(32);\n"
+        "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
+        "  sprintf(r, \"%%lld\", v);\n"
+        "  return r;\n"
+        "}\n"
+        "static const char *ch_real_to_str(double v) {\n"
+        "  char *r = (char *)malloc(48);\n"
+        "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
+        "  sprintf(r, \"%%g\", v);\n"
+        "  for (char *p = r; *p; p++) if (*p == '.' || *p == 'e' || *p == 'E') return r;\n"
+        "  unsigned long n = strlen(r);\n"
+        "  r[n] = '.'; r[n + 1] = '0'; r[n + 2] = 0;\n"
+        "  return r;\n"
+        "}\n"
+        "static long long ch_str_to_int(const char *s) {\n"
+        "  char *end = 0;\n"
+        "  while (*s == ' ' || *s == '\\t' || *s == '\\n') s++;\n"
+        "  long long v = strtoll(s, &end, 10);\n"
+        "  if (end == s) { printf(\"Chapel string to integer conversion failed\\n\"); exit(1); }\n"
+        "  return v;\n"
+        "}\n"
+        "static double ch_str_to_real(const char *s) {\n"
+        "  char *end = 0;\n"
+        "  while (*s == ' ' || *s == '\\t' || *s == '\\n') s++;\n"
+        "  double v = strtod(s, &end);\n"
+        "  if (end == s) { printf(\"Chapel string to real conversion failed\\n\"); exit(1); }\n"
+        "  return v;\n"
         "}\n"
         "extern char *strstr(const char *, const char *);\n"
         "extern int strncmp(const char *, const char *, unsigned long);\n"

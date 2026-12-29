@@ -894,7 +894,15 @@ static int precedence(Parser *p) {
 static Expr *expression(Parser *p, int min) {
     enter(p);
     Expr *a = primary(p);
-    while (take(p, ":")) a = node(p, CAST, a->token, parse_type(p), a, NULL);
+    while (take(p, ":")) {
+        Lexeme colon = p->token;
+        Type target = parse_type(p);
+        if (a->type == STRING && target >= I32 && target <= F64) p->strings = true;
+        if (target == STRING && a->type >= I32 && a->type <= F64) p->strings = true;
+        if (a->type == BOOL && target == STRING) ch_error(p, colon, "unsupported bool to string cast");
+        if (a->type == STRING && target == BOOL) ch_error(p, colon, "unsupported string to bool cast");
+        a = node(p, CAST, a->token, target, a, NULL);
+    }
     for (int level; (level = precedence(p)) >= min;) {
         Lexeme op = pop(p);
         if (!strcmp(op.text, "**")) p->pow_used = true;
