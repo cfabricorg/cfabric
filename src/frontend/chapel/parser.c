@@ -296,14 +296,40 @@ static Expr *view_element(Parser *p, Symbol *s, Expr *e) {
     return e;
 }
 
+static Expr *string_method(Parser *p, Expr *base, Lexeme t) {
+    expect(p, ".");
+    if (!at(p, "find") && !at(p, "count") && !at(p, "startsWith") &&
+        !at(p, "endsWith") && !at(p, "strip"))
+        ch_error(p, p->token, "unsupported string method");
+    Lexeme method = pop(p);
+    p->strings = true;
+    expect(p, "(");
+    if (!strcmp(method.text, "strip")) {
+        expect(p, ")");
+        return node(p, STRING_METHOD, method, STRING, base, NULL);
+    }
+    Expr *arg = expression(p, 1);
+    check_value(p, STRING, arg);
+    expect(p, ")");
+    bool boolean = !strcmp(method.text, "startsWith") || !strcmp(method.text, "endsWith");
+    return node(p, STRING_METHOD, method, boolean ? BOOL : I64, base, arg);
+}
+
 static Expr *reference(Parser *p, Symbol *s, Lexeme t, bool lhs) {
     if (s->type == STRING && !s->domain) {
-        if (take(p, ".")) {
-            if (!take(p, "size"))
-                ch_error(p, p->token, "unsupported string property");
+        if (at(p, ".")) {
+            Scanner dot = ch_position(p);
+            pop(p);
+            bool method = at(p, "find") || at(p, "count") || at(p, "startsWith") ||
+                          at(p, "endsWith") || at(p, "strip");
             Expr *str = node(p, VARIABLE, t, STRING, NULL, NULL);
             str->symbol = s;
-            return node(p, STRING_LENGTH, t, I64, str, NULL);
+            if (method) {
+                ch_restore_source(p, dot);
+                return string_method(p, str, t);
+            }
+            if (take(p, "size")) return node(p, STRING_LENGTH, t, I64, str, NULL);
+            ch_error(p, p->token, "unsupported string property");
         }
         if (take(p, "[")) {
             Expr *index = expression(p, 1);
@@ -727,10 +753,17 @@ static Expr *primary(Parser *p) {
         pop(p);
         p->strings = true;
         Expr *literal = node(p, LITERAL, t, STRING, NULL, NULL);
-        if (take(p, ".")) {
-            if (!take(p, "size"))
-                ch_error(p, p->token, "unsupported string property");
-            return node(p, STRING_LENGTH, t, I64, literal, NULL);
+        if (at(p, ".")) {
+            Scanner dot = ch_position(p);
+            pop(p);
+            bool method = at(p, "find") || at(p, "count") || at(p, "startsWith") ||
+                          at(p, "endsWith") || at(p, "strip");
+            if (method) {
+                ch_restore_source(p, dot);
+                return string_method(p, literal, t);
+            }
+            if (take(p, "size")) return node(p, STRING_LENGTH, t, I64, literal, NULL);
+            ch_error(p, p->token, "unsupported string property");
         }
         if (take(p, "[")) {
             Expr *index = expression(p, 1);

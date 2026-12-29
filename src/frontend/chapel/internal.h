@@ -58,7 +58,7 @@ struct Symbol {
     Symbol *previous, *params, *next_param, *next_array;
 };
 
-typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, STRING_LENGTH, ARRAY_LITERAL, TERNARY, STRING_INDEX, TUPLE_LITERAL, DOMAIN_BOUND, COMPREHENSION, MAXIMUM, MINIMUM, REDUCE } ExprKind;
+typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, STRING_LENGTH, ARRAY_LITERAL, TERNARY, STRING_INDEX, STRING_METHOD, TUPLE_LITERAL, DOMAIN_BOUND, COMPREHENSION, MAXIMUM, MINIMUM, REDUCE } ExprKind;
 struct Expr {
     ExprKind kind;
     Lexeme token;
@@ -123,6 +123,7 @@ typedef struct {
     bool min_used[F64 + 1], max_used[F64 + 1];
     int reduce_id;
     Expr *packed_weight; /* matched weight load in the CUDA scalar fallback */
+    Stmt *current_loop;  /* innermost serial range loop while lowering */
     struct Page *pages;
     Stmt *prelude;
     Stmt *functions, *last_function, *main;

@@ -4,6 +4,7 @@
 #include "cfabric_ir.h"
 #include "util.h"
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,10 +45,30 @@ static void expr(Parser *p, Expr *e);
 
 /* A coordinate from the same axis already has a zero-based storage offset.
  * For other subscripts check against the snapshotted logical domain. */
+static bool same_bound(Expr *a, Expr *b) {
+    if (!a || !b) return a == b;
+    if (a->kind != b->kind || a->type != b->type || a->symbol != b->symbol ||
+        strcmp(a->token.text, b->token.text)) return false;
+    return same_bound(a->left, b->left) && same_bound(a->right, b->right);
+}
+
 static void offset(Parser *p, Domain *d, int axis, Expr *index) {
     Symbol *iv = index->symbol;
     if (index->kind == VARIABLE && iv->iteration == d && iv->axis == axis) {
         emit(p, "v%d", iv->id);
+        return;
+    }
+    /* A serial range loop with the array's own bounds cannot go out of
+     * bounds, so the checked offset collapses to a subtraction. */
+    Stmt *loop = p->current_loop;
+    if (index->kind == VARIABLE && d->rank == 1 && axis == 0 && loop && !loop->domain &&
+        !loop->step && !loop->count && loop->symbol == iv && loop->inclusive == d->inclusive[0] &&
+        same_bound(loop->value, d->lo[0]) && same_bound(loop->high, d->hi[0])) {
+        Expr *lo = d->lo[0];
+        if (lo && lo->kind == LITERAL) {
+            if (!strcmp(lo->token.text, "0")) emit(p, "v%d", iv->id);
+            else emit(p, "(v%d - %s)", iv->id, lo->token.text);
+        } else emit(p, "(v%d - lo%d_0)", iv->id, d->id);
         return;
     }
     emit(p, "ch_index(");
@@ -372,6 +393,39 @@ static void expr(Parser *p, Expr *e) {
         else emit(p, "(lo%d_0 + n%d_0 - 1)", id, id);
         break;
     }
+    case STRING_METHOD:
+        if (!strcmp(text, "strip")) {
+            emit(p, "ch_strstrip(");
+            expr(p, e->left);
+            emit(p, ")");
+        } else if (!strcmp(text, "find")) {
+            emit(p, "ch_strfind(");
+            expr(p, e->left);
+            emit(p, ", ");
+            expr(p, e->right);
+            emit(p, ")");
+        } else if (!strcmp(text, "count")) {
+            emit(p, "ch_strcount(");
+            expr(p, e->left);
+            emit(p, ", ");
+            expr(p, e->right);
+            emit(p, ")");
+        } else if (!strcmp(text, "startsWith")) {
+            emit(p, "(strncmp(");
+            expr(p, e->left);
+            emit(p, ", ");
+            expr(p, e->right);
+            emit(p, ", (unsigned long)strlen(");
+            expr(p, e->right);
+            emit(p, ")) == 0)");
+        } else {
+            emit(p, "ch_strends(");
+            expr(p, e->left);
+            emit(p, ", ");
+            expr(p, e->right);
+            emit(p, ")");
+        }
+        break;
     case STRING_INDEX:
         emit(p, "ch_strat(");
         expr(p, e->left);
@@ -617,6 +671,8 @@ static void range_loop(Parser *p, Stmt *s) {
     }
     /* Keep zero and the original signed extent visible to SIMD and worker
      * selection. Other ranges still snapshot both expressions exactly once. */
+    Stmt *saved_loop = p->current_loop;
+    p->current_loop = s;
     if (!s->inclusive && s->value->kind == LITERAL && !strcmp(s->value->token.text, "0") &&
         (s->high->kind == LITERAL ||
          (s->high->kind == VARIABLE && s->high->symbol->immutable && !s->high->symbol->iteration))) {
@@ -624,6 +680,7 @@ static void range_loop(Parser *p, Stmt *s) {
         expr(p, s->high);
         emit(p, "; v%d++) ", id);
         block(p, s->body);
+        p->current_loop = saved_loop;
         return;
     }
     emit(p, "{ long long lo%d = ", id);
@@ -636,6 +693,7 @@ static void range_loop(Parser *p, Stmt *s) {
     /* Avoid incrementing beyond the largest representable inclusive bound. */
     if (s->inclusive) emit(p, "if (v%d == hi%d) break;\n", id, id);
     emit(p, "}}\n");
+    p->current_loop = saved_loop;
 }
 
 static bool uses_symbol(const Expr *e, const Symbol *sym) {
@@ -830,7 +888,22 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                     out_value.symbol = &out_tmp;
                     item = &out_value;
                 }
-                if (item->kind == VARIABLE && item->symbol->domain) {
+                if (item->kind == VARIABLE && item->symbol->domain && item->symbol->domain->rank == 2) {
+                    Symbol *arr = item->symbol;
+                    int rid = ++p->next_id, cid = ++p->next_id;
+                    emit(p, "for (long long r%d = 0; r%d < n%d_0; r%d++) {\n", rid, rid, arr->domain->id, rid);
+                    emit(p, "if (r%d) printf(\"\\n\");\n", rid);
+                    emit(p, "for (long long r%d = 0; r%d < n%d_1; r%d++) {\n", cid, cid, arr->domain->id, cid);
+                    emit(p, "if (r%d) printf(\" \");\n", cid);
+                    if (arr->type == BOOL) emit(p, "printf(\"%%s\", ");
+                    else if (arr->type == STRING) emit(p, "printf(\"%%s\", ");
+                    else emit(p, arr->type >= F32 ? "printf(\"%%g\", (double)(" : "printf(\"%%lld\", (long long)(");
+                    emit(p, "v%d[r%d * n%d_1 + r%d]", arr->id, rid, arr->domain->id, cid);
+                    if (arr->type == BOOL) emit(p, " ? \"true\" : \"false\");\n");
+                    else if (arr->type == STRING) emit(p, ");\n");
+                    else emit(p, "));\n");
+                    emit(p, "}\n}\n");
+                } else if (item->kind == VARIABLE && item->symbol->domain) {
                     Symbol *arr = item->symbol;
                     if (arr->domain->rank != 1)
                         ch_error(p, item->token, "unsupported array rank for output");
@@ -1345,18 +1418,18 @@ static void grid_loop(Parser *p, Stmt *loop) {
 static const char array_runtime[] =
     "extern void *calloc(unsigned long long, unsigned long long);\n"
     "extern void free(void *); extern void exit(int);\n"
-    "static int ch_extent(long long lo, long long hi, int inclusive) {\n"
+    "static inline int ch_extent(long long lo, long long hi, int inclusive) {\n"
     "  if (hi < lo) return 0;\n"
     "  unsigned long long n = (unsigned long long)hi - (unsigned long long)lo;\n"
     "  if (n > 2147483647ULL - inclusive) { printf(\"Chapel domain too large\\n\"); exit(1); }\n"
     "  return (int)n + inclusive;\n"
     "}\n"
-    "static long long ch_index(long long i, long long lo, int n) {\n"
+    "static inline long long ch_index(long long i, long long lo, int n) {\n"
     "  unsigned long long j = (unsigned long long)i - (unsigned long long)lo;\n"
     "  if (j >= (unsigned long long)n) { printf(\"Chapel index out of bounds\\n\"); exit(1); }\n"
     "  return j;\n"
     "}\n"
-    "static long long ch_slice(long long start, int count, long long lo, int n) {\n"
+    "static inline long long ch_slice(long long start, int count, long long lo, int n) {\n"
     "  if (!count) return 0;\n"
     "  long long j = ch_index(start, lo, n);\n"
     "  if (j + count > n) { printf(\"Chapel slice out of bounds\\n\"); exit(1); }\n"
@@ -1416,6 +1489,33 @@ void ch_lower(Parser *p) {
         "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
         "  memcpy(r, a, na); memcpy(r + na, b, nb + 1);\n"
         "  return r;\n"
+        "}\n"
+        "extern char *strstr(const char *, const char *);\n"
+        "extern int strncmp(const char *, const char *, unsigned long);\n"
+        "extern int memcmp(const void *, const void *, unsigned long);\n"
+        "static long long ch_strfind(const char *s, const char *sub) {\n"
+        "  const char *at = strstr(s, sub);\n"
+        "  return at ? (long long)(at - s) : -1;\n"
+        "}\n"
+        "static long long ch_strcount(const char *s, const char *sub) {\n"
+        "  unsigned long n = strlen(sub), count = 0;\n"
+        "  if (!n) return 0;\n"
+        "  for (const char *at = s; (at = strstr(at, sub)); at += n) count++;\n"
+        "  return (long long)count;\n"
+        "}\n"
+        "static const char *ch_strstrip(const char *s) {\n"
+        "  unsigned long start = 0, end = strlen(s);\n"
+        "  for (; start < end && (s[start] == ' ' || s[start] == '\\t' || s[start] == '\\n' || s[start] == '\\r'); start++);\n"
+        "  for (; end > start && (s[end-1] == ' ' || s[end-1] == '\\t' || s[end-1] == '\\n' || s[end-1] == '\\r'); end--);\n"
+        "  unsigned long n = end - start;\n"
+        "  char *r = (char *)malloc(n + 1);\n"
+        "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
+        "  memcpy(r, s + start, n); r[n] = 0;\n"
+        "  return r;\n"
+        "}\n"
+        "static int ch_strends(const char *s, const char *suffix) {\n"
+        "  unsigned long n = strlen(s), m = strlen(suffix);\n"
+        "  return m <= n && !memcmp(s + n - m, suffix, m);\n"
         "}\n"
         "static const char *ch_strat(const char *s, long long i) {\n"
         "  static char ring[64][2];\n"
@@ -1556,6 +1656,7 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
         return;
     }
     ch_lower(&p);
+    if (getenv("CF_CHAPEL_DUMP_C")) fputs(p.code, stderr);
     Parser structured = {.metal = g_cf.target_arch == ARCH_METAL, .options = options, .next_id = p.next_id};
     if ((structured.metal || g_cf.target_arch == ARCH_HIP) && !(g_cf.cli_flags & CLI_OVERFLOW)) {
         Stmt *grid = grid_function(&p);

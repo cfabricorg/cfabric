@@ -6,10 +6,40 @@ static void before_statement(Parser *p, Stmt *s) {
     *tail = s;
 }
 
+static bool same_bound(Expr *a, Expr *b) {
+    if (!a || !b) return a == b;
+    if (a->kind != b->kind || a->type != b->type || a->symbol != b->symbol ||
+        strcmp(a->token.text, b->token.text)) return false;
+    return same_bound(a->left, b->left) && same_bound(a->right, b->right);
+}
+
+/* 0: statically different bounds, 1: identical, 2: needs a runtime check. */
+static int domain_relation(Domain *a, Domain *b) {
+    if (a->rank != b->rank) return 0;
+    int relation = 1;
+    for (int i = 0; i < a->rank; i++) {
+        if (a->inclusive[i] != b->inclusive[i]) return 0;
+        if (same_bound(a->lo[i], b->lo[i]) && same_bound(a->hi[i], b->hi[i])) continue;
+        bool literal = a->lo[i] && a->lo[i]->kind == LITERAL &&
+                       b->lo[i] && b->lo[i]->kind == LITERAL &&
+                       a->hi[i] && a->hi[i]->kind == LITERAL &&
+                       b->hi[i] && b->hi[i]->kind == LITERAL;
+        if (literal) return 0;
+        relation = 2;
+    }
+    return relation;
+}
+
 static void conform(Parser *p, Symbol *a, Symbol *b, bool same_indices) {
     if (a->domain == b->domain) return;
-    if (a->domain->rank != b->domain->rank || (same_indices && !a->slice && !b->slice))
+    if (a->domain->rank != b->domain->rank)
         ch_error(p, b->name, "unsupported array arguments with different domains");
+    if (same_indices && !a->slice && !b->slice) {
+        int relation = domain_relation(a->domain, b->domain);
+        if (relation == 1) return;
+        if (relation == 0)
+            ch_error(p, b->name, "unsupported array arguments with different domains");
+    }
     Stmt *check = ch_alloc(p, sizeof(*check));
     check->kind = CHECK_SHAPE;
     check->symbol = a;
