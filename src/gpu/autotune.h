@@ -42,8 +42,9 @@ static inline bool cf_tune_trials(size_t count, uint64_t **samples,
                                   CfTuneMeasure measure, void *context) {
     if (!count) return false;
     for (size_t trial = 0; trial < CF_TUNE_TRIALS; trial++) {
+        size_t shift = count > CF_TUNE_TRIALS ? trial * count / CF_TUNE_TRIALS : trial;
         for (size_t i = 0; i < count; i++) {
-            size_t k = (i + trial) % count;
+            size_t k = (i + shift) % count;
             uint64_t ns = measure(context, k);
             if (!ns) return false;
             samples[k][trial] = ns;

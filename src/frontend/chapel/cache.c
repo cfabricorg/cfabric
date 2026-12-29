@@ -50,9 +50,10 @@ static bool cache_key(Parser *p, const char *source, uint8_t digest[32]) {
     if (!key) return false;
     bool ok = compiler_stamp(key, options->argv[0]);
     fprintf(key, "chapel-gpu-1/%u/%u/%u%c", g_cf.target_arch, g_cf.target_os, g_cf.cli_flags, 0);
-    /* A refreshed profile can select different code at the same path. */
-    if (options->profile_ptx) {
-        fprintf(key, "profile/%u/%s%c", options->schedule, options->profile_ptx, 0);
+    /* Both profile replay and live searches inject settings after parsing
+     * argv. Different variants can have identical command lines. */
+    if (options->profile_ptx || options->tuning) {
+        fprintf(key, "profile/%u/%s%c", options->schedule, options->profile_ptx ? options->profile_ptx : "tune", 0);
         for (int i = 0; i < options->count; i++) fprintf(key, "%s%c", options->settings[i], 0);
     }
     /* Keep ordered options, including -M, -s, target features and the
@@ -61,6 +62,10 @@ static bool cache_key(Parser *p, const char *source, uint8_t digest[32]) {
         const char *arg = options->argv[i];
         if (!strcmp(arg, "-o")) { i++; continue; }
         if (CF_CSTR_PREFIX(arg, "--gpu-dump=") || CF_CSTR_PREFIX(arg, "--gpu-cache=")) continue;
+        if (options->tuning && (CF_CSTR_PREFIX(arg, "--gpu-profile-out=") ||
+            CF_CSTR_PREFIX(arg, "--gpu-repeats=") || CF_CSTR_PREFIX(arg, "--gpu-device=") ||
+            CF_CSTR_PREFIX(arg, "--gpu-rows=") || CF_CSTR_PREFIX(arg, "--gpu-cols=") ||
+            CF_CSTR_PREFIX(arg, "--gpu-tune-param=") || !strcmp(arg, "--gpu-retune"))) continue;
         fprintf(key, "%s%c", arg, 0);
     }
     fputc(0, key);

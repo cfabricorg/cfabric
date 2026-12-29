@@ -967,9 +967,26 @@ static void check_profile_ptx(Parser *p) {
         ch_error(p, p->token, "--gpu-profile does not match the generated PTX, retune this projection");
 }
 
+static void check_tuning_abi(Parser *p) {
+    Stmt *entry = grid_function(p);
+    Symbol *arg = entry->symbol->params;
+    Type expected[] = {p->options->packed_features ? U16 : F32,
+                       p->options->packed_weights ? U16 : F32, F32, I32, I32};
+    for (int i = 0; i < 5; i++, arg = arg->next_param) {
+        if (!arg || arg->type != expected[i] || arg->pointer != (i < 3) ||
+            (i < 3 && arg->immutable != (i < 2)) || arg->view || arg->domain || arg->borrowed ||
+            (i == 3 && (entry->body->high->kind != VARIABLE || entry->body->high->symbol != arg)) ||
+            (i == 4 && arg->next_param))
+            ch_error(p, entry->token, "--gpu-tune expects a vector projection (x, weights, output, rows, cols)");
+    }
+    if (p->options->schedule == CH_SCHEDULE_WARP && !simd_store(entry->body))
+        ch_error(p, entry->token, "--gpu-tune warp schedule needs a row reduction");
+}
+
 void chapel_compile_pipeline(const char *source, const char *path, const ChapelOptions *options) {
     Parser p = {.options = options, .path = path, .cursor = source, .line_start = source, .line = 1};
     ch_parse(&p);
+    if (options->tuning) check_tuning_abi(&p);
     const char *cache = options->cache_dir ? ch_cache_path(&p, source) : NULL;
     if (cache && ch_cache_load(cache)) {
         check_profile_ptx(&p);

@@ -171,15 +171,15 @@ static bool vector(const Json *j, size_t key, size_t times, unsigned version, bo
         !array(j, json_get(j, key, "threads"), sizes, 3)) return false;
     for (unsigned i = 0; i < 3; i++)
         if (number(j, sizes[i]) != (64u << i)) return false;
-    ChCudaVectorTimes timings;
+    ChCudaBlocks timings[CH_CUDA_KERNELS];
     for (int k = 0; k < count; k++) {
         for (int b = 0; b < 3; b++) {
             char name[32];
             snprintf(name, sizeof(name), "%s-%u", ch_cuda_vector_names[k], ch_cuda_threads[b]);
-            if (!read_samples(j, times, name, timings.ns[k][b])) return false;
+            if (!read_samples(j, times, name, timings[k][b])) return false;
         }
     }
-    ChCudaVectorChoice choice = ch_cuda_choose_vector(&timings, count, m->cols, m->weights != CF_CUDA_FP32, paired);
+    ChCudaVectorChoice choice = ch_cuda_choose_vector(timings, count, m->cols, m->weights != CF_CUDA_FP32, paired);
     m->threads = choice.threads;
     m->warp = choice.warp;
     m->fixed_cols = choice.kernel >= CH_CUDA_FIXED_THREAD;

@@ -1,0 +1,127 @@
+/* CUDA adapter for the vector projection ABI. All driver calls are made
+ * after the compiler workers have exited, including on a cache hit. */
+#define TUNE_CUDA(call) do { \
+    int rc_ = (call); \
+    if (rc_) cf_die(0, "--gpu-tune: %s failed (CUDA error %d)", #call, rc_); \
+} while (0)
+
+static void tune_device(TuneRun *run) {
+    CfCudaDriver *cu = &run->cu;
+    unsigned char id[16];
+    int major, minor, driver;
+    int rc = cu->init(0);
+    if (!rc) rc = cu->device(&run->device, run->options->device);
+    if (rc) cf_die(0, "--gpu-tune cannot access device %u (CUDA error %d)", run->options->device, rc);
+    TUNE_CUDA(cu->name(run->gpu, sizeof(run->gpu), run->device));
+    TUNE_CUDA(cu->uuid(id, run->device));
+    TUNE_CUDA(cu->capability(&major, &minor, run->device));
+    TUNE_CUDA(cu->version(&driver));
+    for (int i = 0; i < 16; i++) sprintf(run->profile.uuid + 2*i, "%02x", id[i]);
+    run->profile.sm = major*10 + minor;
+    run->profile.driver = driver;
+}
+
+/* The same small integers as project_cuda.reference_inputs. Exact values
+ * in every format allow comparison across different reduction orders. */
+static void tune_encode(void *buffer, size_t i, const char *format, int value) {
+    float f = value;
+    if (!strcmp(format, "FP32")) ((float *)buffer)[i] = f;
+    else if (!strcmp(format, "BF16")) {
+        uint32_t bits;
+        memcpy(&bits, &f, sizeof(bits));
+        ((uint16_t *)buffer)[i] = bits >> 16;
+    } else {
+        static const uint16_t half[] = {0, 0x3c00, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x4800};
+        ((uint16_t *)buffer)[i] = half[abs(value)] | (value < 0 ? 0x8000 : 0);
+    }
+}
+
+static void tune_inputs(TuneRun *run, CfCudaPtr *x, CfCudaPtr *weights) {
+    ChapelProfile *p = &run->profile;
+    CfCudaDriver *cu = &run->cu;
+    size_t xb = (size_t)p->cols * (!strcmp(p->features, "FP32") ? 4 : 2);
+    size_t wb = (size_t)p->cols * (!strcmp(p->weights, "FP32") ? 4 : 2);
+    size_t yb = p->rows * sizeof(float);
+    TUNE_CUDA(cu->alloc(x, xb));
+    TUNE_CUDA(cu->alloc(weights, p->rows * wb));
+    TUNE_CUDA(cu->alloc(&run->output, yb));
+    void *vector = malloc(xb), *matrix = malloc(p->rows * wb);
+    run->result = malloc(yb);
+    if (!vector || !matrix || !run->result) cf_die(0, "--gpu-tune cannot allocate reference buffers");
+    for (unsigned i = 0; i < p->cols; i++) tune_encode(vector, i, p->features, (int)(i % 7) - 3);
+    for (unsigned r = 0; r < p->rows && r < 16; r++) {
+        for (unsigned i = 0; i < p->cols; i++) {
+            size_t j = (size_t)r * p->cols + i;
+            int w = (int)((j*13 + r*3) % 17) - 8;
+            tune_encode(matrix, j, p->weights, w);
+            run->expected[r] += ((int)(i % 7) - 3) * w;
+        }
+    }
+    for (unsigned r = 16; r < p->rows; r += 16) {
+        size_t rows = p->rows - r < 16 ? p->rows - r : 16;
+        memcpy((char *)matrix + r * wb, matrix, rows * wb);
+    }
+    TUNE_CUDA(cu->upload(*x, vector, xb));
+    TUNE_CUDA(cu->upload(*weights, matrix, p->rows * wb));
+    free(vector);
+    free(matrix);
+    uint64_t slots[256] = {*x, *weights, run->output, p->rows, p->cols};
+    TUNE_CUDA(cu->alloc(&run->args, sizeof(slots)));
+    TUNE_CUDA(cu->upload(run->args, slots, sizeof(slots)));
+}
+
+static void tune_batch(TuneRun *run, TuneKernel *k, unsigned blocks, unsigned threads) {
+    uint64_t zero = 0;
+    void *args[] = {&run->args, &zero};
+    for (unsigned i = 0; i < run->options->repeats; i++)
+        TUNE_CUDA(run->cu.launch(k->function, blocks, 1, 1, threads, 1, 1, 0, NULL, args, NULL));
+    TUNE_CUDA(run->cu.sync(NULL));
+}
+
+static uint64_t tune_measure(void *context, size_t index) {
+    TuneRun *run = context;
+    TuneKernel *k = &run->kernels[index % run->count];
+    unsigned rows = run->profile.rows, threads = ch_cuda_threads[index / run->count];
+    unsigned blocks = ((uint64_t)rows * (k->warp ? 32 : 1) + threads - 1) / threads;
+    size_t bytes = rows * sizeof(float);
+    tune_batch(run, k, blocks, threads);
+    memset(run->result, 0xff, bytes);
+    TUNE_CUDA(run->cu.upload(run->output, run->result, bytes));
+    TUNE_CUDA(run->cu.sync(NULL)); /* Finish the poison transfer before starting the timer. */
+    int64_t start = cf_now_ns();
+    tune_batch(run, k, blocks, threads);
+    int64_t elapsed = cf_now_ns() - start;
+    TUNE_CUDA(run->cu.download(run->result, run->output, bytes));
+    for (unsigned r = 0; r < rows; r++) {
+        if (run->result[r] != run->expected[r % 16])
+            cf_die(0, "--gpu-tune verification failed for %s-%u at row %u (got %g, expected %g)",
+                   k->name, threads, r, run->result[r], run->expected[r % 16]);
+    }
+    return elapsed > 0 ? (uint64_t)elapsed : 0;
+}
+
+static void tune_benchmark(TuneRun *run) {
+    CfCudaDriver *cu = &run->cu;
+    void *context;
+    TUNE_CUDA(cu->retain(&context, run->device));
+    TUNE_CUDA(cu->push(context));
+    CfCudaPtr x, weights;
+    tune_inputs(run, &x, &weights);
+    uint64_t *samples[CH_TUNE_VARIANTS * 3];
+    for (int i = 0; i < run->count; i++) {
+        TuneKernel *k = &run->kernels[i];
+        TUNE_CUDA(cu->load(&k->module, k->ptx));
+        TUNE_CUDA(cu->function(&k->function, k->module, "cf_k_0"));
+        for (int b = 0; b < 3; b++) samples[b * run->count + i] = run->times[i][b];
+    }
+    if (!cf_tune_trials(run->count * 3, samples, tune_measure, run)) cf_die(0, "invalid GPU timing");
+    for (int i = 0; i < run->count; i++) TUNE_CUDA(cu->unload(run->kernels[i].module));
+    TUNE_CUDA(cu->free(run->args));
+    TUNE_CUDA(cu->free(x));
+    TUNE_CUDA(cu->free(weights));
+    TUNE_CUDA(cu->free(run->output));
+    TUNE_CUDA(cu->pop(&context));
+    TUNE_CUDA(cu->release(run->device));
+    free(run->result);
+}
+#undef TUNE_CUDA

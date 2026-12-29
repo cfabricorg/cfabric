@@ -408,6 +408,12 @@ static void print_usage(void) {
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
 #if CF_FRONTEND_CHAPEL
         "  --gpu-schedule=auto|thread|warp  Select a Chapel CUDA row reduction schedule\n"
+        "  --gpu-tune              Benchmark a Chapel CUDA vector projection (off by default)\n"
+        "  --gpu-rows=N --gpu-cols=N  Set the projection shape for --gpu-tune\n"
+        "  --gpu-device=N --gpu-repeats=N  Tuning device and launches per trial (0 and 64)\n"
+        "  --gpu-tune-param=NAME=v1,v2  Search explicit Chapel settings (repeat for more axes)\n"
+        "  --gpu-retune            Remeasure even when cached timings exist\n"
+        "  --gpu-profile-out=<file>  Save measurements for offline --gpu-profile replay\n"
         "  --gpu-profile=<file>    Apply a measured Chapel CUDA projection schedule\n"
         "  --gpu-cache=<dir>       Reuse Chapel GPU kernel source across compilations\n"
 #endif
@@ -627,8 +633,14 @@ static bool chapel_input(int argc, char **argv) {
     return false;
 }
 
+#include "frontend/chapel/tune_options.inc"
+
 static int chapel_option(int argc, char **argv, int i, ChapelOptions *options) {
     const char *arg = argv[i];
+    if (chapel_tune_option(arg, options ? &ch_tune : NULL)) {
+        if (options) { options->argc = argc; options->argv = argv; }
+        return 1;
+    }
     if (!strncmp(arg, "--gpu-profile=", 14)) {
         if (!arg[14]) cf_die(0, "--gpu-profile requires a profile file");
         if (options) {
@@ -1428,6 +1440,7 @@ static bool same_file(const char *input, const char *output) {
 
 #if CF_FRONTEND_CHAPEL
 #include "frontend/chapel/profile.inc"
+#include "frontend/chapel/tune.inc"
 #endif
 
 static void check_debug_output(const char *output) {
@@ -6098,6 +6111,19 @@ static int run_cli(int argc, char **argv) {
 #endif
 #if CF_FRONTEND_CHAPEL
     ChapelProfile profile = {0};
+    if (ch_tune.requested) {
+        if (!ch_tune.enabled) cf_die(0, "GPU tuning options require --gpu-tune");
+        if (cf_safe_enabled()) cf_die(0, "--safe: --gpu-tune executes GPU code and is unavailable");
+        if (lang != CF_LANG_CHAPEL || g_cf.target_arch != ARCH_CUDA ||
+            !(g_cf.cli_flags & CLI_GPU_AUTOLOOP))
+            cf_die(0, "--gpu-tune requires Chapel --gpu=cuda --gpu-auto-loop");
+        if (chapel_options.profile_path) cf_die(0, "--gpu-tune conflicts with --gpu-profile");
+        if (gpu_blocks != 1 || gpu_threads != 1 || gpu_nargs)
+            cf_die(0, "--gpu-tune selects the launch geometry and supplies the arguments");
+        if (g_cf.gpu_tensor_cores || g_cf.gpu_inline_args || (g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_PERSIST)))
+            cf_die(0, "--gpu-tune requires the standard vector projection ABI");
+        chapel_tune_validate(&ch_tune, &chapel_options, input_arg, out_path);
+    }
     if (chapel_options.profile_path) {
         if (lang != CF_LANG_CHAPEL || g_cf.target_arch != ARCH_CUDA ||
             !(g_cf.cli_flags & CLI_GPU_AUTOLOOP))
@@ -6218,8 +6244,12 @@ static int run_cli(int argc, char **argv) {
 #endif
         g_cf.asm_out_path = ((g_cf.cli_flags & CLI_HOSTED_OBJ) && out_path) ? out_path : NULL;
         g_cf.asm_object_done = false;
-        cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :
-                            stdin_source ? "<stdin>" : input_arg);
+        const char *source_path = (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : stdin_source ? "<stdin>" : input_arg;
+#if CF_FRONTEND_CHAPEL
+        if (ch_tune.enabled) chapel_tune(&ch_tune, &chapel_options, source, source_path);
+        else
+#endif
+        cf_frontend_compile(lang, source, source_path);
     }
     /* A typed TS unit can lower entirely to native operations. Only the
      * runtime helpers registered during lowering require a second object. */

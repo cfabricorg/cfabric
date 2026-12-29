@@ -25,9 +25,7 @@ static inline int ch_cuda_vector_count(unsigned version, unsigned cols) {
     return cols <= 32 ? 5 : 4;
 }
 
-typedef struct {
-    uint64_t ns[CH_CUDA_KERNELS][3][CF_TUNE_TRIALS]; /* kernel, block size, trial */
-} ChCudaVectorTimes;
+typedef CfTuneSamples ChCudaBlocks[3]; /* block size, trial */
 
 typedef struct {
     int kernel;
@@ -42,12 +40,12 @@ static inline int ch_cuda_mapping(const uint64_t *const *samples, int first, boo
     return base;
 }
 
-static inline ChCudaVectorChoice ch_cuda_choose_vector(const ChCudaVectorTimes *times, int count,
+static inline ChCudaVectorChoice ch_cuda_choose_vector(const ChCudaBlocks *times, int count,
                                                        unsigned cols, bool packed, bool paired) {
-    const uint64_t *selected[CH_CUDA_KERNELS];
+    const uint64_t *selected[CH_CUDA_KERNELS] = {0};
     unsigned threads[CH_CUDA_KERNELS];
     for (int s = 0; s < count; s++) {
-        const uint64_t (*samples)[CF_TUNE_TRIALS] = times->ns[s];
+        const uint64_t (*samples)[CF_TUNE_TRIALS] = times[s];
         size_t block = cf_tune_best(samples, 3, paired);
         selected[s] = samples[block];
         threads[s] = ch_cuda_threads[block];
