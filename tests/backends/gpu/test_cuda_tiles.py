@@ -960,6 +960,24 @@ def chapel_shared_grid(tmp, gpu):
         print('Chapel block scratch, uniform barriers and partial tiles passed')
 
 
+def chapel_resident(gpu):
+    if not gpu or not sys.platform.startswith('linux'):
+        return
+    args = [CF, '--gpu=cuda', '--gpu-auto-loop', '--gpu-run']
+    mixed = ('proc main() {on here.gpus[0] {const D={0..<17}; var a:[D] int; var b:[D] real; '
+             'forall i in D do a[i]+=i; foreach i in D do b[i]=a[i]:real; '
+             'writeln(a[15]); writeln(b[16]);}}')
+    for src, output, stats in (
+        ([ROOT/'examples/chapel/resident.chpl'], '390', '3 launches, 4 bytes'),
+        (['--lang=chpl', '-e', mixed], '15\n16', '2 launches, 16 bytes'),
+    ):
+        result = subprocess.run([*args, *src], check=True, text=True, capture_output=True,
+                                env=dict(os.environ, PATH=''), timeout=30)
+        assert result.stdout.strip() == output, result
+        assert '2 resident arrays, ' + stats in result.stderr, result
+    print('Chapel GPU locale buffer reuse and scalar readback passed')
+
+
 def chapel_rectangular_grid(tmp, gpu):
     ptx = compile_ptx(tmp/'transpose.ptx', ROOT/'examples/chapel/transpose.chpl', '--gpu-auto-loop')
     if not gpu:
@@ -1719,6 +1737,7 @@ def test_cuda_tiles():
         chapel_formats(Path(d), gpu)
         chapel_schedule(Path(d), gpu)
         chapel_shared_grid(Path(d), gpu)
+        chapel_resident(gpu)
         chapel_rectangular_grid(Path(d), gpu)
         native_compiler_tuning(Path(d), gpu)
         chapel_tuning(Path(d), gpu)

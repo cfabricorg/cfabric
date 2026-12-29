@@ -6247,6 +6247,15 @@ static int run_cli(int argc, char **argv) {
         g_cf.asm_object_done = false;
         const char *source_path = (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : stdin_source ? "<stdin>" : input_arg;
 #if CF_FRONTEND_CHAPEL
+        if (lang == CF_LANG_CHAPEL && g_cf.target_arch == ARCH_CUDA &&
+            (g_cf.cli_flags & CLI_GPU_RUN) && (g_cf.cli_flags & CLI_GPU_AUTOLOOP)) {
+            if (gpu_blocks != 1 || gpu_threads != 1 || gpu_nargs || out_path ||
+                g_cf.gpu_inline_args || g_cf.gpu_tensor_cores || (g_cf.cli_flags & CLI_GPU_PERSIST) ||
+                *cf_gpu_kernel_filter() || chapel_options.profile_path || chapel_options.cache_dir ||
+                chapel_options.schedule)
+                cf_die(0, "Chapel GPU locale runs supply their own kernels, buffers and launch sizes");
+            return chapel_run_resident(source, source_path, &chapel_options);
+        }
         if (ch_tune.enabled) chapel_tune(&ch_tune, &chapel_options, source, source_path);
         else
 #endif

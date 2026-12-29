@@ -28,6 +28,7 @@ typedef struct {
 
 extern ChapelOptions chapel_options;
 void chapel_tune_space(const char *source, const char *path, const ChapelOptions *options, ChapelTuneSpace *space);
+int chapel_run_resident(const char *source, const char *path, const ChapelOptions *options);
 void chapel_compile_pipeline(const char *source, const char *path, const ChapelOptions *options);
 
 #endif

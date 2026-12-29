@@ -72,7 +72,7 @@ typedef struct Intent {
 } Intent;
 
 typedef enum { DECL, ASSIGN, OUTPUT, IF_STMT, WHILE_STMT, FOR_STMT,
-               BLOCK, CHECK_SHAPE, LOCATE, SHARED_ARRAY, SYNC_THREADS, PROCEDURE, RETURN_STMT, CALL_STMT } StmtKind;
+               BLOCK, ON_GPU, CHECK_SHAPE, LOCATE, SHARED_ARRAY, SYNC_THREADS, PROCEDURE, RETURN_STMT, CALL_STMT } StmtKind;
 struct Stmt {
     StmtKind kind;
     Lexeme token;

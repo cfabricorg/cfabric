@@ -700,6 +700,26 @@ class Chapel(unittest.TestCase):
         self.reject("iter s(n:int){for i in 1..n do yield i;} forall j in s(2) do writeln(j);",
                     "missing standalone")
 
+    def test_gpu_locale_validation(self):
+        src = EXAMPLES / "resident.chpl"
+        args = ("--gpu=cuda", "--gpu-auto-loop", "--gpu-run")
+        self.assertIn("requires --gpu=cuda", run(src).stderr)
+        self.assertIn("--safe", run("--safe", *args, src).stderr)
+        self.assertIn("supply their own", run(*args, "--gpu-threads=64", src).stderr)
+        if not sys.platform.startswith("linux"):
+            return
+        for flag, error in (("-sn=0", "outside array bounds"), ("-sdevice=-1", "nonnegative GPU ordinal")):
+            result = run(*args, flag, src)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+        code = "on here.gpus[0] {const D={0..<0}; var x:[D] real; forall i in D do x[i]=1;}"
+        empty = run(*args, "--lang=chpl", "-e", code)
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        for actual, error in (("x[i+1]=1", "pointwise"), ("x[i]=x[0]+x[i]", "pointwise")):
+            result = run(*args, "--lang=chpl", "-e", code.replace("x[i]=1", actual))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

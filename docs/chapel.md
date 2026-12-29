@@ -450,6 +450,36 @@ cc -O2 -DPROJECT_HIP -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"
 /tmp/project-hip /tmp/project.hip
 ```
 
+### GPU-local arrays across loops
+
+[resident.chpl](../examples/chapel/resident.chpl) uses a single
+[Chapel GPU sublocale](https://chapel-lang.org/docs/technotes/gpu.html).
+On Linux with CUDA, run it directly with the CFabric driver.
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-run examples/chapel/resident.chpl
+```
+
+The example allocates two zero-initialized arrays on the selected GPU.
+Three loops execute in stream order over those same buffers. Only the
+four bytes for `writeln(x[n-1])` return to the host. The example prints
+`390` and reports the allocation, launch and readback counts on stderr.
+Use `-sdevice=1` to select the second visible GPU.
+
+CFabric accepts one `on here.gpus[device] { ... }` block at module scope
+or inside a zero-argument `main`. Declare one constant domain `{0..<n}`
+and up to 16 local arrays of 32- or 64-bit signed integers or reals.
+The ordinal and bounds must be known at compile time. Up to 64 `forall`
+or `foreach` loops over this domain may assign individual elements and
+use `@gpu.blockSize`. Each array access in a loop must use its index
+directly. Final `writeln` calls accept individual elements with constant
+indices. An empty domain with no reads skips CUDA entirely.
+
+This execution mode owns the launch sizes and argument buffers. It
+excludes host captures, inter-device transfers, custom scheduling,
+profiles, tuning, file output and safe mode. Use the export interface
+for caller-managed buffers.
+
 ### CUDA loop attributes
 
 The upstream [GPU module](https://chapel-lang.org/docs/modules/standard/GPU.html)

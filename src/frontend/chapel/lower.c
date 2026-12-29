@@ -630,6 +630,8 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                 emit(p, ";\n");
             }
             break;
+        case ON_GPU:
+            ch_error(p, s->token, "on here.gpus requires --gpu=cuda --gpu-auto-loop --gpu-run");
         case OUTPUT:
             if (value->type == BOOL) {
                 emit(p, "printf(\"%%s\\n\", ");
@@ -1203,3 +1205,5 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
     if (cache) ch_cache_store(cache);
     ch_destroy(&p);
 }
+
+#include "resident.inc"

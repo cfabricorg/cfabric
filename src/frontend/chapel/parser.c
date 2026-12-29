@@ -1058,6 +1058,18 @@ static Stmt *parse_statement(Parser *p) {
     if (at(p, "{")) {
         s->kind = BLOCK;
         s->body = body(p, false);
+    } else if (take(p, "on")) {
+        s->kind = ON_GPU;
+        expect(p, "here");
+        expect(p, ".");
+        expect(p, "gpus");
+        expect(p, "[");
+        Expr *device = expression(p, 1);
+        if (!constant(device) || (device->type != I32 && device->type != I64))
+            ch_error(p, device->token, "expected a GPU ordinal known at compile time");
+        s->value = ch_eval(p, device, I32);
+        expect(p, "]");
+        s->body = body(p, false);
     } else if (take(p, "for") || take(p, "forall") || take(p, "foreach")) {
         if (take(p, "param")) {
             if (strcmp(s->token.text, "for")) ch_error(p, s->token, "expected serial for param");
