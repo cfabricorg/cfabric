@@ -2603,6 +2603,11 @@ class Chapel(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             if backend == "cuda":
                 self.assertEqual(result.stdout.count("st.global.u32"), 2)
+        rect_if = rect.replace("y[i*cols+j] = v + 1.0:real(32);",
+                               "if v > 0.0:real(32) then y[i*cols+j] = v + 1.0:real(32); else y[i*cols+j] = v;")
+        for backend in ("cuda", "metal", "hip"):
+            result = run("--gpu=" + backend, "--gpu-auto-loop", "--lang=chapel", "-e", rect_if)
+            self.assertEqual(result.returncode, 0, result.stderr)
         guarded = """use CTypes;
             export proc scale(x: c_ptrConst(real(32)), y: c_ptr(real(32)),
                               z: c_ptr(real(32)), n: int(32)) {

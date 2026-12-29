@@ -1,5 +1,51 @@
 /* Each rectangular iteration owns its unique row-major output slot. Use
  * wide arithmetic for the product and leave the physical grid one-dimensional. */
+static bool rectangular_store(Stmt *store, Stmt *loop, Domain *d) {
+    if (store->kind != ASSIGN || strcmp(store->token.text, "=") ||
+        !store->symbol->pointer || store->symbol->shared ||
+        !store->target || store->target->kind != INDEX) return false;
+    Expr *index = store->target->left;
+    Domain *view = store->symbol->view;
+    if (view) {
+        if (view->rank != 2 || !output_axis(index, loop->indices[0], view->hi[0], d->hi[0]) ||
+            !output_axis(store->target->right, loop->indices[1], view->hi[1], d->hi[1])) return false;
+    } else {
+        if (index->kind != BINARY || strcmp(index->token.text, "+") ||
+            index->right->kind != VARIABLE || index->right->symbol != loop->indices[1]) return false;
+        Expr *base = index->left;
+        if (base->kind != BINARY || strcmp(base->token.text, "*") || base->left->kind != VARIABLE ||
+            base->left->symbol != loop->indices[0]) return false;
+        Expr *stride = base->right, *cols = d->hi[1];
+        if (stride->kind != cols->kind || (cols->kind == VARIABLE ? stride->symbol != cols->symbol :
+                                         strcmp(stride->token.text, cols->token.text))) return false;
+    }
+    return true;
+}
+
+static bool rectangular_collect(Stmt *body, Stmt *loop, Domain *d, int *stores) {
+    for (Stmt *s = body; s; s = s->next) {
+        if (grid_local(s)) continue;
+        if (s->kind == IF_STMT) {
+            if (!rectangular_collect(s->body, loop, d, stores) ||
+                !rectangular_collect(s->other, loop, d, stores)) return false;
+            continue;
+        }
+        if (!rectangular_store(s, loop, d)) return false;
+        (*stores)++;
+    }
+    return true;
+}
+
+static bool rectangular_check(Stmt *body, Stmt *loop) {
+    for (Stmt *s = body; s; s = s->next) {
+        if (s->value && !grid_expr(s->value, NULL, loop->symbol)) return false;
+        if (s->kind == IF_STMT &&
+            (!rectangular_check(s->body, loop) || !rectangular_check(s->other, loop)))
+            return false;
+    }
+    return true;
+}
+
 static bool rectangular_grid(Stmt *loop) {
     Domain *d = loop->domain;
     if (!d || d->rank != 2 || !loop->indices[1] || !strcmp(loop->token.text, "for")) return false;
@@ -10,32 +56,8 @@ static bool rectangular_grid(Stmt *loop) {
               (n->kind == LITERAL && strtoll(n->token.text, NULL, 10) <= INT32_MAX))) return false;
     }
     int stores = 0;
-    for (Stmt *store = loop->body; store; store = store->next) {
-        if (grid_local(store)) continue;
-        if (store->kind != ASSIGN || strcmp(store->token.text, "=") ||
-            !store->symbol->pointer || store->symbol->shared ||
-            !store->target || store->target->kind != INDEX) return false;
-        Expr *index = store->target->left;
-        Domain *view = store->symbol->view;
-        if (view) {
-            if (view->rank != 2 || !output_axis(index, loop->indices[0], view->hi[0], d->hi[0]) ||
-                !output_axis(store->target->right, loop->indices[1], view->hi[1], d->hi[1])) return false;
-        } else {
-            if (index->kind != BINARY || strcmp(index->token.text, "+") ||
-                index->right->kind != VARIABLE || index->right->symbol != loop->indices[1]) return false;
-            Expr *base = index->left;
-            if (base->kind != BINARY || strcmp(base->token.text, "*") || base->left->kind != VARIABLE ||
-                base->left->symbol != loop->indices[0]) return false;
-            Expr *stride = base->right, *cols = d->hi[1];
-            if (stride->kind != cols->kind || (cols->kind == VARIABLE ? stride->symbol != cols->symbol :
-                                             strcmp(stride->token.text, cols->token.text))) return false;
-        }
-        stores++;
-    }
-    if (!stores) return false;
-    for (Stmt *s = loop->body; s; s = s->next)
-        if (!grid_expr(s->value, NULL, loop->symbol)) return false;
-    return true;
+    if (!rectangular_collect(loop->body, loop, d, &stores) || !stores) return false;
+    return rectangular_check(loop->body, loop);
 }
 
 static void rectangular_loop(Parser *p, Stmt *loop) {
