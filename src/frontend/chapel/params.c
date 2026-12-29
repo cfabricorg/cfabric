@@ -66,10 +66,20 @@ static Value evaluate(Parser *p, Expr *e) {
         } else if (type >= F32) {
             if (*op == '+') v.f = a.f + b.f;
             if (*op == '-') v.f = a.f - b.f;
-            if (*op == '*') v.f = a.f * b.f;
+            if (!strcmp(op, "**")) v.f = pow(a.f, b.f);
+            else if (*op == '*') v.f = a.f * b.f;
             if (*op == '/') {
                 if (!b.f) ch_error(p, e->token, "division by zero in param");
                 v.f = a.f / b.f;
+            }
+        } else if (!strcmp(op, "**")) {
+            if (b.i < 0) v.i = a.i == 1 ? 1 : a.i == -1 ? ((b.i & 1) ? -1 : 1) : 0;
+            else {
+                v.i = 1;
+                for (long long base = a.i, e2 = b.i; e2; e2 >>= 1) {
+                    if (e2 & 1) v.i *= base;
+                    if (e2 >> 1) base *= base;
+                }
             }
         } else {
             if ((*op == '+' && __builtin_add_overflow(a.i, b.i, &v.i)) ||

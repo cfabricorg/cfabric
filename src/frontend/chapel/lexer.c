@@ -114,7 +114,8 @@ void ch_scan(Parser *p) {
         t.kind = PUNCT;
         if (!strchr("@(){}[]?;,:.+-*/%<>=!&|", c))
             ch_error(p, t, "unsupported character '%c'", c);
-        if (c == '.' && *p->cursor == '.') {
+        if (c == '*' && *p->cursor == '*') p->cursor++;
+        else if (c == '.' && *p->cursor == '.') {
             p->cursor++;
             if (*p->cursor == '<') p->cursor++;
         } else if ((*p->cursor == '=' && strchr("+-*/%<>=!", c)) ||

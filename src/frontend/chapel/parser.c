@@ -622,6 +622,7 @@ static int precedence(Parser *p) {
     if (at(p, "<") || at(p, ">") || at(p, "<=") || at(p, ">=")) return 4;
     if (at(p, "+") || at(p, "-")) return 5;
     if (at(p, "*") || at(p, "/") || at(p, "%")) return 6;
+    if (at(p, "**")) return 7;
     return 0;
 }
 
@@ -631,7 +632,8 @@ static Expr *expression(Parser *p, int min) {
     while (take(p, ":")) a = node(p, CAST, a->token, parse_type(p), a, NULL);
     for (int level; (level = precedence(p)) >= min;) {
         Lexeme op = pop(p);
-        Expr *b = expression(p, level + 1);
+        if (!strcmp(op.text, "**")) p->pow_used = true;
+        Expr *b = expression(p, !strcmp(op.text, "**") ? level : level + 1);
         Type type = a->type > b->type ? a->type : b->type;
         if (a->type <= VOID_TYPE || b->type <= VOID_TYPE ||
             a->type == STRING || b->type == STRING ||
@@ -1036,7 +1038,13 @@ static void loop(Parser *p, Stmt *s) {
             s->indices[i] = iv;
         }
     }
+    bool saved_parallel = p->loop_parallel;
+    int saved_depth = p->loop_depth;
+    p->loop_parallel = strcmp(s->token.text, "for") != 0;
+    p->loop_depth = p->loop_parallel ? 1 : p->loop_depth + 1;
     s->body = body(p, take(p, "do"));
+    p->loop_depth = saved_depth;
+    p->loop_parallel = saved_parallel;
     if (yield) { yield->next = s->body; s->body = yield; }
     p->symbols = saved;
     p->scope = scope;
@@ -1126,6 +1134,18 @@ static Stmt *parse_statement(Parser *p) {
     if (at(p, "{")) {
         s->kind = BLOCK;
         s->body = body(p, false);
+    } else if (take(p, "do")) {
+        s->kind = WHILE_STMT;
+        s->post = true;
+        p->loop_depth++;
+        s->body = body(p, true);
+        p->loop_depth--;
+        expect(p, "while");
+        s->value = expression(p, 1);
+        check_value(p, BOOL, s->value);
+        expect(p, ";");
+        p->depth--;
+        return s;
     } else if (take(p, "on")) {
         s->kind = ON_GPU;
         expect(p, "here");
@@ -1163,7 +1183,9 @@ static Stmt *parse_statement(Parser *p) {
             p->depth--;
             return scoped_statements(p, s->body);
         }
+        if (s->kind == WHILE_STMT) p->loop_depth++;
         s->body = body(p, single);
+        if (s->kind == WHILE_STMT) p->loop_depth--;
         if (s->kind == IF_STMT && take(p, "else")) s->other = body(p, true);
     } else {
         if (p->gpu_module && take(p, "syncThreads")) {
@@ -1172,12 +1194,24 @@ static Stmt *parse_statement(Parser *p) {
             s->kind = SYNC_THREADS;
         } else if (location_decl(p, s)) { /* parsed both scalar bindings */ }
         else if (at(p, "var") || at(p, "const") || at(p, "param")) declaration(p, s, false);
-        else if (take(p, "writeln")) {
+        else if (take(p, "writeln") || take(p, "write")) {
             s->kind = OUTPUT;
+            s->newline = !strcmp(s->token.text, "writeln");
             expect(p, "(");
-            s->value = expression(p, 1);
-            if (s->value->type <= VOID_TYPE) ch_error(p, s->token, "expected scalar");
-            expect(p, ")");
+            Expr **tail = &s->value;
+            if (!take(p, ")")) {
+                do {
+                    Expr *item = expression(p, 1);
+                    if (item->type <= VOID_TYPE) ch_error(p, s->token, "expected scalar");
+                    *tail = item;
+                    tail = &item->next;
+                } while (take(p, ","));
+                expect(p, ")");
+            }
+        } else if (take(p, "break") || take(p, "continue")) {
+            if (!p->loop_depth || p->loop_parallel)
+                ch_error(p, s->token, "expected break or continue inside a serial loop");
+            s->kind = s->token.text[0] == 'b' ? BREAK_STMT : CONTINUE_STMT;
         } else if (take(p, "return")) {
             if (!p->function) ch_error(p, s->token, "return outside procedure");
             if (p->forall_scope) ch_error(p, s->token, "cannot return from forall");

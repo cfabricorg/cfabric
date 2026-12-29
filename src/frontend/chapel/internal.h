@@ -72,13 +72,14 @@ typedef struct Intent {
 } Intent;
 
 typedef enum { DECL, ASSIGN, OUTPUT, IF_STMT, WHILE_STMT, FOR_STMT,
-               BLOCK, ON_GPU, REINDEX, CHECK_SHAPE, LOCATE, SHARED_ARRAY, SYNC_THREADS, PROCEDURE, RETURN_STMT, CALL_STMT } StmtKind;
+               BLOCK, ON_GPU, REINDEX, CHECK_SHAPE, LOCATE, SHARED_ARRAY, SYNC_THREADS, PROCEDURE, RETURN_STMT, CALL_STMT,
+               BREAK_STMT, CONTINUE_STMT } StmtKind;
 struct Stmt {
     StmtKind kind;
     Lexeme token;
     Symbol *symbol;
     Expr *value, *high;
-    bool inclusive;
+    bool inclusive, newline, post;
     Domain *domain;
     Symbol *indices[MAX_RANK];
     const char *accumulate;
@@ -110,7 +111,9 @@ typedef struct {
     Expr *view_extent;
     Symbol *reduction, *promotion;
     bool infer_array, gpu_module;
-    bool metal, arrays, reducing, ctypes, math, math_used;
+    bool metal, arrays, reducing, ctypes, math, math_used, pow_used;
+    int loop_depth;
+    bool loop_parallel;
     bool min_used[F64 + 1], max_used[F64 + 1];
     int reduce_id;
     Expr *packed_weight; /* matched weight load in the CUDA scalar fallback */

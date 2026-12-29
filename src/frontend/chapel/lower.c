@@ -438,6 +438,14 @@ static void expr(Parser *p, Expr *e) {
         emit(p, "))");
         break;
     case BINARY:
+        if (!strcmp(text, "**")) {
+            emit(p, e->type == F32 ? "powf(" : e->type == F64 ? "pow(" : "ch_pow_ll(");
+            expr(p, e->left);
+            emit(p, ", ");
+            expr(p, e->right);
+            emit(p, ")");
+            break;
+        }
         emit(p, "(");
         expr(p, e->left);
         emit(p, " %s ", text);
@@ -584,7 +592,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
         Symbol temporary = {0};
         Expr result = {0};
         Expr *value = s->value;
-        if (value && value->kind == REDUCE) {
+        if (value && value->kind == REDUCE && s->kind != OUTPUT) {
             if (s->kind == WHILE_STMT || s->kind == FOR_STMT)
                 ch_error(p, value->token, "unsupported reduction in loop header");
             temporary.id = ++p->next_id;
@@ -689,24 +697,38 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
         case ON_GPU:
             ch_error(p, s->token, "on here.gpus requires --gpu=cuda --gpu-auto-loop --gpu-run");
         case OUTPUT:
-            if (value->type == STRING) {
-                emit(p, "printf(\"%%s\\n\", ");
-                expr(p, value);
-                emit(p, ");\n");
-            } else if (value->type == BOOL) {
-                emit(p, "printf(\"%%s\\n\", ");
-                expr(p, value);
-                emit(p, " ? \"true\" : \"false\");\n");
-            } else {
-                emit(p, value->type >= F32 ? "printf(\"%%g\\n\", (double)(" :
-                                                "printf(\"%%lld\\n\", (long long)(");
-                expr(p, value);
-                emit(p, "));\n");
+            for (Expr *item = value; item;) {
+                Expr *next = item->next;
+                Symbol out_tmp = {0};
+                Expr out_value = {0};
+                if (item->kind == REDUCE) {
+                    out_tmp.id = ++p->next_id;
+                    reduction(p, item, out_tmp.id, warp_store != NULL);
+                    out_value.kind = VARIABLE;
+                    out_value.type = item->type;
+                    out_value.symbol = &out_tmp;
+                    item = &out_value;
+                }
+                if (item->type == STRING) {
+                    emit(p, "printf(\"%%s\", ");
+                    expr(p, item);
+                    emit(p, ");\n");
+                } else if (item->type == BOOL) {
+                    emit(p, "printf(\"%%s\", ");
+                    expr(p, item);
+                    emit(p, " ? \"true\" : \"false\");\n");
+                } else {
+                    emit(p, item->type >= F32 ? "printf(\"%%g\", (double)(" :
+                                                "printf(\"%%lld\", (long long)(");
+                    expr(p, item);
+                    emit(p, "));\n");
+                }
+                item = next;
             }
+            if (s->newline) emit(p, "printf(\"\\n\");\n");
             break;
         case IF_STMT:
-        case WHILE_STMT:
-            emit(p, "%s (", s->kind == IF_STMT ? "if" : "while");
+            emit(p, "if (");
             expr(p, value);
             emit(p, ") ");
             block(p, s->body);
@@ -714,6 +736,26 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                 emit(p, "else ");
                 block(p, s->other);
             }
+            break;
+        case WHILE_STMT:
+            if (s->post) {
+                emit(p, "do ");
+                block(p, s->body);
+                emit(p, "while (");
+                expr(p, value);
+                emit(p, ");\n");
+            } else {
+                emit(p, "while (");
+                expr(p, value);
+                emit(p, ") ");
+                block(p, s->body);
+            }
+            break;
+        case BREAK_STMT:
+            emit(p, "break;\n");
+            break;
+        case CONTINUE_STMT:
+            emit(p, "continue;\n");
             break;
         case FOR_STMT: range_loop(p, s); break;
         case BLOCK: block(p, s->body); break;
@@ -1187,6 +1229,13 @@ void ch_lower(Parser *p) {
     emit(p, "extern int printf(const char *, ...);\n");
     if (p->math_used) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
                           "extern float expf(float); extern double exp(double);\n");
+    if (p->pow_used) emit(p, "extern float powf(float, float); extern double pow(double, double);\n"
+        "static inline long long ch_pow_ll(long long a, long long b) {\n"
+        "  if (b < 0) return a == 1 ? 1 : a == -1 ? ((b & 1) ? -1 : 1) : 0;\n"
+        "  long long r = 1;\n"
+        "  while (b) { if (b & 1) r *= a; b >>= 1; if (b) a *= a; }\n"
+        "  return r;\n"
+        "}\n");
     if (p->arrays && !grid) emit(p, "%s", array_runtime);
     for (Type t = I32; t <= F64; t++) {
         const char *ty = ctype(p, t);
