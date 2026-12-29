@@ -64,7 +64,7 @@ struct Expr {
 };
 
 typedef enum { DECL, ASSIGN, OUTPUT, IF_STMT, WHILE_STMT, FOR_STMT,
-               BLOCK, CHECK_SHAPE, PROCEDURE, RETURN_STMT, CALL_STMT } StmtKind;
+               BLOCK, CHECK_SHAPE, LOCATE, PROCEDURE, RETURN_STMT, CALL_STMT } StmtKind;
 struct Stmt {
     StmtKind kind;
     Lexeme token;

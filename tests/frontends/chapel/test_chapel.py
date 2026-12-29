@@ -564,6 +564,30 @@ class Chapel(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("shape mismatch", result.stdout)
 
+    def test_numeric_reductions(self):
+        self.check("""
+            const D = {-3..0};
+            var x: [D] int;
+            x[-3]=4; x[-2]=-1; x[-1]=4; x[0]=2;
+            writeln(min reduce x); writeln(max reduce x[-2..0]); writeln(* reduce x);
+            writeln(max reduce [i in 0..<4] x[i-3]*2);
+            const (high, first) = maxloc reduce zip(x,D);
+            var (low, last) = minloc reduce zip(x, x.domain);
+            writeln(high); writeln(first); writeln(low); writeln(last);
+            var b: [D] bool;
+            b[-1]=true; writeln(|| reduce b); writeln(&& reduce b);
+            var empty: [0..<0] int(32);
+            writeln(* reduce empty); writeln(min reduce empty); writeln(max reduce empty);
+        """, "-1\n4\n-32\n8\n4\n-3\n-1\n-2\ntrue\nfalse\n1\n2147483647\n-2147483648")
+        gpu = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", """
+            use CTypes;
+            export proc peak(x:c_ptrConst(real(32)), y:c_ptr(real(32)), n:int(32)) {
+                forall row in 0..<n do y[row]=max reduce [i in 0..<n] x[row*n+i];
+            }
+        """)
+        self.assertEqual(gpu.returncode, 0, gpu.stderr)
+        self.assertNotIn("shfl.sync", gpu.stdout)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

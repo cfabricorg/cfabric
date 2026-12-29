@@ -379,6 +379,10 @@ static Type parse_type(Parser *p) {
     return type;
 }
 
+static bool fold_operator(Parser *p) {
+    return at(p, "+") || at(p, "*") || at(p, "max") || at(p, "min") || at(p, "&&") || at(p, "||");
+}
+
 static Expr *primary(Parser *p) {
     Lexeme t = p->token;
     if (take(p, "if")) {
@@ -397,8 +401,11 @@ static Expr *primary(Parser *p) {
         expect(p, ")");
         return e;
     }
-    if (take(p, "-") || take(p, "+") || take(p, "!")) {
-        if (*t.text == '+' && take(p, "reduce")) {
+    if (fold_operator(p)) {
+        Scanner start = ch_position(p);
+        pop(p);
+        if (take(p, "reduce")) {
+            bool logical = *t.text == '&' || *t.text == '|';
             if (p->reducing || p->promotion) ch_error(p, t, "nested reduction is unsupported");
             if (take(p, "[")) {
                 Lexeme index = identifier(p);
@@ -413,7 +420,7 @@ static Expr *primary(Parser *p) {
                 Symbol *iv = bind(p, index, I64, true);
                 p->reducing = true;
                 Expr *body = expression(p, 1);
-                if (body->type < I32 || p->reduction)
+                if ((logical ? body->type != BOOL : body->type < I32) || p->reduction)
                     ch_error(p, t, "expected scalar comprehension element");
                 p->reducing = false;
                 p->symbols = iv->previous;
@@ -425,13 +432,16 @@ static Expr *primary(Parser *p) {
             p->reducing = true;
             Expr *arg = expression(p, 7);
             p->reducing = false;
-            if (!p->reduction || arg->type < I32)
-                ch_error(p, t, "expected numeric array reduction");
+            if (!p->reduction || (logical ? arg->type != BOOL : arg->type < I32))
+                ch_error(p, t, "expected compatible array reduction");
             Expr *r = node(p, REDUCE, t, arg->type, arg, NULL);
             r->symbol = p->reduction;
             p->reduction = NULL;
             return r;
         }
+        ch_restore_source(p, start);
+    }
+    if (take(p, "-") || take(p, "+") || take(p, "!")) {
         Expr *arg = expression(p, 7);
         if (arg->type <= VOID_TYPE || (arg->type == BOOL) != (*t.text == '!'))
             ch_error(p, t, "invalid unary operand");
@@ -844,6 +854,37 @@ static Stmt *statement(Parser *p) {
     return s;
 }
 
+/* Destructure a location reduction without constructing an array of tuples. */
+static bool location_decl(Parser *p, Stmt *s) {
+    if (!at(p, "var") && !at(p, "const")) return false;
+    Scanner saved = ch_position(p);
+    bool readonly = !strcmp(pop(p).text, "const");
+    if (!take(p, "(")) { ch_restore_source(p, saved); return false; }
+    Lexeme value = identifier(p);
+    expect(p, ",");
+    Lexeme loc = identifier(p);
+    expect(p, ")");
+    expect(p, "=");
+    if (!at(p, "maxloc") && !at(p, "minloc")) ch_error(p, p->token, "expected maxloc or minloc");
+    s->kind = LOCATE;
+    s->token = pop(p);
+    expect(p, "reduce");
+    expect(p, "zip");
+    expect(p, "(");
+    Symbol *a = lookup(p, identifier(p));
+    if (!a->domain || a->domain->rank != 1 || a->type < I32)
+        ch_error(p, a->name, "expected rank-one numeric array");
+    expect(p, ",");
+    Symbol *d = lookup(p, identifier(p));
+    if (d->type) { expect(p, "."); expect(p, "domain"); }
+    if (d->domain != a->domain) ch_error(p, d->name, "location reduction requires the array's domain");
+    expect(p, ")");
+    s->symbol = bind(p, value, a->type, readonly);
+    s->indices[0] = bind(p, loc, I64, readonly);
+    s->indices[1] = a;
+    return true;
+}
+
 static Stmt *parse_statement(Parser *p) {
     enter(p);
     Stmt *s = ch_alloc(p, sizeof(*s));
@@ -884,7 +925,8 @@ static Stmt *parse_statement(Parser *p) {
         s->body = body(p, single);
         if (s->kind == IF_STMT && take(p, "else")) s->other = body(p, true);
     } else {
-        if (at(p, "var") || at(p, "const") || at(p, "param")) declaration(p, s, false);
+        if (location_decl(p, s)) { /* parsed both scalar bindings */ }
+        else if (at(p, "var") || at(p, "const") || at(p, "param")) declaration(p, s, false);
         else if (take(p, "writeln")) {
             s->kind = OUTPUT;
             expect(p, "(");

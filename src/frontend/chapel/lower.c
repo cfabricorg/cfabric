@@ -223,9 +223,34 @@ static bool metal_dot(Parser *p, Expr *sum, int id) {
     return true;
 }
 
+static const char *fold_identity(const char *op, Type type) {
+    if (*op == '*' || *op == '&') return "1";
+    if (*op != 'm') return "0";
+    bool minimum = !strcmp(op, "min");
+    switch (type) {
+    case F32: return minimum ? "3.402823466e38f" : "(-3.402823466e38f)";
+    case F64: return minimum ? "1.7976931348623157e308" : "(-1.7976931348623157e308)";
+    case I32: return minimum ? "2147483647" : "(-2147483647-1)";
+    default: return minimum ? "9223372036854775807LL" : "(-9223372036854775807LL-1)";
+    }
+}
+
+static void fold_update(Parser *p, const char *op, Expr *operand, int id) {
+    if (*op == 'm') {
+        emit(p, "%s item%d = ", ctype(p, operand->type), id);
+        expr(p, operand);
+        emit(p, "; if (item%d %s v%d) v%d = item%d", id, !strcmp(op, "min") ? "<" : ">", id, id, id);
+    } else {
+        emit(p, "v%d %c= ", id, *op);
+        expr(p, operand);
+    }
+}
+
 /* Reduce over flat storage without materializing the promoted expression. */
 static void reduction(Parser *p, Expr *e, int id, bool warp) {
-    emit(p, "%s v%d = 0;\n", ctype(p, e->type), id);
+    const char *op = e->token.text;
+    bool sum = !strcmp(op, "+");
+    emit(p, "%s v%d = %s;\n", ctype(p, e->type), id, fold_identity(op, e->type));
     bool specialized = false;
     if (e->right) {
         int iv = e->symbol->id;
@@ -233,8 +258,8 @@ static void reduction(Parser *p, Expr *e, int id, bool warp) {
         emit(p, "%s count%d = ", ctype(p, e->right->type), id);
         expr(p, e->right);
         emit(p, ";\n");
-        if (dense_matrix_dot(p, e, id)) return;
-        specialized = (warp && metal_dot(p, e, id)) || contiguous_dot(p, e, id);
+        if (sum && dense_matrix_dot(p, e, id)) return;
+        specialized = sum && ((warp && metal_dot(p, e, id)) || contiguous_dot(p, e, id));
         /* A final warp stride can cross INT64_MAX. Keep the counter
          * unsigned, but expose a signed Chapel index inside the body. */
         if (warp && e->right->type == I64 && (e->right->kind != LITERAL ||
@@ -251,16 +276,17 @@ static void reduction(Parser *p, Expr *e, int id, bool warp) {
         emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
              id, id, e->symbol->domain->id, id);
     }
-    emit(p, "v%d += ", id);
     p->reduce_id = id;
+    if (sum) emit(p, "v%d += ", id);
+    else fold_update(p, op, e->left, id);
     /* A reduction permits a tree. Expose a top-level product to the
      * SIMD dot matcher, preserving grouping inside each operand. */
     Expr *body = e->left;
-    if (body->kind == BINARY && !strcmp(body->token.text, "*")) {
+    if (sum && body->kind == BINARY && !strcmp(body->token.text, "*")) {
         expr(p, body->left);
         emit(p, " * ");
         expr(p, body->right);
-    } else expr(p, body);
+    } else if (sum) expr(p, body);
     p->reduce_id = 0;
     emit(p, ";\n}\n");
     if (specialized) emit(p, "}\n");
@@ -521,6 +547,19 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             value = &result;
         }
         switch (s->kind) {
+        case LOCATE: {
+            Symbol *a = s->indices[1];
+            int id = sym->id, loc = s->indices[0]->id, d = a->domain->id;
+            const char *ty = ctype(p, sym->type);
+            bool minimum = !strcmp(s->token.text, "minloc");
+            emit(p, "%s v%d = %s; long long v%d = 9223372036854775807LL;\n",
+                 ty, id, fold_identity(minimum ? "min" : "max", sym->type), loc);
+            emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) { %s item%d = ", id, id, d, id, ty, id);
+            flat_element(p, a, id);
+            emit(p, "; if (!r%d || item%d %s v%d) { v%d = item%d; v%d = lo%d_0 + r%d; } }\n",
+                 id, id, minimum ? "<" : ">", id, id, id, loc, d, id);
+            break;
+        }
         case CHECK_SHAPE:
             for (int i = 0; i < s->domain->rank; i++) {
                 emit(p, "if (n%d_%d != n%d_%d", sym->domain->id, i, s->domain->id, i);
@@ -699,7 +738,7 @@ static bool grid_matrix(Stmt *rows) {
     if (input && (!uses_symbol(store->value, input) ||
                   !matrix_activation(store->value, rows, input))) return false;
     Expr *sum = dot->value;
-    if (sum->kind != REDUCE || sum->type != F32 || !sum->right || sum->right->kind != VARIABLE ||
+    if (sum->kind != REDUCE || strcmp(sum->token.text, "+") || sum->type != F32 || !sum->right || sum->right->kind != VARIABLE ||
         sum->right->type != I32) return false;
     Expr *mul = sum->left;
     return mul->kind == BINARY && !strcmp(mul->token.text, "*") &&
@@ -764,7 +803,7 @@ static Stmt *simd_store(Stmt *loop) {
     for (Stmt *s = loop->body; s; s = s->next) {
         Expr *e = s->value;
         if (e && e->kind == REDUCE) {
-            if (e->type != F32 || !e->right ||
+            if (strcmp(e->token.text, "+") || e->type != F32 || !e->right ||
                 (e->right->type != I32 && e->right->type != I64)) return NULL;
             found = true;
         }

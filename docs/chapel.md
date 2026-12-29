@@ -99,6 +99,16 @@ var a, b, y: [0..<1024] real(32);
 forall (u, v, outVal) in zip(a, b, y) do outVal = u * v;
 ```
 
+## Reduction operators
+
+Use `+ reduce`, `* reduce`, `min reduce` and `max reduce` with numerical
+arrays, promoted expressions or zero-based indexed comprehensions. Boolean
+operands support `&& reduce` and `|| reduce`. Indexed GPU reductions other
+than sums use a scalar accumulator per output. On the host, destructure
+`const (peak, i) = maxloc reduce zip(x, x.domain);` for a rank-one array.
+`minloc` also returns the first matching logical index, including on a
+view with a nonzero origin.
+
 ## Compile-time settings
 
 Use `param` for scalar compile-time constants and `config param` for values
