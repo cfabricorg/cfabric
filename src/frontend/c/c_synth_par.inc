@@ -1495,6 +1495,84 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
         }
     }
 
+    /* --- V4e: in-place scalar compound assignment: dst[iv] (+=|-=|*=) k --- */
+    if (in_len >= 7 && tok_is_arr_iv(in_s, iv_name, &n0) &&
+        (g_cf.tokens[in_s + 4].kind == TOK_PLUSEQ ||
+         g_cf.tokens[in_s + 4].kind == TOK_MINUSEQ ||
+         g_cf.tokens[in_s + 4].kind == TOK_STAREQ) &&
+        g_cf.tokens[in_e - 1].kind == TOK_SEMI) {
+        uint32_t rs = in_s + 5, re = in_e - 1;
+        strip_range_parens(&rs, &re);
+        CfStr scalar_name = {0};
+        bool literal = false;
+        double literal_value = 0.0;
+        SimdArr dst;
+        LocalVar *scal = NULL;
+        uint16_t aop = g_cf.tokens[in_s + 4].kind;
+        if (match_scalar_range(rs, re, &scalar_name, &literal, &literal_value) &&
+            resolve_simd_arr(n0, iv_loc, bound_loc, &dst) &&
+            (dst.base_ty == TY_F32 || dst.base_ty == TY_F64) &&
+            (literal || (simd_scalar_local(scalar_name, iv_loc, bound_loc, dst.base_ty, &scal) &&
+                         scal->global_idx < 0 && !scal->type.volatile_quals && !scal->type.atomic_level))) {
+            int step_e = simd_step_elems(bound_is_const, bound_c, dst.lanes, 4);
+            int chunks = step_e / dst.lanes;
+            int d_slot = alloc_temp_int_slot();
+            int e_slot = alloc_temp_int_slot();
+            int v_slot = alloc_temp_vec_slot(dst.vec_kind);
+            uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
+
+            uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
+            uint16_t kst = emit_const_int(step_e - 1);
+            uint16_t lim = chunk_bound_limit(bw0, kst, iv_loc, bound_loc);
+            uint16_t iv0 = read_flop(iv_loc->slot);
+            uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
+            flush_dirty_flops();
+            emit_node(OP_BRZ, 0, 0, c0, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem_check);
+
+            uint16_t scalar_w;
+            if (literal) {
+                if (dst.base_ty == TY_F32) scalar_w = emit_const_f32((float)literal_value);
+                else { int64_t bits = 0; memcpy(&bits, &literal_value, 8); scalar_w = emit_const_f64(bits); }
+            } else scalar_w = read_flop(scal->slot);
+            uint16_t vv = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, dst.vec_kind, scalar_w, WIRE_NONE, WIRE_NONE, 0);
+            emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, vv, WIRE_NONE, WIRE_NONE, v_slot);
+            uint16_t db = emit_simd_arr_base(&dst);
+            uint16_t d0 = emit_node(OP_ADD, FLAG_PURE, 0, db, emit_simd_scaled_iv(iv0, dst.elem_sh), WIRE_NONE, 0);
+            uint16_t e0 = emit_node(OP_ADD, FLAG_PURE, 0, db, emit_simd_scaled_iv(lim, dst.elem_sh), WIRE_NONE, 0);
+            emit_node(OP_FFLOP_WR, 0, 0, d0, WIRE_NONE, WIRE_NONE, d_slot);
+            emit_node(OP_FFLOP_WR, 0, 0, e0, WIRE_NONE, WIRE_NONE, e_slot);
+            emit_block_label(lbl_vec);
+            {
+                uint16_t dp = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, d_slot);
+                uint16_t mv = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, v_slot);
+                for (int u = 0; u < chunks; u++) {
+                    int32_t off = u * (int32_t)cf_vec_bytes(dst.vec_kind);
+                    uint16_t vd = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst.vec_kind, dp, WIRE_NONE, WIRE_NONE, off);
+                    uint8_t vop = aop == TOK_PLUSEQ ? OP_VADD : aop == TOK_MINUSEQ ? OP_VSUB : OP_VMUL;
+                    uint16_t vo = emit_node(vop, FLAG_PURE | FLAG_FLOAT, dst.vec_kind, vd, mv, WIRE_NONE, 0);
+                    emit_node(OP_VSTORE, 0, dst.vec_kind, dp, WIRE_NONE, vo, off);
+                }
+                uint16_t kstp = emit_const_int(chunks * (int32_t)cf_vec_bytes(dst.vec_kind));
+                uint16_t ndp = emit_node(OP_ADD, FLAG_PURE, 0, dp, kstp, WIRE_NONE, 0);
+                uint16_t ep  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
+                emit_node(OP_FFLOP_WR, 0, 0, ndp, WIRE_NONE, WIRE_NONE, d_slot);
+                uint16_t cmp = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, ndp, ep, WIRE_NONE, 0);
+                emit_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)lbl_vec);
+            }
+            flush_and_invalidate_flops();
+            {
+                uint16_t dp   = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, d_slot);
+                uint16_t db2  = emit_simd_arr_base(&dst);
+                uint16_t diff = emit_node(OP_SUB, FLAG_PURE, 0, dp, db2, WIRE_NONE, 0);
+                uint16_t niv  = dst.elem_sh ? emit_node(OP_LSR_IMM, FLAG_PURE, dst.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0) : diff;
+                write_flop(iv_loc->slot, niv);
+            }
+            flush_and_invalidate_flops();
+            emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
+            return true;
+        }
+    }
+
     /* --- V4d: unary negation, flipping sign bits without touching NaN payloads --- */
     if (in_len >= 11 && tok_is_arr_iv(in_s, iv_name, &n0) &&
         g_cf.tokens[in_s + 4].kind == TOK_ASSIGN &&
