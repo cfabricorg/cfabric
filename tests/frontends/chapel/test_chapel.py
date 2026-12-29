@@ -1038,7 +1038,7 @@ class Chapel(unittest.TestCase):
         self.reject("var a: [1..4] int; a.size = 3;", "array size")
 
     def test_array_checks(self):
-        self.reject("var a: [0..<3] int; writeln(a);", "indices")
+        self.check("var a: [1..3] int = [4, 5, 6]; writeln(a);", "4 5 6")
         self.reject("const D = {1..2,1..2}; forall i in D do writeln(i);", "rank")
         self.reject("var a = 0; forall i in 1..5 do a += i;", "capture")
         self.reject("proc f(): int { var x = 1; }", "without returning")

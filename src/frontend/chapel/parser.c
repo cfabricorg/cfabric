@@ -1240,6 +1240,24 @@ static void loop(Parser *p, Stmt *s) {
 static Stmt *parse_statement(Parser *p);
 static bool array_operand(Expr *e);
 
+/* Whole arrays are printable in writeln/write argument lists. */
+static Expr *output_value(Parser *p) {
+    if (p->token.kind == IDENT) {
+        Symbol *s = find_symbol(p, p->token);
+        if (s && s->domain && s->type && !s->procedure) {
+            Scanner saved = ch_position(p);
+            Lexeme t = pop(p);
+            if (at(p, ")") || at(p, ",")) {
+                Expr *e = node(p, VARIABLE, t, s->type, NULL, NULL);
+                e->symbol = s;
+                return e;
+            }
+            ch_restore_source(p, saved);
+        }
+    }
+    return expression(p, 1);
+}
+
 /* Scalar var/const declarations, including `var a = 1, b = 2;` and
  * `var a, b: int = 0;`. Arrays and params stay with declaration(). */
 static bool scalar_declaration(Parser *p, Stmt *s) {
@@ -1668,7 +1686,7 @@ static Stmt *parse_statement(Parser *p) {
             Expr **tail = &s->value;
             if (!take(p, ")")) {
                 do {
-                    Expr *item = expression(p, 1);
+                    Expr *item = output_value(p);
                     if (item->type <= VOID_TYPE) ch_error(p, s->token, "expected scalar");
                     *tail = item;
                     tail = &item->next;

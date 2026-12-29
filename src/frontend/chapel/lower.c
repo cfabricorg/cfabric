@@ -824,7 +824,28 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                     out_value.symbol = &out_tmp;
                     item = &out_value;
                 }
-                if (item->type == STRING) {
+                if (item->kind == VARIABLE && item->symbol->domain) {
+                    Symbol *arr = item->symbol;
+                    if (arr->domain->rank != 1)
+                        ch_error(p, item->token, "unsupported array rank for output");
+                    int rid = ++p->next_id;
+                    emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n"
+                            "if (r%d) printf(\" \");\n", rid, rid, arr->domain->id, rid, rid);
+                    if (arr->type == BOOL) {
+                        emit(p, "printf(\"%%s\", ");
+                        flat_element(p, arr, rid);
+                        emit(p, " ? \"true\" : \"false\");\n");
+                    } else if (arr->type == STRING) {
+                        emit(p, "printf(\"%%s\", ");
+                        flat_element(p, arr, rid);
+                        emit(p, ");\n");
+                    } else {
+                        emit(p, arr->type >= F32 ? "printf(\"%%g\", (double)(" : "printf(\"%%lld\", (long long)(");
+                        flat_element(p, arr, rid);
+                        emit(p, "));\n");
+                    }
+                    emit(p, "}\n");
+                } else if (item->type == STRING) {
                     emit(p, "printf(\"%%s\", ");
                     expr(p, item);
                     emit(p, ");\n");
