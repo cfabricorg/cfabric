@@ -914,8 +914,15 @@ static Expr *expression(Parser *p, int min) {
             ch_restore_source(p, dot);
             a = string_method(p, a, a->token);
         } else if (take(p, "size")) {
-            p->str_ops |= STR_LEN;
-            a = node(p, STRING_LENGTH, a->token, I64, a, NULL);
+            if (a->kind == STRING_INDEX) {
+                /* Indexing yields a single-character string. */
+                Lexeme one = {.kind = INTEGER, .text = "1", .line = a->token.line,
+                              .column = a->token.column};
+                a = node(p, LITERAL, one, I64, NULL, NULL);
+            } else {
+                p->str_ops |= STR_LEN;
+                a = node(p, STRING_LENGTH, a->token, I64, a, NULL);
+            }
         } else ch_error(p, p->token, "unsupported string property");
     }
     while (take(p, ":")) {

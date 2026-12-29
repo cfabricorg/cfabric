@@ -325,15 +325,9 @@ static void metal_vectors(Parser *p, Expr *sum, bool aligned) {
     }
     if (x->kind == PACKED_LOAD) x = x->left;
     if (w->kind == PACKED_LOAD) w = w->left;
-    emit(p, "#ifdef CF_CH_THREAD_ARGS\n");
-    for (int i = 0; i < 2; i++) {
-        const char *space = i ? "device" : "thread";
-        if (i) emit(p, "#else\n");
-        emit(p, "%s const %s *ch_x = (%s const %s *)v%d;\n", space, input, space, input, x->symbol->id);
-        emit(p, "%s const %s *ch_w = (%s const %s *)(v%d + v%d);\n",
-             space, weight, space, weight, w->symbol->id, w->left->left->symbol->id);
-    }
-    emit(p, "#endif\n");
+    emit(p, "device const %s *ch_x = (device const %s *)v%d;\n", input, input, x->symbol->id);
+    emit(p, "device const %s *ch_w = (device const %s *)(v%d + v%d);\n",
+         weight, weight, w->symbol->id, w->left->left->symbol->id);
 }
 
 static void metal_vector_load(Parser *p, Expr *operand, const char *vector) {
@@ -702,6 +696,22 @@ static void block(Parser *p, Stmt *s) {
     emit(p, "}\n");
 }
 
+/* Re-emitting these statements is safe: the two copies sit in mutually
+ * exclusive branches and none of them mutates symbol state while lowering. */
+static bool duplicable_body(Stmt *s) {
+    for (; s; s = s->next) {
+        if (s->kind == DECL || s->kind == SHARED_ARRAY || s->kind == LOCATE ||
+            s->kind == REINDEX || s->kind == CHECK_SHAPE || s->kind == READ_STMT ||
+            s->kind == ON_GPU || s->kind == PROCEDURE)
+            return false;
+        if (s->kind == BLOCK || s->kind == IF_STMT || s->kind == WHILE_STMT ||
+            s->kind == FOR_STMT || s->kind == SELECT_STMT) {
+            if (!duplicable_body(s->body) || !duplicable_body(s->other)) return false;
+        }
+    }
+    return true;
+}
+
 static void range_loop(Parser *p, Stmt *s) {
     if (s->chars) {
         int id = s->symbol->id;
@@ -779,6 +789,24 @@ static void range_loop(Parser *p, Stmt *s) {
     Stmt *saved_loop = p->current_loop;
     p->current_loop = s;
     s->parent_loop = saved_loop;
+    /* A zero-based unit range with an int(32) extent lets the C backend prove
+     * affine array windows and outline the loop. Narrow the bound when the
+     * runtime value fits and keep the int(64) loop for larger extents. */
+    if (g_cf.par_threads && !s->inclusive && s->value->kind == LITERAL &&
+        !strcmp(s->value->token.text, "0") && s->high->kind != LITERAL &&
+        s->high->type == I64 && duplicable_body(s->body)) {
+        emit(p, "{ long long hi%d = ", id);
+        expr(p, s->high);
+        emit(p, ";\nif (hi%d >= 0 && hi%d <= 2147483647LL) {\nint lim%d = (int)hi%d;\n"
+                "for (long long v%d = 0; v%d < lim%d; v%d++) ",
+             id, id, id, id, id, id, id, id);
+        block(p, s->body);
+        emit(p, "} else {\nfor (long long v%d = 0; v%d < hi%d; v%d++) ", id, id, id, id);
+        block(p, s->body);
+        emit(p, "}}\n");
+        p->current_loop = saved_loop;
+        return;
+    }
     if (!s->inclusive && s->value->kind == LITERAL && !strcmp(s->value->token.text, "0") &&
         (s->high->kind == LITERAL ||
          (s->high->kind == VARIABLE && s->high->symbol->immutable && !s->high->symbol->iteration))) {
@@ -1616,7 +1644,7 @@ void ch_lower(Parser *p) {
     if (str_ops & STR_FROMSTR) emit(p, "extern long long strtoll(const char *, char **, int);\n"
                                        "extern double strtod(const char *, char **);\n");
     if (str_ops & STR_CAT) emit(p,
-        "static const char *ch_strcat(const char *a, const char *b) {\n"
+        "static inline const char *ch_strcat(const char *a, const char *b) {\n"
         "  unsigned long na = strlen(a), nb = strlen(b);\n"
         "  char *r = (char *)malloc(na + nb + 1);\n"
         "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
@@ -1624,14 +1652,14 @@ void ch_lower(Parser *p) {
         "  return r;\n"
         "}\n");
     if (str_ops & STR_TOSTR) emit(p,
-        "static const char *ch_int_to_str(long long v) {\n"
+        "static inline const char *ch_int_to_str(long long v) {\n"
         "  char *r = (char *)malloc(32);\n"
         "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
         "  sprintf(r, \"%%lld\", v);\n"
         "  return r;\n"
         "}\n");
     if (str_ops & STR_TOSTR) emit(p,
-        "static const char *ch_real_to_str(double v) {\n"
+        "static inline const char *ch_real_to_str(double v) {\n"
         "  char *r = (char *)malloc(48);\n"
         "  if (!r) { printf(\"Chapel allocation failed\\n\"); exit(1); }\n"
         "  sprintf(r, \"%%g\", v);\n"
@@ -1641,7 +1669,7 @@ void ch_lower(Parser *p) {
         "  return r;\n"
         "}\n");
     if (str_ops & STR_FROMSTR) emit(p,
-        "static long long ch_str_to_int(const char *s) {\n"
+        "static inline long long ch_str_to_int(const char *s) {\n"
         "  char *end = 0;\n"
         "  while (*s == ' ' || *s == '\\t' || *s == '\\n') s++;\n"
         "  long long v = strtoll(s, &end, 10);\n"
@@ -1649,7 +1677,7 @@ void ch_lower(Parser *p) {
         "  return v;\n"
         "}\n");
     if (str_ops & STR_FROMSTR) emit(p,
-        "static double ch_str_to_real(const char *s) {\n"
+        "static inline double ch_str_to_real(const char *s) {\n"
         "  char *end = 0;\n"
         "  while (*s == ' ' || *s == '\\t' || *s == '\\n') s++;\n"
         "  double v = strtod(s, &end);\n"
@@ -1657,19 +1685,19 @@ void ch_lower(Parser *p) {
         "  return v;\n"
         "}\n");
     if (str_ops & STR_FIND) emit(p,
-        "static long long ch_strfind(const char *s, const char *sub) {\n"
+        "static inline long long ch_strfind(const char *s, const char *sub) {\n"
         "  const char *at = strstr(s, sub);\n"
         "  return at ? (long long)(at - s) : -1;\n"
         "}\n");
     if (str_ops & STR_COUNT) emit(p,
-        "static long long ch_strcount(const char *s, const char *sub) {\n"
+        "static inline long long ch_strcount(const char *s, const char *sub) {\n"
         "  unsigned long n = strlen(sub), count = 0;\n"
         "  if (!n) return 0;\n"
         "  for (const char *at = s; (at = strstr(at, sub)); at += n) count++;\n"
         "  return (long long)count;\n"
         "}\n");
     if (str_ops & STR_STRIP) emit(p,
-        "static const char *ch_strstrip(const char *s) {\n"
+        "static inline const char *ch_strstrip(const char *s) {\n"
         "  unsigned long start = 0, end = strlen(s);\n"
         "  for (; start < end && (s[start] == ' ' || s[start] == '\\t' || s[start] == '\\n' || s[start] == '\\r'); start++);\n"
         "  for (; end > start && (s[end-1] == ' ' || s[end-1] == '\\t' || s[end-1] == '\\n' || s[end-1] == '\\r'); end--);\n"
@@ -1680,12 +1708,12 @@ void ch_lower(Parser *p) {
         "  return r;\n"
         "}\n");
     if (str_ops & STR_ENDS) emit(p,
-        "static int ch_strends(const char *s, const char *suffix) {\n"
+        "static inline int ch_strends(const char *s, const char *suffix) {\n"
         "  unsigned long n = strlen(s), m = strlen(suffix);\n"
         "  return m <= n && !memcmp(s + n - m, suffix, m);\n"
         "}\n");
     if (str_ops & STR_INDEX) emit(p,
-        "static const char *ch_strat(const char *s, long long i) {\n"
+        "static inline const char *ch_strat(const char *s, long long i) {\n"
         "  static char ring[64][2];\n"
         "  static unsigned slot = 0;\n"
         "  unsigned long n = strlen(s);\n"
