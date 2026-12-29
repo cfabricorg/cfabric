@@ -785,6 +785,13 @@ static Value convert(Lower *l, Type t, Value v) {
                     return (Value){t, v.w, v.hi};
             }
         }
+        if (impl_id < 0 &&
+            lower_trait_name_eq(dd->trait_name, dd->trait_len, "Error", 5)) {
+            /* Virtual std::error::Error: opaque error payloads (e.g. the
+             * parse error pointer) can be boxed as trait objects without a
+             * user-visible impl record. */
+            return (Value){t, v.w, v.hi != WIRE_NONE ? v.hi : num(0)};
+        }
         if (impl_id < 0 && tn) {
             /* char literals are modelled as i64 integers in this frontend;
              * an impl for char therefore satisfies an i64 receiver. */
@@ -1404,6 +1411,39 @@ static Value convert(Lower *l, Type t, Value v) {
                 Wire dest = frame(l, t);
                 put(l, dest, 0, (Value){type(RS_TY_DYN, dyn_id), data,
                                         num((uint64_t)impl_id)});
+                return value(t, dest);
+            }
+        }
+    }
+    if (t.kind == RS_TY_STRUCT && from.kind != RS_TY_DYN &&
+        t.id >= 0 && (size_t)t.id < l->mod->struct_count) {
+        const RsStructDef *bsd = &l->mod->structs[t.id];
+        bool is_box = RS_STR_EQ(bsd->name, bsd->name_len, "Box") ||
+                      RS_STR_PREFIX_GT(bsd->name, bsd->name_len, "Box__");
+        if (is_box && bsd->field_count > 0 &&
+            bsd->fields[0].type == RS_TY_DYN &&
+            bsd->fields[0].struct_id >= 0 &&
+            (size_t)bsd->fields[0].struct_id < l->mod->dyn_count) {
+            bool from_is_box = false;
+            if (from.kind == RS_TY_STRUCT && from.id >= 0 &&
+                (size_t)from.id < l->mod->struct_count) {
+                const RsStructDef *fsd = &l->mod->structs[from.id];
+                from_is_box = RS_STR_EQ(fsd->name, fsd->name_len, "Box") ||
+                              RS_STR_PREFIX_GT(fsd->name, fsd->name_len, "Box__");
+            }
+            if (!from_is_box) {
+                int dyn_id = bsd->fields[0].struct_id;
+                uint32_t bytes = layout(l, from).size;
+                if (!bytes) bytes = 1;
+                Wire sz = num(bytes);
+                Wire mem = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                scalar(RS_TY_PTR), &sz, 1);
+                if (record(l, from)) copy_bytes(mem, v.w, bytes);
+                else put(l, mem, 0, v);
+                Value dv = convert(l, type(RS_TY_DYN, dyn_id),
+                                   value(from, mem));
+                Wire dest = frame(l, t);
+                put(l, dest, 0, dv);
                 return value(t, dest);
             }
         }

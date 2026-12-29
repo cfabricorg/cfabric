@@ -121,8 +121,7 @@ fn main() {
     let r2 = &mut s;
     println!("{}, {}", r1, r2);
 }
-""", mode="compile-fail",
-    xfail="borrow checker does not enforce multiple mutable borrows")
+""", mode="compile-fail")
 
 case("ch04_shared_then_mut_borrow_rejected", "Ch4", """
 fn main() {
@@ -131,8 +130,7 @@ fn main() {
     let r2 = &mut s;
     println!("{}, {}", r1, r2);
 }
-""", mode="compile-fail",
-    xfail="borrow checker does not enforce shared/mutable alias conflicts")
+""", mode="compile-fail")
 
 case("ch04_dangling_reference_rejected", "Ch4", """
 fn dangle() -> &String {
@@ -140,8 +138,7 @@ fn dangle() -> &String {
     &s
 }
 fn main() { let _r = dangle(); }
-""", mode="compile-fail",
-    xfail="lifetime checking does not reject dangling reference returns")
+""", mode="compile-fail")
 
 # ---------------------------------------------------------------------------
 # Chapter 5: Using Structs
@@ -427,7 +424,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 fn main() { assert!(run().is_err()); }
-""", xfail="Error conversion via ? into Box<dyn Error> fails type/layout checking")
+""")
 
 case("ch09_fs_read_to_string_error", "Ch9", """
 use std::fs;
@@ -498,8 +495,7 @@ fn main() {
     }
     println!("r: {}", r);
 }
-""", mode="compile-fail",
-    xfail="lifetime checking does not reject references escaping their scope")
+""", mode="compile-fail")
 
 case("ch10_hrtb_and_generic_deref", "Ch10", """
 use std::ops::Deref;

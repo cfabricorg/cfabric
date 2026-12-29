@@ -15,6 +15,9 @@ typedef struct {
     bool is_copy;
     bool indirect_mut;
     RsInitState state;
+    int shared_loans;
+    int mut_loans;
+    int depth;
 } RsBorrowSlot;
 
 static const char *s_borrow_fn = "";
@@ -24,6 +27,7 @@ typedef struct {
     RsBorrowSlot slots[256];
     size_t count;
     bool terminated;
+    int depth;
 } RsBorrowCtx;
 
 /* Use the checker's binding indices for both the live-state table and
@@ -115,7 +119,8 @@ static void push_slot_full(RsBorrowCtx *ctx, bool is_mut, RsTypeKind ty, int sid
         is_copy = borrow_type_is_copy(ctx->mod, ty, sid, 0);
     ctx->slots[ctx->count++] = (RsBorrowSlot){
         .is_mut = is_mut, .is_copy = is_copy,
-        .indirect_mut = indirect, .state = state
+        .indirect_mut = indirect, .state = state,
+        .depth = ctx->depth
     };
 }
 
@@ -134,6 +139,99 @@ static void check_live(const RsBorrowSlot *s, const char *name, size_t len, RsSp
                                "use of moved variable '%.*s'",
                                (int)len, name);
     }
+}
+
+static bool borrow_root_var(const RsExpr *e, const RsExpr **out) {
+    while (e && (e->kind == RS_EXPR_INDEX || e->kind == RS_EXPR_FIELD ||
+                 e->kind == RS_EXPR_TUPLE_INDEX))
+        e = e->kind == RS_EXPR_INDEX ? e->u.index.base
+            : e->kind == RS_EXPR_FIELD ? e->u.field.base
+                                       : e->u.tuple_index.base;
+    if (e && e->kind == RS_EXPR_VAR && !e->constant &&
+        e->binding != (unsigned)-1) {
+        if (out) *out = e;
+        return true;
+    }
+    return false;
+}
+
+static void borrow_add_loan(RsBorrowCtx *ctx, const RsExpr *borrow, RsSpan span) {
+    if (!borrow || borrow->kind != RS_EXPR_BORROW) return;
+    /* Track whole-variable loans; disjoint field borrows are handled
+     * conservatively as independent places. */
+    if (borrow->u.borrow.expr->kind != RS_EXPR_VAR) return;
+    const RsExpr *base = NULL;
+    if (!borrow_root_var(borrow->u.borrow.expr, &base)) return;
+    if (base->binding >= ctx->count) return;
+    /* Ignore borrows of function items / explicitly recognized constants. */
+    for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+        if (rs_slice_eq(ctx->mod->fns[fi].name, ctx->mod->fns[fi].name_len,
+                        base->u.var.name, base->u.var.len))
+            return;
+    }
+    RsBorrowSlot *slot = &ctx->slots[base->binding];
+    /* Keep scalar/Copy borrows permissive: existing generic code and
+     * shims take overlapping scalar references. */
+    if (slot->is_copy) return;
+    if (borrow->u.borrow.is_mut) {
+        if (slot->mut_loans > 0 || slot->shared_loans > 0)
+            cf_micro_diag_error_at(span.line, span.col,
+                                   "cannot borrow '%.*s' as mutable because it is also borrowed",
+                                   (int)base->u.var.len, base->u.var.name);
+        slot->mut_loans++;
+    } else {
+        if (slot->mut_loans > 0)
+            cf_micro_diag_error_at(span.line, span.col,
+                                   "cannot borrow '%.*s' as immutable because it is also borrowed as mutable",
+                                   (int)base->u.var.len, base->u.var.name);
+        slot->shared_loans++;
+    }
+}
+
+static void borrow_record_value(RsBorrowCtx *ctx, const RsExpr *e) {
+    if (!e) return;
+    if (e->kind == RS_EXPR_BORROW) {
+        borrow_add_loan(ctx, e, e->span);
+        return;
+    }
+    if (e->kind == RS_EXPR_TUPLE_LIT) {
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            borrow_record_value(ctx, e->u.tuple_lit.elems.items[i]);
+        return;
+    }
+    if (e->kind == RS_EXPR_ARRAY_LIT) {
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            borrow_record_value(ctx, e->u.array_lit.elems.items[i]);
+        return;
+    }
+    if (e->kind == RS_EXPR_STRUCT_LIT) {
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            borrow_record_value(ctx, e->u.struct_lit.fields[i].value);
+        return;
+    }
+    if (e->kind == RS_EXPR_VEC_LIT && !e->u.vec_lit.is_repeat) {
+        for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+            borrow_record_value(ctx, e->u.vec_lit.elems.items[i]);
+        return;
+    }
+    if (e->kind == RS_EXPR_IF) {
+        borrow_record_value(ctx, e->u.if_expr.then_blk.tail);
+        if (e->u.if_expr.has_else)
+            borrow_record_value(ctx, e->u.if_expr.else_blk.tail);
+        return;
+    }
+    if (e->kind == RS_EXPR_MATCH) {
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++)
+            borrow_record_value(ctx, e->u.match_expr.arms[i].body);
+        return;
+    }
+    /* Enum constructors (Some/Ok/Err) store their payload. */
+    if (e->kind == RS_EXPR_PATH && e->u.path.is_call &&
+        e->u.path.member && e->u.path.args.count == 1 &&
+        (rs_slice_eq(e->u.path.member, e->u.path.member_len, "Some", 4) ||
+         rs_slice_eq(e->u.path.member, e->u.path.member_len, "Ok", 2) ||
+         rs_slice_eq(e->u.path.member, e->u.path.member_len, "Err", 3)))
+        borrow_record_value(ctx, e->u.path.args.items[0]);
 }
 
 static bool expr_mentions_var(const RsExpr *e, unsigned binding) {
@@ -731,12 +829,29 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
     switch (s->kind) {
     case RS_STMT_LET:
         borrow_expr(ctx, s->u.let_s.init, true);
+        borrow_record_value(ctx, s->u.let_s.init);
         push_slot_full(ctx, s->u.let_s.is_mut || borrow_expr_is_mut_place(s->u.let_s.init),
                        s->u.let_s.type, s->u.let_s.struct_id,
                        s->u.let_s.init ? RS_STATE_INIT : RS_STATE_UNINIT);
         break;
     case RS_STMT_ASSIGN: {
         borrow_expr(ctx, s->u.assign_s.value, true);
+        if (!s->u.assign_s.global_assign && !s->u.assign_s.generic_target &&
+            !s->u.assign_s.is_deref && (s->u.assign_s.field || s->u.assign_s.index)) {
+            /* Place assignment: leave loan tracking to explicit borrows below. */
+        }
+        if (!s->u.assign_s.global_assign && s->u.assign_s.value &&
+            s->u.assign_s.value->kind == RS_EXPR_BORROW &&
+            s->binding < ctx->count) {
+            const RsExpr *base = NULL;
+            if (borrow_root_var(s->u.assign_s.value->u.borrow.expr, &base) &&
+                base->binding < ctx->count &&
+                ctx->slots[base->binding].depth > ctx->slots[s->binding].depth)
+                cf_micro_diag_error_at(s->span.line, s->span.col,
+                                       "borrowed value does not live long enough");
+        }
+        if (!s->u.assign_s.global_assign && s->u.assign_s.value)
+            borrow_record_value(ctx, s->u.assign_s.value);
         if (s->u.assign_s.global_assign) break;
         if (s->u.assign_s.generic_target) {
             borrow_expr(ctx, s->u.assign_s.target, false);
@@ -772,7 +887,19 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         borrow_expr(ctx, s->u.expr, false);
         break;
     case RS_STMT_RETURN:
-        if (s->u.ret_expr) borrow_expr(ctx, s->u.ret_expr, true);
+        if (s->u.ret_expr) {
+            if (s->u.ret_expr->kind == RS_EXPR_BORROW) {
+                const RsExpr *base = NULL;
+                if (borrow_root_var(s->u.ret_expr->u.borrow.expr, &base) &&
+                    base->binding < ctx->count && s_borrow_cur_fn &&
+                    base->binding >= s_borrow_cur_fn->param_count)
+                    cf_micro_diag_error_at(s->u.ret_expr->span.line,
+                                           s->u.ret_expr->span.col,
+                                           "cannot return reference to local variable '%.*s'",
+                                           (int)base->u.var.len, base->u.var.name);
+            }
+            borrow_expr(ctx, s->u.ret_expr, true);
+        }
         RS_SHIM(RS_SHIM_BORROW_TERMINATED_FLOW, s->span);
         ctx->terminated = true;
         break;
@@ -833,12 +960,24 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
 
 static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume) {
     size_t saved = ctx->count;
+    int saved_shared[256];
+    int saved_mut[256];
+    for (size_t i = 0; i < saved && i < 256; i++) {
+        saved_shared[i] = ctx->slots[i].shared_loans;
+        saved_mut[i] = ctx->slots[i].mut_loans;
+    }
+    ctx->depth++;
     for (size_t i = 0; i < blk->count; i++) {
         if (ctx->terminated) break;
         borrow_stmt(ctx, blk->items[i]);
     }
     if (blk->tail && !ctx->terminated) {
         borrow_expr(ctx, blk->tail, consume);
+    }
+    ctx->depth--;
+    for (size_t i = 0; i < saved && i < 256; i++) {
+        ctx->slots[i].shared_loans = saved_shared[i];
+        ctx->slots[i].mut_loans = saved_mut[i];
     }
     ctx->count = saved;
 }
@@ -854,6 +993,23 @@ static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
         push_slot_full(&ctx, p->is_mut, p->is_ref ? RS_TY_PTR : p->type,
                        p->struct_id, RS_STATE_INIT);
     }
+    if (fn->body.tail && fn->body.tail->kind == RS_EXPR_BORROW) {
+        const RsExpr *base = NULL;
+        if (borrow_root_var(fn->body.tail->u.borrow.expr, &base)) {
+            /* Reject returning a reference to a function-local binding. */
+            for (size_t j = 0; j < fn->param_count; j++) {
+                const RsParam *p = &fn->params[j];
+                if (rs_slice_eq(p->name, p->name_len, base->u.var.name,
+                                base->u.var.len))
+                    goto tail_ok;
+            }
+            cf_micro_diag_error_at(fn->body.tail->span.line,
+                                   fn->body.tail->span.col,
+                                   "cannot return reference to local variable '%.*s'",
+                                   (int)base->u.var.len, base->u.var.name);
+        }
+    }
+tail_ok:;
     borrow_block(&ctx, &fn->body, true);
 }
 
