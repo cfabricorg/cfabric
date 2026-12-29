@@ -834,7 +834,12 @@ class Chapel(unittest.TestCase):
             self.assertEqual(result.stdout.strip(), "0")
             if flags:
                 self.assertIn("arrays=2", result.stderr)
-                self.assertGreaterEqual(result.stderr.count("[dispatch] chunks=32"), 2)
+                self.assertIn("1 integer reduction worker", result.stderr)
+                self.assertGreaterEqual(result.stderr.count("[dispatch] chunks=32"), 3)
+        for n in (0, 1, 31, 32, 33):
+            result = run(f"-sn={n}", src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "0")
 
     def test_rectangles(self):
         self.check("""

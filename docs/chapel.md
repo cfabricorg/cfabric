@@ -29,14 +29,15 @@ a column, reindexes both to start at zero and computes their dot product.
 The result is `254`. See [zero-copy views](#zero-copy-array-views) and
 [constrained generics](#constrained-generics) for the supported forms.
 
-The [sum of squares](../examples/chapel/sum_sq.chpl) prints 385. The
-[ReLU program](../examples/chapel/relu.chpl) checks 1,048,579 elements
-and prints the mismatch count, expected to be zero. The procedure borrows
-both arrays and queries their shared domain.
+The [sum of squares](../examples/chapel/sum_sq.chpl) uses a `for param`
+loop that folds to 385. The [ReLU program](../examples/chapel/relu.chpl)
+checks 1,048,579 elements by default. Change the length with `-sn=N`.
+It borrows both arrays and uses a separate integer reduction to count
+mismatches. The expected count is zero.
 
 ```chapel
-proc relu(const ref x: [?D] real(32), ref y: [D] real(32)) {
-    forall i in D do y[i] = max(x[i], 0.0:real(32));
+proc relu(const ref x: [?D] ?T, ref y: [D] T) where isRealType(T) {
+    forall (input, output) in zip(x, y) do output = max(input, 0.0:T);
 }
 ```
 

@@ -448,7 +448,12 @@ static void block(Parser *p, Stmt *s) {
 static void range_loop(Parser *p, Stmt *s) {
     if (s->symbol->element_of) {
         int id = s->symbol->id;
-        emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) ", id, id, s->domain->id, id);
+        /* Preserve the checked int extent on rank-one zip loops. The
+         * CPU dispatcher can prove these iteration bounds directly. */
+        const char *header = s->domain->rank == 1
+            ? "for (long long r%d = 0; r%d < n%d_0; r%d++) "
+            : "for (long long r%d = 0; r%d < size%d; r%d++) ";
+        emit(p, header, id, id, s->domain->id, id);
         block(p, s->body);
         return;
     }
