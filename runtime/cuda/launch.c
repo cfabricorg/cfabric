@@ -6,29 +6,10 @@
 #include <stdlib.h>
 #include <time.h>
 
-typedef uint64_t DevicePtr;
-typedef struct {
-    int (*init)(unsigned);
-    int (*device)(int *, int);
-    int (*name)(char *, int, int);
-    int (*uuid)(void *, int);
-    int (*capability)(int *, int *, int);
-    int (*version)(int *);
-    int (*retain)(void **, int);
-    int (*release)(int);
-    int (*push)(void *);
-    int (*pop)(void **);
-    int (*alloc)(DevicePtr *, size_t);
-    int (*free)(DevicePtr);
-    int (*upload)(DevicePtr, const void *, size_t);
-    int (*download)(void *, DevicePtr, size_t);
-    int (*load)(void **, const void *);
-    int (*function)(void **, void *, const char *);
-    int (*unload)(void *);
-    int (*launch)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
-                  unsigned, void *, void **, void **);
-    int (*sync)(void *);
-} Driver;
+#include "gpu/cuda_driver.h"
+
+typedef CfCudaDriver Driver;
+typedef CfCudaPtr DevicePtr;
 
 typedef struct {
     void *function;
@@ -71,36 +52,8 @@ static int fail(Error err, const char *fmt, ...) {
 }
 
 static int open_driver(CfCudaRun *r, Error err) {
-    r->library = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!r->library) r->library = dlopen("libcuda.so", RTLD_NOW | RTLD_LOCAL);
-    if (!r->library) return fail(err, "cannot load CUDA driver");
-#define LOAD(member, symbol) do { \
-    r->cu.member = dlsym(r->library, symbol); \
-    if (!r->cu.member) return fail(err, "missing CUDA driver function %s", symbol); \
-} while (0)
-    LOAD(init, "cuInit");
-    LOAD(device, "cuDeviceGet");
-    LOAD(name, "cuDeviceGetName");
-    r->cu.uuid = dlsym(r->library, "cuDeviceGetUuid_v2");
-    if (!r->cu.uuid) LOAD(uuid, "cuDeviceGetUuid");
-    LOAD(capability, "cuDeviceComputeCapability");
-    LOAD(version, "cuDriverGetVersion");
-    LOAD(retain, "cuDevicePrimaryCtxRetain");
-    r->cu.release = dlsym(r->library, "cuDevicePrimaryCtxRelease_v2");
-    if (!r->cu.release) LOAD(release, "cuDevicePrimaryCtxRelease");
-    LOAD(push, "cuCtxPushCurrent_v2");
-    LOAD(pop, "cuCtxPopCurrent_v2");
-    LOAD(alloc, "cuMemAlloc_v2");
-    LOAD(free, "cuMemFree_v2");
-    LOAD(upload, "cuMemcpyHtoD_v2");
-    LOAD(download, "cuMemcpyDtoH_v2");
-    LOAD(load, "cuModuleLoadData");
-    LOAD(function, "cuModuleGetFunction");
-    LOAD(unload, "cuModuleUnload");
-    LOAD(launch, "cuLaunchKernel");
-    LOAD(sync, "cuStreamSynchronize");
-#undef LOAD
-    return 0;
+    const char *error = cf_cuda_driver_open(&r->cu, &r->library);
+    return error ? fail(err, "%s", error) : 0;
 }
 
 static int retain_device(CfCudaRun *r, const CfCudaPackage *p, unsigned ordinal, Error err) {
