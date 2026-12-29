@@ -786,6 +786,32 @@ class Chapel(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("shape mismatch", bad.stdout)
 
+    def test_fixed_block_specialization_replay(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        flags = ["--gpu=cuda", "--gpu-auto-loop", "-M"+str(EXAMPLES)]
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d)/"fixed.chpl"
+            src.write_text((EXAMPLES/"project.chpl").read_text().replace(
+                "forall row", "@gpu.blockSize(64) forall row"))
+            code = {}
+            for name, args in tuner.vector_sources(8).items():
+                result = run(*flags, *args, src)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                code[name] = result.stdout
+            key = dict(version=7, rows=131, cols=8, features="FP32", weights="FP32", repeats=5,
+                       trials=7, threads=[64]*len(code), ptx=tuner._ptx_hashes(code),
+                       gpu=dict(name="Test GPU", uuid="ab"*16, sm=90, driver=12000))
+            for winner in ("fixed-warp", "unrolled-thread"):
+                samples = {name+"-64": [50 if name == winner else 100]*7 for name in code}
+                selected = winner+"-64"
+                path = Path(d)/"fixed.json"
+                path.write_text(json.dumps(dict(key=key, samples_ns=samples, selected=selected,
+                                               checksum=tuner._digest([key, samples, selected]))))
+                result = run(*flags, "--gpu-profile="+str(path), src)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, code[winner])
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

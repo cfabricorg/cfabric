@@ -269,7 +269,7 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
         profile_setting(options, profile->settings[0], "inputFormat", profile->features);
     if (!custom || strcmp(profile->weights, "FP32"))
         profile_setting(options, profile->settings[1], "weightFormat", profile->weights);
-    if (version == 5) {
+    if (version == 5 || (version == 7 && !custom)) {
         char width[16];
         snprintf(width, sizeof(width), "%u", fixed ? profile->cols : 0);
         profile_setting(options, profile->settings[2], "fixedCols", width);
