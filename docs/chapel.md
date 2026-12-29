@@ -1391,10 +1391,85 @@ cc -O2 -DPROJECT_CUDA -DPROJECT_FIXED_COLS=2048 -Iinclude bench/chapel_project.c
 
 ### Tuning a vector projection on a CUDA device
 
-The [CUDA adapter](../examples/chapel/project_cuda.py) tunes the dense
-`project.chpl` export for the selected GPU. Run it on a machine with
-the CUDA driver and a built `cfabric` executable. The default compiler
-schedule remains unchanged. Tuning is an explicit host operation.
+**Tuning is off by default.** Ordinary CUDA compilation and
+[`--gpu-profile` replay](#rebuilding-a-tuned-kernel-offline) work without
+a GPU. On a Linux host with a CUDA driver, add `--gpu-tune` to benchmark
+the current GPU in the compiler. This path uses C and loads the driver
+at runtime. It needs neither Python nor the CUDA SDK.
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-tune \
+  --gpu-rows=16384 --gpu-cols=33 -sweightFormat=BF16 \
+  --gpu-profile-out=projection.json -o measured.ptx examples/chapel/project.chpl
+```
+
+CFabric compiles the [candidate kernels](#automatic-width-specialization),
+checks their results, and emits the winner to `-o` or stdout. Read the
+launch geometry from `blocks` and `threads` on stderr. The report also
+gives the selected kernel, median microseconds per launch, device and
+cache status. **Launch with the measured shape and storage formats.**
+A fixed or unrolled kernel reads exactly that many columns.
+
+Use this option only with trusted source. It executes each candidate on
+the selected device and is disabled by `--safe`. The current workload is
+a dense matrix-vector product with the five arguments in
+[`project.chpl`](../examples/chapel/project.chpl). Rows and columns
+must be positive and their product must fit in `int(32)`. The compiler
+checks the export's argument types and compares every output row against
+a CPU reference after each timed batch. Compilation, transfer and
+verification stay outside the timer. A failed candidate stops the
+search before the winning PTX or measurements are published.
+
+| Compiler option | Effect |
+|---|---|
+| `--gpu-device=N` | Select a visible CUDA device by ordinal. Defaults to 0. |
+| `--gpu-repeats=N` | Time N launches per trial. Defaults to 64. |
+| `-sinputFormat=FP16`, `-sweightFormat=BF16` | Choose feature and weight storage independently from FP32, FP16 and BF16. Both default to FP32. |
+| `--gpu-cache=DIR` | Store compiled PTX and native `tune-*.json` measurements in this directory. |
+| `--gpu-retune` | Rerun the measurements even on a cache hit. |
+| `--gpu-profile-out=FILE` | Export a replayable profile on a fresh run or a cache hit. |
+
+The default native cache is `$XDG_CACHE_HOME/cfabric/chapel/native` or
+`~/.cache/cfabric/chapel/native`. A hit checks device identity, driver,
+shape, formats, timing settings and every candidate's PTX digest. It
+skips all kernel launches. A damaged timing entry triggers a new search.
+Rerun with `--gpu-retune` under representative load if clocks or competing
+workloads change. Export a profile to pin the choice for future builds.
+
+#### Searching Chapel parameters
+
+Use `--gpu-tune-param=NAME=v1,v2` to supply your own search space in
+place of automatic width specialization. For example, compare a fixed
+reduction with its unrolled form in one source file.
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-tune \
+  --gpu-rows=4096 --gpu-cols=8 --gpu-tune-param=fixedCols=8 \
+  --gpu-tune-param=unroll=false,true --gpu-profile-out=choices.json \
+  -o dot.ptx examples/chapel/project.chpl
+```
+
+Each list names a Chapel `config param`. Each `NAME=value` pair can
+use up to 63 bytes. The last list varies fastest. The compiler tries
+up to six lists and 16 combinations at 64, 128 and 256 threads per
+block. It compares each combination's
+best block size against the first combination using the same paired
+win and median rules as the automatic search. Put the baseline first.
+Explicit searches use one thread per row by default. Pass
+`--gpu-schedule=warp` if every variant supports warp reduction.
+
+This also works for other exports implementing the same vector product
+and buffer layout. Keep storage formats fixed and choose values that
+preserve the computation and stay within the allocated buffers.
+Version 6 profiles record the parameter combinations and replay the
+winner with `--gpu-profile`. Repeat any additional source-specific
+`-s` settings and module paths on replay. The standard automatic search
+writes version 5 profiles that also work with the Python adapter.
+
+#### Tuning from Python
+
+The [CUDA adapter](../examples/chapel/project_cuda.py) exposes the same
+automatic vector search to Python callers.
 
 ```sh
 python3 examples/chapel/project_cuda.py --device 0 --rows 16384 --cols 8 \
@@ -1431,10 +1506,10 @@ with project.resident(w) as run:
 
 #### Automatic width specialization
 
-The adapter generates the candidates from the same
-[`project.chpl`](../examples/chapel/project.chpl) source. The JSON
-`specialization` field and Python's `project.specialization` report the
-selected form.
+The compiler and Python adapter generate the candidates from the same
+[`project.chpl`](../examples/chapel/project.chpl) source. The compiler
+reports the selected form on stderr. The Python adapter exposes it in
+the JSON summary and as `project.specialization`.
 
 | Form | Chapel settings | Mapping |
 |---|---|---|
@@ -1478,7 +1553,7 @@ the thread and warp wins for each reduction. `candidates` gives the
 launch selected for each form. `specialization_wins` counts wins over
 the dynamic launch. Ties count for neither side.
 
-The default cache is `$XDG_CACHE_HOME/cfabric/chapel` or
+The Python adapter defaults to `$XDG_CACHE_HOME/cfabric/chapel` or
 `~/.cache/cfabric/chapel`. Compiled kernels live in `ptx/`. The
 `profiles/` directory holds the measurements keyed by GPU UUID, compute
 capability, driver API version, shape, formats, timing settings and
@@ -1491,10 +1566,10 @@ clock settings or competing workloads can affect the measurements.
 
 #### Rebuilding a tuned kernel offline
 
-On the machine with the target GPU, export a named copy of the
-measurements with `--profile-out`. This works on both fresh runs and cache
-hits. The JSON summary also reports the file in `profile`. Python callers
-can pass `profile_out=...` and read `project.profile_path`.
+Use the file from the [native compiler run](#tuning-a-vector-projection-on-a-cuda-device)
+with `--gpu-profile-out=projection.json`. To export the same format
+from Python, pass `--profile-out` on the command line or use
+`profile_out=...` and read `project.profile_path`.
 
 ```sh
 python3 examples/chapel/project_cuda.py --rows 16384 --cols 33 \
