@@ -1229,6 +1229,64 @@ static bool match_scaled_row(uint32_t start, uint32_t end, CfStr iv, CfStr *dst,
                              CfStr *x, CfStr *weight, CfStr *scale,
                              LocalVar *iv_loc, SimdRow *packed, bool *residual);
 
+static void strip_range_parens(uint32_t *s, uint32_t *e) {
+    for (;;) {
+        if (*s >= *e || g_cf.tokens[*s].kind != TOK_LPAREN ||
+            g_cf.tokens[*e - 1].kind != TOK_RPAREN) return;
+        int depth = 0;
+        bool encloses = true;
+        for (uint32_t i = *s; i < *e; i++) {
+            uint16_t k = g_cf.tokens[i].kind;
+            if (k == TOK_LPAREN || k == TOK_LBRACK) depth++;
+            else if (k == TOK_RPAREN || k == TOK_RBRACK) {
+                depth--;
+                if (!depth && i != *e - 1) { encloses = false; break; }
+            }
+        }
+        if (!encloses) return;
+        (*s)++;
+        (*e)--;
+    }
+}
+
+/* Match a local scalar or literal, including cast wrappers emitted by
+ * numeric frontends such as ((float)(2.0)). */
+static bool match_scalar_range(uint32_t s, uint32_t e, CfStr *name,
+                               bool *literal, double *value) {
+    *literal = false;
+    for (;;) {
+        strip_range_parens(&s, &e);
+        if (s + 2 < e && g_cf.tokens[s].kind == TOK_LPAREN &&
+            (g_cf.tokens[s + 1].kind == TOK_KW_FLOAT ||
+             g_cf.tokens[s + 1].kind == TOK_KW_DOUBLE) &&
+            g_cf.tokens[s + 2].kind == TOK_RPAREN) {
+            s += 3;
+            continue;
+        }
+        break;
+    }
+    bool negative = false;
+    if (s + 1 < e && g_cf.tokens[s].kind == TOK_MINUS) { negative = true; s++; }
+    if (s + 1 != e) return false;
+    if (!negative && g_cf.tokens[s].kind == TOK_IDENT) {
+        *name = tok_name(&g_cf.tokens[s]);
+        return true;
+    }
+    if (g_cf.tokens[s].kind == TOK_FLOAT) {
+        memcpy(value, &g_cf.tokens[s].val, 8);
+        if (negative) *value = -*value;
+        *literal = true;
+        return true;
+    }
+    if (g_cf.tokens[s].kind == TOK_INT) {
+        *value = (double)g_cf.tokens[s].val;
+        if (negative) *value = -*value;
+        *literal = true;
+        return true;
+    }
+    return false;
+}
+
 static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                CfStr iv_name, LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
@@ -1442,32 +1500,44 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
         g_cf.tokens[in_s + 4].kind == TOK_ASSIGN &&
         g_cf.tokens[in_e - 1].kind == TOK_SEMI) {
         uint32_t rs = in_s + 5, re = in_e - 1;
-        while (rs + 1 < re && g_cf.tokens[rs].kind == TOK_LPAREN &&
-               g_cf.tokens[re - 1].kind == TOK_RPAREN) { rs++; re--; }
-        bool arr_left = re == rs + 6 &&
-                        tok_is_arr_iv(rs, iv_name, &n1) &&
-                        (g_cf.tokens[rs + 4].kind == TOK_PLUS ||
-                         g_cf.tokens[rs + 4].kind == TOK_MINUS) &&
-                        g_cf.tokens[rs + 5].kind == TOK_IDENT;
-        bool arr_right = re == rs + 6 &&
-                         g_cf.tokens[rs].kind == TOK_IDENT &&
-                         (g_cf.tokens[rs + 1].kind == TOK_PLUS ||
-                          g_cf.tokens[rs + 1].kind == TOK_MINUS) &&
-                         tok_is_arr_iv(rs + 2, iv_name, &n1);
-        if (arr_left || arr_right) {
-            uint32_t oi = arr_left ? rs + 4 : rs + 1;
+        strip_range_parens(&rs, &re);
+        int depth = 0;
+        uint32_t oi = re, ops = 0;
+        for (uint32_t i = rs; i < re; i++) {
+            uint16_t k = g_cf.tokens[i].kind;
+            if (k == TOK_LPAREN || k == TOK_LBRACK) depth++;
+            else if (k == TOK_RPAREN || k == TOK_RBRACK) { if (depth) depth--; }
+            else if (!depth && (k == TOK_PLUS || k == TOK_MINUS || k == TOK_STAR)) {
+                oi = i; ops++;
+            }
+        }
+        bool arr_left = false, arr_right = false;
+        if (ops == 1) {
+            uint32_t ls = rs, le = oi, rrs = oi + 1, rre = re;
+            strip_range_parens(&ls, &le);
+            strip_range_parens(&rrs, &rre);
+            arr_left = le == ls + 4 && tok_is_arr_iv(ls, iv_name, &n1);
+            arr_right = rre == rrs + 4 && tok_is_arr_iv(rrs, iv_name, &n1);
+            if (arr_left && arr_right) arr_left = arr_right = false;
+        }
+        if (ops == 1 && (arr_left || arr_right)) {
             uint16_t op = g_cf.tokens[oi].kind;
-            CfStr scalar_name = tok_name(&g_cf.tokens[arr_left ? oi + 1 : rs]);
+            uint32_t ss = arr_left ? oi + 1 : rs;
+            uint32_t se = arr_left ? re : oi;
+            CfStr scalar_name = {0};
+            bool literal = false;
+            double literal_value = 0.0;
             SimdArr dst, src;
             LocalVar *scal = NULL;
-            if ((op == TOK_PLUS || op == TOK_MINUS) &&
+            if (match_scalar_range(ss, se, &scalar_name, &literal, &literal_value) &&
+                (op == TOK_PLUS || op == TOK_MINUS || (op == TOK_STAR && literal)) &&
                 resolve_simd_arr(n0, iv_loc, bound_loc, &dst) &&
                 resolve_simd_arr(n1, iv_loc, bound_loc, &src) &&
                 (dst.base_ty == TY_F32 || dst.base_ty == TY_F64) &&
                 dst.elem_sz == src.elem_sz && dst.vec_kind == src.vec_kind &&
                 dst.base_ty == src.base_ty &&
-                simd_scalar_local(scalar_name, iv_loc, bound_loc, dst.base_ty, &scal) &&
-                scal->global_idx < 0 && !scal->type.volatile_quals && !scal->type.atomic_level) {
+                (literal || (simd_scalar_local(scalar_name, iv_loc, bound_loc, dst.base_ty, &scal) &&
+                             scal->global_idx < 0 && !scal->type.volatile_quals && !scal->type.atomic_level))) {
                 int step_e = simd_step_elems(bound_is_const, bound_c, dst.lanes, 4);
                 int chunks = step_e / dst.lanes;
                 int d_slot = alloc_temp_int_slot();
@@ -1488,8 +1558,13 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 uint16_t sb = emit_simd_arr_base(&src);
                 if (!(dst.is_glob && src.is_glob && dst.id != src.id))
                     emit_simd_alias_guard(db, sb, chunks * (int32_t)cf_vec_bytes(dst.vec_kind), lbl_rem_check);
+                uint16_t scalar_w;
+                if (literal) {
+                    if (dst.base_ty == TY_F32) scalar_w = emit_const_f32((float)literal_value);
+                    else { int64_t bits = 0; memcpy(&bits, &literal_value, 8); scalar_w = emit_const_f64(bits); }
+                } else scalar_w = read_flop(scal->slot);
                 uint16_t vs = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, dst.vec_kind,
-                                        read_flop(scal->slot), WIRE_NONE, WIRE_NONE, 0);
+                                        scalar_w, WIRE_NONE, WIRE_NONE, 0);
                 emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, vs, WIRE_NONE, WIRE_NONE, v_slot);
                 uint16_t scaled_iv  = emit_simd_scaled_iv(iv0, dst.elem_sh);
                 uint16_t scaled_lim = emit_simd_scaled_iv(lim, dst.elem_sh);
@@ -1509,6 +1584,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         uint16_t vx = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, dst.vec_kind, sp, WIRE_NONE, WIRE_NONE, off);
                         uint16_t vo;
                         if (op == TOK_PLUS) vo = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, dst.vec_kind, vv, vx, WIRE_NONE, 0);
+                        else if (op == TOK_STAR) vo = emit_node(OP_VMUL, FLAG_PURE | FLAG_FLOAT, dst.vec_kind, vv, vx, WIRE_NONE, 0);
                         else if (arr_left) vo = emit_node(OP_VSUB, FLAG_PURE | FLAG_FLOAT, dst.vec_kind, vx, vv, WIRE_NONE, 0);
                         else vo = emit_node(OP_VSUB, FLAG_PURE | FLAG_FLOAT, dst.vec_kind, vv, vx, WIRE_NONE, 0);
                         emit_node(OP_VSTORE, 0, dst.vec_kind, dp, WIRE_NONE, vo, off);

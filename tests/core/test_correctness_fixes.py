@@ -533,6 +533,10 @@ def differential_cases():
         static void revsub(float *y, const float *x, float k, int n) {
             for (int i = 0; i < n; i++) y[i] = k - x[i];
         }
+        static void lits(float *y, const float *x, int n) {
+            for (int i = 0; i < n; i++) y[i] = x[i] * 2.0f;
+            for (int i = 0; i < n; i++) y[i] = x[i] + 1.0f;
+        }
         int main(void) {
             float f[70], g[70];
             double d[70], e[70];
@@ -547,6 +551,7 @@ def differential_cases():
                     addk(g + 12 + delta, f + 12, 1.5f, n);
                     subk(e + 12 + delta, d + 12, -0.75, n);
                     revsub(g + 10, f + 10, 2.0f, n);
+                    lits(g + 20, f + 20, n);
                     for (int i = 0; i < 50; i++)
                         printf("%d %d\n", (int)(g[i] * 256), (int)(e[i] * 256));
                 }

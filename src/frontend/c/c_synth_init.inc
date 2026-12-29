@@ -1022,7 +1022,16 @@ static void scan_for_body_features(uint32_t start, uint32_t end,
                 !tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("abs"))) {
                 *has_call = true;
             }
-        } else if (cf_is_type_start(p)) {
+        } else if (cf_is_type_start(p) &&
+                   !(p > start && p + 3 < end &&
+                     g_cf.tokens[p - 1].kind == TOK_LPAREN &&
+                     g_cf.tokens[p + 1].kind == TOK_RPAREN &&
+                     g_cf.tokens[p + 2].kind == TOK_LPAREN &&
+                     (g_cf.tokens[p + 3].kind == TOK_FLOAT ||
+                      g_cf.tokens[p + 3].kind == TOK_INT ||
+                      (g_cf.tokens[p + 3].kind == TOK_MINUS && p + 4 < end &&
+                       (g_cf.tokens[p + 4].kind == TOK_FLOAT ||
+                        g_cf.tokens[p + 4].kind == TOK_INT))))) {
             *has_decl = true;
         }
     }
