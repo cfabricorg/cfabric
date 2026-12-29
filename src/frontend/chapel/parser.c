@@ -206,6 +206,14 @@ static Expr *call(Parser *p, Symbol *s) {
             conform(p, actual, a, true);
             *tail = node(p, ARRAY_ARG, t, a->type, NULL, NULL);
             (*tail)->symbol = a;
+        } else if (arg->borrowed && !arg->pointer && !arg->domain) {
+            Lexeme t = p->token;
+            Symbol *a = lookup(p, identifier(p));
+            if (a->domain || a->pointer || a->borrowed || a->type != arg->type ||
+                (a->immutable && !arg->immutable))
+                ch_error(p, t, "expected a matching variable for ref formal");
+            *tail = node(p, VARIABLE, t, a->type, NULL, NULL);
+            (*tail)->symbol = a;
         } else if (arg->type == U16) {
             *tail = packed_input(p);
         } else {
@@ -526,10 +534,11 @@ static Expr *primary(Parser *p) {
         }
         ch_restore_source(p, start);
     }
-    if (take(p, "-") || take(p, "+") || take(p, "!")) {
-        Expr *arg = expression(p, 7);
+    if (take(p, "-") || take(p, "+") || take(p, "!") || take(p, "~")) {
+        Expr *arg = expression(p, 11);
         if (arg->type <= VOID_TYPE || arg->type == STRING ||
-            (arg->type == BOOL) != (*t.text == '!'))
+            (arg->type == BOOL) != (*t.text == '!') ||
+            (*t.text == '~' && arg->type > I64))
             ch_error(p, t, "invalid unary operand");
         return node(p, UNARY, t, arg->type, arg, NULL);
     }
@@ -547,11 +556,15 @@ static Expr *primary(Parser *p) {
         }
         return node(p, LITERAL, t, t.kind == INTEGER ? I64 : F64, NULL, NULL);
     }
-    if (p->math && (take(p, "sqrt") || take(p, "exp"))) {
+    if ((p->math && (take(p, "sqrt") || take(p, "exp"))) ||
+        take(p, "abs") || take(p, "floor") || take(p, "ceil") || take(p, "round") || take(p, "trunc")) {
         expect(p, "(");
         Expr *x = expression(p, 1);
         expect(p, ")");
-        if (x->type != F32 && x->type != F64) ch_error(p, t, "expected real argument");
+        bool absolute = !strcmp(t.text, "abs");
+        if (absolute ? (x->type < I32 || x->type > F64) : (x->type != F32 && x->type != F64))
+            ch_error(p, t, "expected numeric argument");
+        p->math_used = true;
         return node(p, MATH_CALL, t, x->type, x, NULL);
     }
     if (take(p, "max") || take(p, "min")) {
@@ -620,9 +633,13 @@ static int precedence(Parser *p) {
     if (at(p, "&&")) return 2;
     if (at(p, "==") || at(p, "!=")) return 3;
     if (at(p, "<") || at(p, ">") || at(p, "<=") || at(p, ">=")) return 4;
-    if (at(p, "+") || at(p, "-")) return 5;
-    if (at(p, "*") || at(p, "/") || at(p, "%")) return 6;
-    if (at(p, "**")) return 7;
+    if (at(p, "|")) return 5;
+    if (at(p, "^")) return 6;
+    if (at(p, "&")) return 7;
+    if (at(p, "<<") || at(p, ">>")) return 8;
+    if (at(p, "+") || at(p, "-")) return 9;
+    if (at(p, "*") || at(p, "/") || at(p, "%")) return 10;
+    if (at(p, "**")) return 11;
     return 0;
 }
 
@@ -635,11 +652,17 @@ static Expr *expression(Parser *p, int min) {
         if (!strcmp(op.text, "**")) p->pow_used = true;
         Expr *b = expression(p, !strcmp(op.text, "**") ? level : level + 1);
         Type type = a->type > b->type ? a->type : b->type;
+        bool logical = !strcmp(op.text, "&&") || !strcmp(op.text, "||");
+        bool bitwise = !strcmp(op.text, "&") || !strcmp(op.text, "|") || !strcmp(op.text, "^");
+        bool bitlogical = !strcmp(op.text, "&") || !strcmp(op.text, "|");
+        bool shift = !strcmp(op.text, "<<") || !strcmp(op.text, ">>");
         if (a->type <= VOID_TYPE || b->type <= VOID_TYPE ||
             a->type == STRING || b->type == STRING ||
             (a->type == BOOL) != (b->type == BOOL) ||
-            (level < 3 && type != BOOL) || (level > 3 && type == BOOL) ||
-            (*op.text == '%' && type > I64))
+            (logical && type != BOOL) ||
+            (level > 4 && type == BOOL && !(bitlogical && level >= 5 && level <= 7)) ||
+            (level == 4 && type == BOOL) ||
+            ((bitwise || shift || !strcmp(op.text, "%")) && type > I64))
             ch_error(p, op, "invalid operands for '%s'", op.text);
         a = node(p, BINARY, op, level <= 4 ? BOOL : type, a, b);
     }
@@ -1397,7 +1420,7 @@ static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
                 }
                 expect(p, "]");
                 p->arrays = true;
-            } else if (ref) ch_error(p, arg, "unsupported scalar ref formal");
+            }
             Type type;
             if (take(p, "?")) {
                 if (!actual || actual->type <= VOID_TYPE)

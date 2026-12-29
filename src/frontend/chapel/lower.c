@@ -351,6 +351,7 @@ static void expr(Parser *p, Expr *e) {
                 emit(p, "v%d", v->id);
             else emit(p, "(v%d + lo%d_%d)", v->id, v->iteration->id, v->axis);
         } else if (v->domain) flat_element(p, v, p->reduce_id);
+        else if (v->borrowed && !v->pointer) emit(p, "(*v%d)", v->id);
         else emit(p, "v%d", v->id);
         break;
     }
@@ -413,12 +414,19 @@ static void expr(Parser *p, Expr *e) {
             emit(p, ")");
         }
         break;
-    case MATH_CALL:
+    case MATH_CALL: {
+        const char *fn = text;
+        bool single = e->type == F32;
+        if (!strcmp(text, "abs")) fn = e->type > I64 ? "fabs" : "llabs";
+        else if (strcmp(text, "sqrt") && strcmp(text, "exp"))
+            fn = !strcmp(text, "floor") ? "floor" : !strcmp(text, "ceil") ? "ceil" :
+                 !strcmp(text, "round") ? "round" : "trunc";
         if (p->metal) emit(p, "metal::%s(", text);
-        else emit(p, "%s%s(", text, e->type == F32 ? "f" : "");
+        else emit(p, "%s%s(", fn, single && e->type > I64 ? "f" : "");
         expr(p, e->left);
         emit(p, ")");
         break;
+    }
     case REDUCE:
         ch_error(p, e->token, "unsupported nested reduction expression");
     case MAXIMUM:
@@ -458,7 +466,9 @@ static void expr(Parser *p, Expr *e) {
         emit(p, "(");
         for (Expr *a = e->left; a; a = a->next) {
             if (a != e->left) emit(p, ", ");
-            expr(p, a);
+            if (formal->borrowed && !formal->pointer && !formal->domain)
+                emit(p, "&v%d", a->symbol->id);
+            else expr(p, a);
             if (formal->strided)
                 for (int i = 0; i < formal->domain->rank; i++) {
                     emit(p, ", ");
@@ -1228,7 +1238,13 @@ void ch_lower(Parser *p) {
                 "extern void cf_cuda_mma_accum_bf16(unsigned long long,unsigned long long,unsigned long long);\n");
     emit(p, "extern int printf(const char *, ...);\n");
     if (p->math_used) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
-                          "extern float expf(float); extern double exp(double);\n");
+                          "extern float expf(float); extern double exp(double);\n"
+                          "extern float fabsf(float); extern double fabs(double);\n"
+                          "extern float floorf(float); extern double floor(double);\n"
+                          "extern float ceilf(float); extern double ceil(double);\n"
+                          "extern float roundf(float); extern double round(double);\n"
+                          "extern float truncf(float); extern double trunc(double);\n"
+                          "extern long long llabs(long long);\n");
     if (p->pow_used) emit(p, "extern float powf(float, float); extern double pow(double, double);\n"
         "static inline long long ch_pow_ll(long long a, long long b) {\n"
         "  if (b < 0) return a == 1 ? 1 : a == -1 ? ((b & 1) ? -1 : 1) : 0;\n"
@@ -1259,7 +1275,7 @@ void ch_lower(Parser *p) {
         for (Symbol *a = sym->params; a; a = a->next_param) {
             if (a != sym->params) emit(p, ", ");
             if (a->pointer && a->immutable) emit(p, "const ");
-            emit(p, "%s %sv%d", ctype(p, a->type), a->domain || a->pointer ? "*" : "", a->id);
+            emit(p, "%s %sv%d", ctype(p, a->type), a->domain || a->pointer || a->borrowed ? "*" : "", a->id);
             if (a->view) {
                 emit(p, ", long long off%d", a->id);
                 for (int i = 0; i < a->view->rank; i++)

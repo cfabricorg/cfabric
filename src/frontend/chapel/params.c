@@ -42,6 +42,7 @@ static Value evaluate(Parser *p, Expr *e) {
         v = convert(p, e, evaluate(p, e->left), e->left->type, type);
         if (e->kind == UNARY) {
             if (*op == '!') v.i = !v.i;
+            if (*op == '~') v.i = ~v.i;
             if (*op == '-') {
                 if (type >= F32) v.f = -v.f;
                 else if (v.i == LLONG_MIN) ch_error(p, e->token, "integer param overflow");
@@ -50,11 +51,14 @@ static Value evaluate(Parser *p, Expr *e) {
         }
     } else if (e->kind == BINARY) {
         Type common = e->left->type > e->right->type ? e->left->type : e->right->type;
+        bool logical = !strcmp(op, "&&") || !strcmp(op, "||");
         Value a = convert(p, e, evaluate(p, e->left), e->left->type, common);
-        if ((*op == '&' && !a.i) || (*op == '|' && a.i)) return a;
+        if (logical && ((*op == '&' && !a.i) || (*op == '|' && a.i))) return a;
         Value b = convert(p, e, evaluate(p, e->right), e->right->type, common);
-        if (*op == '&' || *op == '|') return b;
+        if (logical) return b;
         if (type == BOOL) {
+            if (!strcmp(op, "&")) v.i = a.i & b.i;
+            else if (!strcmp(op, "|")) v.i = a.i | b.i;
 #define COMPARE(c) if (!strcmp(op, #c)) v.i = common >= F32 ? a.f c b.f : a.i c b.i
             COMPARE(==);
             COMPARE(!=);
@@ -68,10 +72,15 @@ static Value evaluate(Parser *p, Expr *e) {
             if (*op == '-') v.f = a.f - b.f;
             if (!strcmp(op, "**")) v.f = pow(a.f, b.f);
             else if (*op == '*') v.f = a.f * b.f;
+            if (type == BOOL) { /* logical ops handled above */ }
             if (*op == '/') {
                 if (!b.f) ch_error(p, e->token, "division by zero in param");
                 v.f = a.f / b.f;
             }
+        } else if (!strcmp(op, "&") || !strcmp(op, "|") || !strcmp(op, "^") ||
+                   !strcmp(op, "<<") || !strcmp(op, ">>")) {
+            v.i = !strcmp(op, "&") ? (a.i & b.i) : !strcmp(op, "|") ? (a.i | b.i) :
+                  !strcmp(op, "^") ? (a.i ^ b.i) : !strcmp(op, "<<") ? (a.i << b.i) : (a.i >> b.i);
         } else if (!strcmp(op, "**")) {
             if (b.i < 0) v.i = a.i == 1 ? 1 : a.i == -1 ? ((b.i & 1) ? -1 : 1) : 0;
             else {
