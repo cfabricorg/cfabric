@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/type_mismatch_binary_bool.rs:3: rust: mismatched types in binary operation: i64 and bool
+        let y = x + true;
+                  ^

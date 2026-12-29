@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/ch04_shared_then_mut_borrow_rejected.rs:4: rust: cannot borrow 's' as mutable because it is also borrowed
+        let r2 = &mut s;
+                 ^

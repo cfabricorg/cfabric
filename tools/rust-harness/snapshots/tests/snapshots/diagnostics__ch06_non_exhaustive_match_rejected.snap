@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/ch06_non_exhaustive_match_rejected.rs:2: rust: non-exhaustive match on enum 'E': missing variant 'B'
+    fn main() { let e = E::A; match e { E::A => {}, } }
+                              ^

@@ -1,0 +1,9 @@
+---
+source: cfpkg-snap/tests/cfpkg.rs
+expression: value
+---
+status: Some(0)
+--- stdout ---
+Wrote <tmp>/cfpkg.toml
+--- stderr ---
+<tmp>/Cargo.toml:4:1: warning: ignored package.edition

@@ -1170,15 +1170,14 @@ static Value convert(Lower *l, Type t, Value v) {
     if (t.kind == RS_TY_SLICE &&
         ((from.kind == RS_TY_STRUCT && from.id >= 0 &&
           (size_t)from.id < l->mod->struct_count &&
-          RS_STR_PREFIX(l->mod->structs[from.id].name, l->mod->structs[from.id].name_len, "String")) ||
+          lower_struct_is_string_like(&l->mod->structs[from.id])) ||
          (from.kind == RS_TY_PTR && from.id >= 0 &&
           (size_t)from.id < l->mod->ptr_count &&
           l->mod->ptrs[from.id].elem_type == RS_TY_STRUCT &&
           l->mod->ptrs[from.id].elem_struct_id >= 0 &&
           (size_t)l->mod->ptrs[from.id].elem_struct_id < l->mod->struct_count &&
-          l->mod->structs[l->mod->ptrs[from.id].elem_struct_id].name_len >= 6 &&
-          memcmp(l->mod->structs[l->mod->ptrs[from.id].elem_struct_id].name,
-                 "String", 6) == 0))) {
+          lower_struct_is_string_like(
+              &l->mod->structs[l->mod->ptrs[from.id].elem_struct_id])))) {
         RS_SHIM(RS_SHIM_LOWER_CONTAINER_SLICE, l->span);
         Wire ptr = load(scalar(RS_TY_PTR), v.w, 0);
         Wire len = load(scalar(RS_TY_USIZE), v.w, 8);
@@ -1231,7 +1230,7 @@ static Value convert(Lower *l, Type t, Value v) {
         if (lower_vec_info(l, from, &vt9))
             return (Value){t, vec_data_field(l, v.w), vec_len_field(l, v.w)};
         const RsStructDef *fsd9 = &l->mod->structs[from.id];
-        if (lower_container_name_starts(fsd9->name, fsd9->name_len, "String")) {
+        if (lower_struct_is_string_like(fsd9)) {
             Wire data9 = load(scalar(RS_TY_PTR), v.w, 0);
             Wire len9 = load(scalar(RS_TY_USIZE), v.w, 8);
             return (Value){t, data9, len9};
@@ -1328,7 +1327,7 @@ static Value convert(Lower *l, Type t, Value v) {
         if (lower_vec_info(l, from, &vt9))
             return (Value){t, vec_data_field(l, v.w), vec_len_field(l, v.w)};
         const RsStructDef *fsd9 = &l->mod->structs[from.id];
-        if (lower_container_name_starts(fsd9->name, fsd9->name_len, "String")) {
+        if (lower_struct_is_string_like(fsd9)) {
             Wire data9 = load(scalar(RS_TY_PTR), v.w, 0);
             Wire len9 = load(scalar(RS_TY_USIZE), v.w, 8);
             return (Value){t, data9, len9};
@@ -1336,8 +1335,7 @@ static Value convert(Lower *l, Type t, Value v) {
     }
     if (t.kind == RS_TY_PTR && from.kind == RS_TY_STRUCT && from.id >= 0 &&
         (size_t)from.id < l->mod->struct_count &&
-        lower_container_name_starts(l->mod->structs[from.id].name,
-                                    l->mod->structs[from.id].name_len, "String") &&
+        lower_struct_is_string_like(&l->mod->structs[from.id]) &&
         !(t.id >= 0 && (size_t)t.id < l->mod->ptr_count &&
           l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT &&
           l->mod->ptrs[t.id].elem_struct_id == from.id))
@@ -2466,7 +2464,7 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
             if (lower_slice_view(l, a, &sat, &ad, &al, NULL) &&
                 lower_slice_view(l, b, &sbt, &bd, &bl, NULL) &&
                 sat.kind == RS_TY_SLICE && sbt.kind == RS_TY_SLICE &&
-                (lower_container_name_starts(sd->name, sd->name_len, "String") ||
+                (lower_struct_is_string_like(sd) ||
                  lower_container_name_starts(sd->name, sd->name_len, "Vec"))) {
                 Value sa = {sat, ad, al}, sb = {sbt, bd, bl};
                 return binary(l, RS_BIN_EQ, sa, sb).w;

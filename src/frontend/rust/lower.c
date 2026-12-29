@@ -192,6 +192,14 @@ static bool lower_name_base_is(const char *name, size_t len,
     return pl > 0 && end > start && end - start == pl &&
            memcmp(name + start, prefix, pl) == 0;
 }
+/* String-like values share the (data pointer, byte length) layout. */
+static bool lower_name_is_string_like(const char *name, size_t len) {
+    return lower_name_base_is(name, len, "String") ||
+           lower_name_base_is(name, len, "OsString");
+}
+static bool lower_struct_is_string_like(const RsStructDef *sd) {
+    return sd && lower_name_is_string_like(sd->name, sd->name_len);
+}
 static bool lower_is_synthetic_ref_guard(const char *name, size_t len) {
     if (!name || len < 3) return false;
     if (RS_STR_PREFIX(name, len, "_rs_m")) return false;
@@ -272,6 +280,7 @@ static CType abi_type_impl(const char *file, int line, Type t) {
         [RS_TY_VOID] = TY_VOID, [RS_TY_BOOL] = TY_BOOL, [RS_TY_I8] = TY_I8,
         [RS_TY_I16] = TY_I16, [RS_TY_I32] = TY_I32, [RS_TY_I64] = TY_I64,
         [RS_TY_U8] = TY_U8, [RS_TY_U16] = TY_U16, [RS_TY_U32] = TY_U32,
+        [RS_TY_CHAR] = TY_U32,
         [RS_TY_U64] = TY_U64, [RS_TY_F32] = TY_F32, [RS_TY_F64] = TY_F64,
         [RS_TY_ENUM] = TY_I32
     };
@@ -1625,7 +1634,7 @@ static void assignment(Lower *l, const RsStmt *s) {
                 bool container =
                     lower_container_name_starts(csd->name, csd->name_len, "Vec") ||
                     lower_container_name_starts(csd->name, csd->name_len, "VecDeque") ||
-                    lower_container_name_starts(csd->name, csd->name_len, "String");
+                    lower_struct_is_string_like(csd);
                 bool wrapper =
                     lower_container_name_starts(csd->name, csd->name_len, "Box") ||
                     lower_container_name_starts(csd->name, csd->name_len, "Arc") ||
@@ -3201,7 +3210,7 @@ static bool cleanup_type_may_drop(Lower *l, Type t, int depth) {
         if (l->drops[t.id] >= 0) return true;
         if (lower_container_name_starts(sd->name, sd->name_len, "Vec") ||
             lower_container_name_starts(sd->name, sd->name_len, "VecDeque") ||
-            lower_container_name_starts(sd->name, sd->name_len, "String"))
+            lower_struct_is_string_like(sd))
             return true;
         Type pt;
         if (lower_box_pointee(l, t, &pt)) return true;

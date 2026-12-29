@@ -2418,7 +2418,7 @@ static char *rust_core_runtime_text(const char *source) {
         "extern char **environ;\n"
         "void cf_vec_push(void *field, size_t elem_size, const void *elem);\n"
         "char *cf_rust_env_strdup(const char *s) { if (!s) return 0; size_t n = strlen(s) + 1; char *p = (char *)malloc(n); if (p) memcpy(p, s, n); return p; }\n"
-        "void cf_rust_env_collect(void *field) { if (!field || !environ) return; for (char **ep = environ; *ep; ep++) { const char *eq = strchr(*ep, '='); if (!eq) continue; const char *pair[2]; size_t klen = (size_t)(eq - *ep); char *key = (char *)malloc(klen + 1); if (!key) continue; memcpy(key, *ep, klen); key[klen] = 0; pair[0] = key; pair[1] = cf_rust_env_strdup(eq + 1); cf_vec_push(field, 16, pair); } }\n"
+        "void cf_rust_env_collect(void *field) { if (!field || !environ) return; for (char **ep = environ; *ep; ep++) { const char *eq = strchr(*ep, '='); if (!eq) continue; size_t klen = (size_t)(eq - *ep); const char *vstr = eq + 1; char *key = (char *)malloc(klen + 1); if (!key) continue; memcpy(key, *ep, klen); key[klen] = 0; char *val = cf_rust_env_strdup(vstr); if (!val) { free(key); continue; } struct { const char *ptr; size_t len; } pair[2]; pair[0].ptr = key; pair[0].len = klen; pair[1].ptr = val; pair[1].len = strlen(vstr); cf_vec_push(field, 32, pair); } }\n"
         "typedef struct { unsigned char *data; size_t len; size_t cap; size_t elem_size; } CfRustBufMirrorTxt;\n"
         "void cf_rust_vec_from_bytes(void *field, const char *data, size_t len) { if (!field || !data || !len) return; void **slot = (void **)field; if (!*slot) return; CfRustBufMirrorTxt *buf = (CfRustBufMirrorTxt *)*slot; size_t esz = buf->elem_size ? buf->elem_size : 1; if (buf->len + len > buf->cap) { size_t ncap = buf->cap ? buf->cap : 16; while (ncap < buf->len + len) ncap *= 2u; unsigned char *p = (unsigned char *)realloc(buf->data, ncap * esz); if (!p) return; buf->data = p; buf->cap = ncap; } memcpy(buf->data + buf->len * esz, data, len * esz); buf->len += len; }\n"
         "\n"
@@ -2653,7 +2653,15 @@ static char *rust_core_runtime_text(const char *source) {
         "    return 0;\n"
         "}\n"
         "\n"
+        "int cf_rust_char_encode(uint32_t cp, unsigned char *out) {\n"
+        "    if (!out) return 0;\n"
+        "    if (cp <= 0x7f) { out[0] = (unsigned char)cp; return 1; }\n"
+        "    if (cp <= 0x7ff) { out[0] = (unsigned char)(0xc0 | (cp >> 6)); out[1] = (unsigned char)(0x80 | (cp & 0x3f)); return 2; }\n"
+        "    if (cp <= 0xffff) { out[0] = (unsigned char)(0xe0 | (cp >> 12)); out[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3f)); out[2] = (unsigned char)(0x80 | (cp & 0x3f)); return 3; }\n"
+        "    out[0] = (unsigned char)(0xf0 | (cp >> 18)); out[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3f)); out[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3f)); out[3] = (unsigned char)(0x80 | (cp & 0x3f)); return 4;\n"
+        "}\n"
         "long cf_rust_fd_write(int fd, const char *ptr, size_t len) {\n"
+        "    if (fd == 1) fflush(stdout);\n"
         "    size_t done = 0;\n"
         "    while (done < len) {\n"
         "        ssize_t n = write(fd, ptr + done, len - done);\n"
@@ -2676,6 +2684,42 @@ static char *rust_core_runtime_text(const char *source) {
         "    for (;;) { if (len + 4097 > cap) { size_t ncap = cap * 2; while (ncap < len + 4097) ncap *= 2; char *nb = (char *)realloc(buf, ncap + 1); if (!nb) { free(buf); fclose(f); return -1; } buf = nb; cap = ncap; } size_t n = fread(buf + len, 1, 4096, f); len += n; if (n < 4096) break; }\n"
         "    if (ferror(f)) { free(buf); fclose(f); return -1; } fclose(f);\n"
         "    buf[len] = 0; if (out) *out = buf; if (outlen) *outlen = len; return 0;\n"
+        "}\n"
+        "static size_t cf_utf8_step(const unsigned char *s, size_t len, size_t i, int *valid) {\n"
+        "    unsigned char c = s[i]; *valid = 1; if (c < 0x80) return 1;\n"
+        "    size_t need = 0; unsigned char lo = 0x80, hi = 0xBF;\n"
+        "    if (c >= 0xC2 && c <= 0xDF) need = 1;\n"
+        "    else if (c == 0xE0) { need = 2; lo = 0xA0; }\n"
+        "    else if ((c >= 0xE1 && c <= 0xEC) || (c >= 0xEE && c <= 0xEF)) need = 2;\n"
+        "    else if (c == 0xED) { need = 2; hi = 0x9F; }\n"
+        "    else if (c == 0xF0) { need = 3; lo = 0x90; }\n"
+        "    else if (c >= 0xF1 && c <= 0xF3) need = 3;\n"
+        "    else if (c == 0xF4) { need = 3; hi = 0x8F; }\n"
+        "    if (!need) { *valid = 0; return 1; }\n"
+        "    size_t matched = 0;\n"
+        "    if (i + 1 < len) { unsigned char c1 = s[i + 1];\n"
+        "        if (c1 >= lo && c1 <= hi) { matched = 1;\n"
+        "            while (matched < need) { size_t pos = i + 1 + matched; if (pos >= len) break;\n"
+        "                unsigned char cn = s[pos]; if (cn < 0x80 || cn > 0xBF) break; matched++; } } }\n"
+        "    if (matched == need) return need + 1; *valid = 0; return 1 + matched;\n"
+        "}\n"
+        "int cf_rust_utf8_valid(const char *s, size_t len) {\n"
+        "    if (!s) return len == 0; const unsigned char *u = (const unsigned char *)s; size_t i = 0;\n"
+        "    while (i < len) { int valid = 0; size_t n = cf_utf8_step(u, len, i, &valid); if (!valid) return 0; i += n; }\n"
+        "    return 1;\n"
+        "}\n"
+        "char *cf_rust_bytes_dup(const char *s, size_t len) {\n"
+        "    char *out = (char *)malloc(len + 1); if (!out) return 0;\n"
+        "    if (len && s) memcpy(out, s, len); out[len] = 0; return out;\n"
+        "}\n"
+        "char *cf_rust_utf8_lossy(const char *s, size_t len, size_t *out_len) {\n"
+        "    if (out_len) *out_len = 0; if (!s) len = 0; if (len > ((size_t)-1 - 1) / 3) return 0;\n"
+        "    char *out = (char *)malloc(len * 3 + 1); if (!out) return 0;\n"
+        "    static const unsigned char repl[3] = { 0xEF, 0xBF, 0xBD }; const unsigned char *u = (const unsigned char *)s;\n"
+        "    size_t i = 0, o = 0;\n"
+        "    while (i < len) { int valid = 0; size_t n = cf_utf8_step(u, len, i, &valid);\n"
+        "        if (valid) { memcpy(out + o, s + i, n); o += n; } else { memcpy(out + o, repl, 3); o += 3; } i += n; }\n"
+        "    out[o] = 0; if (out_len) *out_len = o; return out;\n"
         "}\n"
         "char *cf_rust_str_trim(const char *s, size_t len, int mode) {\n"
         "    size_t start = 0, end = len;\n"
@@ -6247,6 +6291,17 @@ static int run_cli(int argc, char **argv) {
         g_cf.asm_out_path = ((g_cf.cli_flags & CLI_HOSTED_OBJ) && out_path) ? out_path : NULL;
         g_cf.asm_object_done = false;
         const char *source_path = (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : stdin_source ? "<stdin>" : input_arg;
+#if CF_FRONTEND_RUST
+        if (lang == CF_LANG_RUST && object && out_path) {
+            size_t ml = strlen(out_path) + 16;
+            char *meta_path = (char *)malloc(ml);
+            if (meta_path) {
+                snprintf(meta_path, ml, "%s.cfrmeta", out_path);
+                setenv("CF_RUST_META_OUT", meta_path, 1);
+                free(meta_path);
+            }
+        }
+#endif
 #if CF_FRONTEND_CHAPEL
         if (lang == CF_LANG_CHAPEL && g_cf.target_arch == ARCH_CUDA &&
             (g_cf.cli_flags & CLI_GPU_RUN) && (g_cf.cli_flags & CLI_GPU_AUTOLOOP)) {

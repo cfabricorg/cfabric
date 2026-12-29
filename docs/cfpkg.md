@@ -9,7 +9,7 @@ source archives, and binary installation.
 
 For a short guided tour, see
 [`doc/cfpkg-quickstart.md`](../doc/cfpkg-quickstart.md). The cfpkg regression
-suite (`make test-cfpkg`) currently runs **106 cfpkg integration tests** plus
+suite (`make test-cfpkg`) currently runs **112 cfpkg integration tests** plus
 the native build-graph and formatter suites. `cfpkg help <command>` (or
 `cfpkg <command> --help`) is the authoritative reference for live options.
 
@@ -319,8 +319,11 @@ to installed packages take effect. External toolchains manage their own flags.
 | `cfpkg distcheck [--test]` | Build and verify a freshly extracted distribution |
 | `cfpkg dist [options]` | Create a versioned source release and SHA-256 checksum |
 | `cfpkg package [options]` | Create a deterministic `.tar` source archive |
-| `cfpkg install [options]` | Build and install package binaries |
+| `cfpkg install [options]` | Build and install package binaries (or Rust library object + metadata with `--lib`) |
 | `cfpkg uninstall [options]` | Remove files installed by a native `cc` build |
+| `cfpkg fetch [options]` | Resolve and download dependencies (`--locked`, `--dry-run`, `--offline`) |
+| `cfpkg update [--dry-run]` | Ignore the lockfile, re-resolve dependency versions, and rewrite `cfpkg.lock` |
+| `cfpkg publish --local [--registry-dir DIR]` | Publish a source `.crate` and sparse-index metadata to a local file registry |
 | `cfpkg import <source> [options] [path]` | Import from `cargo`, `swiftpm`, `pyproject`, `requirements`, `v` or `cpan`. See `cfpkg import <source> --help` for options. |
 | `cfpkg kernel ...` | Build OS kernels, kernel configs, and internal kernel tools |
 | `cfpkg help <command>` / `cfpkg version` | Show command help / print the version |
@@ -914,6 +917,8 @@ Build fingerprints cover:
 - cfabric binary identity
 - each package graph node's source path and package tree checksum
 - active dependency features and build-script cfg and generated output
+- environment variables referenced by the Rust frontend through `env!` /
+  `option_env!` (names and value hashes stored beside the fingerprint)
 
 On a cache hit `cfpkg` prints `Fresh <package> v<version> (<profile>)` and does
 not rerun compilation or build scripts. Package tree checksums include all
@@ -1038,17 +1043,37 @@ the cfpkg test suites.
 
 ### `cfpkg package`
 
-- Creates `target/package/<name>-<version>.tar` by default.
+- Creates `target/package/<name>-<version>.tar` by default; a virtual
+  workspace uses `target/package/<dirname>-workspace.tar`.
 - `--output <path>` writes elsewhere; `--list` prints files only.
+- `--verify` extracts the finished archive to a temporary directory and runs
+  `cfpkg check` (with `--workspace` for workspace archives).
 - POSIX ustar archive, deterministic, preserving executable modes.
 - Excludes `target/`, `cfpkg.lock`, `.git/`.
-- Currently limited to standalone packages without path dependencies;
-  workspace manifests are rejected.
+- Bundles transitive local path dependencies under `vendor/<package>/` (both
+  regular and dev dependencies). Root and vendored manifests are rewritten to
+  point at the bundled copies (`vendor/<name>` from the archive root and
+  `../<name>` between vendored packages) and revalidated before archiving.
+- Packaging from a workspace root includes the workspace manifest, all member
+  directories at their original relative paths, and vendors any path
+  dependencies outside the workspace. Extracting the archive yields a
+  self-contained workspace buildable with `cfpkg build/run --workspace` or
+  installable from any member directory.
 
 ### `cfpkg install` and `cfpkg uninstall`
 
 - Builds binaries using the `release` profile by default.
 - Installs to `<root>/bin/<name>`; default root is `$HOME/.local`.
+- `--workspace` installs all selected workspace members; `-p/--package`
+  selects one member. Duplicate destination binary names across members are
+  rejected unless narrowed with `-p` or `--bin`.
+- `--archive <path>` installs directly from a package or workspace `.tar` or
+  `.tar.gz` source archive (including archives with a single top-level
+  directory), extracting into a temporary directory that is always removed.
+  Installing from an already-extracted archive directory also works.
+- External Cargo/make/configure/Meson/CMake toolchain packages remain
+  unsupported by `cfpkg install`; workspace/package selection applies to
+  CFabric-built Rust packages.
 - Supports `--root <dir>`, `--profile`, `--bin`, `--target`, `--features`,
   `--no-default-features`, `--no-features`, `--all-features`, `--cfabric`.
 - Only native targets are supported; library targets cannot be installed, and
@@ -1193,9 +1218,11 @@ comments out unrepresentable dependency entries where possible.
 ## Known limitations
 
 - Registry dependency resolution supports online crates.io sparse-index lookup
-  and `.crate` downloads (using system `curl` for HTTP(S)), but network git
-  fetching is not implemented. Custom registry names do not select separate
-  online index namespaces.
+  and `.crate` downloads (using system `curl` for HTTP(S)), plus remote git
+  cloning/fetching (pinned into `CFPKG_HOME/git/checkouts`) and custom registry
+  namespaces via `CFPKG_REGISTRY_<NAME>_INDEX_URL`, `_CRATES_URL`, and `_TOKEN`
+  (bearer auth). `cfpkg fetch`, `cfpkg update`, and `cfpkg publish --local`
+  cover offline/online dependency workflows.
 - External Cargo.toml support is library-focused: target-specific dependency
   tables, dev-dependencies, and workspace inheritance are ignored; external
   build scripts are disabled; proc-macro dependency crates are skipped.
@@ -1205,46 +1232,62 @@ comments out unrepresentable dependency entries where possible.
   invocation, so same-named cfg values can be visible across crates in one
   graph. Dependency features are propagated in graph resolution and passed as
   cfabric `--cfg` flags.
-- Native Rust library objects contain machine code without Rust crate metadata.
-  Path dependencies are still compiled from source as part of the crate graph.
+- Native Rust library objects are accompanied by a deterministic `.cfrmeta`
+  sidecar (format `cfrmeta 1`, crate identity, arch, active cfg list, function
+  count). cfpkg validates the sidecar for library builds/object-cache reuse and
+  installs both files with `cfpkg install --lib`. Dependencies are still
+  compiled/checked from source as part of the crate graph (metadata is not yet
+  used to skip source parsing for generic/trait code).
 - Build scripts do not support linker directives.
-- The Rust frontend supports `env!("NAME")` but not `option_env!`.
+- The Rust frontend supports both `env!("NAME")` and `option_env!("NAME")`;
+  referenced variables are tracked in build fingerprints.
 - `env!` values from all build scripts share the single compilation
   environment, like cfabric `--cfg` values.
-- External process environment values read directly by `env!` are not yet
-  included in fingerprints, so changing such a variable requires `cfpkg clean`
-  (or another fingerprint change) to force recompilation. Build-script
-  `rustc-env` values are tracked.
-- Package archives do not bundle path dependencies yet.
+- Environment variables expanded by `env!` and `option_env!` are reported by
+  cfabric through `CF_RUST_ENV_DEPFILE` and recorded beside each build
+  fingerprint. Changing a referenced value, or setting a previously unset
+  `option_env!` variable, invalidates the build and the per-crate check/object
+  caches. Build-script `rustc-env` values remain tracked in the build
+  fingerprint as well.
+- Package archives now bundle transitive path dependencies under `vendor/`;
+  registry/git sources are still resolved from caches or the network.
 - `cfpkg install` does not support `--workspace` or `-p` selection.
 
 ## TODO / future work
 
 Possible next steps, roughly in priority order:
 
-- [ ] **Path-dependency packaging/vendoring (candidate next milestone):**
-  `cfpkg package` bundles transitive path dependencies (e.g. under
-  `vendor/`), rewrites/validates archived manifests, supports workspace
-  packaging, and verifies archives with dependencies. Extend
-  `cfpkg install` accordingly.
-- [ ] **Track `env!` dependencies in fingerprints:** have cfabric report
-  environment variables referenced by `env!` (for example through a
-  dep-info file consumed by the Rust provider) so cfpkg can include their
-  values in build fingerprints and rebuild automatically on external env
-  changes.
-- [ ] **Real `option_env!` support:** add an `Option`-compatible compile-time
-  environment expression to the Rust frontend (requires string/Option typing
-  in `env!`/`option_env!` contexts).
-- [ ] **Workspace/archive installation:** `cfpkg install --workspace`,
-  `cfpkg install -p <member>`, and installing from extracted source archives.
-- [ ] **Test ergonomics:** `cfpkg test <pattern>` filtering, `--list`, and
-  `--no-run`.
-- [ ] **Registry/index automation:** `cfpkg fetch`, `cfpkg update`,
-  `cfpkg publish --local`, registry index metadata/checksum anchoring, network
-  git fetching, and authenticated/custom registry namespaces.
-- [ ] **Per-crate cfg/config scoping:** avoid leaking feature/build-script cfg
-  values across crates in whole-graph single-TU builds where Cargo semantics
-  differ.
-- [ ] **Standalone library artifacts:** emit reusable Rust crate metadata
-  if/when cfabric gains a stable Rust library artifact format.
+- [x] **Path-dependency packaging/vendoring:**
+  `cfpkg package` bundles transitive path dependencies under `vendor/`,
+  rewrites and revalidates archived manifests, packages workspaces, and
+  `--verify` checks the extracted archive through `cfpkg`. Vendored archives
+  extract directly into a buildable/installable tree.
+- [x] **Track `env!` dependencies in fingerprints:** cfabric reports
+  `env!`/`option_env!` variables through `CF_RUST_ENV_DEPFILE`; cfpkg records
+  value hashes beside the build/check/test fingerprints and includes them in
+  per-crate check/object cache keys, so external environment changes trigger
+  automatic rebuilds.
+- [x] **Real `option_env!` support:** the frontend lowers `option_env!` to
+  `Option<&str>` (`Some`/`None`) with matching, formatting, `unwrap_or`, and
+  unset→set fingerprint tracking; covered by Rust and cfpkg tests.
+- [x] **Workspace/archive installation:** `cfpkg install --workspace`,
+  `cfpkg install -p <member>`, duplicate-binary rejection, and
+  `cfpkg install --archive <tar|tar.gz>` for package, workspace and
+  single-top-level-directory source archives.
+- [x] **Test ergonomics:** `cfpkg test [pattern]` filtering (substring or
+  `*`/`?` glob over full or short test names), `--list`, and `--no-run`, with
+  Cargo-toolchain forwarding.
+- [x] **Registry/index automation:** `cfpkg fetch`, `cfpkg update`, and
+  `cfpkg publish --local`; sparse-index checksum verification, offline/update
+  refresh behavior, remote git fetching into cfpkg's checkout cache, and
+  custom registry namespaces with bearer token forwarding.
+- [x] **Per-crate cfg/config scoping:** the crate graph carries per-crate
+  feature and build-script cfg entries (`cfg <crate> ...`), cfabric evaluates
+  `#[cfg]` against the active crate, and cfpkg tracks the owning crate for
+  build-script cfg values.
+- [x] **Standalone library artifacts:** cfabric emits a deterministic
+  `.cfrmeta` sidecar next to `-c` Rust objects; cfpkg validates metadata for
+  library builds/split-object cache reuse and installs object+metadata pairs
+  via `cfpkg install --lib` (source compilation remains the fallback for
+  generic/trait dependencies).
 

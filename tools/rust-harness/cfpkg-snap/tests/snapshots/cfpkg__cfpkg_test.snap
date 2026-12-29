@@ -1,0 +1,14 @@
+---
+source: cfpkg-snap/tests/cfpkg.rs
+expression: value
+---
+status: Some(0)
+--- stdout ---
+running 1 test
+test harness_demo::adds ... ok
+running 1 test
+test harness_demo::adds ... ok
+test result: ok. 2 passed; 0 failed
+--- stderr ---
+   Compiling harness_demo v0.1.0 (dev)
+   Compiling harness_demo v0.1.0 (dev)

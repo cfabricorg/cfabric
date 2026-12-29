@@ -4250,6 +4250,9 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                     (RS_STR_EQ(res.mangled, res.mlen, "Box")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Vec")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "String")) ||
+                    (RS_STR_EQ(res.mangled, res.mlen, "OsString")) ||
+                    (RS_STR_EQ(res.mangled, res.mlen, "Utf8Error")) ||
+                    (RS_STR_EQ(res.mangled, res.mlen, "FromUtf8Error")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Arc")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Weak")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Rc")) ||
@@ -7226,10 +7229,12 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         } else if (RS_STR_EQ(last, ll, "var_os")) {
             env_synth = "__cf_env_var_os";
             env_synth_len = 15;
-        } else if ((RS_STR_EQ(last, ll, "vars")) ||
-                   (RS_STR_EQ(last, ll, "vars_os"))) {
+        } else if (RS_STR_EQ(last, ll, "vars")) {
             env_synth = "__cf_env_vars";
             env_synth_len = 13;
+        } else if (RS_STR_EQ(last, ll, "vars_os")) {
+            env_synth = "__cf_env_vars_os";
+            env_synth_len = 16;
         }
         is_std_env_var = env_synth != NULL;
     }
@@ -10225,6 +10230,7 @@ bool saved_nobb = s_no_binary_after_block;
                 memcpy(key, key_tok.text, key_tok.text_len);
                 key[key_tok.text_len] = '\0';
             }
+            if (key[0]) rs_env_dep_record(key);
             const char *env_val = key[0] ? cf_safe_getenv(key) : NULL;
             if (!env_val) {
                 cf_micro_diag_error_at(key_tok.span.line, key_tok.span.col,
@@ -10321,6 +10327,7 @@ bool saved_nobb = s_no_binary_after_block;
                 memcpy(key, key_tok.text, key_tok.text_len);
                 key[key_tok.text_len] = '\0';
             }
+            if (key[0]) rs_env_dep_record(key);
             const char *env_val = key[0] ? cf_safe_getenv(key) : NULL;
             RsExpr *oe = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, tok.span);
             oe->struct_id = -1;
@@ -22229,7 +22236,9 @@ static void register_prelude_struct(RsModule *mod, const char *name,
         sd.type_params[1] = prelude_type_param("V", false);
     if (tp_count >= 3)
         sd.type_params[2] = prelude_type_param("S", true);
-    sd.field_count = (RS_STR_EQ(name, len, "String")) ? 2 : 1;
+    bool string_layout = RS_STR_EQ(name, len, "String") ||
+                         RS_STR_EQ(name, len, "OsString");
+    sd.field_count = string_layout ? 2 : 1;
     sd.fields = (RsStructField *)rs_alloc(&mod->arena, sizeof(RsStructField) * sd.field_count);
     memset(sd.fields, 0, sizeof(RsStructField) * sd.field_count);
     sd.fields[0].name = "handle";
@@ -22340,6 +22349,9 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "Box", 1);
         register_prelude_struct(mod, "Vec", 1);
         register_prelude_struct(mod, "String", 0);
+        register_prelude_struct(mod, "OsString", 0);
+        register_prelude_struct(mod, "Utf8Error", 0);
+        register_prelude_struct(mod, "FromUtf8Error", 0);
         if (rs_find_struct(mod, "RangeFull", 9) < 0) {
             RsStructDef sd;
             memset(&sd, 0, sizeof(sd));
@@ -26605,9 +26617,11 @@ static void parse_module_tree(RsModule *mod, int module_id) {
     if (module->parsed) return;
     module->parsed = 1;
     int saved_module = s_parse_module_id;
+    int saved_cfg_crate = s_cfg_active_crate;
     const char *prev_diag_path = s_mg_diag_path;
     const char *prev_diag_source = s_mg_diag_source;
     s_parse_module_id = module_id;
+    s_cfg_active_crate = module->crate;
     if (module->path && module->source) {
         s_mg_diag_path = module->path;
         s_mg_diag_source = module->source;
@@ -26620,6 +26634,7 @@ static void parse_module_tree(RsModule *mod, int module_id) {
     rs_lex_init(&p.lex, module->source);
     parse_top_items_until(&p, RS_TOK_EOF);
     s_parse_module_id = saved_module;
+    s_cfg_active_crate = saved_cfg_crate;
     s_mg_diag_path = prev_diag_path;
     s_mg_diag_source = prev_diag_source;
     if (prev_diag_path && prev_diag_source)
@@ -26842,6 +26857,62 @@ static void parse_program_common(const char *source, const char *path,
     }
     if (s_cfg_test_mode) prepare_test_mode(mod);
 }
+static int rs_meta_cmp(const void *a, const void *b) {
+    const char *const *sa = (const char *const *)a;
+    const char *const *sb = (const char *const *)b;
+    return strcmp(*sa, *sb);
+}
+
+void rs_emit_crate_metadata(const RsModule *mod, const char *path) {
+    if (!path || !*path || !mod) return;
+    int target = s_mg.lower_crate >= 0 ? s_mg.lower_crate : s_mg.root_crate;
+    const char *crate = "main";
+    if (target >= 0 && target < s_mg.crate_count &&
+        s_mg.crates[target].name)
+        crate = s_mg.crates[target].name;
+    char *configs[RS_CFG_MAX_SPECS * 2];
+    int config_count = 0;
+    for (int i = 0; i < s_cfg_count && config_count < (int)(sizeof(configs) / sizeof(configs[0])); i++) {
+        const RsCfgSpec *sp = &s_cfg_specs[i];
+        char buf[192];
+        if (sp->has_value)
+            snprintf(buf, sizeof(buf), "%.39s=\"%.127s\"", sp->key,
+                     sp->value);
+        else
+            snprintf(buf, sizeof(buf), "%.39s", sp->key);
+        configs[config_count] = (char *)rs_alloc(&((RsModule *)mod)->arena, strlen(buf) + 1);
+        strcpy(configs[config_count], buf);
+        config_count++;
+    }
+    if (target >= 0 && target < RS_CFG_MAX_CRATES) {
+        for (int i = 0; i < s_cfg_crate_counts[target] &&
+                        config_count < (int)(sizeof(configs) / sizeof(configs[0])); i++) {
+            const RsCfgSpec *sp = &s_cfg_crate_specs[target][i];
+            char buf[192];
+            if (sp->has_value)
+                snprintf(buf, sizeof(buf), "%s=\"%s\"", sp->key, sp->value);
+            else
+                snprintf(buf, sizeof(buf), "%s", sp->key);
+            configs[config_count] = (char *)rs_alloc(&((RsModule *)mod)->arena, strlen(buf) + 1);
+            strcpy(configs[config_count], buf);
+            config_count++;
+        }
+    }
+    if (config_count > 1) qsort(configs, (size_t)config_count, sizeof(*configs), rs_meta_cmp);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    const char *arch = rs_cfg_arch();
+    fprintf(f, "cfrmeta 1\ncrate %s\narch %s\n", crate, arch ? arch : "unknown");
+    int unique = 0;
+    for (int i = 0; i < config_count; i++) {
+        if (i > 0 && !strcmp(configs[i], configs[i - 1])) continue;
+        fprintf(f, "config %s\n", configs[i]);
+        unique++;
+    }
+    fprintf(f, "config-count %d\nfunctions %zu\n", unique, mod->fn_count);
+    fclose(f);
+}
+
 void rs_parse_program(const char *source, const char *path, RsModule *mod) {
     parse_program_common(source, path, mod);
 }

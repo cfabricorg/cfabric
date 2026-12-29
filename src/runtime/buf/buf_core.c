@@ -530,6 +530,31 @@ size_t cf_map_len(void *map) {
     return m ? m->len : 0u;
 }
 
+void *cf_map_key_at(void *map, size_t ordinal, size_t *klen_out) {
+    CfMap *m = (CfMap *)map;
+    if (!m) return 0;
+    size_t seen = 0;
+    for (size_t i = 0; i < m->cap; i++) {
+        if (m->entries[i].state != 1) continue;
+        if (seen++ == ordinal) {
+            if (klen_out) *klen_out = m->entries[i].klen;
+            return m->entries[i].key;
+        }
+    }
+    return 0;
+}
+
+void *cf_map_val_at(void *map, size_t ordinal) {
+    CfMap *m = (CfMap *)map;
+    if (!m) return 0;
+    size_t seen = 0;
+    for (size_t i = 0; i < m->cap; i++) {
+        if (m->entries[i].state != 1) continue;
+        if (seen++ == ordinal) return m->entries[i].val;
+    }
+    return 0;
+}
+
 void cf_map_clear(void *map) {
     CfMap *m = (CfMap *)map;
     if (!m) return;

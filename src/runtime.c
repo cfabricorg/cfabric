@@ -667,24 +667,29 @@ void cf_rust_env_collect(void *field) {
     for (char **ep = environ; *ep; ep++) {
         const char *eq = strchr(*ep, '=');
         if (!eq) continue;
-        const char *pair[2];
         size_t klen = (size_t)(eq - *ep);
+        const char *vstr = eq + 1;
         char *key = (char *)malloc(klen + 1);
         if (!key) continue;
         memcpy(key, *ep, klen);
         key[klen] = '\0';
-        pair[0] = key;
-        pair[1] = cf_rust_env_strdup(eq + 1);
+        char *val = cf_rust_env_strdup(vstr);
+        if (!val) { free(key); continue; }
+        struct { const char *ptr; size_t len; } pair[2];
+        pair[0].ptr = key;
+        pair[0].len = klen;
+        pair[1].ptr = val;
+        pair[1].len = strlen(vstr);
         if (buf->len + 1 > buf->cap) {
             size_t ncap = buf->cap ? buf->cap : 4u;
             while (ncap < buf->len + 1) ncap *= 2u;
             unsigned char *p =
                 (unsigned char *)realloc(buf->data, ncap * buf->elem_size);
-            if (!p) continue;
+            if (!p) { free(key); free(val); continue; }
             buf->data = p;
             buf->cap = ncap;
         }
-        memcpy(buf->data + buf->len * buf->elem_size, pair, 16);
+        memcpy(buf->data + buf->len * buf->elem_size, pair, 32);
         buf->len++;
     }
 }
@@ -976,6 +981,106 @@ int cf_rust_fs_read_file(const char *path, size_t pathlen,
     return 0;
 }
 
+/* Decode one UTF-8 step at s[i]. Returns the number of bytes consumed
+ * (for invalid input, the maximal invalid subsequence consumed) and sets
+ * *valid. Shared by validation and lossy replacement. */
+static size_t cf_utf8_step(const unsigned char *s, size_t len, size_t i,
+                           int *valid) {
+    unsigned char c = s[i];
+    *valid = 1;
+    if (c < 0x80) return 1;
+    size_t need = 0;
+    unsigned char lo = 0x80, hi = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) {
+        need = 1;
+    } else if (c == 0xE0) {
+        need = 2; lo = 0xA0;
+    } else if ((c >= 0xE1 && c <= 0xEC) ||
+               (c >= 0xEE && c <= 0xEF)) {
+        need = 2;
+    } else if (c == 0xED) {
+        need = 2; hi = 0x9F;
+    } else if (c == 0xF0) {
+        need = 3; lo = 0x90;
+    } else if (c >= 0xF1 && c <= 0xF3) {
+        need = 3;
+    } else if (c == 0xF4) {
+        need = 3; hi = 0x8F;
+    }
+    if (!need) {
+        *valid = 0;
+        return 1;
+    }
+    size_t matched = 0;
+    if (i + 1 < len) {
+        unsigned char c1 = s[i + 1];
+        if (c1 >= lo && c1 <= hi) {
+            matched = 1;
+            while (matched < need) {
+                size_t pos = i + 1 + matched;
+                if (pos >= len) break;
+                unsigned char cn = s[pos];
+                if (cn < 0x80 || cn > 0xBF) break;
+                matched++;
+            }
+        }
+    }
+    if (matched == need) return need + 1;
+    *valid = 0;
+    return 1 + matched;
+}
+
+int cf_rust_utf8_valid(const char *s, size_t len) {
+    if (!s) return len == 0;
+    const unsigned char *u = (const unsigned char *)s;
+    size_t i = 0;
+    while (i < len) {
+        int valid = 0;
+        size_t n = cf_utf8_step(u, len, i, &valid);
+        if (!valid) return 0;
+        i += n;
+    }
+    return 1;
+}
+
+char *cf_rust_bytes_dup(const char *s, size_t len) {
+    char *out = (char *)malloc(len + 1);
+    if (!out) return NULL;
+    if (len && s) memcpy(out, s, len);
+    out[len] = '\0';
+    return out;
+}
+
+/* Rust String::from_utf8_lossy / OsString::to_string_lossy conversion.
+ * Copies validated UTF-8 and replaces each maximal invalid subsequence
+ * with U+FFFD (EF BF BD). The returned buffer is malloc-owned and
+ * NUL-terminated; *out_len receives the byte length. */
+char *cf_rust_utf8_lossy(const char *s, size_t len, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!s) len = 0;
+    if (len > ((size_t)-1 - 1) / 3) return NULL;
+    char *out = (char *)malloc(len * 3 + 1);
+    if (!out) return NULL;
+    static const unsigned char repl[3] = { 0xEF, 0xBF, 0xBD };
+    const unsigned char *u = (const unsigned char *)s;
+    size_t i = 0, o = 0;
+    while (i < len) {
+        int valid = 0;
+        size_t n = cf_utf8_step(u, len, i, &valid);
+        if (valid) {
+            memcpy(out + o, s + i, n);
+            o += n;
+        } else {
+            memcpy(out + o, repl, 3);
+            o += 3;
+        }
+        i += n;
+    }
+    out[o] = '\0';
+    if (out_len) *out_len = o;
+    return out;
+}
+
 char *cf_rust_str_trim(const char *s, size_t len, int mode) {
     size_t start = 0, end = len;
     if (mode != 2) {
@@ -1019,7 +1124,29 @@ long cf_rust_read_line(void *strp) {
     return (long)n;
 }
 
+int cf_rust_char_encode(uint32_t cp, unsigned char *out) {
+    if (!out) return 0;
+    if (cp <= 0x7f) { out[0] = (unsigned char)cp; return 1; }
+    if (cp <= 0x7ff) {
+        out[0] = (unsigned char)(0xc0 | (cp >> 6));
+        out[1] = (unsigned char)(0x80 | (cp & 0x3f));
+        return 2;
+    }
+    if (cp <= 0xffff) {
+        out[0] = (unsigned char)(0xe0 | (cp >> 12));
+        out[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3f));
+        out[2] = (unsigned char)(0x80 | (cp & 0x3f));
+        return 3;
+    }
+    out[0] = (unsigned char)(0xf0 | (cp >> 18));
+    out[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3f));
+    out[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3f));
+    out[3] = (unsigned char)(0x80 | (cp & 0x3f));
+    return 4;
+}
+
 long cf_rust_fd_write(int fd, const char *ptr, size_t len) {
+    if (fd == 1) fflush(stdout);
     size_t done = 0;
     while (done < len) {
         ssize_t n = write(fd, ptr + done, len - done);
@@ -1273,6 +1400,10 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_rust_command_new") == 0) return (void *)(uintptr_t)&cf_rust_command_new;
     if (strcmp(name, "cf_rust_command_arg") == 0) return (void *)(uintptr_t)&cf_rust_command_arg;
     if (strcmp(name, "cf_rust_command_run") == 0) return (void *)(uintptr_t)&cf_rust_command_run;
+    if (strcmp(name, "cf_rust_char_encode") == 0) return (void *)(uintptr_t)&cf_rust_char_encode;
+    if (strcmp(name, "cf_rust_utf8_valid") == 0) return (void *)(uintptr_t)&cf_rust_utf8_valid;
+    if (strcmp(name, "cf_rust_bytes_dup") == 0) return (void *)(uintptr_t)&cf_rust_bytes_dup;
+    if (strcmp(name, "cf_rust_utf8_lossy") == 0) return (void *)(uintptr_t)&cf_rust_utf8_lossy;
     if (strcmp(name, "cf_rust_fd_write") == 0) return (void *)(uintptr_t)&cf_rust_fd_write;
     if (strcmp(name, "cf_rust_fs_read_file") == 0) return (void *)(uintptr_t)&cf_rust_fs_read_file;
     if (strcmp(name, "cf_rust_str_trim") == 0) return (void *)(uintptr_t)&cf_rust_str_trim;

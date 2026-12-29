@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/ch04_dangling_reference_rejected.rs:3: rust: cannot return reference to local variable 's'
+        &s
+        ^

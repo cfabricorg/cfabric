@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/ch16_send_rejects_rc.rs:5: rust: `Rc` cannot be sent between threads safely
+        thread::spawn(move || { let _y = x; });
+        ^

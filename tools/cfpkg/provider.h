@@ -53,10 +53,20 @@ typedef struct CfPkgBuildRequest {
     const char *build_name;  /* selected target name */
     const char *build_path;  /* selected target source path, relative to package */
     const char *const *extra_cfgs; /* build-script --cfg values */
+    const char *const *extra_cfg_crates; /* owning crate per extra cfg */
     size_t extra_cfg_count;
     const char *const *env_names;  /* build-script rustc-env values */
     const char *const *env_values;
     size_t env_count;
+    /* Environment variables referenced by env!/option_env! in previous
+     * builds (names + current value hashes) so per-crate caches and object
+     * cache keys invalidate when their values change. */
+    const char *const *env_dep_names;
+    const char *const *env_dep_hashes;
+    size_t env_dep_count;
+    /* Optional file path passed to the Rust compiler as CF_RUST_ENV_DEPFILE;
+     * cfabric appends every env!/option_env! variable it expands. */
+    const char *rust_env_depfile;
     /* Per-graph-node closure hashes (crate tree + features + deps), used by
      * the Rust provider to key per-crate object caches. */
     const char *const *node_hashes;

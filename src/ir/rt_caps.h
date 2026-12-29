@@ -295,6 +295,8 @@ typedef enum {
     CF_RT_CAP_BUF_MAP_GET,     /* value pointer by key or NULL */
     CF_RT_CAP_BUF_MAP_REMOVE,  /* remove by key into optional out */
     CF_RT_CAP_BUF_MAP_LEN,     /* entry count */
+    CF_RT_CAP_BUF_MAP_KEY_AT,  /* key pointer/length by ordinal */
+    CF_RT_CAP_BUF_MAP_VAL_AT,  /* value pointer by ordinal */
     CF_RT_CAP_BUF_MAP_CLEAR,   /* drop all entries */
     CF_RT_CAP_OMAP_U64_CREATE, /* ordered u64->u64 map convenience constructor */
     CF_RT_CAP_Q_ALLOC,         /* statevector simulator: allocate n qubits */

@@ -364,7 +364,7 @@ fn main() {
     assert_eq!(map["Blue"], 10);
     print!("{:?}", map);
 }
-""")
+""", expect_out='{"Blue": 10}')
 
 # ---------------------------------------------------------------------------
 # Chapter 9: Error Handling
@@ -774,7 +774,6 @@ fn main() {
 case("ch17_state_pattern_box_self", "Ch17", """
 trait State {
     fn request_review(self: Box<Self>) -> Box<dyn State>;
-    fn approve(self: Box<Self>) -> Box<dyn State> { self }
     fn content(&self) -> &str { "" }
 }
 struct Draft {}

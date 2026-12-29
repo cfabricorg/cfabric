@@ -174,6 +174,19 @@ static int write_crate_graph(const CfPkgPackageGraph *graph,
     }
     for (size_t i = 0; i < graph->node_count && !buf.failed; i++) {
         const CfPkgPackageNode *node = &graph->nodes[i];
+        for (size_t f = 0; f < node->feature_count && !buf.failed; f++)
+            text_append(&buf, "cfg %s feature=\"%s\"\n", node->crate_name,
+                        node->features[f]);
+        for (size_t c = 0; c < request->extra_cfg_count && !buf.failed; c++) {
+            const char *owner = request->extra_cfg_crates
+                                    ? request->extra_cfg_crates[c] : NULL;
+            if (owner && !strcmp(owner, node->crate_name))
+                text_append(&buf, "cfg %s %s\n", node->crate_name,
+                            request->extra_cfgs[c]);
+        }
+    }
+    for (size_t i = 0; i < graph->node_count && !buf.failed; i++) {
+        const CfPkgPackageNode *node = &graph->nodes[i];
         for (size_t j = 0; j < node->dep_count; j++)
             text_append(&buf, "dep %s %s\n", node->crate_name,
                         node->dep_names[j]);
@@ -198,6 +211,12 @@ static int write_crate_graph(const CfPkgPackageGraph *graph,
 
 static int run_with_request_env(char *const argv[],
                                 const CfPkgBuildRequest *request) {
+    const char *old_depfile = getenv("CF_RUST_ENV_DEPFILE");
+    char *saved_depfile = old_depfile ? dup_cstr(old_depfile) : NULL;
+    if (request->rust_env_depfile && request->rust_env_depfile[0])
+        setenv("CF_RUST_ENV_DEPFILE", request->rust_env_depfile, 1);
+    else
+        unsetenv("CF_RUST_ENV_DEPFILE");
     size_t env_count = request->env_count;
     char **saved_env = NULL;
     if (env_count) {
@@ -224,6 +243,14 @@ static int run_with_request_env(char *const argv[],
         }
     }
     free(saved_env);
+    if (saved_depfile) {
+        setenv("CF_RUST_ENV_DEPFILE", saved_depfile, 1);
+        free(saved_depfile);
+    } else if (old_depfile) {
+        setenv("CF_RUST_ENV_DEPFILE", old_depfile, 1);
+    } else {
+        unsetenv("CF_RUST_ENV_DEPFILE");
+    }
     return status;
 }
 
@@ -241,14 +268,7 @@ static size_t append_compile_flags(char **argv, size_t argc,
         for (size_t i = 0; i < target->flag_count; i++)
             argv[argc++] = target->flags[i];
     }
-    for (size_t i = 0; i < request->feature_count; i++) {
-        argv[argc++] = (char *)"--cfg";
-        argv[argc++] = feature_args[i];
-    }
-    for (size_t i = 0; i < request->extra_cfg_count; i++) {
-        argv[argc++] = (char *)"--cfg";
-        argv[argc++] = (char *)request->extra_cfgs[i];
-    }
+    (void)feature_args;
     return argc;
 }
 
@@ -354,6 +374,10 @@ static int compute_object_cache_key(const CfPkgBuildRequest *request,
         cache_hash_kv(&ctx, "env_value",
                       request->env_values[i] ? request->env_values[i] : "");
     }
+    for (size_t i = 0; i < request->env_dep_count; i++) {
+        cache_hash_kv(&ctx, "env_dep_name", request->env_dep_names[i]);
+        cache_hash_kv(&ctx, "env_dep_hash", request->env_dep_hashes[i]);
+    }
     unsigned char digest[32];
     cfpkg_sha256_final(&ctx, digest);
     cfpkg_sha256_hex(digest, out);
@@ -435,6 +459,50 @@ static int rust_part_count(void) {
         if (n >= 1 && n <= RUST_MAX_PARTS) return n;
     }
     return 1;
+}
+
+static int validate_crate_metadata(const char *object_path,
+                                   const char *expected_crate,
+                                   char *error, size_t error_size) {
+    size_t plen = strlen(object_path) + 16;
+    char *meta_path = (char *)malloc(plen);
+    if (!meta_path) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    snprintf(meta_path, plen, "%s.cfrmeta", object_path);
+    char *data = NULL;
+    size_t length = 0;
+    char read_error[160];
+    if (cfpkg_read_file(meta_path, &data, &length, read_error,
+                        sizeof(read_error)) != 0) {
+        snprintf(error, error_size,
+                 "missing Rust library metadata '%s': %s", meta_path,
+                 read_error);
+        free(meta_path);
+        return -1;
+    }
+    free(meta_path);
+    int ok = 0;
+    if (!strncmp(data, "cfrmeta 1\n", 10)) {
+        const char *line = strstr(data, "\ncrate ");
+        if (line) {
+            line += 7;
+            const char *nl = strchr(line, '\n');
+            size_t clen = nl ? (size_t)(nl - line) : strlen(line);
+            if (clen == strlen(expected_crate) &&
+                !memcmp(line, expected_crate, clen))
+                ok = 1;
+        }
+    }
+    free(data);
+    if (!ok) {
+        snprintf(error, error_size,
+                 "invalid Rust library metadata for crate '%s'",
+                 expected_crate);
+        return -1;
+    }
+    return 0;
 }
 
 /* Compile each crate into its own object with every other crate treated as
@@ -535,7 +603,9 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
                                              graph_hash,
                                              cache_key) == 0;
                 if (have_key && cfpkg_is_regular_file(object_path) &&
-                    fingerprint_matches(fingerprint_path, cache_key)) {
+                    fingerprint_matches(fingerprint_path, cache_key) &&
+                    validate_crate_metadata(object_path, node->crate_name,
+                                            error, error_size) == 0) {
                     object_paths[i * RUST_MAX_PARTS + part] = dup_cstr(object_path);
                     if (!object_paths[i * RUST_MAX_PARTS + part]) {
                         snprintf(error, error_size, "out of memory");
@@ -544,6 +614,7 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
                     }
                     continue;
                 }
+                error[0] = '\0';
                 if (have_key) remove(fingerprint_path);
                 size_t argc = 0;
                 argv[argc++] = (char *)request->cfabric_path;
@@ -571,6 +642,11 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
                     snprintf(error, error_size,
                              "cfabric reported success but did not produce '%s'",
                              object_path);
+                    all_ok = 0;
+                    break;
+                }
+                if (validate_crate_metadata(object_path, node->crate_name,
+                                            error, error_size) != 0) {
                     all_ok = 0;
                     break;
                 }
@@ -764,6 +840,15 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
                      "cfabric reported success but did not produce '%s'",
                      request->output_path);
         return 1;
+    }
+    if (!request->check_only && !request->test_mode && request->build_kind &&
+        !strcmp(request->build_kind, "lib")) {
+        const char *expected = manifest->name;
+        if (graph && graph->root_index < graph->node_count)
+            expected = graph->nodes[graph->root_index].crate_name;
+        if (validate_crate_metadata(request->output_path, expected, error,
+                                    error_size) != 0)
+            return 1;
     }
     return 0;
 }

@@ -1,0 +1,8 @@
+---
+source: cfpkg-snap/tests/cfpkg.rs
+expression: value
+---
+status: Some(1)
+--- stdout ---
+--- stderr ---
+cfpkg: error: unknown feature 'nope'

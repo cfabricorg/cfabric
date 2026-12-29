@@ -122,6 +122,7 @@ typedef enum {
     RS_TY_U8,
     RS_TY_U16,
     RS_TY_U32,
+    RS_TY_CHAR,
     RS_TY_U64,
     RS_TY_USIZE,
     RS_TY_I128,
@@ -1372,6 +1373,14 @@ int rs_intern_slice_iter(RsModule *mod, RsTypeKind elem_ty, int elem_sid,
 int rs_intern_enumerate_iter(RsModule *mod, RsTypeKind elem_type, int elem_sid, bool items_are_refs,
                              bool is_mut);
 void rs_ast_dump(const RsModule *mod, FILE *out);
+
+/* Track environment variables expanded by env!/option_env! so cfpkg can
+ * include their values in build fingerprints. The dependency file path comes
+ * from CF_RUST_ENV_DEPFILE (one variable name per line, append mode). */
+void rs_emit_crate_metadata(const RsModule *mod, const char *path);
+void rs_env_dep_reset(void);
+void rs_env_dep_record(const char *name);
+void rs_env_dep_write(void);
 
 /* Lexer (lex.c) */
 int rs_hex_val(char c);

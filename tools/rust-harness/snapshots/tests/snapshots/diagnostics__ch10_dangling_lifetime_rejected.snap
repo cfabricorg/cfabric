@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/ch10_dangling_lifetime_rejected.rs:5: rust: borrowed value does not live long enough
+            r = &x;
+              ^

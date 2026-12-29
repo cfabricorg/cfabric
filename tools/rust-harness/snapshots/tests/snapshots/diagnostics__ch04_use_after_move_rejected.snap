@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/ch04_use_after_move_rejected.rs:4: rust: use of moved variable 's'
+        println!("{}", s);
+                       ^

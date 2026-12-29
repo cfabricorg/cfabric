@@ -1,0 +1,47 @@
+---
+source: cfpkg-snap/tests/cfpkg.rs
+expression: value
+---
+{
+  "packages": [
+    {
+      "name": "harness_demo",
+      "version": "0.1.0",
+      "id": "path+file://<tmp>#harness_demo@0.1.0",
+      "language": "rust",
+      "manifest_path": "<tmp>/cfabric.toml",
+      "targets": [
+        {
+          "name": "harness_demo",
+          "kind": ["lib"],
+          "src_path": "<tmp>/src/lib.rs"
+        },
+        {
+          "name": "harness_demo",
+          "kind": ["bin"],
+          "src_path": "<tmp>/src/main.rs"
+        }
+      ],
+      "features": {
+        "default": ["extra"],
+        "extra": []
+      },
+      "dependencies": []
+    }
+  ],
+  "workspace_members": ["path+file://<tmp>#harness_demo@0.1.0"],
+  "workspace_root": "<tmp>",
+  "target_directory": "<tmp>/target",
+  "version": 1,
+  "cfpkg_version": "0.1.0",
+  "resolve": {
+    "root": "path+file://<tmp>#harness_demo@0.1.0",
+    "nodes": [
+      {
+        "id": "path+file://<tmp>#harness_demo@0.1.0",
+        "dependencies": [],
+        "features": ["default", "extra"]
+      }
+    ]
+  }
+}

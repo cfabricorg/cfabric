@@ -2414,6 +2414,39 @@ fn no_extra() { assert!(true); }
         assert "tests::no_extra ... ok" in res.stdout, res.stdout
         assert "2 passed; 1 failed" in res.stdout, res.stdout
 
+        listed = run(["test", "--list"], cwd=tmp)
+        assert listed.returncode == 0, listed.stderr
+        assert listed.stdout.splitlines() == [
+            "tests::fails", "tests::no_extra", "tests::passes"], listed.stdout
+        assert "running " not in listed.stdout
+        assert "test result:" not in listed.stdout
+
+        no_run = run(["test", "--no-run"], cwd=tmp)
+        assert no_run.returncode == 0, no_run.stderr
+        assert "test tests::passes ... ok" not in no_run.stdout
+        assert "test result:" not in no_run.stdout
+
+        listed_no_run = run(["test", "--list", "--no-run"], cwd=tmp)
+        assert listed_no_run.returncode == 0, listed_no_run.stderr
+        assert "tests::passes" in listed_no_run.stdout
+
+        filtered = run(["test", "passes"], cwd=tmp)
+        assert filtered.returncode == 0, filtered.stderr
+        assert "running 1 test" in filtered.stdout
+        assert "test tests::passes ... ok" in filtered.stdout
+        assert "tests::fails" not in filtered.stdout
+        assert "test result: ok. 1 passed; 0 failed" in filtered.stdout
+
+        globbed = run(["test", "pass*"], cwd=tmp)
+        assert globbed.returncode == 0, globbed.stderr
+        assert "running 1 test" in globbed.stdout
+        assert "test tests::passes ... ok" in globbed.stdout
+
+        none = run(["test", "does_not_match"], cwd=tmp)
+        assert none.returncode == 0, none.stderr
+        assert "running 0 tests" in none.stdout
+        assert "test result: ok. 0 passed; 0 failed" in none.stdout
+
         # Remove the failing test and check feature gating of test functions.
         write_project(tmp, manifest, source=source.replace(
             "#[test]\nfn fails() { assert_eq!(1, 2); }\n", ""))
@@ -3704,6 +3737,110 @@ def test_add_and_remove_commands():
         assert "unknown option" in res.stderr
 
 
+def test_install_workspace_and_archive():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        ws = tmp / "ws"
+        write_lib(tmp / "core", "core", "pub fn two() -> i32 { 2 }\n")
+        write_app(
+            ws / "crates" / "a", "a",
+            'fn main() -> i32 { println!("a{}", core::two()); 0 }\n',
+            deps='\n[dependencies]\ncore = { path = "../../../core" }\n',
+        )
+        write_app(ws / "crates" / "b", "b",
+                  'fn main() -> i32 { println!("b"); 0 }\n')
+        write_project(ws, "[workspace]\nmembers = [\"crates/*\"]\n", None)
+        placeholder = ws / "src" / "main.rs"
+        if placeholder.exists():
+            placeholder.unlink()
+
+        prefix = tmp / "prefix_all"
+        res = run(["install", "--workspace", "--root", str(prefix)], cwd=ws)
+        assert res.returncode == 0, res.stderr
+        assert (prefix / "bin" / "a").is_file()
+        assert (prefix / "bin" / "b").is_file()
+        r = subprocess.run([str(prefix / "bin" / "a")],
+                           capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout == "a2\n"
+
+        one = tmp / "prefix_one"
+        res = run(["install", "-p", "b", "--root", str(one)], cwd=ws)
+        assert res.returncode == 0, res.stderr
+        assert (one / "bin" / "b").is_file()
+        assert not (one / "bin" / "a").exists()
+
+        # duplicate binary names across selected members are rejected
+        dup = ws / "crates" / "c"
+        write_app(dup, "c", 'fn main() -> i32 { 0 }\n')
+        manifest = (dup / "cfabric.toml").read_text().replace(
+            'name = "c"', 'name = "c"')
+        (dup / "cfabric.toml").write_text(
+            manifest + '\n[[bin]]\nname = "a"\npath = "src/main.rs"\n')
+        res = run(["install", "--workspace", "--root", str(tmp / "dup")],
+                  cwd=ws)
+        assert res.returncode != 0
+        assert "multiple workspace members install binary 'a'" in res.stderr
+        shutil.rmtree(dup)
+
+        archive = tmp / "ws.tar"
+        res = run(["package", "--output", str(archive)], cwd=ws)
+        assert res.returncode == 0, res.stderr
+        arch_prefix = tmp / "prefix_archive"
+        res = run(["install", "--archive", str(archive), "--workspace",
+                   "--root", str(arch_prefix)], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        r = subprocess.run([str(arch_prefix / "bin" / "a")],
+                           capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout == "a2\n"
+
+        # source distribution archives with a top-level directory work too
+        single = tmp / "single"
+        write_app(single, "single",
+                  'fn main() -> i32 { println!("single"); 0 }\n')
+        dist_archive = tmp / "single.tar.gz"
+        res = run(["dist", "--output", str(dist_archive)], cwd=single)
+        assert res.returncode == 0, res.stderr
+        dist_prefix = tmp / "prefix_dist"
+        res = run(["install", "--archive", str(dist_archive),
+                   "--root", str(dist_prefix)], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        r = subprocess.run([str(dist_prefix / "bin" / "single")],
+                           capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout == "single\n"
+
+
+def test_rust_library_metadata_artifacts():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        lib = tmp / "mathlib"
+        write_lib(lib, "mathlib", "pub fn add(a: i32, b: i32) -> i32 { a + b }\n")
+        res = run(["build", "--lib"], cwd=lib)
+        assert res.returncode == 0, res.stderr
+        obj = lib / "target/host/dev/lib/libmathlib.o"
+        meta = lib / "target/host/dev/lib/libmathlib.o.cfrmeta"
+        assert obj.is_file() and meta.is_file()
+        text = meta.read_text()
+        assert text.startswith("cfrmeta 1\ncrate mathlib\n")
+        assert "arch " in text and "config-count " in text and "functions " in text
+        # Cached library build validates the metadata sidecar.
+        res = run(["build", "--lib"], cwd=lib)
+        assert res.returncode == 0 and "Fresh mathlib" in res.stderr
+        meta.write_text("broken\n")
+        res = run(["build", "--lib"], cwd=lib)
+        assert res.returncode == 0, res.stderr
+        assert meta.read_text().startswith("cfrmeta 1\ncrate mathlib\n")
+        # A library with an external dependency validates per-crate metadata
+        # on split-object rebuilds.
+        app = tmp / "app"
+        write_app(app, "app",
+                  'fn main() -> i32 { println!("{}", mathlib::add(2, 3)); 0 }\n',
+                  deps='\n[dependencies]\nmathlib = { path = "../mathlib" }\n')
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0 and res.stdout == "5\n", res.stderr
+        obj2 = app / "target/cfg/objects/host/dev/mathlib.o"
+        assert obj2.is_file() and (obj2.parent / "mathlib.o.cfrmeta").is_file()
+
+
 def test_build_scripts():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -4398,23 +4535,95 @@ def test_package_archive():
         assert res.returncode == 0, res.stderr
         assert res.stdout == "packaged\n"
 
-        # Packages with path dependencies are rejected for now.
+        # transitive path dependencies are vendored and manifests rewritten
+        core = tmp / "core"
         base = tmp / "base"
-        write_lib(base, "base", "pub fn value() -> i32 { 1 }\n")
+        write_lib(core, "core", "pub fn two() -> i32 { 2 }\n")
+        write_lib(
+            base, "base", "pub fn value() -> i32 { core::two() + 1 }\n",
+            deps='\n[dependencies]\ncore = { path = "../core" }\n',
+        )
         write_app(
             app,
             "app",
             'fn main() -> i32 { println!("{}", base::value()); 0 }\n',
             deps='\n[dependencies]\nbase = { path = "../base" }\n',
         )
-        res = run(["package"], cwd=app)
-        assert res.returncode != 0
-        assert "path dependencies are not supported in package archives" in res.stderr
+        res = run(["package", "--verify"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "Verified" in res.stdout
+        with tarfile.open(archive, "r:") as tar:
+            names = set(tar.getnames())
+            assert "vendor/base/cfabric.toml" in names
+            assert "vendor/base/src/lib.rs" in names
+            assert "vendor/core/cfabric.toml" in names
+            assert "vendor/core/src/lib.rs" in names
+        extracted_deps = tmp / "extracted_deps"
+        extracted_deps.mkdir()
+        with tarfile.open(archive, "r:") as tar:
+            tar.extractall(extracted_deps)
+            manifest_text = tar.extractfile("cfabric.toml").read().decode()
+            base_text = tar.extractfile("vendor/base/cfabric.toml").read().decode()
+        assert 'base = { path = "vendor/base" }' in manifest_text
+        assert 'core = { path = "../core" }' in base_text
+        res = run(["run"], cwd=extracted_deps)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "3\n"
+        dep_prefix = tmp / "dep-prefix"
+        res = run(["install", "--root", str(dep_prefix)], cwd=extracted_deps)
+        assert res.returncode == 0, res.stderr
+        installed_dep = subprocess.run(
+            [str(dep_prefix / "bin" / "app")], capture_output=True, text=True)
+        assert installed_dep.returncode == 0
+        assert installed_dep.stdout == "3\n"
 
         res = run(["package", "--bad-option"], cwd=app)
         assert res.returncode == 2
         assert "unknown option" in res.stderr
 
+
+def test_package_workspace():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        ws = tmp / "ws"
+        ext = tmp / "ext" / "core"
+        write_lib(ext, "core", "pub fn two() -> i32 { 2 }\n")
+        write_lib(
+            ws / "crates" / "base", "base",
+            "pub fn value() -> i32 { core::two() + 1 }\n",
+            deps='\n[dependencies]\ncore = { path = "../../../ext/core" }\n',
+        )
+        write_app(
+            ws / "crates" / "app", "app",
+            'fn main() -> i32 { println!("{}", base::value()); 0 }\n',
+            deps='\n[dependencies]\nbase = { path = "../base" }\n',
+        )
+        write_project(ws, "[workspace]\nmembers = [\"crates/*\"]\n"
+                          "default-members = [\"crates/app\"]\n", None)
+        placeholder = ws / "src" / "main.rs"
+        if placeholder.exists():
+            placeholder.unlink()
+        archive = ws / "target" / "package" / "ws-workspace.tar"
+        res = run(["package", "--verify"], cwd=ws)
+        assert res.returncode == 0, res.stderr
+        assert "Packaged workspace ws" in res.stdout
+        assert "Verified" in res.stdout
+        assert archive.is_file()
+        with tarfile.open(archive, "r:") as tar:
+            names = set(tar.getnames())
+            assert "cfabric.toml" in names
+            assert "crates/app/cfabric.toml" in names
+            assert "crates/base/cfabric.toml" in names
+            assert "vendor/core/cfabric.toml" in names
+        extracted = tmp / "extracted_ws"
+        extracted.mkdir()
+        with tarfile.open(archive, "r:") as tar:
+            tar.extractall(extracted)
+            base_text = tar.extractfile("crates/base/cfabric.toml").read().decode()
+        assert 'core = { path = "../../vendor/core" }' in base_text
+        res = run(["run", "-p", "app"], cwd=extracted)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "3\n"
 
 def test_install_command():
     with tempfile.TemporaryDirectory() as tmp:
@@ -4496,11 +4705,17 @@ def test_install_command():
         assert "has no binary targets to install" in res.stderr
         res = run(["install", "--root", str(tmp / "lib-prefix"), "--lib"],
                   cwd=lib)
-        assert res.returncode != 0
-        assert "cannot install a library target" in res.stderr
-        res = run(["install", "--workspace"], cwd=app)
-        assert res.returncode == 2
-        assert "does not support --workspace" in res.stderr
+        assert res.returncode == 0, res.stderr
+        installed_lib = tmp / "lib-prefix" / "lib" / "liblib.o"
+        assert installed_lib.is_file()
+        installed_meta = tmp / "lib-prefix" / "lib" / "liblib.o.cfrmeta"
+        assert installed_meta.is_file()
+        meta_text = installed_meta.read_text()
+        assert meta_text.startswith("cfrmeta 1\ncrate lib\n")
+        ws_single = tmp / "ws-single-prefix"
+        res = run(["install", "--workspace", "--root", str(ws_single)], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert (ws_single / "bin" / "app").is_file()
         res = run(["install", "--root"], cwd=app)
         assert res.returncode == 2
         assert "--root requires a directory" in res.stderr
@@ -4582,11 +4797,78 @@ def test_env_macro_and_rustc_env():
         res = run(["run"], cwd=external, env=env)
         assert res.returncode == 0, res.stderr
         assert res.stdout == "ext\n"
+        # The same value stays cached.
+        res = run(["run"], cwd=external, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "ext\n"
+        assert "Fresh external v0.1.0 (dev)" in res.stderr
+        # Changing the referenced process environment invalidates the build.
+        env_changed = env.copy()
+        env_changed["EXTERNAL_VALUE"] = "abc"
+        res = run(["run"], cwd=external, env=env_changed)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "no\n"
+        assert "Compiling external v0.1.0 (dev)" in res.stderr
+        res = run(["run"], cwd=external, env=env_changed)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "no\n"
+        assert "Fresh external v0.1.0 (dev)" in res.stderr
+        # Check mode records the same environment dependency.
+        res = run(["check"], cwd=external, env=env_changed)
+        assert res.returncode == 0, res.stderr
+        res = run(["check"], cwd=external, env=env_changed)
+        assert res.returncode == 0 and "Fresh" in res.stderr, res.stderr
+        res = run(["check"], cwd=external, env=env)
+        assert res.returncode == 0 and "Checking external" in res.stderr, res.stderr
         env.pop("EXTERNAL_VALUE", None)
         run(["clean"], cwd=external)
         res = run(["build"], cwd=external, env=env)
         assert res.returncode != 0
         assert "environment variable 'EXTERNAL_VALUE' is not defined" in res.stderr
+
+        # option_env! produces a real Option<&str> and also tracks changes
+        # between unset and set states.
+        opt = tmp / "opt"
+        write_project(
+            opt,
+            "[package]\n"
+            'name = "opt"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n',
+            source=(
+                "fn show(x: Option<&str>) -> String {\n"
+                "    match x {\n"
+                '        Some(v) => format!("some {}", v),\n'
+                '        None => "none".to_string(),\n'
+                "    }\n"
+                "}\n"
+                "fn main() {\n"
+                '    let direct = option_env!("OPT_VALUE");\n'
+                '    assert_eq!(direct, option_env!("OPT_VALUE"));\n'
+                '    println!("{}", show(direct));\n'
+                '    println!("{}", direct.unwrap_or("fallback"));\n'
+                "    0\n"
+                "}\n"
+            ),
+        )
+        opt_env = os.environ.copy()
+        opt_env.pop("OPT_VALUE", None)
+        res = run(["run"], cwd=opt, env=opt_env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "none\nfallback\n"
+        res = run(["run"], cwd=opt, env=opt_env)
+        assert res.returncode == 0 and "Fresh opt" in res.stderr, res.stderr
+        opt_env["OPT_VALUE"] = "hi"
+        res = run(["run"], cwd=opt, env=opt_env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "some hi\nhi\n"
+        assert "Compiling opt" in res.stderr
+        opt_env.pop("OPT_VALUE", None)
+        res = run(["run"], cwd=opt, env=opt_env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "none\nfallback\n"
+        assert "Compiling opt" in res.stderr
 
         # Dependency build-script rustc-env values are available too.
         lib = tmp / "envlib"
@@ -4610,6 +4892,37 @@ def test_env_macro_and_rustc_env():
         res = run(["run"], cwd=dep_app)
         assert res.returncode == 0, res.stderr
         assert res.stdout == "40\n"
+
+        # External env! dependencies from a dependency crate invalidate the
+        # per-crate object cache (split-object builds) and top-level build.
+        extlib = tmp / "extlib"
+        write_lib(
+            extlib,
+            "extlib",
+            "pub fn value() -> i32 {\n"
+            '    if env!("LIB_VALUE") == "7" { 7 } else { 8 }\n'
+            "}\n",
+        )
+        ext_app = tmp / "ext_app"
+        write_app(
+            ext_app,
+            "ext_app",
+            'fn main() -> i32 { println!("{}", extlib::value()); 0 }\n',
+            deps='\n[dependencies]\nextlib = { path = "../extlib" }\n',
+        )
+        lib_env = os.environ.copy()
+        lib_env.pop("LIB_VALUE", None)
+        lib_env["LIB_VALUE"] = "7"
+        res = run(["run"], cwd=ext_app, env=lib_env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "7\n"
+        res = run(["run"], cwd=ext_app, env=lib_env)
+        assert res.returncode == 0 and "Fresh ext_app" in res.stderr, res.stderr
+        lib_env["LIB_VALUE"] = "8"
+        res = run(["run"], cwd=ext_app, env=lib_env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "8\n"
+        assert "Compiling ext_app" in res.stderr
 
         # Build-script env vars (OUT_DIR, CARGO_PKG_NAME, etc.) must not leak
         # into cfabric compilation after the build script finishes.
@@ -5445,6 +5758,191 @@ def test_local_git_dependencies():
         res = run(["build"], cwd=app)
         assert res.returncode != 0
         assert "check it out explicitly" in res.stderr
+
+
+def test_publish_fetch_update_local_registry():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        lib = tmp / "mylib"
+        write_lib(lib, "mylib", "pub fn value() -> i32 { 7 }\n")
+        reg = tmp / "registry"
+        res = run(["publish", "--local", "--registry-dir", str(reg)], cwd=lib)
+        assert res.returncode == 0, res.stderr
+        index = reg / "index" / cargo_sparse_path("mylib")
+        crate = reg / "crates" / "mylib" / "mylib-0.1.0.crate"
+        assert index.is_file() and crate.is_file()
+        assert json.loads(index.read_text().splitlines()[-1])["vers"] == "0.1.0"
+
+        app = tmp / "app"
+        write_app(app, "app",
+                  'fn main() -> i32 { println!("{}", mylib::value()); 0 }\n',
+                  deps='\n[dependencies]\nmylib = { version = "0.1" }\n')
+        home = tmp / "home"
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(home)
+        env["HOME"] = str(tmp / "nohome")
+        env["CFPKG_OFFLINE"] = "0"
+        env["CFPKG_INDEX_URL"] = f"file://{reg / 'index'}"
+        env["CFPKG_CRATES_URL"] = f"file://{reg / 'crates'}"
+        env.pop("CFPKG_USE_CARGO_CACHE", None)
+        res = run(["fetch"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        lock = (app / "cfpkg.lock").read_text()
+        assert 'name = "mylib"' in lock and 'source = "registry"' in lock
+        res = run(["fetch", "--locked"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "7\n"
+
+        # Dry-run resolution does not create a lockfile.
+        app_dry = tmp / "app_dry"
+        write_app(app_dry, "app_dry", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\nmylib = { version = "0.1" }\n')
+        res = run(["fetch", "--dry-run"], cwd=app_dry, env=env)
+        assert res.returncode == 0, res.stderr
+        assert not (app_dry / "cfpkg.lock").exists()
+
+        # Republishing the same version updates the index checksum and
+        # `cfpkg update` refreshes the extracted crate.
+        (lib / "src" / "lib.rs").write_text("pub fn value() -> i32 { 9 }\n")
+        res = run(["publish", "--local", "--registry-dir", str(reg)], cwd=lib)
+        assert res.returncode == 0, res.stderr
+        lines = index.read_text().splitlines()
+        assert len(lines) == 1
+        assert json.loads(lines[0])["cksum"] != "0" * 64
+        res = run(["update"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "9\n"
+
+        # Custom registry namespace and bearer token forwarding through curl.
+        app2 = tmp / "app2"
+        write_app(app2, "app2",
+                  'fn main() -> i32 { println!("{}", mylib::value()); 0 }\n',
+                  deps='\n[dependencies]\nmylib = { version = "0.1", registry = "acme" }\n')
+        log = tmp / "curl.log"
+        fake_curl = tmp / "fake_curl.py"
+        fake_curl.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, shutil, sys\n"
+            "args = sys.argv[1:]\n"
+            "open(os.environ['CURL_LOG'], 'a').write(repr(args) + '\\n')\n"
+            "dest = None\n"
+            "if '-o' in args: dest = args[args.index('-o') + 1]\n"
+            "url = [a for a in args if a.startswith('http')][-1]\n"
+            "reg = os.environ['REG_DIR']\n"
+            "if '/index/' in url: path = reg + '/index/' + url.split('/index/', 1)[1]\n"
+            "else: path = reg + '/crates/' + url.split('/crates/', 1)[1]\n"
+            "if dest: shutil.copyfile(path, dest)\n"
+            "else: sys.stdout.write(open(path).read())\n")
+        fake_curl.chmod(0o755)
+        env2 = env.copy()
+        env2.pop("CFPKG_INDEX_URL", None)
+        env2.pop("CFPKG_CRATES_URL", None)
+        env2["CFPKG_HOME"] = str(tmp / "home2")
+        env2["CFPKG_CURL"] = str(fake_curl)
+        env2["CURL_LOG"] = str(log)
+        env2["REG_DIR"] = str(reg)
+        env2["CFPKG_REGISTRY_ACME_INDEX_URL"] = "https://acme.test/index"
+        env2["CFPKG_REGISTRY_ACME_CRATES_URL"] = "https://acme.test/crates"
+        env2["CFPKG_REGISTRY_ACME_TOKEN"] = "secret-token"
+        res = run(["fetch"], cwd=app2, env=env2)
+        assert res.returncode == 0, res.stderr
+        assert "Authorization: Bearer secret-token" in log.read_text()
+
+
+def test_network_git_fetch_via_git_wrapper():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        repo = tmp / "repo"
+        write_cargo_lib(repo, "gitdep", "0.1.0", "pub fn val() -> i32 { 42 }\n")
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+        rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo,
+                             capture_output=True, text=True, check=True).stdout.strip()
+        real_git = shutil.which("git")
+        wrapper_dir = tmp / "bin"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            f"real = {real_git!r}\n"
+            "args = [os.environ['FAKE_REPO'] if a == 'https://example.invalid/repo.git' else a for a in sys.argv[1:]]\n"
+            "os.execv(real, [real] + args)\n")
+        wrapper.chmod(0o755)
+        app = tmp / "app"
+        write_app(app, "app",
+                  'fn main() -> i32 { println!("{}", gitdep::val()); 0 }\n',
+                  deps=f'\n[dependencies]\ngitdep = {{ git = "https://example.invalid/repo.git", rev = "{rev}" }}\n')
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(tmp / "home")
+        env["HOME"] = str(tmp / "nohome")
+        env["PATH"] = f"{wrapper_dir}:{env.get('PATH', '')}"
+        env["FAKE_REPO"] = str(repo)
+        env["CFPKG_OFFLINE"] = "0"
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        lock = (app / "cfpkg.lock").read_text()
+        assert 'source = "git"' in lock and f'rev = "{rev}"' in lock
+        clone = tmp / "home" / "git" / "checkouts"
+        assert list(clone.iterdir())
+
+
+def test_per_crate_cfg_scoping():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        lib = tmp / "libx"
+        write_lib(
+            lib, "libx",
+            "#[cfg(feature = \"magic\")]\n"
+            "pub fn value() -> i32 { 1 }\n"
+            "#[cfg(not(feature = \"magic\"))]\n"
+            "pub fn value() -> i32 { 2 }\n"
+            "#[cfg(lib_cfg)]\n"
+            "pub fn script_cfg() -> i32 { 3 }\n"
+            "#[cfg(not(lib_cfg))]\n"
+            "pub fn script_cfg() -> i32 { 4 }\n",
+            deps="\n[features]\nmagic = []\n")
+        (lib / "build.rs").write_text(
+            'fn main() { println!("cargo:rustc-cfg=lib_cfg"); }\n')
+        app = tmp / "app"
+        write_app(
+            app, "app",
+            'fn main() -> i32 {\n'
+            '    #[cfg(lib_cfg)]\n'
+            '    { println!("leak"); }\n'
+            '    #[cfg(not(lib_cfg))]\n'
+            '    { println!("{} {}", libx::value(), libx::script_cfg()); }\n'
+            '    0\n'
+            '}\n',
+            deps='\n[features]\nmagic = []\n'
+                 '[dependencies]\n'
+                 'libx = { path = "../libx", default-features = false }\n')
+        env = os.environ.copy()
+        env["CFPKG_NO_CACHE"] = "1"
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "2 3\n", res.stdout
+        # Enabling the root package's same-named feature must not leak into
+        # the dependency crate.
+        res = run(["run", "--features", "magic"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "2 3\n", res.stdout
+        # The dependency's own feature is still activated through the dep.
+        manifest = (app / "cfabric.toml").read_text().replace(
+            'default-features = false',
+            'default-features = false, features = ["magic"]')
+        (app / "cfabric.toml").write_text(manifest)
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "1 3\n", res.stdout
 
 
 def test_external_crate_features_and_workspace_vendor():
@@ -6379,7 +6877,10 @@ def main():
         test_dist,
         test_distcheck,
         test_package_archive,
+        test_package_workspace,
         test_install_command,
+        test_install_workspace_and_archive,
+        test_rust_library_metadata_artifacts,
         test_build_scripts,
         test_build_script_cache_and_rerun_directives,
         test_env_macro_and_rustc_env,
@@ -6401,6 +6902,9 @@ def main():
         test_external_target_dependency_and_implicit_feature,
         test_proc_macro_path_dependency_is_skipped,
         test_online_registry_fetch,
+        test_per_crate_cfg_scoping,
+        test_publish_fetch_update_local_registry,
+        test_network_git_fetch_via_git_wrapper,
         test_registry_checksum_and_symlink_security,
         test_external_crate_features_and_workspace_vendor,
         test_local_git_dependencies,

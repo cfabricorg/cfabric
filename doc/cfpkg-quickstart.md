@@ -202,8 +202,11 @@ cfpkg package --output demo.tar
 cfpkg install --root "$HOME/.local"
 ```
 
-`cfpkg dist` and `cfpkg package` create source archives; `cfpkg install` builds
-and installs binaries (release profile by default).
+`cfpkg dist` and `cfpkg package` create source archives; `cfpkg package` also
+vendors transitive path dependencies under `vendor/`, packages workspaces, and
+`cfpkg package --verify` checks the extracted archive. `cfpkg install` builds
+and installs binaries (release profile by default), including from an
+extracted package archive.
 
 ## Import existing projects
 

@@ -85,7 +85,7 @@ static Wire cmp_values(Lower *l, Value a, Value b, Type t) {
             if (lower_slice_view(l, a, &sat, &ad, &al, NULL) &&
                 lower_slice_view(l, b, &sbt, &bd, &bl, NULL) &&
                 sat.kind == RS_TY_SLICE && sbt.kind == RS_TY_SLICE &&
-                (lower_container_name_starts(sd->name, sd->name_len, "String") ||
+                (lower_struct_is_string_like(sd) ||
                  lower_container_name_starts(sd->name, sd->name_len, "Vec"))) {
                 Value sa = {sat, ad, al}, sb = {sbt, bd, bl};
                 Wire lt = binary(l, RS_BIN_LT, sa, sb).w;

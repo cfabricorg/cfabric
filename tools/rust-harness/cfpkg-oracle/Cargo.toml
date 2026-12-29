@@ -1,0 +1,11 @@
+[package]
+name = "cf-harness-cfpkg-oracle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+cf-harness-support = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }

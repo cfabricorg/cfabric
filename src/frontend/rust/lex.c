@@ -315,7 +315,7 @@ void rs_lex_next(RsLexer *lex) {
         tok.span.len = lex->pos - tok.span.pos;
         tok.kind = RS_TOK_INT;
         tok.int_val = ch_val;
-        tok.suffix_type = is_byte ? RS_TY_U8 : RS_TY_U32;
+        tok.suffix_type = is_byte ? RS_TY_U8 : RS_TY_CHAR;
         lex->cur = tok;
         return;
     }

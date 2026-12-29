@@ -40,6 +40,9 @@ static void print_help(FILE *out) {
           "  package          Create a source archive for a standalone package\n"
           "  install          Build and install package binaries\n"
           "  uninstall        Remove files installed by a native cc build\n"
+          "  fetch            Resolve and download package dependencies\n"
+          "  update           Re-resolve dependencies and refresh cfpkg.lock\n"
+          "  publish          Publish a source crate to a local registry\n"
           "  import <source>  Import from cargo, swiftpm, pyproject, requirements, v or cpan\n"
           "  kernel           Build OS kernels (linux config, microkernel test OS, internal tools)\n"
           "  help             Show this help\n"
@@ -182,6 +185,9 @@ int main(int argc, char **argv) {
             return cfpkg_cmd_package(sub_argc, sub_argv);
         if (!strcmp(cmd, "install"))
             return cfpkg_cmd_install(sub_argc, sub_argv, argv[0]);
+        if (!strcmp(cmd, "fetch")) return cfpkg_cmd_fetch(sub_argc, sub_argv);
+        if (!strcmp(cmd, "update")) return cfpkg_cmd_update(sub_argc, sub_argv);
+        if (!strcmp(cmd, "publish")) return cfpkg_cmd_publish(sub_argc, sub_argv);
         fprintf(stderr, "cfpkg: error: unknown command '%s'\n"
                         "Try 'cfpkg --help'.\n",
                 cmd);
@@ -223,6 +229,9 @@ int main(int argc, char **argv) {
     if (!strcmp(arg, "dist") || !strcmp(arg, "distcheck")) return cfpkg_cmd_dist(argc, argv);
     if (!strcmp(arg, "package")) return cfpkg_cmd_package(argc, argv);
     if (!strcmp(arg, "install")) return cfpkg_cmd_install(argc, argv, argv[0]);
+    if (!strcmp(arg, "fetch")) return cfpkg_cmd_fetch(argc, argv);
+    if (!strcmp(arg, "update")) return cfpkg_cmd_update(argc, argv);
+    if (!strcmp(arg, "publish")) return cfpkg_cmd_publish(argc, argv);
     if (!strcmp(arg, "import")) return cmd_import(argc, argv);
     if (arg[0] == '-') {
         fprintf(stderr, "cfpkg: error: unknown option '%s'\n"

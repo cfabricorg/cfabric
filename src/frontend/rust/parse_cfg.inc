@@ -12,6 +12,47 @@ static RsCfgSpec s_cfg_specs[RS_CFG_MAX_SPECS];
 static int s_cfg_count;
 static int s_cfg_test_mode;
 
+#define RS_CFG_MAX_CRATES 64
+static RsCfgSpec s_cfg_crate_specs[RS_CFG_MAX_CRATES][RS_CFG_MAX_SPECS];
+static int s_cfg_crate_counts[RS_CFG_MAX_CRATES];
+static int s_cfg_active_crate = -1;
+
+void rs_cfg_reset_crates(void) {
+    memset(s_cfg_crate_counts, 0, sizeof(s_cfg_crate_counts));
+    s_cfg_active_crate = -1;
+}
+
+void rs_cfg_set_active_crate(int crate) {
+    s_cfg_active_crate = crate;
+}
+
+void rs_cfg_add_crate_spec(int crate, const char *spec) {
+    if (crate < 0 || crate >= RS_CFG_MAX_CRATES || !spec) return;
+    int count = s_cfg_crate_counts[crate];
+    if (count >= RS_CFG_MAX_SPECS) return;
+    while (*spec == ' ' || *spec == '\t') spec++;
+    if (!*spec) return;
+    const char *eq = strchr(spec, '=');
+    size_t klen = eq ? (size_t)(eq - spec) : strlen(spec);
+    while (klen && (spec[klen - 1] == ' ' || spec[klen - 1] == '\t')) klen--;
+    RsCfgSpec *dst = &s_cfg_crate_specs[crate][count];
+    memset(dst, 0, sizeof(*dst));
+    cf_str_terminate(dst->key, cf_str_clip(cf_str(spec, klen), sizeof(dst->key) - 1));
+    dst->has_value = eq != NULL;
+    if (eq) {
+        const char *val = eq + 1;
+        while (*val == ' ' || *val == '\t') val++;
+        size_t vlen = strlen(val);
+        while (vlen && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) vlen--;
+        if (vlen >= 2 && val[0] == '"' && val[vlen - 1] == '"') {
+            val++;
+            vlen -= 2;
+        }
+        cf_str_terminate(dst->value, cf_str_clip(cf_str(val, vlen), sizeof(dst->value) - 1));
+    }
+    s_cfg_crate_counts[crate] = count + 1;
+}
+
 void rs_set_test_mode(int enabled) {
     s_cfg_test_mode = enabled ? 1 : 0;
 }
@@ -161,6 +202,18 @@ static int rs_cfg_match(const char *key, size_t klen, const char *value,
         if (spec->has_value && strlen(spec->value) == vlen &&
             memcmp(spec->value, value, vlen) == 0)
             return 1;
+    }
+    if (s_cfg_active_crate >= 0 && s_cfg_active_crate < RS_CFG_MAX_CRATES) {
+        int count = s_cfg_crate_counts[s_cfg_active_crate];
+        for (int i = 0; i < count; i++) {
+            const RsCfgSpec *spec = &s_cfg_crate_specs[s_cfg_active_crate][i];
+            if (strlen(spec->key) != klen || memcmp(spec->key, key, klen) != 0)
+                continue;
+            if (!has_value) return 1;
+            if (spec->has_value && strlen(spec->value) == vlen &&
+                memcmp(spec->value, value, vlen) == 0)
+                return 1;
+        }
     }
     return rs_cfg_builtin_match(key, klen, value, vlen, has_value);
 }

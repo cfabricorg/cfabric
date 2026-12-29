@@ -1,0 +1,8 @@
+---
+source: cfpkg-snap/tests/cfpkg.rs
+expression: value
+---
+status: Some(0)
+--- stdout ---
+harness_demo v0.1.0 (<tmp>)
+--- stderr ---

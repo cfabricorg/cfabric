@@ -40,6 +40,8 @@ RUNTIME_INTRINSICS = {
     "cf_rust_barrier", "cf_rust_env_collect", "cf_rust_env_strdup",
     "cf_rust_vec_from_bytes", "cf_rust_guest_argc", "cf_rust_guest_arg",
     "cf_rust_command_new", "cf_rust_command_arg", "cf_rust_command_run",
+    "cf_rust_char_encode", "cf_rust_utf8_valid", "cf_rust_bytes_dup",
+    "cf_rust_utf8_lossy",
     "cf_rust_fd_write", "cf_rust_fs_read_file", "cf_rust_str_trim",
     "cf_rust_read_line", "cf_rust_collect_range", "cf_rust_fmt_f64",
     "cf_rust_fmt_f32", "cf_rust_panic",

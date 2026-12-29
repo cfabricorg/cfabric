@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/type_mismatch_let_annotation.rs:2: rust: mismatched types: expected i32, found bool
+        let x: i32 = true;
+        ^

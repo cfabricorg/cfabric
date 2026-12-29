@@ -854,8 +854,7 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
             if (wsd) {
                 is_formatter = wsd->name_len >= 9 &&
                                memmem(wsd->name, wsd->name_len, "Formatter", 9) != NULL;
-                is_string = lower_container_name_starts(wsd->name, wsd->name_len,
-                                                        "String");
+                is_string = lower_struct_is_string_like(wsd);
             }
             if (is_formatter) {
                 Wire fbuf = load(scalar(RS_TY_PTR), wv.w, 0);
@@ -1029,7 +1028,8 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
 
     }
 
-    if (named(e->u.call.name, e->u.call.name_len, "__cf_env_vars")) {
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_env_vars") ||
+        named(e->u.call.name, e->u.call.name_len, "__cf_env_vars_os")) {
         Type t = expr_type(e);
         if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
             (size_t)t.id < l->mod->struct_count) {
@@ -1447,12 +1447,108 @@ static bool debug_payload_struct_is_tuple(Lower *l, Type pt,
 static void debug_append_lit(Lower *l, Wire buf, Binding *pos, const char *s) {
     fmt_append_range(l, buf, pos, literal(s, strlen(s)), num((int64_t)strlen(s)));
 }
+static bool lower_type_is_string_like(Lower *l, Type t) {
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count)
+        return lower_struct_is_string_like(&l->mod->structs[t.id]);
+    if (t.kind == RS_TY_SLICE && t.id >= 0 &&
+        (size_t)t.id < l->mod->slice_count)
+        return l->mod->slices[t.id].elem_type == RS_TY_U8;
+    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+        (size_t)t.id < l->mod->ptr_count) {
+        const RsPtrDef *pd = &l->mod->ptrs[t.id];
+        if (pd->elem_type == RS_TY_U8) return true;
+        if (pd->elem_type == RS_TY_SLICE && pd->elem_struct_id >= 0 &&
+            (size_t)pd->elem_struct_id < l->mod->slice_count)
+            return l->mod->slices[pd->elem_struct_id].elem_type == RS_TY_U8;
+    }
+    return false;
+}
+
+static void append_char_utf8(Lower *l, Wire cp, Wire buf, Binding *pos) {
+    Wire tmp = stack_bytes(l, 4, 1);
+    Type ep[2] = { scalar(RS_TY_U32), scalar(RS_TY_PTR) };
+    Wire ea[2] = { cp, tmp };
+    Wire n = call(l, true,
+                  runtime_cfrt_fn(l, "cf_rust_char_encode",
+                                  scalar(RS_TY_I32), ep, 2),
+                  scalar(RS_TY_I32), ea, 2);
+    fmt_append_range(l, buf, pos, tmp,
+                     convert(l, scalar(RS_TY_USIZE),
+                             value(scalar(RS_TY_I32), n)).w);
+}
+
+static void debug_append_char(Lower *l, Wire cp, Wire buf, Binding *pos) {
+    debug_append_lit(l, buf, pos, "'");
+    Wire tmp = stack_bytes(l, 4, 1);
+    Type ep[2] = { scalar(RS_TY_U32), scalar(RS_TY_PTR) };
+    Wire ea[2] = { cp, tmp };
+    Wire n = call(l, true,
+                  runtime_cfrt_fn(l, "cf_rust_char_encode",
+                                  scalar(RS_TY_I32), ep, 2),
+                  scalar(RS_TY_I32), ea, 2);
+    Wire ptr = tmp;
+    Wire len = convert(l, scalar(RS_TY_USIZE),
+                       value(scalar(RS_TY_I32), n)).w;
+#define DBG_CHAR_ESC(val, esc) do { \
+        Wire cond = cmp(CC_EQ, cp, num((int64_t)(val))); \
+        ptr = mux(cond, literal(esc, (int64_t)(sizeof(esc) - 1)), ptr); \
+        len = mux(cond, num((int64_t)(sizeof(esc) - 1)), len); \
+    } while (0)
+    DBG_CHAR_ESC(0, "\\0");
+    DBG_CHAR_ESC('\n', "\\n");
+    DBG_CHAR_ESC('\r', "\\r");
+    DBG_CHAR_ESC('\t', "\\t");
+    DBG_CHAR_ESC('\'', "\\'");
+    DBG_CHAR_ESC('\\', "\\\\");
+#undef DBG_CHAR_ESC
+    fmt_append_range(l, buf, pos, ptr, len);
+    debug_append_lit(l, buf, pos, "'");
+}
+
+static void debug_append_escaped_bytes(Lower *l, Wire buf, Binding *pos,
+                                       Wire data, Wire len) {
+    debug_append_lit(l, buf, pos, "\"");
+    Binding idx = temporary(l, scalar(RS_TY_USIZE));
+    set(l, idx, value(scalar(RS_TY_USIZE), num(0)));
+    unsigned loop = label(), done = label();
+    mark(loop);
+    branch(OP_BRNZ, cmp(CC_GE, get(l, idx).w, len), done);
+    Wire i = get(l, idx).w;
+    Wire b = load(scalar(RS_TY_U8), op2(OP_ADD, data, i), 0);
+    unsigned done_char = label();
+#define DBG_TRY_ESC(ch, esc) do { \
+        unsigned skip = label(); \
+        branch(OP_BRNZ, cmp(CC_NE, b, num((int64_t)ch)), skip); \
+        debug_append_lit(l, buf, pos, esc); \
+        jump(done_char); \
+        mark(skip); \
+    } while (0)
+    DBG_TRY_ESC('"', "\\\"");
+    DBG_TRY_ESC('\\', "\\\\");
+    DBG_TRY_ESC('\n', "\\n");
+    DBG_TRY_ESC('\r', "\\r");
+    DBG_TRY_ESC('\t', "\\t");
+    DBG_TRY_ESC(0, "\\0");
+#undef DBG_TRY_ESC
+    fmt_append_range(l, buf, pos, op2(OP_ADD, data, i), num(1));
+    mark(done_char);
+    set(l, idx, value(scalar(RS_TY_USIZE), op2(OP_ADD, i, num(1))));
+    jump(loop);
+    mark(done);
+    debug_append_lit(l, buf, pos, "\"");
+}
+
 static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
                                unsigned depth) {
     if (depth > 32) return;
     Type t = v.type;
     if (t.kind == RS_TY_VOID) {
         debug_append_lit(l, buf, pos, "()");
+        return;
+    }
+    if (t.kind == RS_TY_CHAR) {
+        debug_append_char(l, v.w, buf, pos);
         return;
     }
     /* User Debug impls delegate at any nesting level. */
@@ -1489,12 +1585,13 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
         (size_t)t.id < l->mod->ptr_count) {
         const RsPtrDef *pd = &l->mod->ptrs[t.id];
         Type et = type(pd->elem_type, pd->elem_struct_id);
-        if (pd->elem_type == RS_TY_U8 && v.hi == WIRE_NONE) {
-            Wire one[1] = { v.w };
-            Wire dl = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
-            debug_append_lit(l, buf, pos, "\"");
-            fmt_append_range(l, buf, pos, v.w, dl);
-            debug_append_lit(l, buf, pos, "\"");
+        if (pd->elem_type == RS_TY_U8) {
+            Wire dl = v.hi;
+            if (dl == WIRE_NONE) {
+                Wire one[1] = { v.w };
+                dl = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
+            }
+            debug_append_escaped_bytes(l, buf, pos, v.w, dl);
             return;
         }
         if (pd->elem_type == RS_TY_ARRAY) {
@@ -1506,13 +1603,9 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
         return;
     }
     if (t.kind == RS_TY_BOOL) {
-        unsigned is_true = label(), done = label();
-        branch(OP_BRZ, v.w, is_true);
-        debug_append_lit(l, buf, pos, "true");
-        jump(done);
-        mark(is_true);
-        debug_append_lit(l, buf, pos, "false");
-        mark(done);
+        Wire text = mux(v.w, literal("true", 4), literal("false", 5));
+        Wire size = mux(v.w, num(4), num(5));
+        fmt_append_range(l, buf, pos, text, size);
         return;
     }
     if (fp(t)) {
@@ -1573,18 +1666,64 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
             debug_append_lit(l, buf, pos, "]");
             return;
         }
-        if (RS_STR_PREFIX(sd->name, sd->name_len, "HashMap") &&
+        if ((lower_container_name_starts(sd->name, sd->name_len, "HashMap") ||
+             lower_container_name_starts(sd->name, sd->name_len, "BTreeMap")) &&
             sd->template_arg_count >= 2) {
-            debug_append_lit(l, buf, pos, "{...}");
+            Type kt = type(sd->template_args[0], sd->template_arg_sids[0]);
+            kt.elem = sd->template_arg_elem_types[0];
+            kt.elem_id = sd->template_arg_elem_sids[0];
+            kt.len = sd->template_arg_array_lens[0];
+            Type vt = type(sd->template_args[1], sd->template_arg_sids[1]);
+            vt.elem = sd->template_arg_elem_types[1];
+            vt.elem_id = sd->template_arg_elem_sids[1];
+            vt.len = sd->template_arg_array_lens[1];
+            Wire handle = load(scalar(RS_TY_PTR), v.w, 0);
+            if (handle == WIRE_NONE) handle = num(0);
+            Wire largs[1] = { handle };
+            Wire mlen = vec_cfrt_call(l, "cf_map_len", scalar(RS_TY_USIZE),
+                                      largs, 1);
+            bool key_is_string = lower_type_is_string_like(l, kt);
+            debug_append_lit(l, buf, pos, "{");
+            Binding idx = temporary(l, scalar(RS_TY_USIZE));
+            set(l, idx, value(scalar(RS_TY_USIZE), num(0)));
+            unsigned loop = label(), done = label();
+            mark(loop);
+            branch(OP_BRNZ, cmp(CC_GE, get(l, idx).w, mlen), done);
+            {
+                unsigned first = label();
+                branch(OP_BRNZ, cmp(CC_EQ, get(l, idx).w, num(0)), first);
+                debug_append_lit(l, buf, pos, ", ");
+                mark(first);
+            }
+            Wire klen_slot = stack_bytes(l, 8, 8);
+            Wire kargs[3] = { handle, get(l, idx).w, klen_slot };
+            Wire key_ptr = vec_cfrt_call(l, "cf_map_key_at",
+                                         scalar(RS_TY_PTR), kargs, 3);
+            Wire kl = load(scalar(RS_TY_USIZE), klen_slot, 0);
+            Wire vargs[2] = { handle, get(l, idx).w };
+            Wire val_ptr = vec_cfrt_call(l, "cf_map_val_at",
+                                         scalar(RS_TY_PTR), vargs, 2);
+            if (key_is_string) {
+                debug_append_escaped_bytes(l, buf, pos, key_ptr, kl);
+            } else {
+                Value kv = fetch(l, kt, key_ptr, 0);
+                debug_append_value(l, kv, buf, pos, depth + 1);
+            }
+            debug_append_lit(l, buf, pos, ": ");
+            Value vv = fetch(l, vt, val_ptr, 0);
+            debug_append_value(l, vv, buf, pos, depth + 1);
+            set(l, idx, value(scalar(RS_TY_USIZE),
+                              op2(OP_ADD, get(l, idx).w, num(1))));
+            jump(loop);
+            mark(done);
+            debug_append_lit(l, buf, pos, "}");
             return;
         }
-        if (RS_STR_PREFIX(sd->name, sd->name_len, "String") &&
+        if (lower_struct_is_string_like(sd) &&
             sd->field_count >= 1) {
             Wire data = load(scalar(RS_TY_PTR), v.w, 0);
             Wire dl = load(scalar(RS_TY_USIZE), v.w, 8);
-            debug_append_lit(l, buf, pos, "\"");
-            fmt_append_range(l, buf, pos, data, dl);
-            debug_append_lit(l, buf, pos, "\"");
+            debug_append_escaped_bytes(l, buf, pos, data, dl);
             return;
         }
         const char *bname = sd->name;
@@ -1729,9 +1868,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
         const RsSliceDef *sld = &l->mod->slices[t.id];
         Type el = type(sld->elem_type, sld->elem_struct_id);
         if (el.kind == RS_TY_U8) {
-            debug_append_lit(l, buf, pos, "\"");
-            fmt_append_range(l, buf, pos, v.w, v.hi);
-            debug_append_lit(l, buf, pos, "\"");
+            debug_append_escaped_bytes(l, buf, pos, v.w, v.hi);
             return;
         }
         debug_append_lit(l, buf, pos, "[");
@@ -1780,12 +1917,21 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
         bool derived = bt.kind == RS_TY_SLICE || bt.kind == RS_TY_ARRAY || bt.kind == RS_TY_TUPLE ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->struct_count &&
+                        lower_struct_is_string_like(&l->mod->structs[bt.id])) ||
+                       (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
+                        (size_t)bt.id < l->mod->struct_count &&
                         RS_STR_PREFIX(l->mod->structs[bt.id].name, l->mod->structs[bt.id].name_len, "Vec") &&
                         (l->mod->structs[bt.id].name_len == 3 ||
                          l->mod->structs[bt.id].name[3] == '_')) ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->struct_count &&
                         (l->mod->structs[bt.id].derive_debug ||
+                         lower_container_name_starts(
+                             l->mod->structs[bt.id].name,
+                             l->mod->structs[bt.id].name_len, "HashMap") ||
+                         lower_container_name_starts(
+                             l->mod->structs[bt.id].name,
+                             l->mod->structs[bt.id].name_len, "BTreeMap") ||
                          (l->mod->structs[bt.id].is_instance &&
                           l->mod->structs[bt.id].template_sid >= 0 &&
                           (size_t)l->mod->structs[bt.id].template_sid <
@@ -1880,7 +2026,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             bool str_like =
                 (t.kind == RS_TY_STRUCT && t.id >= 0 &&
                  (size_t)t.id < l->mod->struct_count &&
-                 RS_STR_PREFIX(l->mod->structs[t.id].name, l->mod->structs[t.id].name_len, "String")) ||
+                 lower_struct_is_string_like(&l->mod->structs[t.id])) ||
                 (t.kind == RS_TY_PTR && t.id >= 0 &&
                  (size_t)t.id < l->mod->ptr_count &&
                  l->mod->ptrs[t.id].elem_type == RS_TY_U8) ||
@@ -1889,8 +2035,8 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                   l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT &&
                   l->mod->ptrs[t.id].elem_struct_id >= 0 &&
                   (size_t)l->mod->ptrs[t.id].elem_struct_id < l->mod->struct_count &&
-                  l->mod->structs[l->mod->ptrs[t.id].elem_struct_id].name_len >= 6 &&
-                  memcmp(l->mod->structs[l->mod->ptrs[t.id].elem_struct_id].name, "String", 6) == 0) ||
+                  lower_struct_is_string_like(
+                      &l->mod->structs[l->mod->ptrs[t.id].elem_struct_id])) ||
                 (t.kind == RS_TY_SLICE && t.id >= 0 &&
                  (size_t)t.id < l->mod->slice_count &&
                  l->mod->slices[t.id].elem_type == RS_TY_U8);
@@ -1932,16 +2078,21 @@ static Value print_expr(Lower *l, const RsExpr *e) {
      * would run side-effecting calls (it.next(), pop(), ...)
      * twice. */
     Value argvals[MAX_CALL_ARGS];
+    bool has_str_arg = false;
+    bool has_bool_arg = false;
+    bool has_char_arg = false;
     for (size_t i = 0; i < args->count; i++) {
         Value v = expression(l, args->items[i]);
         argvals[i] = v;
+        if (v.type.kind == RS_TY_BOOL) has_bool_arg = true;
+        if (v.type.kind == RS_TY_CHAR) has_char_arg = true;
         if (v.type.kind == RS_TY_PTR && v.hi == WIRE_NONE &&
             v.type.id >= 0 && (size_t)v.type.id < l->mod->ptr_count &&
             l->mod->ptrs[v.type.id].elem_type == RS_TY_STRUCT &&
             l->mod->ptrs[v.type.id].elem_struct_id >= 0 &&
             (size_t)l->mod->ptrs[v.type.id].elem_struct_id < l->mod->struct_count &&
-            l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id].name_len >= 6 &&
-            memcmp(l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id].name, "String", 6) == 0)
+            lower_struct_is_string_like(
+                &l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id]))
             v = fetch(l, type(RS_TY_STRUCT,
                               l->mod->ptrs[v.type.id].elem_struct_id), v.w, 0);
 
@@ -1949,7 +2100,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
         bool str_like =
             (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
              (size_t)v.type.id < l->mod->struct_count &&
-             RS_STR_PREFIX(l->mod->structs[v.type.id].name, l->mod->structs[v.type.id].name_len, "String")) ||
+             lower_struct_is_string_like(&l->mod->structs[v.type.id])) ||
             (v.type.kind == RS_TY_PTR && v.type.id >= 0 &&
              (size_t)v.type.id < l->mod->ptr_count &&
              l->mod->ptrs[v.type.id].elem_type == RS_TY_U8) ||
@@ -1957,10 +2108,11 @@ static Value print_expr(Lower *l, const RsExpr *e) {
              (size_t)v.type.id < l->mod->slice_count &&
              l->mod->slices[v.type.id].elem_type == RS_TY_U8);
         if (str_like) {
+            has_str_arg = true;
             /* A String value is a handle; %s needs its data pointer. */
             if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
                 (size_t)v.type.id < l->mod->struct_count &&
-                RS_STR_PREFIX(l->mod->structs[v.type.id].name, l->mod->structs[v.type.id].name_len, "String")) {
+                lower_struct_is_string_like(&l->mod->structs[v.type.id])) {
                 Wire h9 = load(scalar(RS_TY_PTR), v.w, 0);
                 Wire l9 = load(scalar(RS_TY_USIZE), v.w, 8);
                 /* Empty strings may carry a NULL handle (String::new):
@@ -2000,7 +2152,8 @@ static Value print_expr(Lower *l, const RsExpr *e) {
         Type t = scalar(fp(v.type) ? RS_TY_F64 : uns(v.type) ? RS_TY_U64 : RS_TY_I64);
         argv[i + 1] = convert(l, t, v).w;
     }
-    if (e->u.println.is_format || has_spec || any_fmt_arg) {
+    if (e->u.println.is_format || has_spec || any_fmt_arg || has_str_arg ||
+        has_bool_arg || has_char_arg) {
         /* Build the string manually into a heap buffer: literal segments
          * copied verbatim, arguments appended by type.  The buffer is
          * fixed-size (8 KiB), which covers the format! uses in tests. */
@@ -2104,6 +2257,14 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                 }
                 Value v = argvals[use_argi];
                 Type at = expr_type(args->items[use_argi]);
+                if (v.type.kind == RS_TY_CHAR) {
+                    if (spec_kind == '?')
+                        debug_append_char(l, v.w, buf, &pos);
+                    else
+                        append_char_utf8(l, v.w, buf, &pos);
+                    i = spec_close;
+                    continue;
+                }
                 bool handled_debug = false;
                 if (spec_kind == '?' || spec_kind == 0) {
                     /* Plain {} goes through Display when the arg type
@@ -2143,7 +2304,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
 
                     if (pd9->elem_type == RS_TY_STRUCT && pd9->elem_struct_id >= 0 &&
                         (size_t)pd9->elem_struct_id < l->mod->struct_count &&
-                        RS_STR_PREFIX(l->mod->structs[pd9->elem_struct_id].name, l->mod->structs[pd9->elem_struct_id].name_len, "String"))
+                        lower_struct_is_string_like(&l->mod->structs[pd9->elem_struct_id]))
                         v = fetch(l, type(RS_TY_STRUCT, pd9->elem_struct_id), v.w, 0);
                     else if (pd9->elem_type >= RS_TY_BOOL &&
                              pd9->elem_type <= RS_TY_F64 &&
@@ -2155,7 +2316,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                 Wire data = WIRE_NONE, dlen = WIRE_NONE;
                 if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
                     (size_t)v.type.id < l->mod->struct_count &&
-                    RS_STR_PREFIX(l->mod->structs[v.type.id].name, l->mod->structs[v.type.id].name_len, "String")) {
+                    lower_struct_is_string_like(&l->mod->structs[v.type.id])) {
                     data = load(scalar(RS_TY_PTR), v.w, 0);
                     dlen = load(scalar(RS_TY_USIZE), v.w, 8);
                     is_string = true;
@@ -2250,8 +2411,13 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             if (!e->u.println.no_newline)
                 fmt_append_range_grow(l, &buf, capw9, &pos, literal("\n", 1), num(1));
             store(scalar(RS_TY_U8), op2(OP_ADD, buf, get(l, pos).w), 0, num(0));
-            Wire pargv[2] = { literal("%s", 2), buf };
-            call(l, true, runtime("printf", true), scalar(RS_TY_I32), pargv, 2);
+            Type fpt[3] = { scalar(RS_TY_I32), scalar(RS_TY_PTR),
+                            scalar(RS_TY_USIZE) };
+            Wire fpa[3] = { num(1), buf, get(l, pos).w };
+            (void)call(l, true,
+                       runtime_cfrt_fn(l, "cf_rust_fd_write",
+                                       scalar(RS_TY_I64), fpt, 3),
+                       scalar(RS_TY_I64), fpa, 3);
             return unit();
         }
         store(scalar(RS_TY_U8), op2(OP_ADD, buf, get(l, pos).w), 0, num(0));

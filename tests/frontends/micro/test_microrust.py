@@ -4075,7 +4075,7 @@ def test_option_result_and_is_ok_and_unwrap_err():
                 a.is_some_and(|v| v == 2));
             0
         }
-    """, expect_out="0 7 4 1 1")
+    """, expect_out="0 7 4 true true")
 
 
 def test_forward_declared_struct_and_enum_types():
@@ -4117,7 +4117,7 @@ def test_structural_equality_structs_tuples_arrays_enums():
                 Option::<S>::Some(s1) == Option::<S>::Some(s2));
             0
         }
-    """, expect_out="1 0 1 1 1 1 1 1")
+    """, expect_out="true false true true true true true true")
 
 
 def test_derive_clone_structs_and_enums():
@@ -4284,7 +4284,7 @@ def test_derive_default_and_default_expr():
                 if matches!(m, Mode::Fast) { 1 } else { 0 });
             0
         }
-    """, expect_out="5 0 0 1 0 9 0 1")
+    """, expect_out="5 0 0 true 0 9 0 1")
 
 
 def test_struct_enum_variants_and_patterns():
@@ -4490,7 +4490,7 @@ def test_direct_ir():
             let a: u128 = (1u128 << 80) + 1u128;
             println!("{} {}", (a >> 80) as u64, size_of::<[u32; 3]>());
         }
-    """, expect_out="2 1 8.25\n4611686018427387903 1\n1 12")
+    """, expect_out="2 1 8.25\n4611686018427387903 true\n1 12")
 
     err = run_rs("""
         fn set(s: &mut [i32]) { s[0] = 9; }
@@ -5413,7 +5413,7 @@ def test_capturing_option_result_combinators():
             println!("{} {} {} {} {} {} {} {} {}", r1, r2, r3, r4, r5, r6, r7, r8, r9);
             0
         }
-    """, expect_out="15 10 12 1 15 10 5 15 7")
+    """, expect_out="15 10 12 true 15 10 5 15 7")
 
 
 def test_impl_iterator_2d_tables_and_matches_alternation():
@@ -5536,7 +5536,7 @@ def test_char_indices_and_iterator_adapters():
             println!("{} {}", s0.1, fi.next().is_none());
             0
         }
-    """, expect_out="0 65 1 233 1 233 0 65 0 66 1 65 233 90 1 1\n0 1")
+    """, expect_out="0 65 1 233 1 233 0 65 0 66 1 65 233 90 1 true\nfalse true")
 
 
 def test_unsafe_expression_blocks():
@@ -10733,7 +10733,7 @@ def test_general_hashmap_basics():
             "one=Some(111) two=Some(222) three=None len=2\n"
             "old=Some(111) cur=Some(999) contains=true\n"
             "nlen=50 v=Some(370)\n"
-            "empty=1 len=0\n"
+            "empty=true len=0\n"
             "sl=3 6\n"
             "removed=true"
         ),
@@ -11112,7 +11112,7 @@ def test_general_deref_value_compare():
         "    println!(\"{}\", *n != 3);\n"
         "}\n"
     )
-    run_rs(src, expect_out="1\n1")
+    run_rs(src, expect_out="true\ntrue")
 
 
 def test_general_trait_default_tuple_return():
@@ -11595,7 +11595,7 @@ def test_general_replace_in_drop_no_double_drop():
         "}\n"
         "fn main() { let e = E::B(D(5), true); drop(e); println!(\"done\"); }\n"
     )
-    run_rs(src, expect_out="E drop B d=5 flag=1\nE drop B d=5 flag=0\ndrop D(5)\ndrop D(99)\ndone")
+    run_rs(src, expect_out="E drop B d=5 flag=true\nE drop B d=5 flag=false\ndrop D(5)\ndrop D(99)\ndone")
 
 
 def test_general_large_static_array_storage():

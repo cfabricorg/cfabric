@@ -146,7 +146,7 @@ static Value default_value(Lower *l, Type t) {
                 snm9 = l->mod->structs[sd->template_sid].name;
                 snl9 = l->mod->structs[sd->template_sid].name_len;
             }
-            if (RS_STR_EQ(snm9, snl9, "String")) {
+            if (lower_name_is_string_like(snm9, snl9)) {
                 Wire dest = frame(l, t);
                 copy_bytes(dest, WIRE_NONE, layout(l, t).size);
                 store(scalar(RS_TY_PTR), dest, 0, literal("", 1));
@@ -170,7 +170,7 @@ static Value default_value(Lower *l, Type t) {
               memcmp(sd->name, "Rc", 2) == 0 ||
               memcmp(sd->name, "Arc", 3) == 0 ||
               memcmp(sd->name, "Weak", 4) == 0 ||
-              memcmp(sd->name, "String", 6) == 0 ||
+              lower_name_is_string_like(sd->name, sd->name_len) ||
               memcmp(sd->name, "Mutex", 5) == 0 ||
               memcmp(sd->name, "RefCell", 7) == 0 ||
               memcmp(sd->name, "Cell", 4) == 0 ||
@@ -865,11 +865,7 @@ static void str_ptr_len(Lower *l, const RsExpr *e, Value v,
 
         (size_t)v.type.id < l->mod->struct_count &&
 
-        lower_container_name_starts(l->mod->structs[v.type.id].name,
-
-                                    l->mod->structs[v.type.id].name_len,
-
-                                    "String")) {
+        lower_struct_is_string_like(&l->mod->structs[v.type.id])) {
 
         data = load(scalar(RS_TY_PTR), v.w, 0);
 
@@ -889,11 +885,8 @@ len = load(scalar(RS_TY_USIZE), v.w, 8);
 
             (size_t)pd9->elem_struct_id < l->mod->struct_count &&
 
-            lower_container_name_starts(
-
-                l->mod->structs[pd9->elem_struct_id].name,
-
-                l->mod->structs[pd9->elem_struct_id].name_len, "String")) {
+            lower_struct_is_string_like(
+                &l->mod->structs[pd9->elem_struct_id])) {
 
             data = load(scalar(RS_TY_PTR), v.w, 0);
 
@@ -1056,10 +1049,116 @@ static Wire lower_shared_handle_from_value(Lower *l, Value av) {
         return av.w;
     return load(scalar(RS_TY_PTR), av.w, 0);
 }
+static Wire lower_utf8_valid_wire(Lower *l, Wire d, Wire n) {
+    Type ptypes[2] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE) };
+    Wire pargs[2] = { d, n };
+    Wire ok = call(l, true,
+                   runtime_cfrt_fn(l, "cf_rust_utf8_valid",
+                                   scalar(RS_TY_I32), ptypes, 2),
+                   scalar(RS_TY_I32), pargs, 2);
+    return cmp(CC_NE, ok, num(0));
+}
+static Value lower_string_from_bytes(Lower *l, Type rt, Wire d, Wire n) {
+    Type ptypes[2] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE) };
+    Wire pargs[2] = { d, n };
+    Wire buf = call(l, true,
+                    runtime_cfrt_fn(l, "cf_rust_bytes_dup",
+                                    scalar(RS_TY_PTR), ptypes, 2),
+                    scalar(RS_TY_PTR), pargs, 2);
+    Wire dest = frame(l, rt);
+    Layout rl = layout(l, rt);
+    store(scalar(RS_TY_PTR), dest, (int)rl.offsets[0], buf);
+    if (rl.size >= 16)
+        store(scalar(RS_TY_USIZE), dest, (int)rl.offsets[1], n);
+    return value(rt, dest);
+}
+static Value lower_result_from_utf8(Lower *l, Type rt, Wire d, Wire n,
+                                    Value slice_src) {
+    const RsEnumDef *red = (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+                            (size_t)rt.id < l->mod->enum_count)
+                               ? &l->mod->enums[rt.id] : NULL;
+    if (!red) return default_value(l, rt);
+    int ok_v = rs_find_enum_variant(red, "Ok", 2);
+    int err_v = rs_find_enum_variant(red, "Err", 3);
+    if (ok_v < 0 || err_v < 0) return default_value(l, rt);
+    Wire dest = frame(l, rt);
+    Layout rl = layout(l, rt);
+    unsigned good = label(), done = label();
+    branch(OP_BRNZ, lower_utf8_valid_wire(l, d, n), good);
+    tag_store(l, dest, rt, num(err_v));
+    put(l, dest, (int)rl.offsets[0],
+        default_value(l, variant_type(&red->variants[err_v])));
+    jump(done);
+    mark(good);
+    tag_store(l, dest, rt, num(ok_v));
+    Type pt = variant_type(&red->variants[ok_v]);
+    Value ok_val;
+    if (pt.kind == RS_TY_SLICE) {
+        ok_val = convert(l, pt, slice_src);
+    } else {
+        ok_val = lower_string_from_bytes(l, pt, d, n);
+    }
+    put(l, dest, (int)rl.offsets[0], ok_val);
+    mark(done);
+    return value(rt, dest);
+}
+
+/* Convert a string/slice/byte-view source to an owned String while
+ * replacing invalid UTF-8 subsequences with U+FFFD. */
+static Value lower_utf8_lossy_value(Lower *l, Type rt, const RsExpr *src_e,
+                                    Value src_v) {
+    Wire d = WIRE_NONE, n = WIRE_NONE;
+    str_ptr_len(l, src_e, src_v, &d, &n);
+    Wire outlen = stack_bytes(l, 8, 8);
+    Type ptypes[3] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE),
+                       scalar(RS_TY_PTR) };
+    Wire pargs[3] = { d, n, outlen };
+    Wire outp = call(l, true,
+                     runtime_cfrt_fn(l, "cf_rust_utf8_lossy",
+                                     scalar(RS_TY_PTR), ptypes, 3),
+                     scalar(RS_TY_PTR), pargs, 3);
+    Wire nl = load(scalar(RS_TY_USIZE), outlen, 0);
+    Wire dest = frame(l, rt);
+    Layout rl = layout(l, rt);
+    store(scalar(RS_TY_PTR), dest, (int)rl.offsets[0], outp);
+    if (rl.size >= 16)
+        store(scalar(RS_TY_USIZE), dest, (int)rl.offsets[1], nl);
+    return value(rt, dest);
+}
 static Value path_expr(Lower *l, const RsExpr *e) {
+    if (e->u.path.is_call && e->u.path.args.count == 1 &&
+        RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from_utf8_lossy") &&
+        lower_path_is_ident(e->u.path.type_name, e->u.path.type_len,
+                            "String")) {
+        Value av = expression(l, e->u.path.args.items[0]);
+        Type rt = expr_type(e);
+        if (rs_type_is_unresolved(rt.kind) || rt.kind != RS_TY_STRUCT) {
+            int ssid = rs_find_struct(l->mod, "String", 6);
+            rt = type(RS_TY_STRUCT, ssid);
+        }
+        return lower_utf8_lossy_value(l, rt, e->u.path.args.items[0], av);
+    }
+    if (e->u.path.is_call && e->u.path.args.count == 1 &&
+        (RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from_utf8") ||
+         RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from_utf8_unchecked")) &&
+        lower_path_is_ident(e->u.path.type_name, e->u.path.type_len, "String")) {
+        Value av = expression(l, e->u.path.args.items[0]);
+        Wire d = WIRE_NONE, n = WIRE_NONE;
+        str_ptr_len(l, e->u.path.args.items[0], av, &d, &n);
+        if (RS_STR_EQ(e->u.path.member, e->u.path.member_len,
+                      "from_utf8_unchecked")) {
+            Type rt = expr_type(e);
+            if (rs_type_is_unresolved(rt.kind) || rt.kind != RS_TY_STRUCT) {
+                int ssid = rs_find_struct(l->mod, "String", 6);
+                rt = type(RS_TY_STRUCT, ssid);
+            }
+            return lower_string_from_bytes(l, rt, d, n);
+        }
+        return lower_result_from_utf8(l, expr_type(e), d, n, av);
+    }
     if (e->u.path.is_call && RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from") &&
         e->u.path.type_name && e->u.path.args.count == 1 &&
-        RS_STR_SUFFIX(e->u.path.type_name, e->u.path.type_len, "String")) {
+        lower_path_is_ident(e->u.path.type_name, e->u.path.type_len, "String")) {
         /* String::from(&str/String): the From template has no body;
          * convert the argument to String directly. */
         return convert(l, expr_type(e), expression(l, e->u.path.args.items[0]));
@@ -1073,8 +1172,8 @@ static Value path_expr(Lower *l, const RsExpr *e) {
      * desugared at parse time, so this intercept only ever sees
      * bare spellings and prelude templates. */
     if (e->u.path.is_call && RS_STR_EQ(e->u.path.member, e->u.path.member_len, "exit") &&
-        e->u.path.type_name && e->u.path.type_len >= 7 &&
-        memmem(e->u.path.type_name, e->u.path.type_len, "process", 7)) {
+        e->u.path.type_name &&
+        lower_path_is_ident(e->u.path.type_name, e->u.path.type_len, "process")) {
         /* std::process::exit(code): flush via libc exit. */
         Wire code9 = e->u.path.args.count >= 1
             ? convert(l, scalar(RS_TY_I32), expression(l, e->u.path.args.items[0])).w
@@ -2245,7 +2344,7 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
         bool handle_container =
             lower_container_name_starts(tsd->name, tsd->name_len, "Vec") ||
             lower_container_name_starts(tsd->name, tsd->name_len, "VecDeque") ||
-            lower_container_name_starts(tsd->name, tsd->name_len, "String");
+            lower_struct_is_string_like(tsd);
         if (!handle_container) return default_value(l, t);
         Type vet;
         if (lower_vec_info(l, t, &vet)) {
@@ -3023,7 +3122,7 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
                 return true;
             }
         }
-        if (lower_container_name_starts(ssd->name, ssd->name_len, "String")) {
+        if (lower_struct_is_string_like(ssd)) {
             int slid = rs_intern_slice(l->mod, RS_TY_U8, -1, false);
             if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
                 Wire ptr = load(scalar(RS_TY_PTR), v.w, 0);
@@ -3071,7 +3170,7 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
                     return true;
                 }
             }
-            if (lower_container_name_starts(sd->name, sd->name_len, "String")) {
+            if (lower_struct_is_string_like(sd)) {
                 int slid = rs_intern_slice(l->mod, RS_TY_U8, -1, false);
                 if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
                     if (st_out) *st_out = type(RS_TY_SLICE, slid);
@@ -5520,26 +5619,7 @@ static Value iter_range(Lower *l, const RsExpr *e) {
 
 static bool lower_container_name_starts(const char *name, size_t len,
                                         const char *prefix) {
-    if (!name) return false;
-    size_t start = 0;
-    if (RS_STR_PREFIX_GT(name, len, "_rs_m")) {
-        for (size_t i = 5; i + 1 < len; i++) {
-            if (name[i] == '_' && name[i + 1] == '_') {
-                start = i + 2;
-                break;
-            }
-        }
-    }
-    size_t end = len;
-    for (size_t i = start; i + 1 < len; i++) {
-        if (name[i] == '_' && name[i + 1] == '_') {
-            end = i;
-            break;
-        }
-    }
-    size_t pl = strlen(prefix);
-    return pl > 0 && end > start && end - start == pl &&
-           memcmp(name + start, prefix, pl) == 0;
+    return lower_name_base_is(name, len, prefix);
 }
 
 static Value array_collect_value(Lower *l, Value arr, Type vt) {
@@ -5978,6 +6058,7 @@ static void lower_map_key_view(Lower *l, const RsExpr *ke, Type kt,
 
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
+
     /* Vec::swap has no lowered impl fn; fall through to the
 
      * container intercept below. */
@@ -8421,8 +8502,8 @@ static Value method(Lower *l, const RsExpr *e) {
             lower_container_name_starts(csd->name, csd->name_len, "VecDeque") ||
             lower_container_name_starts(csd->name, csd->name_len, "HashMap") ||
             lower_container_name_starts(csd->name, csd->name_len, "BTreeMap") ||
-            lower_container_name_starts(csd->name, csd->name_len, "String");
-        if (lower_container_name_starts(csd->name, csd->name_len, "String") &&
+            lower_struct_is_string_like(csd);
+        if (lower_struct_is_string_like(csd) &&
             list->count == 1 &&
             (named(e->u.method_call.name, e->u.method_call.name_len, "contains") ||
              named(e->u.method_call.name, e->u.method_call.name_len, "starts_with") ||
@@ -8485,10 +8566,7 @@ static Value method(Lower *l, const RsExpr *e) {
             bool map_container =
                 lower_container_name_starts(csd->name, csd->name_len, "HashMap") ||
                 lower_container_name_starts(csd->name, csd->name_len, "BTreeMap");
-            if (map_container &&
-                lower_container_name_starts(csd->name, csd->name_len,
-                                            "HashMap") &&
-                csd->template_arg_count >= 2) {
+            if (map_container && csd->template_arg_count >= 2) {
                 /* HashMap via the CFRT cf_map_* byte-keyed table. */
                 Type kt9 = type(csd->template_args[0],
                                 csd->template_arg_sids[0]);
@@ -8612,9 +8690,7 @@ static Value method(Lower *l, const RsExpr *e) {
                         if (kt9.kind == RS_TY_SLICE ||
                             (kt9.kind == RS_TY_STRUCT && kt9.id >= 0 &&
                              (size_t)kt9.id < l->mod->struct_count &&
-                             lower_container_name_starts(
-                                 l->mod->structs[kt9.id].name,
-                                 l->mod->structs[kt9.id].name_len, "String")) ||
+                             lower_struct_is_string_like(&l->mod->structs[kt9.id])) ||
                             (kt9.kind == RS_TY_PTR && kt9.id >= 0 &&
                              (size_t)kt9.id < l->mod->ptr_count &&
                              (l->mod->ptrs[kt9.id].elem_type == RS_TY_U8 ||
@@ -8623,14 +8699,9 @@ static Value method(Lower *l, const RsExpr *e) {
                                l->mod->ptrs[kt9.id].elem_struct_id >= 0 &&
                                (size_t)l->mod->ptrs[kt9.id].elem_struct_id <
                                    l->mod->struct_count &&
-                               lower_container_name_starts(
-                                   l->mod->structs[l->mod->ptrs[kt9.id]
-                                                       .elem_struct_id]
-                                       .name,
-                                   l->mod->structs[l->mod->ptrs[kt9.id]
-                                                       .elem_struct_id]
-                                       .name_len,
-                                   "String"))))) {
+                               lower_struct_is_string_like(
+                                   &l->mod->structs[l->mod->ptrs[kt9.id]
+                                                       .elem_struct_id]))))) {
                             str_ptr_len(l, list->items[0], kv9, &kd9, &kl9);
                         }
                     }
@@ -8704,9 +8775,7 @@ static Value method(Lower *l, const RsExpr *e) {
                         if (kt9.kind == RS_TY_SLICE ||
                             (kt9.kind == RS_TY_STRUCT && kt9.id >= 0 &&
                              (size_t)kt9.id < l->mod->struct_count &&
-                             lower_container_name_starts(
-                                 l->mod->structs[kt9.id].name,
-                                 l->mod->structs[kt9.id].name_len, "String")) ||
+                             lower_struct_is_string_like(&l->mod->structs[kt9.id])) ||
                             (kt9.kind == RS_TY_PTR && kt9.id >= 0 &&
                              (size_t)kt9.id < l->mod->ptr_count &&
                              (l->mod->ptrs[kt9.id].elem_type == RS_TY_U8 ||
@@ -8715,14 +8784,9 @@ static Value method(Lower *l, const RsExpr *e) {
                                l->mod->ptrs[kt9.id].elem_struct_id >= 0 &&
                                (size_t)l->mod->ptrs[kt9.id].elem_struct_id <
                                    l->mod->struct_count &&
-                               lower_container_name_starts(
-                                   l->mod->structs[l->mod->ptrs[kt9.id]
-                                                       .elem_struct_id]
-                                       .name,
-                                   l->mod->structs[l->mod->ptrs[kt9.id]
-                                                       .elem_struct_id]
-                                       .name_len,
-                                   "String"))))) {
+                               lower_struct_is_string_like(
+                                   &l->mod->structs[l->mod->ptrs[kt9.id]
+                                                       .elem_struct_id]))))) {
                             str_ptr_len(l, list->items[0], kv9, &kd9, &kl9);
                         }
                     }
@@ -8919,7 +8983,7 @@ static Value method(Lower *l, const RsExpr *e) {
             }
 
 
-            if (lower_container_name_starts(csd->name, csd->name_len, "String") &&
+            if (lower_struct_is_string_like(csd) &&
                 RS_STR_EQ(mn, ml, "push_str") && list->count == 1) {
                 /* Real append against the stored length (realloc may
                  * move the buffer; keep it NUL-terminated for %s). */
@@ -8930,7 +8994,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 string_append_bytes(l, a, adata9, alen9);
                 return unit();
             }
-            if (lower_container_name_starts(csd->name, csd->name_len, "String") &&
+            if (lower_struct_is_string_like(csd) &&
                 RS_STR_EQ(mn, ml, "push") && list->count == 1) {
                 RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
                 Value cv = expression(l, list->items[0]);
@@ -9015,7 +9079,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 (RS_STR_EQ(mn, ml, "count")) ||
                 (RS_STR_EQ(mn, ml, "capacity"))) {
                 RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
-                if (lower_container_name_starts(csd->name, csd->name_len, "String") &&
+                if (lower_struct_is_string_like(csd) &&
                     ml == 3) {
                     Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
                     Wire len = load(scalar(RS_TY_USIZE), a.w, 8);
@@ -9025,7 +9089,7 @@ static Value method(Lower *l, const RsExpr *e) {
             }
             if (RS_STR_EQ(mn, ml, "is_empty")) {
                 RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
-                if (lower_container_name_starts(csd->name, csd->name_len, "String")) {
+                if (lower_struct_is_string_like(csd)) {
                     Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
                     Wire len = load(scalar(RS_TY_USIZE), a.w, 8);
                     return value(scalar(RS_TY_BOOL), cmp(CC_EQ, len, num(0)));
@@ -10036,8 +10100,16 @@ static Value method(Lower *l, const RsExpr *e) {
     }
 if (!list->count &&
         ((named(e->u.method_call.name, e->u.method_call.name_len, "to_string")) ||
+         (named(e->u.method_call.name, e->u.method_call.name_len, "to_string_lossy")) ||
          (named(e->u.method_call.name, e->u.method_call.name_len, "into_owned")))) {
         Type rt = expr_type(e);
+        if (rt.kind == RS_TY_STRUCT && rt.id >= 0 &&
+            (size_t)rt.id < l->mod->struct_count &&
+            lower_struct_is_string_like(&l->mod->structs[rt.id]) &&
+            named(e->u.method_call.name, e->u.method_call.name_len,
+                  "to_string_lossy"))
+            return lower_utf8_lossy_value(l, rt,
+                                          e->u.method_call.receiver, a);
         if (rt.kind == RS_TY_STRUCT && rt.id >= 0 &&
             (size_t)rt.id < l->mod->struct_count &&
             lower_container_name_starts(l->mod->structs[rt.id].name,
@@ -10086,9 +10158,7 @@ if (!list->count &&
                 Wire src9 = WIRE_NONE;
                 if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
                     (size_t)a.type.id < l->mod->struct_count &&
-                    lower_container_name_starts(
-                        l->mod->structs[a.type.id].name,
-                        l->mod->structs[a.type.id].name_len, "String"))
+                    lower_struct_is_string_like(&l->mod->structs[a.type.id]))
                     src9 = a.w;
                 else if (a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
                          (size_t)a.type.id < l->mod->ptr_count &&
@@ -10096,14 +10166,9 @@ if (!list->count &&
                          l->mod->ptrs[a.type.id].elem_struct_id >= 0 &&
                          (size_t)l->mod->ptrs[a.type.id].elem_struct_id <
                              l->mod->struct_count &&
-                         lower_container_name_starts(
-                             l->mod->structs[l->mod->ptrs[a.type.id]
-                                                 .elem_struct_id]
-                                 .name,
-                             l->mod->structs[l->mod->ptrs[a.type.id]
-                                                 .elem_struct_id]
-                                 .name_len,
-                             "String"))
+                         lower_struct_is_string_like(
+                             &l->mod->structs[l->mod->ptrs[a.type.id]
+                                                  .elem_struct_id]))
                     src9 = a.w;
                 if (src9 != WIRE_NONE) {
                     Wire dest = frame(l, rt);
@@ -13845,19 +13910,10 @@ static Value expression(Lower *l, const RsExpr *e) {
         }
         if (!e->u.call.callee_expr && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_str_from_utf8") &&
             e->u.call.args.count == 1) {
-            Type rt = expr_type(e);
-            const RsEnumDef *red = (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
-                                    (size_t)rt.id < l->mod->enum_count)
-                                       ? &l->mod->enums[rt.id] : NULL;
-            if (!red) return default_value(l, rt);
-            int ok_v = rs_find_enum_variant(red, "Ok", 2);
-            if (ok_v < 0) return default_value(l, rt);
-            Wire dest = frame(l, rt);
-            tag_store(l, dest, rt, num(ok_v));
-            Type pt = variant_type(&red->variants[ok_v]);
-            put(l, dest, layout(l, rt).offsets[0],
-                typed_expr(l, e->u.call.args.items[0], pt));
-            return value(rt, dest);
+            Value av = expression(l, e->u.call.args.items[0]);
+            Wire d = WIRE_NONE, n = WIRE_NONE;
+            str_ptr_len(l, e->u.call.args.items[0], av, &d, &n);
+            return lower_result_from_utf8(l, expr_type(e), d, n, av);
         }
         if (!e->u.call.callee_expr &&
             lower_is_simd_intrinsic(e->u.call.name, e->u.call.name_len))
@@ -13926,6 +13982,11 @@ static Value expression(Lower *l, const RsExpr *e) {
         Wire dest = frame(l, t);
         Value hv0 = value(scalar(RS_TY_PTR), num(0));
         bool have0 = false, have1 = false;
+        Wire have0_len = WIRE_NONE;
+        bool string_lit = t.kind == RS_TY_STRUCT && t.id >= 0 &&
+            (size_t)t.id < l->mod->struct_count &&
+            l->mod->structs[t.id].field_count >= 2 &&
+            lower_struct_is_string_like(&l->mod->structs[t.id]);
         if (e->u.struct_lit.field_count < l->mod->structs[t.id].field_count)
             copy_bytes(dest, WIRE_NONE, layout(l, t).size);
         /* Struct update (`..base`): the parser expands missing
@@ -13968,8 +14029,17 @@ static Value expression(Lower *l, const RsExpr *e) {
                 if (ub9[ubi9].v.w == WIRE_NONE)
                     ub9[ubi9].v = expression(l, ub9[ubi9].expr);
                 fv9 = fetch(l, ft, ub9[ubi9].v.w, (int)off);
-            }
-            else
+            } else if (string_lit && f->index == 0) {
+                /* String::from(arg) stores the data pointer in field 0; the
+                 * source length must be captured before converting to the
+                 * thin handle pointer, otherwise embedded NULs are lost to
+                 * strlen. */
+                Value raw = expression(l, f->value);
+                Wire d = WIRE_NONE, l9 = WIRE_NONE;
+                str_ptr_len(l, f->value, raw, &d, &l9);
+                fv9 = convert(l, ft, raw);
+                have0_len = l9;
+            } else
                 fv9 = typed_expr(l, f->value, ft);
             put(l, dest, off, fv9);
             if (f->index == 0) { hv0 = fv9; have0 = true; }
@@ -14000,8 +14070,7 @@ static Value expression(Lower *l, const RsExpr *e) {
         if (!have0 && t.kind == RS_TY_STRUCT && t.id >= 0 &&
             (size_t)t.id < l->mod->struct_count &&
             l->mod->structs[t.id].field_count >= 1 &&
-            lower_container_name_starts(l->mod->structs[t.id].name,
-                                        l->mod->structs[t.id].name_len, "String")) {
+            lower_struct_is_string_like(&l->mod->structs[t.id])) {
             /* Field-less String literal: non-null "" handle. */
             store(scalar(RS_TY_PTR), dest,
                   (int)layout(l, t).offsets[0], literal("", 1));
@@ -14009,14 +14078,15 @@ static Value expression(Lower *l, const RsExpr *e) {
         if (have0 && !have1 && t.kind == RS_TY_STRUCT && t.id >= 0 &&
             (size_t)t.id < l->mod->struct_count &&
             l->mod->structs[t.id].field_count >= 2 &&
-            lower_container_name_starts(l->mod->structs[t.id].name,
-                                        l->mod->structs[t.id].name_len, "String")) {
+            lower_struct_is_string_like(&l->mod->structs[t.id])) {
             /* Checker-synthesized String::from struct lits carry only
              * the handle field; derive the length from the handle value
              * (stored len for String args, fat hi for slices, strlen
              * for thin C-string pointers). */
             Wire slen9;
-            if (hv0.type.kind == RS_TY_STRUCT && hv0.type.id >= 0 &&
+            if (have0_len != WIRE_NONE)
+                slen9 = have0_len;
+            else if (hv0.type.kind == RS_TY_STRUCT && hv0.type.id >= 0 &&
                 (size_t)hv0.type.id < l->mod->struct_count &&
                 lower_container_name_starts(l->mod->structs[hv0.type.id].name,
                                             l->mod->structs[hv0.type.id].name_len, "String"))

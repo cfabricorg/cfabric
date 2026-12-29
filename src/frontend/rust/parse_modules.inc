@@ -1225,6 +1225,8 @@ static void mscan_extern_block(RsModule *mod, RsLexer *lex, int module_id,
 
 static void mg_scan_module(RsModule *mod, int module_id) {
     s_mg_scan_current_module = module_id;
+    int saved_cfg_crate = s_cfg_active_crate;
+    s_cfg_active_crate = s_mg.modules[module_id].crate;
     RsMgModule *module = &s_mg.modules[module_id];
     if (module->path && module->source) {
         const char *ds9 = cf_safe_getenv("CF_DUMP_SUBSTR");
@@ -1696,6 +1698,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     s_mg_diag_source = prev_source;
     if (prev_path && prev_source)
         cf_micro_diag_set_source("rust", prev_path, prev_source);
+    s_cfg_active_crate = saved_cfg_crate;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2234,7 +2237,7 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
             { "var", 3, "__cf_std_env_var", 16 },
             { "var_os", 6, "__cf_env_var_os", 15 },
             { "vars", 4, "__cf_env_vars", 13 },
-            { "vars_os", 7, "__cf_env_vars", 13 },
+            { "vars_os", 7, "__cf_env_vars_os", 16 },
             { "args", 4, "__cf_env_args", 13 },
         };
         for (size_t fi = 0; fi < sizeof(env_fns) / sizeof(env_fns[0]); fi++) {
@@ -2280,7 +2283,8 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
         mlen = orig_len;
     } else {
         static const char *const prelude_structs[] = {
-            "Box", "Vec", "String", "Arc", "Rc", "Mutex", "RefCell",
+            "Box", "Vec", "String", "OsString", "Utf8Error", "FromUtf8Error",
+            "Arc", "Rc", "Mutex", "RefCell",
             "Command", "Output", "ExitStatus", "Args", "Stdout", "Stderr",
             "HashMap", "BTreeMap", "VecDeque"
         };
@@ -3018,6 +3022,7 @@ typedef struct {
 static void mg_build_graph(RsModule *mod, const char *graph_path,
                            const char *path_hint) {
     mg_reset();
+    rs_cfg_reset_crates();
     (void)path_hint;
     FILE *file = cf_safe_fopen(graph_path);
     if (!file)
@@ -3099,7 +3104,7 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
                 fclose(file);
                 cf_micro_diag_error_at(1, 1, "invalid cfg line in crate graph");
             }
-            rs_add_cfg_spec(spec);
+            rs_cfg_add_crate_spec(i, spec);
             continue;
         }
         if (!strcmp(keyword, "dep")) {

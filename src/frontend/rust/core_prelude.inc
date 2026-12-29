@@ -179,6 +179,97 @@ static RsExpr *cp_parse_addr_of(RsParser *p, RsSpan span, bool is_mut) {
     return b;
 }
 
+/* Fully-qualified std/core/alloc paths often name a prelude type followed by
+ * an associated item (`std::collections::HashMap::new`,
+ * `std::ffi::OsString::from`, ...). Resolve that path through the same type
+ * tables as bare `Type::item`, instead of letting generic prelude handling
+ * drop the type and return the last argument. */
+static RsExpr *cp_try_qualified_type_path(RsParser *p, RsTok root_tok,
+                                      RsTok mod_tok) {
+    RsArena *arena = &p->mod->arena;
+    const char *segs[RS_MG_MAX_PATH];
+    size_t lens[RS_MG_MAX_PATH];
+    size_t nseg = 0;
+    segs[nseg] = mod_tok.text;
+    lens[nseg] = mod_tok.text_len;
+    nseg++;
+    bool tf[RS_MG_MAX_PATH] = {false};
+    RsLexer lx = p->lex;
+    while (nseg < RS_MG_MAX_PATH && lx.cur.kind == RS_TOK_COLONCOLON) {
+        rs_lex_next(&lx);
+        if (lx.cur.kind == RS_TOK_LT) {
+            /* Turbofish attached to the previous path segment. */
+            int depth = 1;
+            while (depth > 0) {
+                rs_lex_next(&lx);
+                if (lx.cur.kind == RS_TOK_EOF) break;
+                if (lx.cur.kind == RS_TOK_LT) depth++;
+                else if (lx.cur.kind == RS_TOK_GT) depth--;
+                else if (lx.cur.kind == RS_TOK_SHR) depth -= 2;
+            }
+            tf[nseg - 1] = true;
+            if (lx.cur.kind != RS_TOK_EOF) rs_lex_next(&lx);
+            continue;
+        }
+        if (lx.cur.kind != RS_TOK_ID) break;
+        segs[nseg] = lx.cur.text;
+        lens[nseg] = lx.cur.text_len;
+        nseg++;
+        rs_lex_next(&lx);
+    }
+    for (size_t i = nseg; i > 0; i--) {
+        size_t ti = i - 1;
+        if (ti + 1 >= nseg) continue; /* need an associated member after it */
+        int sid = rs_find_struct(p->mod, segs[ti], lens[ti]);
+        int eid = sid >= 0 ? -1 : rs_find_enum(p->mod, segs[ti], lens[ti]);
+        if (sid < 0 && eid < 0) continue;
+        /* Consume the segments between the module prefix and the type. */
+        for (size_t si = 1; si <= ti; si++) {
+            expect(p, RS_TOK_COLONCOLON);
+            expect(p, RS_TOK_ID);
+        }
+        RsTypeKind targs[8];
+        int tsids[8];
+        size_t tconsts[8] = {0};
+        size_t targc = 0;
+        if (tf[ti]) {
+            expect(p, RS_TOK_COLONCOLON);
+            targc = parse_type_arg_list(p, targs, tsids, tconsts);
+        }
+        if (sid >= 0 && targc > 0 &&
+            p->mod->structs[sid].type_param_count > 0) {
+            int inst = instantiate_generic_struct(p->mod, sid, targs, tsids,
+                                                  tconsts, targc,
+                                                  root_tok.span);
+            if (inst >= 0) sid = inst;
+        } else if (eid >= 0 && targc > 0 &&
+                   p->mod->enums[eid].type_param_count > 0) {
+            int inst = instantiate_generic_enum(p->mod, eid, targs, tsids,
+                                                targc, root_tok.span);
+            if (inst >= 0) eid = inst;
+        }
+        const char *type_name = sid >= 0
+            ? p->mod->structs[sid].name : p->mod->enums[eid].name;
+        size_t type_len = sid >= 0
+            ? p->mod->structs[sid].name_len : p->mod->enums[eid].name_len;
+        expect(p, RS_TOK_COLONCOLON);
+        RsTok member = expect(p, RS_TOK_ID);
+        RsExpr *e = rs_new_expr(arena, RS_EXPR_PATH, root_tok.span);
+        e->struct_id = -1;
+        e->u.path.type_name = type_name;
+        e->u.path.type_len = type_len;
+        e->u.path.member = member.text;
+        e->u.path.member_len = member.text_len;
+        if (cur(p)->kind == RS_TOK_LPAREN) {
+            advance(p);
+            e->u.path.is_call = true;
+            parse_call_args_list(p, &e->u.path.args);
+        }
+        return e;
+    }
+    return NULL;
+}
+
 /* Called after consuming identifier "core" when next token is `::`. */
 static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     RS_SHIM(RS_SHIM_PARSER_CORE_PRELUDE_PATHS, core_tok.span);
@@ -261,6 +352,10 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
             parse_call_args_list(p, &pe->u.path.args);
         }
         return pe;
+    }
+    if (cur(p)->kind == RS_TOK_COLONCOLON) {
+        RsExpr *qualified = cp_try_qualified_type_path(p, core_tok, mod_tok);
+        if (qualified) return qualified;
     }
     if (RS_STR_EQ(core_tok.text, core_tok.text_len, "mem") &&
         cur(p)->kind == RS_TOK_COLONCOLON &&
@@ -885,9 +980,10 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "env") &&
         ((RS_STR_EQ(fn_tok.text, fn_tok.text_len, "vars")) ||
          (RS_STR_EQ(fn_tok.text, fn_tok.text_len, "vars_os")))) {
+        bool is_os = RS_STR_EQ(fn_tok.text, fn_tok.text_len, "vars_os");
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
-        call->u.call.name = "__cf_env_vars";
-        call->u.call.name_len = 13;
+        call->u.call.name = is_os ? "__cf_env_vars_os" : "__cf_env_vars";
+        call->u.call.name_len = is_os ? 16 : 13;
         call->struct_id = -1;
         return call;
     }

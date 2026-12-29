@@ -288,11 +288,33 @@ static bool type_name_has_prefix_ident(const char *name, size_t len,
     return type_name_starts_with_ident(name, len, prefix);
 }
 
+/* String and OsString share the owned (data, byte-length) struct layout. */
+static bool type_name_is_string_like(const char *name, size_t len) {
+    return type_name_starts_with_ident(name, len, "String") ||
+           type_name_starts_with_ident(name, len, "OsString");
+}
+
 static bool is_synthetic_ref_guard(const char *name, size_t len) {
     if (!name || len < 3) return false;
     if (RS_STR_PREFIX(name, len, "_rs_m")) return false;
     return type_name_starts_with_ident(name, len, "Ref") ||
            type_name_starts_with_ident(name, len, "RefMut");
+}
+
+static bool type_path_is_ident(const char *name, size_t len,
+                               const char *ident) {
+    const char *seg = name;
+    size_t seg_len = len;
+    if (name) {
+        for (size_t i = len; i >= 2; i--) {
+            if (name[i - 2] == ':' && name[i - 1] == ':') {
+                seg = name + i;
+                seg_len = len - i;
+                break;
+            }
+        }
+    }
+    return type_name_starts_with_ident(seg, seg_len, ident);
 }
 
 static CfStr type_path_base(const char *name, size_t len) {
@@ -3042,15 +3064,15 @@ static int push_iter_type(RsModule *mod, RsIterDef def) {
 static int rs_intern_chars_iter(RsModule *mod) {
     for (size_t i = 0; i < mod->iter_count; i++) {
         const RsIterDef *d = &mod->iters[i];
-        if (d->kind == RS_ITER_CHARS && d->item_type == RS_TY_U32)
+        if (d->kind == RS_ITER_CHARS && d->item_type == RS_TY_CHAR)
             return d->struct_id;
     }
     RsIterDef def;
     memset(&def, 0, sizeof(def));
     def.kind = RS_ITER_CHARS;
-    def.item_type = RS_TY_U32;
+    def.item_type = RS_TY_CHAR;
     def.item_sid = -1;
-    def.option_enum = iter_option_enum(mod, RS_TY_U32, -1);
+    def.option_enum = iter_option_enum(mod, RS_TY_CHAR, -1);
     return push_iter_type(mod, def);
 }
 
@@ -4212,7 +4234,7 @@ static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
             (size_t)e->struct_id < mod->struct_count) {
             const RsStructDef *csd = &mod->structs[e->struct_id];
             if (csd->is_instance || csd->template_arg_count >= 1 ||
-                type_name_starts_with_ident(csd->name, csd->name_len, "String") ||
+                type_name_is_string_like(csd->name, csd->name_len) ||
                 type_name_starts_with_ident(csd->name, csd->name_len, "Vec")) {
                 if ((rd->item_type == RS_TY_DYN || rs_type_is_unresolved(rd->item_type)) &&
                     csd->template_arg_count >= 1 &&
@@ -6347,6 +6369,17 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->u.binary.rhs->type = e->u.binary.lhs->type;
             e->u.binary.rhs->struct_id = e->u.binary.lhs->struct_id;
         }
+        {
+            RsTypeKind lt = e->u.binary.lhs->type;
+            RsTypeKind rt = e->u.binary.rhs->type;
+            bool lt_prim = lt >= RS_TY_BOOL && lt <= RS_TY_F128;
+            bool rt_prim = rt >= RS_TY_BOOL && rt <= RS_TY_F128;
+            if (lt_prim && rt_prim && ((lt == RS_TY_BOOL) != (rt == RS_TY_BOOL))) {
+                rs_check_error_at(e->span.line, e->span.col,
+                                  "mismatched types in binary operation: %s and %s",
+                                  rs_type_name(lt), rs_type_name(rt));
+            }
+        }
         if (e->u.binary.lhs->type == RS_TY_STRUCT) {
             const char *m = NULL;
             switch (e->u.binary.op) {
@@ -6606,8 +6639,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 check_expr(ctx, e->u.call.args.items[i]);
             const RsExpr *ce = e->u.call.callee_expr;
             if (ce->kind == RS_EXPR_PATH && RS_STR_EQ(ce->u.path.member, ce->u.path.member_len, "exit") &&
-                ce->u.path.type_name && ce->u.path.type_len >= 7 &&
-                memmem(ce->u.path.type_name, ce->u.path.type_len, "process", 7)) {
+                ce->u.path.type_name &&
+                type_path_is_ident(ce->u.path.type_name, ce->u.path.type_len, "process")) {
                 e->type = RS_TY_VOID;
                 e->struct_id = -1;
                 break;
@@ -7999,9 +8032,14 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                            e->struct_id = -1;
 
                        }
-        } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_env_vars")) {
-            /* std::env::vars()/vars_os() -> Vec<(String, String)> */
-            int str_sid = rs_find_struct(ctx->mod, "String", 6);
+        } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_env_vars") ||
+                   RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_env_vars_os")) {
+            /* std::env::vars() -> Vec<(String, String)>;
+             * vars_os() -> Vec<(OsString, OsString)>. */
+            bool is_os = RS_STR_EQ(e->u.call.name, e->u.call.name_len,
+                                   "__cf_env_vars_os");
+            int str_sid = rs_find_struct(ctx->mod, is_os ? "OsString" : "String",
+                                         is_os ? 8 : 6);
             int vec_sid = rs_find_struct(ctx->mod, "Vec", 3);
             RsTypeKind tt2[2] = { RS_TY_STRUCT, RS_TY_STRUCT };
             int ts2[2] = { str_sid, str_sid };
@@ -8023,12 +8061,12 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
         } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_env_var_os") &&
                    e->u.call.args.count == 1) {
-            /* std::env::var_os(k) -> Option<String> (OsString modelled
-             * as String in this frontend). */
+            /* std::env::var_os(k) -> Option<OsString>. */
             check_expr(ctx, e->u.call.args.items[0]);
-            int str_sid = rs_find_struct(ctx->mod, "String", 6);
+            int os_sid = rs_find_struct(ctx->mod, "OsString", 8);
+            if (os_sid < 0) os_sid = rs_find_struct(ctx->mod, "String", 6);
             e->struct_id = find_or_intern_option_enum(ctx->mod, RS_TY_STRUCT,
-                                                      str_sid);
+                                                      os_sid);
             e->type = RS_TY_ENUM;
         } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_generic_trait_fn")) {
             e->type = RS_TY_INFER;
@@ -9026,7 +9064,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             base_builtin_container =
                 type_name_starts_with_ident(bcsd->name, bcsd->name_len, "Vec") ||
                 type_name_starts_with_ident(bcsd->name, bcsd->name_len, "VecDeque") ||
-                type_name_starts_with_ident(bcsd->name, bcsd->name_len, "String") ||
+                type_name_is_string_like(bcsd->name, bcsd->name_len) ||
                 type_name_starts_with_ident(bcsd->name, bcsd->name_len, "HashMap") ||
                 type_name_starts_with_ident(bcsd->name, bcsd->name_len, "BTreeMap") ||
                 type_name_starts_with_ident(bcsd->name, bcsd->name_len, "Box") ||
@@ -9445,10 +9483,9 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         break;
     case RS_EXPR_PATH: {
-
         if (e->u.path.is_call && RS_STR_EQ(e->u.path.member, e->u.path.member_len, "exit") &&
-            e->u.path.type_name && e->u.path.type_len >= 7 &&
-            memmem(e->u.path.type_name, e->u.path.type_len, "process", 7)) {
+            e->u.path.type_name &&
+            type_path_is_ident(e->u.path.type_name, e->u.path.type_len, "process")) {
             for (size_t ai9 = 0; ai9 < e->u.path.args.count; ai9++)
                 check_expr(ctx, e->u.path.args.items[ai9]);
             e->type = RS_TY_VOID;
@@ -9742,7 +9779,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 else if (RS_STR_EQ(tn, tl, "i32")) { rty = RS_TY_I32; val = is_max ? 2147483647LL : -2147483648LL; }
                 else if (RS_STR_EQ(tn, tl, "i64")) { rty = RS_TY_I64; val = is_max ? INT64_MAX : INT64_MIN; }
                 else if (RS_STR_EQ(tn, tl, "isize")) { rty = RS_TY_ISIZE; val = is_max ? INT64_MAX : INT64_MIN; }
-                else if (RS_STR_EQ(tn, tl, "char")) { rty = RS_TY_U32; val = is_max ? 0x10FFFF : 0; }
+                else if (RS_STR_EQ(tn, tl, "char")) { rty = RS_TY_CHAR; val = is_max ? 0x10FFFF : 0; }
                 RS_SHIM(RS_SHIM_CHECK_PRIMITIVE_CONSTANTS, e->span);
                 e->kind = RS_EXPR_INT;
                 memset(&e->u, 0, sizeof(e->u));
@@ -10618,7 +10655,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                  (RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from_digit")))) {
                 RS_SHIM(RS_SHIM_CHECK_PRIMITIVE_CONVERSIONS, e->span);
                 e->type = RS_TY_ENUM;
-                e->struct_id = find_or_intern_option_enum(ctx->mod, RS_TY_U32, -1);
+                e->struct_id = find_or_intern_option_enum(ctx->mod, RS_TY_CHAR, -1);
                 break;
             }
             if (RS_STR_EQ(e->u.path.member, e->u.path.member_len, "try_from") &&
@@ -10652,6 +10689,43 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 d->type = RS_TY_INFER;
                 d->struct_id = -1;
                 *e = *d;
+                break;
+            }
+            if (e->u.path.is_call && e->u.path.args.count == 1 &&
+                RS_STR_EQ(e->u.path.member, e->u.path.member_len,
+                          "from_utf8_lossy") &&
+                type_path_is_ident(e->u.path.type_name,
+                                   e->u.path.type_len, "String")) {
+                check_expr(ctx, e->u.path.args.items[0]);
+                int ssid = rs_find_struct(ctx->mod, "String", 6);
+                e->type = ssid >= 0 ? RS_TY_STRUCT : RS_TY_UNKNOWN;
+                e->struct_id = ssid;
+                break;
+            }
+            if (e->u.path.is_call && e->u.path.args.count == 1 &&
+                RS_STR_EQ(e->u.path.member, e->u.path.member_len,
+                          "from_utf8_unchecked") &&
+                type_path_is_ident(e->u.path.type_name,
+                                   e->u.path.type_len, "String")) {
+                check_expr(ctx, e->u.path.args.items[0]);
+                int ssid = rs_find_struct(ctx->mod, "String", 6);
+                e->type = ssid >= 0 ? RS_TY_STRUCT : RS_TY_UNKNOWN;
+                e->struct_id = ssid;
+                break;
+            }
+            if (e->u.path.is_call && e->u.path.args.count == 1 &&
+                RS_STR_EQ(e->u.path.member, e->u.path.member_len,
+                          "from_utf8") &&
+                type_path_is_ident(e->u.path.type_name,
+                                   e->u.path.type_len, "String")) {
+                check_expr(ctx, e->u.path.args.items[0]);
+                int ssid = rs_find_struct(ctx->mod, "String", 6);
+                int esid = rs_find_struct(ctx->mod, "FromUtf8Error", 13);
+                RsTypeKind ety = esid >= 0 ? RS_TY_STRUCT : RS_TY_UNKNOWN;
+                e->type = RS_TY_ENUM;
+                e->struct_id = find_or_intern_result_enum(ctx->mod,
+                                                          ssid >= 0 ? RS_TY_STRUCT : RS_TY_UNKNOWN,
+                                                          ssid, ety, esid);
                 break;
             }
             bool shared_path =
@@ -11052,17 +11126,14 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 RS_STR_EQ(pcm, pcml, "with_capacity_and_hasher");
             if (prelude_ctor) {
                 static const char *const containers[] = {
-                    "Vec", "String", "VecDeque", "HashMap", "BTreeMap"
+                    "Vec", "String", "OsString", "VecDeque", "HashMap", "BTreeMap"
                 };
                 const char *ctn = NULL;
                 size_t ctl = 0;
                 for (size_t ci = 0; ci < sizeof(containers) / sizeof(containers[0]); ci++) {
                     size_t cl = strlen(containers[ci]);
-                    if ((rs_slice_eq(e->u.path.type_name, e->u.path.type_len, containers[ci], cl)) ||
-                        (e->u.path.type_len > cl + 2 &&
-                         memcmp(e->u.path.type_name, containers[ci], cl) == 0 &&
-                         e->u.path.type_name[cl] == '_' &&
-                         e->u.path.type_name[cl + 1] == '_')) {
+                    if (type_path_is_ident(e->u.path.type_name,
+                                           e->u.path.type_len, containers[ci])) {
                         ctn = containers[ci];
                         ctl = cl;
                         break;
@@ -11091,7 +11162,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                             break;
                         }
                         RsSpan sp = e->span;
-                        RsExpr *from_arg9 = (RS_STR_EQ(ctn, ctl, "String") &&
+                        bool string_ctor = type_name_is_string_like(ctn, ctl);
+                        RsExpr *from_arg9 = (string_ctor &&
                                              pcml == 4 && e->u.path.args.count == 1)
                             ? e->u.path.args.items[0] : NULL;
                         const char *nm = ctx->mod->structs[csid].name;
@@ -11127,17 +11199,13 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if (e->u.path.is_call && e->u.path.args.count >= 1) {
                 static const char *const containers[] = {
-                    "Vec", "VecDeque", "String", "HashMap", "BTreeMap"
+                    "Vec", "VecDeque", "String", "OsString", "HashMap", "BTreeMap"
                 };
                 bool container_call = false;
                 for (size_t ci = 0;
                      ci < sizeof(containers) / sizeof(containers[0]); ci++) {
-                    size_t cl = strlen(containers[ci]);
-                    if ((rs_slice_eq(e->u.path.type_name, e->u.path.type_len, containers[ci], cl)) ||
-                        (e->u.path.type_len > cl + 2 &&
-                         memcmp(e->u.path.type_name, containers[ci], cl) == 0 &&
-                         e->u.path.type_name[cl] == '_' &&
-                         e->u.path.type_name[cl + 1] == '_')) {
+                    if (type_path_is_ident(e->u.path.type_name,
+                                           e->u.path.type_len, containers[ci])) {
                         container_call = true;
                         break;
                     }
@@ -11940,7 +12008,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 else if (RS_STR_EQ(tn, tl, "i32")) { pty = RS_TY_I32; val = is_max ? 2147483647LL : -2147483648LL; }
                 else if (RS_STR_EQ(tn, tl, "i64")) { pty = RS_TY_I64; val = is_max ? INT64_MAX : INT64_MIN; }
                 else if (RS_STR_EQ(tn, tl, "isize")) { pty = RS_TY_ISIZE; val = is_max ? INT64_MAX : INT64_MIN; }
-                else if (RS_STR_EQ(tn, tl, "char")) { pty = RS_TY_U32; val = is_max ? 0x10FFFF : 0; }
+                else if (RS_STR_EQ(tn, tl, "char")) { pty = RS_TY_CHAR; val = is_max ? 0x10FFFF : 0; }
                 if (pty != RS_TY_INFER) {
                     e->kind = RS_EXPR_INT;
                     e->type = pty;
@@ -13023,6 +13091,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
 
                 } else if (is_cmd9 && RS_STR_EQ(mn9, ml9, "arg")) {
 
+                    for (size_t ai9 = 0; ai9 < e->u.method_call.args.count; ai9++)
+
+                        check_expr(ctx, e->u.method_call.args.items[ai9]);
                     e->type = RS_TY_STRUCT;
 
                     e->struct_id = mrecv->struct_id;
@@ -13268,7 +13339,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const RsStructDef *csd = &ctx->mod->structs[mrecv->struct_id];
             if (type_name_starts_with_ident(csd->name, csd->name_len, "Vec") ||
                 type_name_starts_with_ident(csd->name, csd->name_len, "VecDeque") ||
-                type_name_starts_with_ident(csd->name, csd->name_len, "String") ||
+                type_name_is_string_like(csd->name, csd->name_len) ||
                 type_name_starts_with_ident(csd->name, csd->name_len, "SmallVec")) {
                 e->type = mrecv->type;
                 e->struct_id = mrecv->struct_id;
@@ -15963,7 +16034,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const RsStructDef *csd = &ctx->mod->structs[recv->struct_id];
             if (type_name_starts_with_ident(csd->name, csd->name_len, "Vec") ||
                 type_name_starts_with_ident(csd->name, csd->name_len, "VecDeque") ||
-                type_name_starts_with_ident(csd->name, csd->name_len, "String") ||
+                type_name_is_string_like(csd->name, csd->name_len) ||
                 type_name_starts_with_ident(csd->name, csd->name_len, "SmallVec")) {
                 e->type = recv->type;
                 e->struct_id = recv->struct_id;
@@ -16384,7 +16455,6 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
             if (is_map_container &&
-                type_name_starts_with_ident(csd->name, csd->name_len, "HashMap") &&
                 RS_STR_EQ(cmn, cml, "entry") &&
                 e->u.method_call.args.count == 1) {
                 RsTypeKind kt = csd->template_arg_count >= 1
@@ -16432,8 +16502,6 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
             if (is_map_container &&
-                type_name_starts_with_ident(csd->name, csd->name_len,
-                                            "HashMap") &&
                 e->u.method_call.args.count == 0 &&
                 ((RS_STR_EQ(cmn, cml, "len")) ||
                  (RS_STR_EQ(cmn, cml, "is_empty")) ||
@@ -16454,8 +16522,6 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
             if (is_map_container &&
-                type_name_starts_with_ident(csd->name, csd->name_len,
-                                            "HashMap") &&
                 ((RS_STR_EQ(cmn, cml, "insert") &&
                   e->u.method_call.args.count == 2) ||
                  (RS_STR_EQ(cmn, cml, "contains_key") &&
@@ -16466,7 +16532,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                   e->u.method_call.args.count == 1) ||
                  (RS_STR_EQ(cmn, cml, "get_mut") &&
                   e->u.method_call.args.count == 1))) {
-                /* HashMap<K, V> method typing: derive K/V from the
+                /* Map<K, V> method typing: derive K/V from the
                  * instance when known, else from the arguments, and
                  * refine the receiver to the concrete instance. */
                 RsTypeKind kt9 = RS_TY_INFER;
@@ -17039,7 +17105,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = -1;
             break;
         }
-        if (recv->type == RS_TY_U32 &&
+        if ((recv->type == RS_TY_U32 || recv->type == RS_TY_CHAR) &&
             RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len, "encode_utf8") &&
             e->u.method_call.args.count == 1) {
             const RsExpr *dst = e->u.method_call.args.items[0];
@@ -17773,7 +17839,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         if (e->u.method_call.args.count == 0 &&
             ((RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len, "to_string")) ||
-             (RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len, "into_owned"))) &&
+             (RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len, "into_owned")) ||
+             (RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len, "to_string_lossy"))) &&
             !find_receiver_method(ctx, recv, e->u.method_call.name,
                                   e->u.method_call.name_len)) {
             int ssid = rs_find_struct(ctx->mod, "String", 6);
@@ -18600,7 +18667,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const RsStructDef *rsd9 = &ctx->mod->structs[recv->struct_id];
             bool is_vec9 = type_name_starts_with_ident(rsd9->name, rsd9->name_len, "Vec") ||
 
-                type_name_starts_with_ident(rsd9->name, rsd9->name_len, "String");
+                type_name_is_string_like(rsd9->name, rsd9->name_len);
 
             if (is_vec9 && rsd9->is_instance && rsd9->template_arg_count >= 1) {
                 const char *en9 = rs_type_name(rsd9->template_args[0]);
@@ -19108,7 +19175,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (e->u.method_call.args.count == 0 &&
                 recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
                 (size_t)recv->struct_id < ctx->mod->struct_count &&
-                RS_STR_PREFIX(ctx->mod->structs[recv->struct_id].name, ctx->mod->structs[recv->struct_id].name_len, "String") &&
+                type_name_is_string_like(ctx->mod->structs[recv->struct_id].name,
+                                         ctx->mod->structs[recv->struct_id].name_len) &&
                 ((RS_STR_EQ(mn, ml, "len")) ||
                  (RS_STR_EQ(mn, ml, "is_empty")))) {
                 /* String len/is_empty are lowered via strlen in method(). */
@@ -19831,6 +19899,21 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                 }
             }
             check_expr(ctx, s->u.let_s.init);
+            {
+                RsTypeKind it = s->u.let_s.init->type;
+                bool ann_known = ty != RS_TY_INFER && !rs_type_is_unresolved(ty);
+                bool init_known = it != RS_TY_INFER && !rs_type_is_unresolved(it);
+                bool init_bool_lit = s->u.let_s.init->kind == RS_EXPR_BOOL;
+                bool init_num_lit = s->u.let_s.init->kind == RS_EXPR_INT ||
+                                    s->u.let_s.init->kind == RS_EXPR_FLOAT;
+                if (ann_known && init_known &&
+                    ((ty == RS_TY_BOOL && init_num_lit) ||
+                     (ty >= RS_TY_I8 && ty <= RS_TY_F128 && init_bool_lit))) {
+                    rs_check_error_at(s->span.line, s->span.col,
+                                      "mismatched types: expected %s, found %s",
+                                      rs_type_name(ty), rs_type_name(it));
+                }
+            }
             if ((ty == RS_TY_STRUCT || ty == RS_TY_ENUM) && sid >= 0 &&
                 s->u.let_s.init->type == ty && s->u.let_s.init->struct_id >= 0 &&
                 s->u.let_s.init->struct_id != sid) {

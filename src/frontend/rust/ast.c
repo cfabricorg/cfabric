@@ -548,7 +548,7 @@ static const RsTypeNameEntry k_prim_type_names[] = {
     RS_TY_ENTRY("i128",  RS_TY_I128),
     RS_TY_ENTRY("u128",  RS_TY_U128),
     RS_TY_ENTRY("bool",  RS_TY_BOOL),
-    RS_TY_ENTRY("char",  RS_TY_U32),
+    RS_TY_ENTRY("char",  RS_TY_CHAR),
     RS_TY_ENTRY("isize", RS_TY_ISIZE),
     RS_TY_ENTRY("usize", RS_TY_USIZE),
 };
@@ -656,6 +656,7 @@ const char *rs_type_name(RsTypeKind kind) {
     case RS_TY_U8:    return "u8";
     case RS_TY_U16:   return "u16";
     case RS_TY_U32:   return "u32";
+    case RS_TY_CHAR:  return "char";
     case RS_TY_U64:   return "u64";
     case RS_TY_USIZE: return "usize";
     case RS_TY_I128:  return "i128";

@@ -18,6 +18,9 @@ int cfpkg_cmd_remove(int argc, char **argv);
 int cfpkg_cmd_dist(int argc, char **argv);
 int cfpkg_cmd_package(int argc, char **argv);
 int cfpkg_cmd_install(int argc, char **argv, const char *argv0);
+int cfpkg_cmd_fetch(int argc, char **argv);
+int cfpkg_cmd_update(int argc, char **argv);
+int cfpkg_cmd_publish(int argc, char **argv);
 int cfpkg_cmd_import_cargo(int argc, char **argv);
 
 #endif

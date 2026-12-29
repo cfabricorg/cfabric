@@ -23,8 +23,50 @@ void rust_set_part(int index, int count) {
     rs_set_part(index, count);
 }
 
+static char **s_env_dep_names;
+static size_t s_env_dep_count;
+static size_t s_env_dep_cap;
+
+void rs_env_dep_reset(void) {
+    for (size_t i = 0; i < s_env_dep_count; i++) free(s_env_dep_names[i]);
+    free(s_env_dep_names);
+    s_env_dep_names = NULL;
+    s_env_dep_count = 0;
+    s_env_dep_cap = 0;
+}
+
+void rs_env_dep_record(const char *name) {
+    const char *depfile = getenv("CF_RUST_ENV_DEPFILE");
+    if (!depfile || !*depfile || !name || !*name) return;
+    for (size_t i = 0; i < s_env_dep_count; i++)
+        if (!strcmp(s_env_dep_names[i], name)) return;
+    if (s_env_dep_count == s_env_dep_cap) {
+        size_t cap = s_env_dep_cap ? s_env_dep_cap * 2 : 8;
+        char **grown = (char **)realloc(s_env_dep_names, cap * sizeof(*grown));
+        if (!grown) return;
+        s_env_dep_names = grown;
+        s_env_dep_cap = cap;
+    }
+    size_t len = strlen(name);
+    char *copy = (char *)malloc(len + 1);
+    if (!copy) return;
+    memcpy(copy, name, len + 1);
+    s_env_dep_names[s_env_dep_count++] = copy;
+}
+
+void rs_env_dep_write(void) {
+    const char *depfile = getenv("CF_RUST_ENV_DEPFILE");
+    if (!depfile || !*depfile || !s_env_dep_count) return;
+    FILE *f = fopen(depfile, "a");
+    if (!f) return;
+    for (size_t i = 0; i < s_env_dep_count; i++)
+        fprintf(f, "%s\n", s_env_dep_names[i]);
+    fclose(f);
+}
+
 void rust_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
+    rs_env_dep_reset();
     cf_micro_diag_set_source("rust", path, source);
     RsModule mod;
     rs_module_init(&mod);
@@ -32,6 +74,12 @@ void rust_compile_pipeline(const char *source, const char *path) {
     const char *tr9 = getenv("CF_RUST_TRACE");
     if (tr9 && *tr9) { fprintf(stderr, "TRACE parse-start %s\n", path); fflush(stderr); }
     rs_parse_program(source, path, &mod);
+    rs_env_dep_write();
+    const char *dump_ast = getenv("CF_RUST_DUMP_AST");
+    if (dump_ast && *dump_ast) {
+        rs_ast_dump(&mod, stdout);
+        fflush(stdout);
+    }
     if (tr9 && *tr9) { fprintf(stderr, "TRACE parse-done\n"); fflush(stderr); }
     rs_mono_module(&mod);
     if (tr9 && *tr9) { fprintf(stderr, "TRACE mono-done\n"); fflush(stderr); }
@@ -66,6 +114,8 @@ void rust_compile_pipeline(const char *source, const char *path) {
     cf_reset_ir();
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
+    const char *meta_out = getenv("CF_RUST_META_OUT");
+    if (meta_out && *meta_out) rs_emit_crate_metadata(&mod, meta_out);
     rs_lower_module(&mod, path);
     rs_module_free(&mod);
     cf_micro_diag_clear_source();

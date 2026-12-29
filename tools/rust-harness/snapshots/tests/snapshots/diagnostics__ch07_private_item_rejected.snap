@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/ch07_private_item_rejected.rs:2: rust: unresolved import 'a::hidden' (item 'hidden' is private)
+    use a::hidden;
+    ^

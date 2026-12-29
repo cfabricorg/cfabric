@@ -1,0 +1,8 @@
+---
+source: cfpkg-snap/tests/cfpkg.rs
+expression: value
+---
+status: Some(1)
+--- stdout ---
+--- stderr ---
+cfpkg: error: <tmp>/cfabric.toml:2:8: error: invalid package name 'bad name' (expected 1-64 characters: letters, digits, '_' or '-', not starting with '-')

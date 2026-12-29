@@ -889,6 +889,49 @@ static const char *online_env_or(const char *name, const char *fallback) {
     return value && value[0] ? value : fallback;
 }
 
+static void registry_env_name(const char *registry, const char *suffix,
+                              char *out, size_t out_size) {
+    size_t pos = 0;
+    int n = snprintf(out, out_size, "CFPKG_REGISTRY_");
+    if (n < 0) { out[0] = '\0'; return; }
+    pos = (size_t)n;
+    if (registry) {
+        for (const char *p = registry; *p && pos + 2 < out_size; p++) {
+            char c = *p;
+            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+            else if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+                c = '_';
+            out[pos++] = c;
+        }
+    }
+    snprintf(out + pos, out_size - pos, "_%s", suffix);
+}
+
+static const char *registry_setting(const char *registry, const char *suffix,
+                                    const char *global_env,
+                                    const char *fallback) {
+    if (registry && registry[0] && strcmp(registry, "crates-io") != 0 &&
+        strcmp(registry, "crates.io") != 0) {
+        char name[160];
+        registry_env_name(registry, suffix, name, sizeof(name));
+        const char *value = getenv(name);
+        if (value && value[0]) return value;
+    }
+    return online_env_or(global_env, fallback);
+}
+
+static const char *registry_token(const char *registry) {
+    if (!registry || !registry[0]) return NULL;
+    char name[160];
+    registry_env_name(registry, "TOKEN", name, sizeof(name));
+    const char *token = getenv(name);
+    if ((!token || !token[0]) &&
+        (!strcmp(registry, "crates-io") || !strcmp(registry, "crates.io"))) {
+        token = getenv("CFPKG_REGISTRY_TOKEN");
+    }
+    return token && token[0] ? token : NULL;
+}
+
 static char *online_join_url(const char *base, const char *relative) {
     size_t bl = strlen(base), rl = strlen(relative);
     char *out = (char *)malloc(bl + rl + 2);
@@ -915,7 +958,8 @@ static void online_sparse_index_path(const char *name, char *out,
                  name[3], name);
 }
 
-static int online_fetch_url_text(const char *url, char **out, size_t *length,
+static int online_fetch_url_text(const char *url, const char *registry,
+                                 char **out, size_t *length,
                                  char *error, size_t error_size) {
     if (!strncmp(url, "file://", 7)) {
         char *path = src_dup_str(url + 7);
@@ -928,10 +972,21 @@ static int online_fetch_url_text(const char *url, char **out, size_t *length,
         return rc;
     }
     const char *curl = online_env_or("CFPKG_CURL", "curl");
-    char *argv[] = {(char *)curl, (char *)"-fsSL",
-                    (char *)"--connect-timeout", (char *)"20",
-                    (char *)"--max-time", (char *)"120",
-                    (char *)url, NULL};
+    const char *token = registry_token(registry);
+    char header[1024];
+    if (token)
+        snprintf(header, sizeof(header), "Authorization: Bearer %s", token);
+    char *argv[12];
+    size_t ai = 0;
+    argv[ai++] = (char *)curl;
+    argv[ai++] = (char *)"-fsSL";
+    argv[ai++] = (char *)"--connect-timeout";
+    argv[ai++] = (char *)"20";
+    argv[ai++] = (char *)"--max-time";
+    argv[ai++] = (char *)"120";
+    if (token) { argv[ai++] = (char *)"-H"; argv[ai++] = header; }
+    argv[ai++] = (char *)url;
+    argv[ai] = NULL;
     int status = cfpkg_run_capture(argv, out, length);
     if (status != 0) {
         free(*out);
@@ -944,7 +999,8 @@ static int online_fetch_url_text(const char *url, char **out, size_t *length,
     return 0;
 }
 
-static int online_fetch_url_file(const char *url, const char *dest,
+static int online_fetch_url_file(const char *url, const char *registry,
+                                 const char *dest,
                                  char *error, size_t error_size) {
     if (!strncmp(url, "file://", 7)) {
         char *path = src_dup_str(url + 7);
@@ -962,12 +1018,24 @@ static int online_fetch_url_file(const char *url, const char *dest,
         return rc;
     }
     const char *curl = online_env_or("CFPKG_CURL", "curl");
+    const char *token = registry_token(registry);
+    char header[1024];
+    if (token)
+        snprintf(header, sizeof(header), "Authorization: Bearer %s", token);
     (void)unlink(dest);
-    char *argv[] = {(char *)curl, (char *)"-fsSL",
-                    (char *)"--connect-timeout", (char *)"20",
-                    (char *)"--max-time", (char *)"300",
-                    (char *)"-o", (char *)dest,
-                    (char *)url, NULL};
+    char *argv[14];
+    size_t ai = 0;
+    argv[ai++] = (char *)curl;
+    argv[ai++] = (char *)"-fsSL";
+    argv[ai++] = (char *)"--connect-timeout";
+    argv[ai++] = (char *)"20";
+    argv[ai++] = (char *)"--max-time";
+    argv[ai++] = (char *)"300";
+    if (token) { argv[ai++] = (char *)"-H"; argv[ai++] = header; }
+    argv[ai++] = (char *)"-o";
+    argv[ai++] = (char *)dest;
+    argv[ai++] = (char *)url;
+    argv[ai] = NULL;
     int status = cfpkg_run_process(argv);
     if (status != 0) {
         (void)unlink(dest);
@@ -1139,10 +1207,11 @@ static int online_hash_equals(const char *actual, const char *expected) {
 }
 
 static int online_registry_metadata(const char *pkg_name, const char *req,
+                                    const char *registry,
                                     char **out_version, char **out_cksum,
                                     char *error, size_t error_size) {
-    const char *index_base =
-        online_env_or("CFPKG_INDEX_URL", "https://index.crates.io");
+    const char *index_base = registry_setting(
+        registry, "INDEX_URL", "CFPKG_INDEX_URL", "https://index.crates.io");
     char sparse[512];
     online_sparse_index_path(pkg_name, sparse, sizeof(sparse));
     char *url = online_join_url(index_base, sparse);
@@ -1182,7 +1251,9 @@ static int online_registry_metadata(const char *pkg_name, const char *req,
     }
     char *text = NULL;
     size_t text_len = 0;
-    if (cfpkg_is_regular_file(cache_file)) {
+    const char *refresh_env = getenv("CFPKG_IGNORE_LOCK");
+    int refresh = refresh_env && refresh_env[0] && strcmp(refresh_env, "0") != 0;
+    if (cfpkg_is_regular_file(cache_file) && !refresh) {
         if (cfpkg_read_file(cache_file, &text, &text_len, error, error_size) != 0) {
             free(cache_file);
             free(cache_dir);
@@ -1190,7 +1261,7 @@ static int online_registry_metadata(const char *pkg_name, const char *req,
             return -1;
         }
     } else {
-        if (online_fetch_url_text(url, &text, &text_len, error, error_size) != 0) {
+        if (online_fetch_url_text(url, registry, &text, &text_len, error, error_size) != 0) {
             free(cache_file);
             free(cache_dir);
             free(url);
@@ -1248,7 +1319,8 @@ static int online_registry_metadata(const char *pkg_name, const char *req,
 }
 
 static int online_registry_archive(const char *pkg_name, const char *version,
-                                   const char *cksum, char **out_path,
+                                   const char *registry, const char *cksum,
+                                   char **out_path,
                                    char *error, size_t error_size) {
     char *home = cfpkg_home_dir();
     if (!home) {
@@ -1298,8 +1370,9 @@ static int online_registry_archive(const char *pkg_name, const char *version,
     char relative[512];
     int rn = snprintf(relative, sizeof(relative), "%s/%s-%s.crate", pkg_name,
                       pkg_name, version);
-    const char *crates_base =
-        online_env_or("CFPKG_CRATES_URL", "https://static.crates.io/crates");
+    const char *crates_base = registry_setting(
+        registry, "CRATES_URL", "CFPKG_CRATES_URL",
+        "https://static.crates.io/crates");
     char *url = rn > 0 && (size_t)rn < sizeof(relative)
                     ? online_join_url(crates_base, relative) : NULL;
     if (!url) {
@@ -1308,7 +1381,7 @@ static int online_registry_archive(const char *pkg_name, const char *version,
         src_error(error, error_size, "out of memory");
         return -1;
     }
-    if (online_fetch_url_file(url, tmp, error, error_size) != 0) {
+    if (online_fetch_url_file(url, registry, tmp, error, error_size) != 0) {
         free(url);
         free(tmp);
         free(dest);
@@ -1371,6 +1444,8 @@ static void lock_lookup_candidate(const char *workspace_base,
                                   LockedCandidate *out) {
     out->version = NULL;
     out->path = NULL;
+    const char *ignore = getenv("CFPKG_IGNORE_LOCK");
+    if (ignore && ignore[0] && strcmp(ignore, "0") != 0) return;
     if (!workspace_base || !pkg_name) return;
     char *lock_path = src_join(workspace_base, "cfpkg.lock");
     if (!lock_path) return;
@@ -1485,6 +1560,35 @@ static int resolve_registry(const char *workspace_base,
             }
         }
         free(root);
+    }
+    const char *ignore_lock = getenv("CFPKG_IGNORE_LOCK");
+    if (ignore_lock && ignore_lock[0] && strcmp(ignore_lock, "0") != 0 &&
+        online_enabled()) {
+        char *fv = NULL, *fc = NULL, *fp = NULL, *fr = NULL;
+        char ferr[384];
+        ferr[0] = '\0';
+        if (online_registry_metadata(pkg_name, req, dep->registry, &fv, &fc,
+                                     ferr, sizeof(ferr)) == 0 &&
+            online_registry_archive(pkg_name, fv, dep->registry, fc, &fp,
+                                    ferr, sizeof(ferr)) == 0) {
+            ArchiveCandidate ac;
+            memset(&ac, 0, sizeof(ac));
+            ac.path = fp;
+            ac.version = fv;
+            if (extract_archive_candidate(&ac, pkg_name, &fr, ferr,
+                                          sizeof(ferr)) == 0) {
+                if (check_tree_no_symlinks(fr, error, error_size) == 0 &&
+                    verify_cargo_checksum(fr, error, error_size) == 0) {
+                    free(fv); free(fc); free(fp);
+                    free(locked.version); free(locked.path);
+                    *out_root = fr;
+                    return 0;
+                }
+                char ignored[128];
+                (void)cfpkg_remove_tree(fr, ignored, sizeof(ignored));
+            }
+        }
+        free(fv); free(fc); free(fp);
     }
     char exact_req[256];
     const char *effective_req = req;
@@ -1610,12 +1714,14 @@ static int resolve_registry(const char *workspace_base,
         char *fetched_cksum = NULL;
         char fetch_error[384];
         fetch_error[0] = '\0';
-        if (online_registry_metadata(pkg_name, effective_req, &fetched_version,
+        if (online_registry_metadata(pkg_name, effective_req, dep->registry,
+                                     &fetched_version,
                                      &fetched_cksum, fetch_error,
                                      sizeof(fetch_error)) == 0) {
             char *fetched_path = NULL;
             if (online_registry_archive(pkg_name, fetched_version,
-                                        fetched_cksum, &fetched_path,
+                                        dep->registry, fetched_cksum,
+                                        &fetched_path,
                                         fetch_error, sizeof(fetch_error)) == 0) {
                 ArchiveCandidate online_archive;
                 memset(&online_archive, 0, sizeof(online_archive));
@@ -1838,18 +1944,93 @@ static int resolve_git(const char *workspace_base, const char *manifest_dir,
             free(cargo_home);
         }
     }
+    const char *spec = dep->git_rev ? dep->git_rev :
+                       (dep->git_tag ? dep->git_tag :
+                        (dep->git_branch ? dep->git_branch : NULL));
+    if (!best.root && online_enabled()) {
+        char *home = cfpkg_home_dir();
+        if (home) {
+            CfPkgSha256 sha;
+            cfpkg_sha256_init(&sha);
+            cfpkg_sha256_update(&sha, dep->git, strlen(dep->git));
+            if (spec) cfpkg_sha256_update(&sha, spec, strlen(spec));
+            unsigned char digest[32];
+            cfpkg_sha256_final(&sha, digest);
+            char hex[65];
+            cfpkg_sha256_hex(digest, hex);
+            hex[16] = '\0';
+            char *checkouts = src_join(home, "git/checkouts");
+            char *dest = checkouts ? src_join(checkouts, hex) : NULL;
+            int reusable = 0;
+            if (dest && cfpkg_is_directory(dest)) {
+                char *head_existing = NULL;
+                if (git_rev_parse(dest, "HEAD", &head_existing, error,
+                                  error_size) == 0) {
+                    if (!spec) {
+                        reusable = 1;
+                    } else {
+                        char *wanted_existing = NULL;
+                        if (git_rev_parse(dest, spec, &wanted_existing, error,
+                                          error_size) == 0 &&
+                            !strcmp(head_existing, wanted_existing))
+                            reusable = 1;
+                        free(wanted_existing);
+                    }
+                }
+                free(head_existing);
+            }
+            if (!reusable && checkouts && dest) {
+                char rm_error[128];
+                (void)cfpkg_remove_tree(dest, rm_error, sizeof(rm_error));
+                size_t tmplen = strlen(dest) + 40;
+                char *tmp = (char *)malloc(tmplen);
+                if (tmp) snprintf(tmp, tmplen, "%s.tmp.%ld", dest,
+                                  (long)getpid());
+                if (tmp) {
+                    char ignored[128];
+                    (void)cfpkg_remove_tree(tmp, ignored, sizeof(ignored));
+                    if (cfpkg_mkdir_p(checkouts, error, error_size) == 0) {
+                        char *clone_args[] = {
+                            (char *)"git", (char *)"-c",
+                            (char *)"core.hooksPath=/dev/null",
+                            (char *)"-c", (char *)"core.fsmonitor=false",
+                            (char *)"clone", (char *)"--quiet",
+                            (char *)dep->git, tmp, NULL};
+                        int st = cfpkg_run_process(clone_args);
+                        if (st == 0 && spec) {
+                            char *co_args[] = {
+                                (char *)"git", (char *)"-C", tmp,
+                                (char *)"checkout", (char *)"--quiet",
+                                (char *)"--detach", (char *)spec, NULL};
+                            st = cfpkg_run_process(co_args);
+                        }
+                        if (st == 0 && rename(tmp, dest) == 0) {
+                            reusable = 1;
+                        } else if (st != 0) {
+                            src_error(error, error_size,
+                                      "failed to fetch git dependency '%s' from '%s'",
+                                      dep->name, dep->git);
+                        }
+                    }
+                    free(tmp);
+                }
+            }
+            if (reusable)
+                best.root = src_dup_str(dest);
+            free(dest);
+            free(checkouts);
+            free(home);
+        }
+    }
     if (!best.root) {
         src_error(error, error_size,
                   "git dependency '%s' is not available offline; "
-                  "use a local git checkout/cache (network fetch is disabled)",
+                  "use a local git checkout/cache or allow network fetch",
                   dep->name);
         free(best.version);
         free(pkg_name);
         return -1;
     }
-    const char *spec = dep->git_rev ? dep->git_rev :
-                       (dep->git_tag ? dep->git_tag :
-                        (dep->git_branch ? dep->git_branch : NULL));
     char *head = NULL;
     if (git_rev_parse(best.root, "HEAD", &head, error, error_size) != 0) {
         free(best.root);

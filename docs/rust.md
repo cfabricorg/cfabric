@@ -85,10 +85,19 @@ top signatures are runtime assertion failures, crashes
 
 Known gaps surfaced by ctrs, in rough order of impact:
 
-- `String` stores just a data pointer and its length is recovered with
-  `strlen`, so slicing (`&s[..]`) and embedded NULs are partial.
-- `std::env::vars_os`/`var_os` iteration and `std::process::Command`
-  are not implemented.
+- `String` carries an explicit stored length; embedded NULs survive
+  `String::from`, slicing, `len`, byte access, and formatted output. Output is
+  written by byte length rather than `%s`, so NUL bytes are preserved.
+- `String::from_utf8`, `str::from_utf8`, `String::from_utf8_unchecked`,
+  `String::from_utf8_lossy`, and `OsString::to_string_lossy` use a shared
+  runtime UTF-8 validator; owned conversions preserve byte lengths and lossy
+  conversions replace each maximal invalid subsequence with U+FFFD.
+- `std::env::vars`/`vars_os` iteration, `var_os` with a distinct `OsString`
+  type, `OsString::to_string_lossy`, fully-qualified std type paths such as
+  `std::collections::HashMap::<K, V>::new()`, and `std::process::Command`
+  output capture now work and are checked against rustc in the oracle suite.
+- `BTreeMap` shares the map runtime storage but does not yet preserve sorted
+  key order for multi-entry debug/iteration.
 - Generic `Deref<Target = U>` bound inference and HRTB trait-object
   dispatch are incomplete.
 - DST struct definitional coatings (unsized trailing fields) are not
@@ -250,8 +259,16 @@ cfpkg task rust-snap       # full diagnostic stderr snapshots (insta)
 cfpkg task rust-inline     # AST snapshots (expect-test)
 cfpkg task rust-proptest   # generated programs, determinism, type errors
 cfpkg task cfpkg-snap      # cfpkg CLI/manifest/import snapshots
+cfpkg task rust-oracle     # cfabric vs rustc differential validation
+cfpkg task cfpkg-oracle    # cfpkg vs Cargo feature/metadata/test comparison
+cfpkg task rust-feedback   # fast snapshot/proptest/oracle gate
 cfpkg task rust-harness    # all of the above plus cfpkg slow suites
 ```
+
+Cargo and rustc are intentionally required for validation: Cargo builds the
+harness crates and serves as cfpkg's package/build oracle, and rustc is the
+reference compiler used to compare cfabric acceptance, rejection and runtime
+output.
 
 Set `CF_RUST_DUMP_AST=1` to print the parsed AST to stdout before lowering.
 Current harness fixtures under `tools/rust-harness/cases/diagnostics/` cover
@@ -260,6 +277,13 @@ a `RefCell::borrow_mut` double borrow is guarded at runtime rather than by the
 compile-time borrow checker (the book suite exercises the non-zero-exit
 behavior). The harness also caught missing `let` annotation and boolean
 binary-operand type checks, which are now diagnosed.
+
+## Library metadata artifacts
+
+Rust library objects emitted with `cfabric -c -o lib.o` include a deterministic
+`lib.o.cfrmeta` sidecar (`cfrmeta 1`, crate name, target arch, sorted active cfg
+list, function count). cfpkg validates the sidecar when building or reusing
+library objects and installs both files with `cfpkg install --lib`.
 
 ## Architecture
 
@@ -297,7 +321,7 @@ The lowerer declares all function signatures before emitting bodies, so forward 
 - **Generic `impl`s, auto-deref, closures & `tinyvec` support (Tiers 49–135)**: on-demand instantiation of inherent and trait generic `impl<T> Type<T>` blocks (including `Default`, `Deref`, `DerefMut`), array and slice generic metadata (`A::CAPACITY`, `A::Item`, `A::default()`, `&'a mut [T]` `elem_type_param`) preserved through structs, params, and enum variants, auto-deref on receivers/indexing/index-assignment via `deref_mut`/`deref` (preferring `deref` for read indexing), zero-cost monomorphization of inline closures (`||`, `|...|`, `move`, `&`/`&mut` param patterns) with trailing capture forwarding through both free and method calls, extended slice methods (`.as_slice()`/`.as_slice_mut()`, `.iter()`/`.iter_mut()`, `.map()`, `.for_each()`, `.get()`/`.get_mut()`, `.split_at()`/`.split_at_mut()`, `.drain()`, `.rotate_left()`/`.rotate_right()`, `.copy_from_slice()`/`.clone_from_slice()`/`.swap_with_slice()`), element-wise slice/array `==` and `!=`, empty slice `[]` coercion, `RS_UN_DEREF` on `RS_TY_SLICE`, unconditional block expression lowering, integer `.checked_add`/`.checked_sub`/`.checked_mul`/`.checked_div`/`.clone()`/`.try_into()` and enum `.expect()`, primitive `::MIN`/`::MAX`, bare `align_of`/`needs_drop`/`replace`/`drop`, value-form `core::mem::take`, bare `Some`/`None`/`Ok`/`Err` patterns and constructors, `&mut T` parameter reborrowing, `&slice[i]`/`&mut slice[i]` address-taking in direct IR, `array_vec!()` macro lowering, bare `..` `RangeFull` parsing, `#[should_panic]` / `#[ignore]` attributes (with `#[should_panic]` verified end-to-end across `--rust-test` and `cfpkg test`), and let-binding/constructor-arg generic struct inference. Verified against unmodified `Lokathor/tinyvec` v1.13.3: `cfpkg check`, `cfpkg check --features alloc`, a native arm64 smoke binary exercising `ArrayVec::<[i32; 4]>` (`new`, `push`, `len`, indexing, `pop().unwrap()`, `swap_remove`, `insert`, `remove`, `truncate`, `resize`, `clear`, `is_empty`), and **`cfpkg test` (7/7 default-feature unit tests passing, including `#[should_panic]`)** all run cleanly with exit code `0`.
 - **Conditional compilation & tests**: `#[cfg(feature = "name")]` (with `not`, `all`, `any`, and `test`), `--cfg <name[=value]>` on the cfabric CLI, and `#[test]` functions. `cfabric --rust-test` emits a small test entry point (`--list` or a test name) that `cfpkg test` uses to run each test in its own process.
 - **Book-era smart pointers and std surface**: real heap-cell `Rc`/`Weak` counts (clone/downgrade/upgrade/strong_count/weak_count), `RefCell` interior mutability with runtime mutable-borrow checks, `Mutex` locking and `Arc<Mutex<T>>`, custom `Deref` expression lowering, `thread::spawn`/`JoinHandle`, `mpsc` channels, `Send` rejection for moved `Rc` captures, `Box<Self>` → `Box<dyn Trait>` coercion, `HashMap` entry/indexing/debug support, `String::trim*`, `fs::read_to_string`, `stdin().read_line()`, `impl Fn(...) -> ...` return types, iterator `zip`/`chain`/`take`/`skip`/`split_whitespace` support, and trait method disambiguation.
-- **Compile-time environment**: `env!("NAME")` expands to the named process environment value (compile error if unset); `option_env!` is not supported yet.
+- **Compile-time environment**: `env!("NAME")` expands to the named process environment value (compile error if unset); `option_env!("NAME")` produces `Option<&str>` (`Some(value)` or `None`). Variables read by either macro are reported to cfpkg for fingerprint tracking.
 - **Items & abstractions**: `fn`, `const fn`, generic `fn<T>` / `fn<T: Trait>` (with instantiation-time trait-bound checking and `where T: Trait` clauses), generic `struct<T>` / `struct<T, const N: usize>` / `enum<T>` (with turbofish `Opt::<i32>::Some(x)` and concrete `impl Opt<i32>`), `Self` type inside `impl`, associated constants (`impl T { const C: i32 = ...; }`), built-in `Option<T>` / `Result<T, E>` prelude (with `.is_some()` / `.is_none()` / `.is_ok()` / `.is_err()` / `.unwrap()` / `.unwrap_or(d)`), endian conversions (`u32`/`u64::from_le_bytes`, `from_be_bytes`, `.to_le_bytes()`, `.to_be_bytes()`, with single-use `[u8; 4/8]` SROA forwarding), integer methods (`.wrapping_add` / `.wrapping_sub` / `.wrapping_mul` / `.wrapping_neg` / `.saturating_add` / `.saturating_sub` / `.rotate_left` / `.rotate_right` / `.swap_bytes` / `.abs` / `.clamp` / `.count_ones` / `.leading_zeros` / `.trailing_zeros` / `.min` / `.max`), `const`, `static`, `struct`, `enum`, `trait`, `impl` / `impl Trait for Type` (`self`, `&self`, `&mut self`), `pub`, inline `mod` / multi-file `mod foo;` / `use`, capturing & non-capturing closures (`let f = |a: i32| a + bias;`), `?` early-return propagation on tagged enums, `print!`, `println!`, `matches!`, `assert!`, `assert_eq!`, `assert_ne!`, byte literals `b'a'`, and byte-string literals `b"..."`.
 - **Ownership / safety**: Lexical scoping & shadowing, `mut` tracking, delayed single-assignment immutable `let`, branch-sensitive uninitialized-read checks, use after move for non-Copy structs, `&mut self` mutability enforcement, `&mut self` receiver/argument aliasing checks, and deterministic move-aware LIFO `Drop` / RAII destructors.
 - **HLS directives**: `#[hw]`, `#[pipeline]`, `#[unroll]`, `#[stream]`, and `cf_q8_8_mul` / `cf_q16_16_mul` / `cf_q15_sat_add`.
