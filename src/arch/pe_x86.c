@@ -1176,17 +1176,14 @@ int cf_x86_link_pe_files(const char *const *paths, int count, const char *out_pa
     g_cf.cli_flags &= ~CLI_HOSTED_EXE;
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
     for (int i = 0; i < count; i++) {
-        size_t n = strlen(paths[i]);
-        if (!((n >= 2 && !strcmp(paths[i] + n - 2, ".c")) ||
-              (n >= 2 && !strcmp(paths[i] + n - 2, ".i"))))
-            cf_die(0, "self-contained linking supports C sources only ('%s')", paths[i]);
+        CfLanguage language = cf_link_source_language(paths[i]);
         const char *src = cf_load_source(paths[i]);
         if (!src) {
             fprintf(stderr, "%s\n", g_cf.last_err);
             xg_free(&agg); g_cf.cli_flags = saved_flags;
             return 1;
         }
-        cf_frontend_compile(CF_LANG_C, src, paths[i]);
+        cf_frontend_compile(language, src, paths[i]);
         if (xg_snapshot_unit(&agg)) {
             xg_free(&agg); g_cf.cli_flags = saved_flags;
             return 1;
@@ -1959,13 +1956,10 @@ int cf_x86_link_elf_files(const char *const *paths, int count, const char *out_p
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
     if (shared) g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
     for (int i = 0; i < count; i++) {
-        size_t n = strlen(paths[i]);
-        if (!((n >= 2 && !strcmp(paths[i] + n - 2, ".c")) ||
-              (n >= 2 && !strcmp(paths[i] + n - 2, ".i"))))
-            cf_die(0, "self-contained linking supports C sources only ('%s')", paths[i]);
+        CfLanguage language = cf_link_source_language(paths[i]);
         const char *src = cf_load_source(paths[i]);
         if (!src) { fprintf(stderr, "%s\n", g_cf.last_err); xg_free(&agg); g_cf.cli_flags = saved; return 1; }
-        cf_frontend_compile(CF_LANG_C, src, paths[i]);
+        cf_frontend_compile(language, src, paths[i]);
         if (xg_snapshot_unit(&agg)) { xg_free(&agg); g_cf.cli_flags = saved; return 1; }
     }
     g_cf.cli_flags = saved;

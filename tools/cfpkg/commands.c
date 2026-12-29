@@ -1691,13 +1691,11 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             free(dep_packages);
             return 1;
         }
-        int native_edge = (!strcmp(manifest->language,"ts") ||
-                           !strcmp(manifest->language,"c") ||
-                           !strcmp(manifest->language,"python")) &&
-                          (!strcmp(dep_manifest->language,"c") ||
-                           !strcmp(dep_manifest->language,"python"));
-        native_edge |= (!strcmp(manifest->language, "swift") || !strcmp(manifest->language, "c")) &&
-                       !strcmp(dep_manifest->language, "objc");
+        /* Native C packages pass library sources to the selected compiler. */
+        int native_edge = !strcmp(manifest->language, "c") && !dep_manifest->is_proc_macro;
+        native_edge |= (!strcmp(manifest->language, "ts") || !strcmp(manifest->language, "python")) &&
+                       (!strcmp(dep_manifest->language, "c") || !strcmp(dep_manifest->language, "python"));
+        native_edge |= !strcmp(manifest->language, "swift") && !strcmp(dep_manifest->language, "objc");
         native_edge |= !strcmp(manifest->language, "objc") && !strcmp(dep_manifest->language, "c");
         if (strcmp(dep_manifest->language, manifest->language) != 0 && !native_edge) {
             errorf("dependency '%s' uses language '%s' (expected '%s' to match '%s')",

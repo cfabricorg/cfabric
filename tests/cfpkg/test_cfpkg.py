@@ -6725,6 +6725,48 @@ def test_import_swiftpm():
         assert dest.read_text() == expected
 
 
+def test_mixed_frontend_sources():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        manifest = root / "cfpkg.toml"
+        text = """[package]
+name = "mixed"
+version = "0.1.0"
+language = "c"
+
+[[bin]]
+name = "mixed"
+path = "main.c"
+extra-sources = ["a.cc", "b.py", "c.rs"]
+"""
+        manifest.write_text(text)
+        (root / "main.c").write_text(
+            "int twice(int); int plus(int); int inc(int);\n"
+            "int main(void) { return inc(plus(twice(19))) != 42; }\n")
+        (root / "a.cc").write_text('extern "C" int twice(int n) { return n+n; }\n')
+        (root / "b.py").write_text('@cfabric_export\ndef plus(n: i32) -> i32:\n    return n + 3\n')
+        (root / "c.rs").write_text('#[no_mangle]\npub extern "C" fn inc(n: i32) -> i32 { n + 1 }\n')
+        for cmd in ("check", "run"):
+            result = run([cmd], root)
+            assert result.returncode == 0, result
+        # Resolve one of the same inputs through the package graph.
+        dep = root / "mathlib"
+        (dep / "src").mkdir(parents=True)
+        (dep / "cfpkg.toml").write_text(
+            '[package]\nname="mathlib"\nversion="0.1.0"\nlanguage="python"\nkind="lib"\n')
+        (root / "b.py").rename(dep / "src/lib.py")
+        manifest.write_text(text.replace('"b.py", ', '') +
+                            '[dependencies]\nmathlib = { path = "mathlib" }\n')
+        result = run(["run"], root)
+        assert result.returncode == 0, result
+        (dep / "src/lib.py").rename(root / "b.py")
+        (root / "unknown.xyz").write_text("int inc(int n) { return n+1; }\n")
+        manifest.write_text(text.replace("c.rs", "unknown.xyz"))
+        for cmd in ("check", "build"):
+            result = run([cmd], root)
+            assert result.returncode and "unknown link source extension" in result.stderr, result
+
+
 def test_c_chapel_sources():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -6756,7 +6798,7 @@ extra-sources = ["helper.c", "math.chpl"]
         for bad in ("../math.chpl", "-flag.c", "main.c", "helper.c", "math.o"):
             manifest.write_text(text.replace("math.chpl", bad))
             result = run(["check"], root)
-            assert result.returncode and "C/Chapel source" in result.stderr, result
+            assert result.returncode and "extra source" in result.stderr, result
 
 
 def test_import_swiftpm_sources():
@@ -6842,6 +6884,7 @@ def main():
         test_import_swiftpm,
         test_import_swiftpm_sources,
         test_c_chapel_sources,
+        test_mixed_frontend_sources,
         test_frameworks,
         test_version,
         test_help,

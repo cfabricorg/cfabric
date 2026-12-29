@@ -112,9 +112,12 @@ extra = ["dep:alias", "util/feature-name"]
 ```
 
 For a native C executable using the default CFabric toolchain, list
-additional C and Chapel files in the binary's `extra-sources`. Use paths
-relative to the package root. Export Chapel procedures with `export proc`
-and declare their C signatures in the calling code.
+additional source files in the binary's `extra-sources` relative to the
+package root. The selected CFabric compiler infers each language from its
+extension and checks that the frontend was enabled at build time. The
+frontend must support native linking on the target. Export functions with
+a compatible calling convention and declare them in the C caller. For
+example, Chapel uses `export proc` and C++ uses `extern "C"`.
 
 ```toml
 [package]

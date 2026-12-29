@@ -3676,18 +3676,15 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         if (link_option_has_arg(inputs[i])) { i++; continue; }
         if (inputs[i][0] == '-' || is_link_artifact(inputs[i]) ||
             (g_cf.target_os == CF_OS_ZOS && cf_link_is_side_deck(inputs[i]))) continue;
-        const char *suffix = strrchr(inputs[i], '.');
-        bool c_source = suffix && (!strcmp(suffix, ".c") || !strcmp(suffix, ".i"));
+        /* Leave unrecognized linker inputs to the host linker. */
+        if (g_language == CF_LANG_AUTO && cf_frontend_extension(inputs[i]) == CF_LANG_AUTO)
+            continue;
         CfLanguage language = input_language(inputs[i]);
         if (language == CF_LANG_OBJC) objc_input = true;
         if (language == CF_LANG_TS) ts_input = true;
 #if defined(__APPLE__) && CF_FRONTEND_V
         if (language == CF_LANG_V) can_overlap = false;
 #endif
-        if (!c_source && language != CF_LANG_OBJC && language != CF_LANG_VALA && language != CF_LANG_V && language != CF_LANG_TS &&
-            language != CF_LANG_LUA && language != CF_LANG_RUBY && language != CF_LANG_FAB && language != CF_LANG_CHAPEL && language != CF_LANG_TYPED_FORTH && language != CF_LANG_HOLYC &&
-            language != CF_LANG_SWIFT && language != CF_LANG_ASM)
-            continue;
         if (language == CF_LANG_SWIFT) {
             swift_paths[swift_count++] = inputs[i];
             if (first_swift >= 0) {
@@ -5965,6 +5962,10 @@ static int run_cli(int argc, char **argv) {
         return link_native(link_inputs, link_count, out_path, shared, link_jobs);
     if (!(g_cf.cli_flags & CLI_HOSTED)) cf_pkg_config_load(g_cf.packages);
     if (link_mode && link_count > 0) {
+        /* Source checks should reject the same unknown suffixes as file links. */
+        if (g_language == CF_LANG_AUTO && (g_cf.cli_flags & CLI_EMIT_ONLY))
+            for (int i = 0; i < link_count; i++)
+                cf_link_source_language(link_inputs[i]);
         /* The parallel linker needs MAP_SHARED slab/arena mappings, which can
          * only be chosen before the fabric is initialised.  Default to a small
          * worker pool only when there is enough work to pay for the forks. */

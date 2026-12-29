@@ -211,20 +211,21 @@ bool cf_frontend_enabled(CfLanguage language) {
     }
 }
 
-/* Restrict native source links to frontends that emit a single object per input. */
+/* A link input must have a known suffix. Falling back to C here would
+ * silently compile unknown or misspelled source types as C. */
 CfLanguage cf_link_source_language(const char *path) {
-    const char *ext = strrchr(path, '.');
-    if (!ext) return CF_LANG_AUTO;
-    if (!strcmp(ext, ".c") || !strcmp(ext, ".i")) return CF_LANG_C;
-    if (!strcmp(ext, ".chpl")) return CF_LANG_CHAPEL;
-    if (!strcmp(ext, ".cc") || !strcmp(ext, ".cpp") || !strcmp(ext, ".cxx") ||
-        !strcmp(ext, ".c++") || !strcmp(ext, ".cp") || !strcmp(ext, ".C")) return CF_LANG_CPP;
-    return CF_LANG_AUTO;
+    CfLanguage lang = cf_frontend_extension(path);
+    if (lang == CF_LANG_AUTO)
+        cf_die(0, "unknown link source extension ('%s')", path);
+    return lang;
 }
 
 CfLanguage cf_frontend_extension(const char *path) {
     const char *suffix = path ? strrchr(path, '.') : NULL;
     if (suffix) {
+        /* Preserve the case-sensitive C++ aliases before matching .c. */
+        if (!strcmp(suffix, ".C") || !strcmp(suffix, ".c++") || !strcmp(suffix, ".cp"))
+            return CF_LANG_CPP;
         for (size_t i = 1; i < LANGUAGE_COUNT; i++) {
             for (size_t j = 0; languages[i].extensions[j]; j++) {
                 const char *ext = languages[i].extensions[j];

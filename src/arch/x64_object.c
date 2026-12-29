@@ -2032,11 +2032,10 @@ int cf_x64_link_elf_files(const char *const *paths, int count, const char *out_p
             }
             continue;
         }
-        if (cf_link_source_language(paths[i]) == CF_LANG_AUTO)
-            cf_die(0, "self-contained linking supports C, C++ or Chapel sources, ELF objects or archives ('%s')", paths[i]);
+        CfLanguage language = cf_link_source_language(paths[i]);
         const char *src = cf_load_source(paths[i]);
         if (!src) { fprintf(stderr, "%s\n", g_cf.last_err); x64_free_agg(&agg); g_cf.cli_flags = saved; return 1; }
-        cf_frontend_compile(cf_link_source_language(paths[i]), src, paths[i]);
+        cf_frontend_compile(language, src, paths[i]);
         if (x64_snapshot_unit(&agg)) { x64_free_agg(&agg); g_cf.cli_flags = saved; return 1; }
     }
     g_cf.cli_flags = saved;
@@ -3785,11 +3784,10 @@ int cf_x64_link_macho_files(const char *const *paths, int count, const char *out
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
     if (shared) g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
     for (int i = 0; i < count; i++) {
-        if (cf_link_source_language(paths[i]) == CF_LANG_AUTO)
-            cf_die(0, "self-contained linking supports C, C++ or Chapel sources only ('%s')", paths[i]);
+        CfLanguage language = cf_link_source_language(paths[i]);
         const char *src = cf_load_source(paths[i]);
         if (!src) { fprintf(stderr, "%s\n", g_cf.last_err); x64_free_agg(&agg); g_cf.cli_flags = saved; return 1; }
-        cf_frontend_compile(cf_link_source_language(paths[i]), src, paths[i]);
+        cf_frontend_compile(language, src, paths[i]);
         if (x64_snapshot_unit(&agg)) { x64_free_agg(&agg); g_cf.cli_flags = saved; return 1; }
     }
     g_cf.cli_flags = saved;

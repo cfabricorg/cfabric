@@ -36,6 +36,11 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
     int objc = !strcmp(lang, "objc");
     for (size_t i = 0; i < nodes; i++)
         if (!strcmp(graph->nodes[i].language, "objc")) objc = 1;
+    /* Objective-C needs the hosted driver, including for source-only packages. */
+    if (!strcmp(lang, "c")) for (size_t i = 0; i < extra; i++) {
+        const char *ext = strrchr(bin->extra_sources[i], '.');
+        if (ext && (!strcmp(ext, ".objc") || !strcmp(ext, ".m"))) objc = 1;
+    }
     if (multi && objc) {
         if (library || strcmp(backend, "native") ||
             (strcmp(lang, "objc") && strcmp(lang, "c") && strcmp(lang, "swift"))) {
@@ -44,18 +49,19 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
         }
         for (size_t i = 0; i < nodes; i++) {
             const char *dep = graph->nodes[i].language;
-            if (i != graph->root_index && strcmp(dep, "c") && strcmp(dep, "objc")) {
+            if (strcmp(lang, "c") && i != graph->root_index && strcmp(dep, "c") && strcmp(dep, "objc")) {
                 snprintf(error, size, "unsupported Objective-C dependency language '%s'", dep);
                 return 1;
             }
         }
     } else if (multi) {
         if (library || strcmp(backend, "native") || (strcmp(lang, "c") && strcmp(lang, "ts"))) {
-            snprintf(error, size, "native executable C/TypeScript + C/Python package linking is supported; %s/%s is not", lang, backend);
+            snprintf(error, size, "multi-package linking requires a native C or TypeScript executable, got %s/%s", lang, backend);
             return 1;
         }
         for (size_t i = 0; i < nodes; i++) {
-            if (i == graph->root_index) continue;
+            /* The self-contained C link dispatches each dependency by suffix. */
+            if (i == graph->root_index || !strcmp(lang, "c")) continue;
             if (strcmp(graph->nodes[i].language, "c") && strcmp(graph->nodes[i].language, "python")) {
                 snprintf(error, size, "cannot link dependency '%s' (%s) with %s yet", graph->nodes[i].package_name, graph->nodes[i].language, lang);
                 return 1;
@@ -110,7 +116,7 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
     if (multi) for (size_t i = 0; i < nodes; i++) {
         if (i == graph->root_index) continue;
         const CfPkgPackageNode *dep = &graph->nodes[i];
-        if (!r->check_only && !strcmp(dep->language, "python")) {
+        if (!r->check_only && !strcmp(lang, "ts") && !strcmp(dep->language, "python")) {
             /* The hosted linker accepts ELF/Mach-O objects, not Python text.
              * Compile explicit Python native-library exports in their own TU. */
             char dir[CFPKG_PATH_MAX];

@@ -552,7 +552,7 @@ static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
         if (!extract_string_array(ctx, extra->value, "bin.extra-sources",
                                   &bin->extra_sources, &bin->extra_source_count)) return 0;
         int is_c = !strcmp(manifest->language, "c");
-        const char *label = is_c ? "C/Chapel" : "Swift";
+        const char *label = is_c ? "extra" : "Swift";
         if (bin->extra_source_count >= 256) {
             fail(ctx, extra->line, extra->column, "at most 256 %s sources per binary", label);
             return 0;
@@ -560,8 +560,11 @@ static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
         for (size_t i = 0; i < bin->extra_source_count; i++) {
             const char *src = bin->extra_sources[i];
             const char *ext = strrchr(src, '.');
-            if (!valid_relative_path(src) || *src == '-' || !ext ||
-                (is_c ? (strcmp(ext, ".c") && strcmp(ext, ".chpl")) : strcmp(ext, ".swift"))) {
+            /* The selected compiler owns the frontend registry. Keep binary
+             * link inputs out of the source list even on ELF targets. */
+            if (!valid_relative_path(src) || *src == '-' || !ext || !ext[1] || strchr(ext, '/') ||
+                (!is_c && strcmp(ext, ".swift")) || !strcmp(ext, ".o") || !strcmp(ext, ".a") ||
+                !strcmp(ext, ".so") || !strcmp(ext, ".dylib")) {
                 fail(ctx, extra->line, extra->column, "invalid %s source '%s'", label, src);
                 return 0;
             }

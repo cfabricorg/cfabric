@@ -1767,14 +1767,6 @@ static bool elf_arm64_archive_cb(void *ctx, const char *path) {
 static int mx_merge_compile_files(const char *const *paths, int count, MachObject *acc,
                                   CfDwarf *dbg, bool allow_objects) {
     if (count <= 0) cf_die(0, "--link requires at least one input file");
-    for (int i = 0; i < count; i++) {
-        size_t n = strlen(paths[i]);
-        if (allow_objects && n >= 2 && (!strcmp(paths[i] + n - 2, ".o") ||
-                                        !strcmp(paths[i] + n - 2, ".a"))) continue;
-        if (cf_link_source_language(paths[i]) == CF_LANG_AUTO)
-            cf_die(0, "self-contained linking supports C, C++ or Chapel sources%s ('%s')",
-                   allow_objects ? ", ELF objects or archives" : "", paths[i]);
-    }
     mx_merge_init(acc);
     cf_dwarf_init(dbg);
     /* Linking object files without compiling a source TU must not inherit
@@ -1814,6 +1806,7 @@ static int mx_merge_compile_files(const char *const *paths, int count, MachObjec
             continue;
         }
         if (debug) cf_debug_begin(paths[i]);
+        CfLanguage language = cf_link_source_language(paths[i]);
         const char *source = cf_load_source(paths[i]);
         if (!source) {
             fprintf(stderr, "%s\n", g_cf.last_err);
@@ -1822,7 +1815,7 @@ static int mx_merge_compile_files(const char *const *paths, int count, MachObjec
             mx_merge_free(acc);
             return 1;
         }
-        cf_frontend_compile(cf_link_source_language(paths[i]), source, paths[i]);
+        cf_frontend_compile(language, source, paths[i]);
         MachObject tu;
         if (!macho_build_object(&tu)) {
             macho_free_object(&tu);

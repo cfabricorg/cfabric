@@ -1973,13 +1973,8 @@ int cf_rv64_link_files(const char *const *paths, int count, const char *out_path
             }
             continue;
         }
-        if (cf_link_source_language(paths[i]) == CF_LANG_AUTO) {
-            fprintf(stderr, "cfabric: self-contained linking supports C, C++ or Chapel sources, ELF objects or archives ('%s')\n",
-                    paths[i]);
-            cf_dwarf_free(&dbg); rv64_free_agg(&agg); g_cf.cli_flags = saved;
-            return 1;
-        }
         if (debug) cf_debug_begin(paths[i]);
+        CfLanguage language = cf_link_source_language(paths[i]);
         const char *src = cf_load_source(paths[i]);
         if (!src) {
             fprintf(stderr, "%s\n", g_cf.last_err);
@@ -1988,7 +1983,7 @@ int cf_rv64_link_files(const char *const *paths, int count, const char *out_path
             return 1;
         }
         uint32_t code_base = agg.code_len;
-        cf_frontend_compile(cf_link_source_language(paths[i]), src, paths[i]);
+        cf_frontend_compile(language, src, paths[i]);
         if (rv64_snapshot(&agg)) {
             if (debug) cf_debug_end();
             cf_dwarf_free(&dbg); rv64_free_agg(&agg); g_cf.cli_flags = saved;
