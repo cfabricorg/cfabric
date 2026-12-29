@@ -27,6 +27,27 @@ cases = {
               ["cvta.local.u64", ".local .align 16", "st.s32", "ld.s32"]),
     "external": ("static long f(long x) { return x * 2; } int main(void) { return f(17); }",
                  ["shl.b64", "[%cf_args + 0]"]),
+    "mma_slots": ("""#include "cf_cuda.h"
+        int f(void) {
+            unsigned long long one=0x3c003c003c003c00ULL;
+            unsigned long long two=0x4000400040004000ULL;
+            cf_cuda_mma_zero();
+            cf_cuda_mma_zero_at(1);
+            cf_cuda_mma_zero_at(15);
+            cf_cuda_mma_accum_f16_at(1,one,one,two);
+            cf_cuda_mma_accum_f16(one,one,one);
+            cf_cuda_mma_accum_bf16_at(15,two,two,two);
+            cf_cuda_mma_accum_f16_at(1,two,two,two);
+            int ok=0;
+            for (unsigned j=0;j<4;j++) {
+                if (cf_cuda_mma_read_at(1,j)==96.0f && cf_cuda_mma_read_at(15,j)==64.0f &&
+                    cf_cuda_mma_read_at(0,j)==16.0f) ok+=1;
+            }
+            cf_cuda_mma_zero_at(1);
+            return ok==4 && cf_cuda_mma_read_at(1,0)==0 && cf_cuda_mma_read(3)==16.0f;
+        }""",
+        ["{%mma0,%mma1,%mma2,%mma3}", "{%mma4,%mma5,%mma6,%mma7}",
+         "{%mma60,%mma61,%mma62,%mma63}", "f32.bf16.bf16.f32"]),
     "live": ("""#include "cf_cuda.h"
         int f(void) {
             float *s = cf_cuda_shared_bytes(64 * sizeof(float));
@@ -232,6 +253,14 @@ def test_ptx():
                 assert code.count("+128]") == 2, code
             for instruction in expected:
                 assert instruction in code, (name, instruction, code)
+        for op, slot in (("zero_at(n)", "n"), ("zero_at(-1)", "-1"), ("read_at(16, 0)", "16"),
+                         ("accum_f16_at(n,0,0,0)", "n"), ("accum_bf16_at(16,0,0,0)", "16")):
+            source = ('#include "cf_cuda.h"\n'
+                      'void f(float *x, unsigned n) { cf_cuda_mma_' + op + '; x[0] = 1; }')
+            invalid = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
+                                      "-e", source, "-o", Path(temp) / "invalid.ptx"],
+                                     capture_output=True, text=True)
+            assert invalid.returncode and "constant slot" in invalid.stderr, (op, slot, invalid.stderr)
         for size in ("n", "0", "-1", "16385"):
             source = ('#include "cf_cuda.h"\n'
                       'void f(float *x, unsigned n) { float *s = cf_cuda_shared_bytes(' + size + '); x[0] = s[0]; }')
@@ -269,6 +298,10 @@ def test_ptx():
             assert offset.returncode == 0 and offset.stdout.strip() == "result=31", (offset.stdout, offset.stderr)
             # Seven terms from a counter above INT64_MAX, a short range
             # and a stride too large for a four-iteration chunk.
+            slots = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
+                                    "--gpu-run", "--gpu-blocks=1", "--gpu-threads=32",
+                                    "-e", cases["mma_slots"][0]], capture_output=True, text=True, timeout=60)
+            assert slots.returncode == 0 and slots.stdout.strip() == "result=1", (slots.stdout, slots.stderr)
             wide = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
                                    "--gpu-run", "--gpu-blocks=1", "--gpu-threads=32",
                                    "-e", cases["wide_stride"][0]], capture_output=True,

@@ -71,4 +71,14 @@ extern void cf_cuda_mma_accum_f16(unsigned long long a01, unsigned long long a23
                                   unsigned long long b01);
 extern float cf_cuda_mma_read(unsigned index);
 
+/* Independent register fragments, numbered with compile-time constants.
+ * Slot zero is the implicit accumulator of the original operations. */
+#define CF_CUDA_MMA_SLOTS 16
+extern void cf_cuda_mma_zero_at(unsigned slot);
+extern void cf_cuda_mma_accum_f16_at(unsigned slot, unsigned long long a01,
+                                     unsigned long long a23, unsigned long long b01);
+extern void cf_cuda_mma_accum_bf16_at(unsigned slot, unsigned long long a01,
+                                      unsigned long long a23, unsigned long long b01);
+extern float cf_cuda_mma_read_at(unsigned slot, unsigned index);
+
 #endif

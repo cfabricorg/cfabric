@@ -144,8 +144,17 @@ For a loop over K, use `cf_cuda_mma_zero()`, issue uniform
 `cf_cuda_mma_accum_bf16(a01,a23,b01)` or `cf_cuda_mma_accum_f16` calls
 and read the four FP32 results with `cf_cuda_mma_read(0)` through
 `cf_cuda_mma_read(3)`. The accumulator consists of four PTX registers
-per lane in the current function. Keep one tile live and finish it before
-zeroing the next. The [NVFP4 example](../examples/gpu/nvfp4_tile.c)
+per lane in the current function. For several simultaneous tiles, use
+`cf_cuda_mma_zero_at(slot)`, `cf_cuda_mma_accum_f16_at(slot,a01,a23,b01)`
+or `cf_cuda_mma_accum_bf16_at`, then `cf_cuda_mma_read_at(slot,index)`.
+The slot must be a compile-time constant from 0 to
+`CF_CUDA_MMA_SLOTS - 1` (15). Slot zero aliases the original accumulator.
+Keep each sequence inside one device function. Initialize each slot
+before use. Multiple live tiles can reuse an input fragment across
+different products. Check register count and spills before increasing
+the number of tiles.
+
+The [NVFP4 example](../examples/gpu/nvfp4_tile.c)
 uses scaled E2M1 weights and FP16 activations. It does not quantize
 activations to FP4. Use K divisible by 16 and whole 32-thread warps.
 Launch one warp per 16 outputs across eight inputs, rounding the final

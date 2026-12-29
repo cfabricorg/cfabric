@@ -281,6 +281,20 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
             cf_die(0, "GPU/CUDA: missing argument to %s", name);
         args[i] = arg->in0;
     }
+    unsigned base = 0;
+    const char *indexed = !strcmp(name, "mma_zero_at") ? "mma_zero" :
+                          !strcmp(name, "mma_read_at") ? "mma_read" :
+                          !strcmp(name, "mma_accum_f16_at") ? "mma_accum_f16" :
+                          !strcmp(name, "mma_accum_bf16_at") ? "mma_accum_bf16" : NULL;
+    if (indexed) {
+        if (!count || g_cf.nodes[args[0]].op != OP_CONST ||
+            (uint64_t)g_cf.consts[g_cf.nodes[args[0]].imm] >= 16)
+            cf_die(0, "GPU/CUDA: cf_cuda_%s requires a constant slot in 0..15", name);
+        base = 4 * (unsigned)g_cf.consts[g_cf.nodes[args[0]].imm];
+        name = indexed;
+        count--;
+        for (unsigned j = 0; j < count; j++) args[j] = args[j + 1];
+    }
     if ((!count && !strcmp(name, "shared")) || (count == 1 && !strcmp(name, "shared_bytes"))) {
         gpu_printf("  mov.u64 %%addr, cf_scratch;\n  cvta.shared.u64 %%r%u, %%addr;\n", idx);
         return true;
@@ -294,7 +308,7 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
         if (special)
             gpu_printf("  mov.u32 %%t0, %%%s;\n  cvt.u64.u32 %%r%u, %%t0;\n", special, idx);
         else if (!strcmp(name, "mma_zero")) {
-            for (unsigned j = 0; j < 4; j++) gpu_printf("  mov.b32 %%mma%u, 0;\n", j);
+            for (unsigned j = 0; j < 4; j++) gpu_printf("  mov.b32 %%mma%u, 0;\n", base + j);
         }
         else if (!strcmp(name, "barrier")) gpu_printf("  bar.sync 0;\n");
         else return false;
@@ -304,17 +318,21 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
         /* ptxas folds the selectors when the component is a constant. */
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n"
                    "  and.b32 %%t1, %%t0, 1;\n  setp.eq.u32 %%p0, %%t1, 0;\n"
-                   "  selp.b32 %%t2, %%mma0, %%mma1, %%p0;\n"
-                   "  selp.b32 %%t3, %%mma2, %%mma3, %%p0;\n"
+                   "  selp.b32 %%t2, %%mma%u, %%mma%u, %%p0;\n"
+                   "  selp.b32 %%t3, %%mma%u, %%mma%u, %%p0;\n"
                    "  setp.lt.u32 %%p0, %%t0, 2;\n"
                    "  selp.b32 %%t0, %%t2, %%t3, %%p0;\n  cvt.u64.u32 %%r%u, %%t0;\n",
-                   args[0], idx);
+                   args[0], base, base + 1, base + 2, base + 3, idx);
         return true;
     }
     bool accum = count == 3 && (!strcmp(name, "mma_accum_f16") || !strcmp(name, "mma_accum_bf16"));
     if (accum || (count == 4 && (!strcmp(name, "mma_f16") || !strcmp(name, "mma_bf16")))) {
         const char *type = name + (accum ? 10 : 4);
-        const char *dest = accum ? "{%mma0,%mma1,%mma2,%mma3}" : "{acc0,acc1,acc2,acc3}";
+        char fragment[48];
+        if (accum)
+            snprintf(fragment, sizeof fragment, "{%%mma%u,%%mma%u,%%mma%u,%%mma%u}",
+                     base, base + 1, base + 2, base + 3);
+        const char *dest = accum ? fragment : "{acc0,acc1,acc2,acc3}";
         const unsigned *ab = args + !accum;
         gpu_printf("  {\n    .reg .b32 a<4>, b<2>;\n"
                    "    mov.b64 {a0,a1}, %%r%u;\n    mov.b64 {a2,a3}, %%r%u;\n"
@@ -545,7 +563,7 @@ static void ptx_registers(const IPCore *core, uint8_t *origins) {
         if ((n->op == OP_FFLOP_WR || n->op == OP_FFLOP_RD) && (unsigned)n->imm >= slots)
             slots = (unsigned)n->imm + 1u;
     }
-    if (mma) gpu_printf("  .reg .b32 %%mma<4>;\n");
+    if (mma) gpu_printf("  .reg .b32 %%mma<64>;\n");
     if (frame) gpu_printf("  .local .align 16 .b8 cf_frame[%u];\n", core->local_mem_bytes ? core->local_mem_bytes : 16u);
     gpu_printf("  .reg .b64 %%addr, %%slot<%u>;\n  .reg .b32 %%t<8>;\n", slots);
     gpu_printf("  .reg .pred %%p<%u>;\n  .reg .b64 %%r<%u>;\n", core->end_node + 1u, core->end_node + 1u);
