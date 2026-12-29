@@ -9,7 +9,9 @@ The Rust frontend (`CF_FRONTEND_RUST`) lowers the checked Rust AST directly into
 ./cfabric --verilog -o vga_bars.v examples/fpga/mimas_v2/vga_bars.rs
 ./cfabric --lang=rust bench/rust/micro_grep.rs
 
-make test-rust
+make test-rust                          # micro suite + Rust Book regression suite
+make test-rust-book                     # Rust Book cases only
+python3 tests/frontends/rust/test_book.py --filter ch15 -v
 python3 bench/bench_rust_vs_rustc.py
 python3 bench/bench_c_vs_rust.py     # C vs Rust four-way example matrix
 ```
@@ -90,7 +92,174 @@ Known gaps surfaced by ctrs, in rough order of impact:
 - Generic `Deref<Target = U>` bound inference and HRTB trait-object
   dispatch are incomplete.
 - DST struct definitional coatings (unsized trailing fields) are not
-  represented; `Box<[T]>` indexing autoderefs incorrectly.
+  represented; simple `Box<[T]>` indexing is covered by the book suite, but
+  general unsized trailing-field layouts remain incomplete.
+
+## Rust Book Regression Suite
+
+`tests/frontends/rust/test_book.py` is the executable checklist derived from
+*The Rust Programming Language* (Rust 1.65 book), covering Chapters 3–19 and
+Appendix C. Each case is either a `run-pass` program, a `run-pass` program
+with an expected `stdout`, or a `compile-fail` program (a non-zero exit with an
+optional `fail_contains` diagnostic substring). Cases are tagged by chapter
+and can be selected with `--filter`; the runner treats unexpected passes of an
+`xfail` case as a failure so fixed gaps cannot silently regress.
+
+Current status: **76/76 cases pass, 0 xfailed, 0 xpassed, 0 failed**.
+The companion Rust micro suite (`tests/frontends/micro/test_microrust.py`,
+Tiers 1–22) remains green. `make test-rust` runs both suites, while
+`make test-rust-book` runs only the book suite.
+
+| Chapter(s) | Book focus exercised by the suite |
+| :--- | :--- |
+| Ch3–Ch7 | Control flow, `if` expressions, tuples/arrays, Unicode `char`, ownership/move/clone, reference and slice rules, dangling-reference rejection, structs/methods/update syntax, enums and `match`, modules, `pub use`, block-scoped/glob/super imports, imported tuple-variant constructors |
+| Ch8 | `Vec`, `String` push/format/add, `chars` and UTF-8 slicing, embedded-NUL slices, `HashMap` lookup/insert/len, entry API (`entry().or_insert()`), indexing, and `Debug` formatting |
+| Ch9 | `Result`/`Option` error propagation with `?`, custom errors, `main() -> Result`, `Box<dyn Error>`, and `std::fs::read_to_string` error handling |
+| Ch10–Ch12 | Generic functions/types, trait bounds, associated types, lifetime elision/rejection, HRTB and generic `Deref`, `#[test]` metadata, env args, process exit/stderr, and `stdin().read_line()` |
+| Ch13 | Capturing and `move` closures, `Fn`-bounded and `impl Fn(...) -> ...` returns, custom `Iterator`, and `filter`/`map`/`sum`/`collect`/`zip`/`chain`/`take`/`skip` adaptors |
+| Ch15 | `Box` recursion and `Drop`, `Rc` clone/strong count/recursive enums, `Weak::downgrade`/`upgrade`, `RefCell` interior mutation and double-borrow rejection, `Mutex` locking, `Arc<Mutex<_>>`, and custom `Deref` (`&*x`) lowering |
+| Ch16 | `thread::spawn` + `join`, `mpsc::channel()` / `channel::<T>()` send/recv, `Arc<Mutex<_>>`, and `Send` rejection for moved `Rc` captures |
+| Ch17 | `Box<dyn Trait>` dispatch, `Box<Self>` → `Box<dyn State>` coercion in trait default methods, and the state pattern through `Option<Box<dyn State>>` |
+| Ch18 | Struct/tuple/slice patterns with `..` rest, `if let` chains and `let else`, match guards/ranges/`@` bindings, and `_` not moving its subject |
+| Ch19 + AppC | Raw pointers/`unsafe`, operator overloading and default type parameters, multi-arm/repetition `macro_rules!`, function pointers and type aliases, trait method disambiguation, `Box<[T]>` indexing, blanket trait impls, and derivable traits |
+
+## Book Feature Implementation Notes
+
+The book sweep fixed several interactions that span parsing, type checking,
+and lowering. These notes document the intended invariants for future work.
+
+### Smart-pointer and interior-mutability cells
+
+`Rc<T>`, `Weak<T>`, `RefCell<T>`, and `Mutex<T>` keep real wrapper types and
+allocate a heap cell instead of erasing the pointer. The cell layout shared by
+the lowerer (`lower_shared_*` in `lower_expr.inc`) is:
+
+- the inner value at offset `0`;
+- metadata at `meta = align8(max(layout(T).size, 8))`;
+- for `Rc`/`Weak`: strong count at `meta`, weak count at `meta + 8`;
+- for `RefCell`/`Mutex` and related cells: bookkeeping at `meta` (for
+  `RefCell`, a mutable-borrow flag).
+
+`Rc::clone` shares the cell and increments the strong count;
+`Rc::downgrade` increments the weak count; `Weak::upgrade` yields
+`Some(Rc)` only when the strong count is non-zero and increments it when
+successful; `Rc::strong_count`/`weak_count` read the metadata. `RefCell` and
+`Mutex` constructors allocate the same kind of inner-value cell, and
+`borrow()`, `borrow_mut()`, and `lock()` return a pointer directly to the inner
+value so existing place, field, index, and deref lowering works unchanged.
+`Arc<T>` stays a transparent wrapper for layout compatibility (for example
+`Arc<Box<dyn Fn>>`); shared identity for `Arc<Mutex<T>>` comes from the inner
+`Mutex` cell copied across clones.
+
+`RefCell::borrow_mut()` sets the cell's mutable-borrow flag. If the expression
+is the root initializer of a `let` binding, the flag stays set for the guard's
+lifetime, so a second overlapping `borrow_mut()` reaches the runtime failure
+path. Temporary borrows used directly as receivers (for example
+`c.borrow_mut().push(x)`) clear the flag after producing the inner pointer, so
+sequential statements are accepted. Interior borrows remain a runtime guard,
+not a compile-time borrow-checker proof.
+
+### Deferred threads, channels, and `Send`
+
+The execution model is single-threaded but preserves the observable semantics
+of the book examples:
+
+- `thread::spawn` stages the closure invocation and `JoinHandle::join()`
+  replays it under the panic guard, returning `Ok(value)` or `Err(...)`.
+- `mpsc::channel()` (and turbofish/path-qualified forms) share a queue between
+  `Sender<T>` and `Receiver<T>`; `recv()` replays pending spawned closures
+  before reporting an empty queue.
+- `thread::spawn` checks moved closure captures after capture types are
+  patched. Capturing the `Rc` wrapper is rejected with
+  `` `Rc` cannot be sent between threads safely ``. This is a targeted Send
+  check for wrapper captures, not a general auto-trait solver.
+
+### Trait method identity and disambiguation
+
+`RsFn` records whether a function is an impl method and, for trait impls, its
+trait identity (`is_impl_method`, `impl_trait_name`, `impl_trait_len`).
+When multiple methods would otherwise share the plain mangled
+`Type__method` name:
+
+- an inherent `impl Type` method keeps the plain `Type__method` name;
+- colliding trait impl methods receive a trait-qualified name such as
+  `Human__Pilot__fly` or `Human__Wizard__fly` (an earlier trait impl is
+  renamed if the inherent method is parsed later);
+- explicit `Trait::method(receiver, ...)` calls resolve through the recorded
+  trait identity and receiver type;
+- method syntax `value.method()` prefers the inherent plain name, while dyn
+  trait dispatch continues to use the concrete impl body.
+
+This keeps existing single-trait method mangling compatible and fixes the
+Rust Book case where `Pilot::fly(&p)`, `Wizard::fly(&p)`, and `p.fly()` all
+return different strings.
+
+### Custom `Deref`, wrappers, and `Box<Self>`
+
+For a user `Deref` impl, unary `*x` is desugared into a `deref` call. The
+checker refines the result type by dereferencing the returned pointer, and the
+lowerer returns the deref pointer directly instead of borrowing it into an
+extra pointer slot; this makes `&*x` reborrow the target value (e.g.
+`assert_eq!(&*x, "hi")`). Method calls through references to smart-pointer
+wrappers (such as `&Box<dyn State>` produced by
+`Option::as_ref().unwrap()`) dereference the wrapper frame before dyn
+dispatch. Trait default methods returning `Box<Self>` are coerced to
+`Box<dyn Trait>` for state-pattern dispatch.
+
+### Standard library and runtime helpers
+
+Book examples added focused std-surface lowering rather than a general std
+implementation:
+
+- `std::fs::read_to_string(path)` is parsed as the synthetic
+  `__cf_fs_read_to_string` call and lowered to the runtime helper
+  `cf_rust_fs_read_file`.
+- `io::stdin().read_line(&mut s)` lowers to `cf_rust_read_line`.
+- `String::trim()`, `trim_start()`, and `trim_end()` lower to
+  `cf_rust_str_trim`.
+- `HashMap` supports `get`/`insert`/`len`, `entry(key).or_insert(value)`,
+  indexing, and compact `Debug` output (`{...}`).
+- `String::chars`, UTF-8 slicing, and `split_whitespace()` iteration/indexing
+  are modeled for book idioms; iterator adaptors include `map`, `filter`,
+  `copied`, `zip`, `chain`, `take`, `skip`, `sum`, and `collect`.
+
+The three new `cf_rust_*` helpers are mirrored in the embedded native runtime
+in `src/main.c`, pre-bound in `src/runtime.c`, and listed as Rust runtime
+intrinsics in `tests/integration/test_ffi_surface.py`.
+
+### Pattern and iterator lowerer fixes
+
+- `..` rest markers in tuple and slice patterns are skipped during the
+  precheck walk and mapped to the trailing elements after the rest position.
+- Matching `_` against a payload does not move the matched value, so the
+  subject remains usable afterward.
+- `RS_ITER_ZIP` was added to iterator state lowering alongside `chain`,
+  `take`, `skip`, and `split_whitespace` index/len handling; `chain` accepts a
+  slice as its second operand and `skip` advances the correct number of items.
+- `impl Fn(...) -> Ret` in return/type position parses as a `dyn Fn` signature
+  and closures returning captured `impl Fn` values forward their captures.
+
+## Testing harness
+
+`tests/frontends/rust/test_book.py`, `run_spec.py` and `run_ctrs.py` remain
+the broad language corpora. `tools/rust-harness/` adds snapshot, inline and
+property suites driven through cfpkg:
+
+```sh
+cfpkg task rust-snap       # full diagnostic stderr snapshots (insta)
+cfpkg task rust-inline     # AST snapshots (expect-test)
+cfpkg task rust-proptest   # generated programs, determinism, type errors
+cfpkg task cfpkg-snap      # cfpkg CLI/manifest/import snapshots
+cfpkg task rust-harness    # all of the above plus cfpkg slow suites
+```
+
+Set `CF_RUST_DUMP_AST=1` to print the parsed AST to stdout before lowering.
+Current harness fixtures under `tools/rust-harness/cases/diagnostics/` cover
+the compile-fail book cases. `cases/known_gaps/` records a discovered gap:
+a `RefCell::borrow_mut` double borrow is guarded at runtime rather than by the
+compile-time borrow checker (the book suite exercises the non-zero-exit
+behavior). The harness also caught missing `let` annotation and boolean
+binary-operand type checks, which are now diagnosed.
 
 ## Architecture
 
@@ -109,9 +278,13 @@ The lowerer declares all function signatures before emitting bodies, so forward 
 | `src/frontend/rust/borrow.c` | Branch-sensitive init analysis, delayed immutable init, use after move, `&mut self` checks |
 | `src/frontend/rust/fold.c` | Shadow-aware `const` propagation and constant folding |
 | `src/frontend/rust/lower.c` | Data layout, bindings, statements, control flow, and netlist construction |
-| `src/frontend/rust/lower_expr.inc` | Expressions, matches, aggregate literals, and slice operations |
-| `src/frontend/rust/lower_numeric.inc` | Width conversions, arithmetic, and integer methods |
-| `src/frontend/rust/lower_calls.inc` | Signatures, calls, HLS attributes and helpers, returns, and cleanup |
+| `src/frontend/rust/lower_expr.inc` | Expressions, matches, smart-pointer wrappers, iterator adaptors, and slice operations |
+| `src/frontend/rust/lower_iter.inc` | Iterator state machines, adaptor indexing, and slice-scan helpers |
+| `src/frontend/rust/lower_vec.inc` | `Vec`/`VecDeque` container helpers, element push/clone/drop, and borrowable buffers |
+| `src/frontend/rust/lower_numeric.inc` | Width conversions, arithmetic, integer methods, and wrapper/dyn coercions |
+| `src/frontend/rust/lower_calls.inc` | Signatures, calls, closures, HLS attributes and helpers, returns, and cleanup |
+| `src/frontend/rust/core_prelude.inc` | Synthetic `core`/`std` prelude items and generic container declarations |
+| `src/frontend/rust/parse_modules.inc` | Module graph loading, `use` imports, visibility, and path resolution |
 | `src/frontend/rust/rust.c` | `rust_compile_pipeline()` runs frontend passes and hands the IR to `cf_codegen()` |
 
 ## Supported Subset
@@ -123,6 +296,7 @@ The lowerer declares all function signatures before emitting bodies, so forward 
 - **Associated types, operator traits & patterns (Tiers 27–29)**: `trait` associated types (`type Item;`) and constants (`const N: T;`), `impl` bindings (`type Item = T;`, `Self::Item`), struct operator trait desugaring (`Add`/`Sub`/`Mul`/`Div`/`Rem`/`Neg`/`Index`/`Deref`), and exact-length array/slice `match` patterns alongside `|` or-patterns and `..=` range patterns.
 - **Generic `impl`s, auto-deref, closures & `tinyvec` support (Tiers 49–135)**: on-demand instantiation of inherent and trait generic `impl<T> Type<T>` blocks (including `Default`, `Deref`, `DerefMut`), array and slice generic metadata (`A::CAPACITY`, `A::Item`, `A::default()`, `&'a mut [T]` `elem_type_param`) preserved through structs, params, and enum variants, auto-deref on receivers/indexing/index-assignment via `deref_mut`/`deref` (preferring `deref` for read indexing), zero-cost monomorphization of inline closures (`||`, `|...|`, `move`, `&`/`&mut` param patterns) with trailing capture forwarding through both free and method calls, extended slice methods (`.as_slice()`/`.as_slice_mut()`, `.iter()`/`.iter_mut()`, `.map()`, `.for_each()`, `.get()`/`.get_mut()`, `.split_at()`/`.split_at_mut()`, `.drain()`, `.rotate_left()`/`.rotate_right()`, `.copy_from_slice()`/`.clone_from_slice()`/`.swap_with_slice()`), element-wise slice/array `==` and `!=`, empty slice `[]` coercion, `RS_UN_DEREF` on `RS_TY_SLICE`, unconditional block expression lowering, integer `.checked_add`/`.checked_sub`/`.checked_mul`/`.checked_div`/`.clone()`/`.try_into()` and enum `.expect()`, primitive `::MIN`/`::MAX`, bare `align_of`/`needs_drop`/`replace`/`drop`, value-form `core::mem::take`, bare `Some`/`None`/`Ok`/`Err` patterns and constructors, `&mut T` parameter reborrowing, `&slice[i]`/`&mut slice[i]` address-taking in direct IR, `array_vec!()` macro lowering, bare `..` `RangeFull` parsing, `#[should_panic]` / `#[ignore]` attributes (with `#[should_panic]` verified end-to-end across `--rust-test` and `cfpkg test`), and let-binding/constructor-arg generic struct inference. Verified against unmodified `Lokathor/tinyvec` v1.13.3: `cfpkg check`, `cfpkg check --features alloc`, a native arm64 smoke binary exercising `ArrayVec::<[i32; 4]>` (`new`, `push`, `len`, indexing, `pop().unwrap()`, `swap_remove`, `insert`, `remove`, `truncate`, `resize`, `clear`, `is_empty`), and **`cfpkg test` (7/7 default-feature unit tests passing, including `#[should_panic]`)** all run cleanly with exit code `0`.
 - **Conditional compilation & tests**: `#[cfg(feature = "name")]` (with `not`, `all`, `any`, and `test`), `--cfg <name[=value]>` on the cfabric CLI, and `#[test]` functions. `cfabric --rust-test` emits a small test entry point (`--list` or a test name) that `cfpkg test` uses to run each test in its own process.
+- **Book-era smart pointers and std surface**: real heap-cell `Rc`/`Weak` counts (clone/downgrade/upgrade/strong_count/weak_count), `RefCell` interior mutability with runtime mutable-borrow checks, `Mutex` locking and `Arc<Mutex<T>>`, custom `Deref` expression lowering, `thread::spawn`/`JoinHandle`, `mpsc` channels, `Send` rejection for moved `Rc` captures, `Box<Self>` → `Box<dyn Trait>` coercion, `HashMap` entry/indexing/debug support, `String::trim*`, `fs::read_to_string`, `stdin().read_line()`, `impl Fn(...) -> ...` return types, iterator `zip`/`chain`/`take`/`skip`/`split_whitespace` support, and trait method disambiguation.
 - **Compile-time environment**: `env!("NAME")` expands to the named process environment value (compile error if unset); `option_env!` is not supported yet.
 - **Items & abstractions**: `fn`, `const fn`, generic `fn<T>` / `fn<T: Trait>` (with instantiation-time trait-bound checking and `where T: Trait` clauses), generic `struct<T>` / `struct<T, const N: usize>` / `enum<T>` (with turbofish `Opt::<i32>::Some(x)` and concrete `impl Opt<i32>`), `Self` type inside `impl`, associated constants (`impl T { const C: i32 = ...; }`), built-in `Option<T>` / `Result<T, E>` prelude (with `.is_some()` / `.is_none()` / `.is_ok()` / `.is_err()` / `.unwrap()` / `.unwrap_or(d)`), endian conversions (`u32`/`u64::from_le_bytes`, `from_be_bytes`, `.to_le_bytes()`, `.to_be_bytes()`, with single-use `[u8; 4/8]` SROA forwarding), integer methods (`.wrapping_add` / `.wrapping_sub` / `.wrapping_mul` / `.wrapping_neg` / `.saturating_add` / `.saturating_sub` / `.rotate_left` / `.rotate_right` / `.swap_bytes` / `.abs` / `.clamp` / `.count_ones` / `.leading_zeros` / `.trailing_zeros` / `.min` / `.max`), `const`, `static`, `struct`, `enum`, `trait`, `impl` / `impl Trait for Type` (`self`, `&self`, `&mut self`), `pub`, inline `mod` / multi-file `mod foo;` / `use`, capturing & non-capturing closures (`let f = |a: i32| a + bias;`), `?` early-return propagation on tagged enums, `print!`, `println!`, `matches!`, `assert!`, `assert_eq!`, `assert_ne!`, byte literals `b'a'`, and byte-string literals `b"..."`.
 - **Ownership / safety**: Lexical scoping & shadowing, `mut` tracking, delayed single-assignment immutable `let`, branch-sensitive uninitialized-read checks, use after move for non-Copy structs, `&mut self` mutability enforcement, `&mut self` receiver/argument aliasing checks, and deterministic move-aware LIFO `Drop` / RAII destructors.
@@ -170,4 +344,26 @@ All 15 unmodified zero-crate workloads in `bench/rust/` produced byte-for-byte i
 
 ## Limitations
 
-Crates.io sparse-index fetching and `.crate` downloads are handled by cfpkg (offline caches remain supported via `CFPKG_OFFLINE=1`); full `std`, lifetimes/NLL, `dyn Trait` coverage remains partial (multi-arm `macro_rules!`, `panic!`, `todo!`, `unimplemented!`, and local `cfpkg import cargo` for `no_std` crates such as `tinyvec` are supported). Block-scoped `use`, rename dependencies, and re-exporting private items are not supported yet; module files follow `foo.rs` / `foo/mod.rs` with nested directories. The crate graph mode expects a line-oriented file (`root <crate>`, `crate <name> <path>`, `dep <from> <to>`); cfabric libraries have no standalone artifact yet (libraries compile as part of a dependent binary/single TU).
+Crates.io sparse-index fetching and `.crate` downloads are handled by cfpkg (offline caches remain supported via `CFPKG_OFFLINE=1`); full `std`, lifetimes/NLL, and `dyn Trait` coverage remains partial. Module files follow `foo.rs` / `foo/mod.rs` with nested directories, and the crate graph mode expects a line-oriented file (`root <crate>`, `crate <name> <path>`, `dep <from> <to>`); cfabric libraries have no standalone artifact yet (libraries compile as part of a dependent binary/single TU).
+
+Book-suite implementation limits:
+
+- `Rc`/`Weak` counts model clone, downgrade, upgrade, and count queries, but
+  decrement-on-drop, deallocation, and cycle collection are not fully
+  tracked. `Arc` is intentionally transparent rather than a true atomic
+  reference count; shared `Arc<Mutex<T>>` state relies on the inner `Mutex`
+  cell handle.
+- `RefCell::borrow_mut()` overlap detection is a runtime cell flag with
+  statement-temporary vs. `let`-guard release rules; it is not integrated with
+  the compile-time borrow checker. `Mutex` and channels use the cooperative
+  single-threaded model rather than host threads.
+- Trait method disambiguation covers inherited/inherent collisions and
+  explicit `Trait::method` dispatch, but generic/blanket dispatch, all
+  associated-type projections, and arbitrary UFCS/HRTB cases remain partial.
+- HashMap `Debug` output is compact (`{...}`); ordered iteration and entry
+  formatting are not fully modeled.
+- `fs::read_to_string`, `stdin().read_line()`, and `String::trim*` are
+  targeted intrinsics; they do not imply general `std::io`/`std::fs` or async
+  I/O support.
+- `Send` rejection is targeted at moved smart-pointer wrapper captures during
+  `thread::spawn`; there is no full auto-trait `Send`/`Sync` solver.
