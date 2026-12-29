@@ -757,6 +757,30 @@ static Stmt *param_loop(Parser *p) {
     return head;
 }
 
+static const char *reduce_intent(Parser *p, Symbol *variable) {
+    for (Intent *i = p->intents; i; i = i->next)
+        if (i->variable == variable) return i->op;
+    return NULL;
+}
+
+static void loop_intents(Parser *p) {
+    expect(p, "(");
+    do {
+        if (!fold_operator(p)) ch_error(p, p->token, "expected reduction operator");
+        Lexeme op = pop(p);
+        expect(p, "reduce");
+        Symbol *variable = lookup(p, identifier(p));
+        bool logical = *op.text == '&' || *op.text == '|';
+        if (variable->immutable || variable->domain || variable->pointer || variable->element_of ||
+            logical != (variable->type == BOOL) || reduce_intent(p, variable))
+            ch_error(p, variable->name, "expected unique mutable scalar reduction variable");
+        Intent *intent = ch_alloc(p, sizeof(*intent));
+        *intent = (Intent){variable, op.text, p->intents};
+        p->intents = intent;
+    } while (take(p, ","));
+    expect(p, ")");
+}
+
 static void loop(Parser *p, Stmt *s) {
     s->kind = FOR_STMT;
     enum { MAX_ZIP = 16 };
@@ -822,7 +846,15 @@ static void loop(Parser *p, Stmt *s) {
     int scope = p->scope, capture = p->forall_scope;
     Symbol *saved = p->symbols;
     p->scope = p->next_id;
-    if (strcmp(s->token.text, "for")) p->forall_scope = p->next_id;
+    Intent *saved_intents = p->intents;
+    if (strcmp(s->token.text, "for")) {
+        p->intents = NULL;
+        p->forall_scope = p->next_id;
+    }
+    if (take(p, "with")) {
+        if (strcmp(s->token.text, "forall")) ch_error(p, s->token, "reduce intents require forall");
+        loop_intents(p);
+    }
     for (int i = 0; i < count; i++) {
         Symbol *a = inputs[i];
         Symbol *iv = bind(p, names[i], a && a->type ? a->type : I64, !a || !a->type || a->immutable);
@@ -840,6 +872,7 @@ static void loop(Parser *p, Stmt *s) {
     p->symbols = saved;
     p->scope = scope;
     p->forall_scope = capture;
+    p->intents = saved_intents;
 }
 
 static Stmt *parse_statement(Parser *p);
@@ -959,7 +992,8 @@ static Stmt *parse_statement(Parser *p) {
                 s->value = call(p, sym);
             } else {
                 if (sym->immutable) ch_error(p, s->token, "cannot modify '%s'", sym->name.text);
-                if (sym->id <= p->forall_scope && !sym->domain && !sym->pointer)
+                s->accumulate = reduce_intent(p, sym);
+                if (!s->accumulate && sym->id <= p->forall_scope && !sym->domain && !sym->pointer)
                     ch_error(p, s->token, "cannot modify default scalar forall capture");
                 bool promoted = sym->domain && !at(p, "[") && !at(p, ".");
                 if (promoted) p->promotion = sym;
@@ -975,7 +1009,12 @@ static Stmt *parse_statement(Parser *p) {
                 s->kind = ASSIGN;
                 s->symbol = sym;
                 s->token = p->token;
-                if (!take(p, "=") && !take(p, "+=") && !take(p, "-=") &&
+                if (s->accumulate) {
+                    if (take(p, "reduce")) expect(p, "=");
+                    else if (!((!strcmp(s->accumulate, "+") && take(p, "+=")) ||
+                               (!strcmp(s->accumulate, "*") && take(p, "*="))))
+                        ch_error(p, s->token, "expected reduce= or matching compound assignment");
+                } else if (!take(p, "=") && !take(p, "+=") && !take(p, "-=") &&
                     !take(p, "*=") && !take(p, "/=")) ch_error(p, p->token, "expected assignment");
                 if (p->promotion && fold_operator(p)) {
                     Scanner begin = ch_position(p);

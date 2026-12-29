@@ -117,6 +117,16 @@ are available. A serial pass consumes the expression directly and stores
 each inclusive prefix. Exact in-place scans are supported. Potentially
 overlapping slices use a snapshot.
 
+## Scalar reduce intents
+
+Use `forall i in 0..<n with (+ reduce total) do total += i;` to accumulate
+into an existing scalar. Multiple scalar intents may appear in one
+`with` clause. Use `reduce=` with any supported scalar operator or the
+matching `+=` and `*=` forms. The host implementation includes the
+initial value and uses a serial loop unless CPU dispatch can safely
+outline the reduction. Arbitrary assignments to the accumulator and
+task-parallel intents are unsupported.
+
 ## Compile-time settings
 
 Use `param` for scalar compile-time constants and `config param` for values

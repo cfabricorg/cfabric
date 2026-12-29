@@ -63,6 +63,12 @@ struct Expr {
     int depth;
 };
 
+typedef struct Intent {
+    Symbol *variable;
+    const char *op;
+    struct Intent *next;
+} Intent;
+
 typedef enum { DECL, ASSIGN, OUTPUT, IF_STMT, WHILE_STMT, FOR_STMT,
                BLOCK, CHECK_SHAPE, LOCATE, PROCEDURE, RETURN_STMT, CALL_STMT } StmtKind;
 struct Stmt {
@@ -73,6 +79,7 @@ struct Stmt {
     bool inclusive;
     Domain *domain;
     Symbol *indices[MAX_RANK];
+    const char *accumulate;
     const char *scan;
     Expr *target;
     Stmt *body, *other, *next;
@@ -95,6 +102,7 @@ typedef struct {
     Lexeme token;
     Symbol *symbols, *function;
     unsigned inline_nodes;
+    Intent *intents;
     int forall_scope;
     Symbol *reduction, *promotion;
     bool metal, arrays, reducing, ctypes, math, math_used;

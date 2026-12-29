@@ -600,6 +600,18 @@ class Chapel(unittest.TestCase):
         """, "4\n5\n10\n-2\n2\n-2\n0")
         self.reject("var a: [1..4] int; a = + scan 2;", "scan operand")
 
+    def test_forall_reduce_intents(self):
+        self.check("""
+            var total = 10; var peak = -99;
+            forall i in 1..5 with (+ reduce total, max reduce peak) {
+                total += i; peak reduce= i*2;
+            }
+            forall i in 0..<0 with (+ reduce total) do total reduce= i;
+            writeln(total); writeln(peak);
+        """, "25\n10")
+        self.reject("var a=0; forall i in 1..4 with (+ reduce a) do a=i;", "expected reduce=")
+        self.reject("var a=0; forall i in 1..4 with (+ reduce a, * reduce a) do a+=i;", "unique mutable")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

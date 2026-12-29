@@ -581,7 +581,11 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             emit(p, ";\n");
             break;
         case ASSIGN:
-            if (!s->target) {
+            if (s->accumulate) {
+                emit(p, "{ ");
+                fold_update(p, s->accumulate, value, sym->id);
+                emit(p, "; }\n");
+            } else if (!s->target) {
                 int id = ++p->next_id;
                 bool snapshot = may_overlap(sym, value);
                 if (s->scan)
