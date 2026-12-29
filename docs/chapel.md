@@ -57,7 +57,7 @@ loops. Use `--parallel=N` to enable CFabric's automatic CPU loop dispatch.
 Only eligible loops are outlined. Check actual dispatch in diagnostics.
 This is not a general implementation of task intents or a race detector.
 
-General modules, overloads, generic constraints, user-defined iterators,
+General modules, full overload resolution, user-defined iterators,
 `coforall`, synchronization variables, distributed locales and general GPU placement
 remain open. Full Chapel compatibility and numerical parity across targets
 have not been established.
@@ -171,6 +171,24 @@ A procedure returning `param` takes only compile-time arguments and must
 reduce to one constant return expression. Use positional arguments.
 Trailing parameter defaults are supported. Keep `main` and exported entry
 points concrete, and use inline helpers within GPU expressions.
+
+### Constrained generics
+
+A generic procedure can use a `where` clause over parameters and scalar
+type comparisons. Overloads must have the same number and kinds of
+formals. A single matching constrained overload takes priority over an
+unconstrained fallback. Overlapping matches and missing matches are errors.
+The compiler resolves only the selected body.
+
+```chapel
+proc scale(x, param factor: int) where factor == 1 do return x;
+proc scale(x, param factor: int) where factor != 1 do return x * factor;
+proc isSingle(type T) param where T == real(32) do return true;
+proc isSingle(type T) param do return false;
+```
+
+Use `x.type == int(32)` to test an inferred scalar type. This subset
+does not rank candidates by implicit conversions or implement interfaces.
 
 ### Compile-time loops
 

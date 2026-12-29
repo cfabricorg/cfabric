@@ -512,6 +512,37 @@ class Chapel(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(msg, result.stdout)
 
+    def test_where_overloads(self):
+        self.check("""
+            proc choose(x, param n: int) where n <= 4 && x.type == int do return x+1;
+            proc choose(x, param n: int) where n > 4 do return x+2;
+            proc choose(x, param n: int) do return 0;
+            proc bits(type T) param where T == real(32) do return 32;
+            proc bits(type T) param where T != real(32) do return 64;
+            writeln(choose(2, 4)); writeln(choose(3, 5));
+            writeln(choose(1.0, 4)); writeln(choose(6, 4));
+            writeln(bits(real(32))); writeln(bits(int));
+        """, "3\n5\n0\n7\n32\n64")
+        self.check("""
+            proc dot(const ref x: [?D] int, const ref w: [D] int, param width: int)
+                where width <= 4 {
+                var sum: int;
+                for param i in 0..<width do sum += x[i] * w[i];
+                return sum;
+            }
+            proc dot(const ref x: [?D] int, const ref w: [D] int, param width: int)
+                where width > 4 do return + reduce (x*w);
+            var a: [0..<6] int;
+            var b: [0..<2,0..<6] int;
+            a=2; b=4;
+            writeln(dot(a[0..<4], b[0,0..<4],4));
+            writeln(dot(a,b[1,..],6));
+        """, "32\n48")
+        self.reject("proc f(param n) where n>0 do return n; writeln(f(0));", "no matching where")
+        self.reject("proc f(x) where x>0 do return x; writeln(f(1));", "param condition")
+        self.reject("""proc f(param n) where n>0 do return 1;
+                       proc f(param n) where n<3 do return 2; writeln(f(1));""", "ambiguous where")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

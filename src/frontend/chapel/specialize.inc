@@ -21,11 +21,17 @@ typedef struct Generic {
     Scanner signature;
     Formal *formals;
     Instance *instances;
+    struct Generic *overload;
+    bool constrained;
 } Generic;
 
 static void procedure(Parser *p, bool exported, bool inline_proc) {
     Lexeme name = identifier(p);
-    Symbol *fn = bind(p, name, UNKNOWN, true);
+    Symbol *previous = find_symbol(p, name);
+    Generic *overload = previous && previous->id > p->scope && !previous->imported ? previous->generic : NULL;
+    if (overload && (previous->inline_proc != inline_proc || exported))
+        ch_error(p, name, "incompatible overload of '%s'", name.text);
+    Symbol *fn = overload ? previous : bind(p, name, UNKNOWN, true);
     fn->procedure = true;
     fn->inline_proc = inline_proc;
     fn->exported = exported;
@@ -54,12 +60,18 @@ static void procedure(Parser *p, bool exported, bool inline_proc) {
         } while (take(p, ","));
         expect(p, ")");
     }
+    if (overload) {
+        Formal *a = formals, *b = overload->formals;
+        while (a && b && a->kind == b->kind) { a = a->next; b = b->next; }
+        if (a || b || !generic) ch_error(p, name, "overloads require matching formal kinds");
+    }
     if (!generic) {
         ch_restore_source(p, signature);
         int scope = p->scope;
         p->scope = p->next_id;
         p->function = fn;
         procedure_formals(p, fn, NULL);
+        procedure_result(p, fn);
         procedure_body(p, fn);
         p->symbols = fn;
         p->function = NULL;
@@ -70,13 +82,20 @@ static void procedure(Parser *p, bool exported, bool inline_proc) {
         ch_error(p, name, "generic procedure requires a concrete entry point");
     Generic *g = fn->generic = ch_alloc(p, sizeof(*g));
     g->definition = fn;
+    g->overload = overload;
     g->formals = formals;
     g->signature = signature;
     g->module = p->module;
     g->ctypes = p->ctypes;
     g->math = p->math;
-    fn->param_result = take(p, "param");
+    bool returns_param = take(p, "param");
+    if (overload && fn->param_result != returns_param) ch_error(p, name, "incompatible param return");
+    fn->param_result = returns_param;
     if (take(p, ":")) skip_expr(p);
+    g->constrained = take(p, "where");
+    if (g->constrained) skip_expr(p);
+    else for (Generic *other = overload; other; other = other->overload)
+        if (!other->constrained) ch_error(p, name, "duplicate '%s'", name.text);
     if (take(p, "do")) skip_statement(p);
     else if (at(p, "{")) skip_group(p);
     else ch_error(p, p->token, "expected generic procedure body");
@@ -101,6 +120,8 @@ static Symbol *find_instance(Parser *p, Generic *g, Actual *args) {
     }
     return NULL;
 }
+
+static Symbol *instantiate(Parser *p, Generic *g, Actual *args, bool probe);
 
 static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
     Actual *args = NULL, **tail = &args;
@@ -132,6 +153,32 @@ static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
         }
     }
     expect(p, ")");
+    if (g->overload) {
+        Generic *winner = NULL, *fallback = NULL;
+        for (Generic *candidate = g; candidate; candidate = candidate->overload) {
+            if (!candidate->constrained) { fallback = candidate; continue; }
+            /* Formal defaults and conversions belong to each candidate.
+             * Never resolve a losing body or change the caller's arguments. */
+            Actual *copy = NULL, **next = &copy;
+            for (Actual *arg = args; arg; arg = arg->next) {
+                *next = ch_alloc(p, sizeof(Actual));
+                **next = *arg;
+                next = &(*next)->next;
+            }
+            if (!instantiate(p, candidate, copy, true)) continue;
+            if (winner) ch_error(p, g->definition->name, "ambiguous where clauses for '%s'", g->definition->name.text);
+            winner = candidate;
+        }
+        if (!winner) winner = fallback;
+        if (!winner) ch_error(p, g->definition->name, "no matching where clause for '%s'", g->definition->name.text);
+        g = winner;
+    }
+    Symbol *result = instantiate(p, g, args, false);
+    if (!result) ch_error(p, g->definition->name, "no matching where clause for '%s'", g->definition->name.text);
+    return result;
+}
+
+static Symbol *instantiate(Parser *p, Generic *g, Actual *args, bool probe) {
     Symbol *cached = find_instance(p, g, args);
     if (cached) return cached;
 
@@ -159,7 +206,9 @@ static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
     p->scope = p->next_id;
     p->function = fn;
     if (procedure_formals(p, fn, args)) cached = find_instance(p, g, args);
-    if (!cached) {
+    procedure_result(p, fn);
+    bool eligible = !take(p, "where") || param_condition(p, expression(p, 1));
+    if (eligible && !cached && !probe) {
         if (++p->specializations > 4096)
             ch_error(p, fn->name, "procedure specialization limit exceeded");
         Instance *i = ch_alloc(p, sizeof(*i));
@@ -180,5 +229,5 @@ static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
     p->forall_scope = capture;
     p->ctypes = ctypes;
     p->math = math;
-    return cached ? cached : fn;
+    return eligible ? (cached ? cached : fn) : NULL;
 }

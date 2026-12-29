@@ -296,7 +296,7 @@ static void skip_group(Parser *p) {
 static void skip_expr(Parser *p) {
     enter(p);
     Lexeme start = p->token;
-    while (p->token.kind != END && !at(p, "then") && !at(p, "else") &&
+    while (p->token.kind != END && !at(p, "where") && !at(p, "then") && !at(p, "else") &&
            !at(p, "do") && !at(p, ";") && !at(p, ",") && !at(p, ")") &&
            !at(p, "]") && !at(p, "{") && !at(p, "}")) {
         if (take(p, "if")) {
@@ -465,6 +465,25 @@ static Expr *primary(Parser *p) {
         bool maximum = !strcmp(t.text, "max");
         (maximum ? p->max_used : p->min_used)[a->type] = true;
         return node(p, maximum ? MAXIMUM : MINIMUM, t, a->type, a, b);
+    }
+    /* Type equality is a param expression. Resolve it while the
+     * definition's type arguments and inferred formals are in scope. */
+    Symbol *type_name = find_symbol(p, t);
+    Type lhs = UNKNOWN;
+    if ((type_name && type_name->alias) || at(p, "int") || at(p, "real") ||
+        at(p, "bool") || at(p, "uint")) lhs = type_expr(p);
+    else if (type_name && !type_name->procedure && !type_name->domain && !type_name->pointer) {
+        Scanner saved = ch_position(p);
+        pop(p);
+        if (take(p, ".") && take(p, "type")) lhs = type_name->type;
+        else ch_restore_source(p, saved);
+    }
+    if (lhs) {
+        bool equal = take(p, "==");
+        if (!equal && !take(p, "!=")) ch_error(p, t, "type '%s' used as a value", t.text);
+        Type rhs = type_expr(p);
+        t.text = (lhs == rhs) == equal ? "true" : "false";
+        return node(p, LITERAL, t, BOOL, NULL, NULL);
     }
     Symbol *s = lookup(p, identifier(p));
     if (s->intrinsic) {
@@ -1010,16 +1029,20 @@ static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
     return changed;
 }
 
+static void procedure_result(Parser *p, Symbol *fn) {
+    Lexeme name = fn->name;
+    fn->param_result = take(p, "param");
+    if (fn->param_result && (fn->params || fn->exported))
+        ch_error(p, name, "parameter procedure requires compile-time arguments and cannot be exported");
+    if (take(p, ":")) fn->type = parse_type(p);
+}
+
 static void procedure_body(Parser *p, Symbol *fn) {
     Lexeme name = fn->name;
     Stmt *s = ch_alloc(p, sizeof(*s));
     s->kind = PROCEDURE;
     s->symbol = fn;
     s->token = name;
-    fn->param_result = take(p, "param");
-    if (fn->param_result && (fn->params || fn->exported))
-        ch_error(p, name, "parameter procedure requires compile-time arguments and cannot be exported");
-    if (take(p, ":")) fn->type = parse_type(p);
     s->body = body(p, take(p, "do"));
     if (!fn->type) fn->type = VOID_TYPE;
     if (fn->type != VOID_TYPE && !returns(s->body))
