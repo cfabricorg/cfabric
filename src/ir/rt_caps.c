@@ -4551,6 +4551,17 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_BUF,
     },
+    [CF_RT_CAP_BUF_MAP_SET_ORDER] = {
+        .name       = "cf_map_set_order",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Map: select deterministic key ordering mode (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
 #endif
 };
 

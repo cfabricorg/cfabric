@@ -22253,6 +22253,54 @@ static void register_prelude_struct(RsModule *mod, const char *name,
     }
     push_struct(mod, sd);
 }
+static void register_prelude_utf8_error_types(RsModule *mod) {
+    if (rs_find_struct(mod, "Utf8Error", 9) < 0) {
+        RsStructDef sd;
+        memset(&sd, 0, sizeof(sd));
+        sd.name = "Utf8Error";
+        sd.name_len = 9;
+        sd.field_count = 2;
+        sd.fields = (RsStructField *)rs_alloc(&mod->arena,
+                                              2 * sizeof(RsStructField));
+        memset(sd.fields, 0, 2 * sizeof(RsStructField));
+        sd.fields[0].name = "valid_up_to";
+        sd.fields[0].name_len = 11;
+        sd.fields[0].type = RS_TY_USIZE;
+        sd.fields[0].struct_id = -1;
+        sd.fields[1].name = "error_len";
+        sd.fields[1].name_len = 9;
+        sd.fields[1].type = RS_TY_I64;
+        sd.fields[1].struct_id = -1;
+        push_struct(mod, sd);
+    }
+    if (rs_find_struct(mod, "FromUtf8Error", 13) < 0) {
+        RsStructDef sd;
+        memset(&sd, 0, sizeof(sd));
+        sd.name = "FromUtf8Error";
+        sd.name_len = 13;
+        sd.field_count = 4;
+        sd.fields = (RsStructField *)rs_alloc(&mod->arena,
+                                              4 * sizeof(RsStructField));
+        memset(sd.fields, 0, 4 * sizeof(RsStructField));
+        sd.fields[0].name = "data";
+        sd.fields[0].name_len = 4;
+        sd.fields[0].type = RS_TY_PTR;
+        sd.fields[0].struct_id = rs_intern_ptr(mod, RS_TY_U8, -1, true);
+        sd.fields[1].name = "len";
+        sd.fields[1].name_len = 3;
+        sd.fields[1].type = RS_TY_USIZE;
+        sd.fields[1].struct_id = -1;
+        sd.fields[2].name = "valid_up_to";
+        sd.fields[2].name_len = 11;
+        sd.fields[2].type = RS_TY_USIZE;
+        sd.fields[2].struct_id = -1;
+        sd.fields[3].name = "error_len";
+        sd.fields[3].name_len = 9;
+        sd.fields[3].type = RS_TY_I64;
+        sd.fields[3].struct_id = -1;
+        push_struct(mod, sd);
+    }
+}
 static void register_prelude_duration(RsModule *mod) {
     if (rs_find_struct(mod, "Duration", 8) >= 0) return;
     RsStructDef sd;
@@ -22350,8 +22398,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "Vec", 1);
         register_prelude_struct(mod, "String", 0);
         register_prelude_struct(mod, "OsString", 0);
-        register_prelude_struct(mod, "Utf8Error", 0);
-        register_prelude_struct(mod, "FromUtf8Error", 0);
+        register_prelude_utf8_error_types(mod);
         if (rs_find_struct(mod, "RangeFull", 9) < 0) {
             RsStructDef sd;
             memset(&sd, 0, sizeof(sd));

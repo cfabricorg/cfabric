@@ -350,6 +350,7 @@ typedef enum {
     CF_RT_CAP_ST_SAMPLE,       /* non-destructive sampling of qubits 0..62 */
     CF_RT_CAP_ST_EXPECT,       /* Pauli expectation on qubits 0..63 */
 
+    CF_RT_CAP_BUF_MAP_SET_ORDER, /* select deterministic key ordering for maps */
     CF_RT_CAP_COUNT
 } CfRtCap;
 

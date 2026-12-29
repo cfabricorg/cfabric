@@ -1043,6 +1043,34 @@ int cf_rust_utf8_valid(const char *s, size_t len) {
     return 1;
 }
 
+int cf_rust_utf8_check(const char *s, size_t len, size_t *valid_up_to,
+                       int *error_len) {
+    if (valid_up_to) *valid_up_to = 0;
+    if (error_len) *error_len = 0;
+    if (!s) len = 0;
+    const unsigned char *u = (const unsigned char *)s;
+    size_t i = 0;
+    while (i < len) {
+        int valid = 0;
+        size_t n = cf_utf8_step(u, len, i, &valid);
+        if (!valid) {
+            if (valid_up_to) *valid_up_to = i;
+            unsigned char c = u[i];
+            bool valid_lead = (c >= 0xC2 && c <= 0xDF) || c == 0xE0 ||
+                              (c >= 0xE1 && c <= 0xEC) || c == 0xED ||
+                              (c >= 0xEE && c <= 0xEF) || c == 0xF0 ||
+                              (c >= 0xF1 && c <= 0xF3) || c == 0xF4;
+            int el = (valid_lead && i + n >= len) ? -1 : (int)n;
+            if (error_len) *error_len = el;
+            return 0;
+        }
+        i += n;
+    }
+    if (valid_up_to) *valid_up_to = len;
+    if (error_len) *error_len = -1;
+    return 1;
+}
+
 char *cf_rust_bytes_dup(const char *s, size_t len) {
     char *out = (char *)malloc(len + 1);
     if (!out) return NULL;
@@ -1081,19 +1109,56 @@ char *cf_rust_utf8_lossy(const char *s, size_t len, size_t *out_len) {
     return out;
 }
 
+static size_t cf_utf8_decode_cp(const unsigned char *s, size_t len, size_t i,
+                                uint32_t *out) {
+    if (i >= len) { *out = 0; return 0; }
+    unsigned char c = s[i];
+    if (c < 0x80) { *out = c; return 1; }
+    size_t n;
+    uint32_t cp;
+    if ((c & 0xE0) == 0xC0) { n = 2; cp = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { n = 3; cp = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { n = 4; cp = c & 0x07; }
+    else { *out = 0; return 1; }
+    if (i + n > len) { *out = 0; return 1; }
+    for (size_t k = 1; k < n; k++) {
+        unsigned char b = s[i + k];
+        if ((b & 0xC0) != 0x80) { *out = 0; return 1; }
+        cp = (cp << 6) | (b & 0x3F);
+    }
+    *out = cp;
+    return n;
+}
+static int cf_rust_char_is_ws(uint32_t cp) {
+    return (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 || cp == 0x85 ||
+           cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
+           cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F ||
+           cp == 0x3000;
+}
 char *cf_rust_str_trim(const char *s, size_t len, int mode) {
+    const unsigned char *u = (const unsigned char *)s;
     size_t start = 0, end = len;
     if (mode != 2) {
-        while (start < end && (s[start] == ' ' || s[start] == '\t' ||
-                               s[start] == '\n' || s[start] == '\r' ||
-                               s[start] == '\f' || s[start] == '\v'))
-            start++;
+        while (start < end) {
+            uint32_t cp = 0;
+            size_t n = cf_utf8_decode_cp(u, len, start, &cp);
+            if (!n || !cf_rust_char_is_ws(cp)) break;
+            start += n;
+        }
     }
     if (mode != 1) {
-        while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' ||
-                               s[end - 1] == '\n' || s[end - 1] == '\r' ||
-                               s[end - 1] == '\f' || s[end - 1] == '\v'))
-            end--;
+        while (end > start) {
+            size_t st = end - 1;
+            int guard = 0;
+            while (st > start && guard < 3 && (u[st] & 0xC0) == 0x80) {
+                st--;
+                guard++;
+            }
+            uint32_t cp = 0;
+            size_t n = cf_utf8_decode_cp(u, len, st, &cp);
+            if (!n || st + n != end || !cf_rust_char_is_ws(cp)) break;
+            end = st;
+        }
     }
     size_t n = end - start;
     char *out = (char *)malloc(n + 1);
@@ -1402,6 +1467,7 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_rust_command_run") == 0) return (void *)(uintptr_t)&cf_rust_command_run;
     if (strcmp(name, "cf_rust_char_encode") == 0) return (void *)(uintptr_t)&cf_rust_char_encode;
     if (strcmp(name, "cf_rust_utf8_valid") == 0) return (void *)(uintptr_t)&cf_rust_utf8_valid;
+    if (strcmp(name, "cf_rust_utf8_check") == 0) return (void *)(uintptr_t)&cf_rust_utf8_check;
     if (strcmp(name, "cf_rust_bytes_dup") == 0) return (void *)(uintptr_t)&cf_rust_bytes_dup;
     if (strcmp(name, "cf_rust_utf8_lossy") == 0) return (void *)(uintptr_t)&cf_rust_utf8_lossy;
     if (strcmp(name, "cf_rust_fd_write") == 0) return (void *)(uintptr_t)&cf_rust_fd_write;

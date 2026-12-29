@@ -250,17 +250,29 @@ static bool wide(Type t) { return t.kind == RS_TY_I128 || t.kind == RS_TY_U128; 
  * like slices themselves. The module is needed to see what a pointer points
  * at; it is set for the duration of rs_lower_module(). */
 static const RsModule *s_pair_mod;
+static bool struct_has_unsized_tail(const RsModule *mod, int sid) {
+    if (!mod || sid < 0 || (size_t)sid >= mod->struct_count) return false;
+    const RsStructDef *sd = &mod->structs[sid];
+    if (!sd->field_count) return false;
+    const RsStructField *lf = &sd->fields[sd->field_count - 1];
+    return lf->type == RS_TY_SLICE || lf->type == RS_TY_DYN;
+}
 static bool is_fat_ptr(Type t) {
     if (t.kind != RS_TY_PTR) return false;
     /* Types reconstructed from field/param records carry the pointee
      * kind inline in elem; trust it when present (the ptr-def id can
      * be a stale template pointer, e.g. Box<T>'s *u8 field). */
     if (t.elem == RS_TY_SLICE || t.elem == RS_TY_DYN) return true;
+    if (t.elem == RS_TY_STRUCT &&
+        struct_has_unsized_tail(s_pair_mod, t.elem_id)) return true;
     if (!s_pair_mod || t.id < 0 ||
         (size_t)t.id >= s_pair_mod->ptr_count)
         return false;
     RsTypeKind et = s_pair_mod->ptrs[t.id].elem_type;
-    return et == RS_TY_SLICE || et == RS_TY_DYN;
+    if (et == RS_TY_SLICE || et == RS_TY_DYN) return true;
+    return et == RS_TY_STRUCT &&
+           struct_has_unsized_tail(s_pair_mod,
+                                   s_pair_mod->ptrs[t.id].elem_struct_id);
 }
 static bool pair(Type t) {
     return wide(t) || t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN ||

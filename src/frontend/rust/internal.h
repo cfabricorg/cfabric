@@ -909,7 +909,8 @@ typedef enum {
     RS_ITER_FROM_FN,
     RS_ITER_ABSTRACT,
     RS_ITER_FLATTEN,
-    RS_ITER_SPLIT_WS
+    RS_ITER_SPLIT_WS,
+    RS_ITER_MAP_ENTRIES
 } RsIterKind;
 
 typedef struct {
@@ -925,6 +926,7 @@ typedef struct {
     RsTypeKind base_elem_type;
     int base_elem_sid;
     bool base_mut;
+    int map_mode; /* RS_ITER_MAP_ENTRIES: 0 pair, 1 keys, 2 values */
     int option_enum;
 } RsIterDef;
 

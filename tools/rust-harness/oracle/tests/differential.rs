@@ -166,14 +166,52 @@ use std::ffi::OsString;
 use std::process::Command;
 fn main() {
     let mut bm: BTreeMap<&str, i32> = BTreeMap::new();
-    bm.insert("k", 4);
+    bm.insert("b", 4);
+    bm.insert("a", 1);
+    bm.insert("c", 3);
+    let mut nm: BTreeMap<i32, &str> = BTreeMap::new();
+    nm.insert(10, "ten");
+    nm.insert(-2, "neg");
+    nm.insert(3, "three");
     let mut om: HashMap<OsString, i32> = HashMap::new();
     om.insert(OsString::from("key"), 7);
     let out = Command::new(OsString::from("echo"))
         .arg(OsString::from("ok"))
         .output()
         .unwrap();
-    print!("{:?} {:?} {}", bm, om, String::from_utf8_lossy(&out.stdout));
+    print!("{:?} {:?} {:?} {}", bm, nm, om,
+           String::from_utf8_lossy(&out.stdout));
+}"#,
+        r#"use std::collections::{BTreeMap, HashMap};
+use std::ops::Deref;
+struct Wrap<T>(T);
+impl<T> Deref for Wrap<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+struct Dst { len: usize, data: [u8] }
+fn main() {
+    let mut bm: BTreeMap<&str, i32> = BTreeMap::new();
+    bm.insert("c", 3); bm.insert("a", 1); bm.insert("b", 2);
+    for (k, v) in bm.iter() { print!("{}{} ", k, v); }
+    for k in bm.keys() { print!("{} ", k); }
+    for v in bm.values() { print!("{} ", v); }
+    let mut hm: HashMap<&str, i32> = HashMap::new();
+    hm.insert("x", 7);
+    for (k, v) in hm.iter() { print!("{}{} ", k, v); }
+    let r = std::str::from_utf8(&[0x66u8, 0x80, 0x66]);
+    let e = r.unwrap_err();
+    print!("{} {:?} ", e.valid_up_to(), e.error_len());
+    let bad = String::from_utf8(vec![0x61u8, 0x80, 0x62]).unwrap_err();
+    print!("{} {} {} ", bad.as_bytes().len(), bad.as_bytes()[0], bad.as_bytes()[2]);
+    let bytes = bad.into_bytes();
+    print!("{} {} ", bytes.len(), bytes[1]);
+    let s = Wrap(String::from("hi"));
+    print!("{} {} ", s.len(), s.starts_with("h"));
+    print!("{} ", std::mem::size_of::<*const Dst>());
+    let t = String::from("\u{2003} hi \u{00A0}");
+    let u = "\u{2003} hi \u{00A0}";
+    print!("[{}] [{}]", t.trim(), u.trim());
 }"#,
         r#"trait State {
     fn request_review(self: Box<Self>) -> Box<dyn State>;

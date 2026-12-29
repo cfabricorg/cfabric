@@ -80,6 +80,9 @@ static Wire vec_cfrt_call(Lower *l, const char *name, Type ret,
         ptypes[0] = scalar(RS_TY_PTR);
         ptypes[1] = scalar(RS_TY_USIZE);
         if (!strcmp(name, "cf_map_key_at")) ptypes[2] = scalar(RS_TY_PTR);
+    } else if (!strcmp(name, "cf_map_set_order")) {
+        ptypes[0] = scalar(RS_TY_PTR);
+        ptypes[1] = scalar(RS_TY_I32);
     } else if (!strcmp(name, "cf_vec_push_bits")) {
         ptypes[0] = scalar(RS_TY_PTR);
         ptypes[1] = scalar(RS_TY_USIZE);

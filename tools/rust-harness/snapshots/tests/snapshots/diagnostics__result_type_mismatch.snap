@@ -1,0 +1,7 @@
+---
+source: snapshots/tests/diagnostics.rs
+expression: stderr
+---
+cfabric: <repo>/tools/rust-harness/cases/diagnostics/result_type_mismatch.rs:2: rust: mismatched types: incompatible Result generic arguments
+        let e: Result<String, String> = String::from_utf8(vec![0x80u8]);
+        ^

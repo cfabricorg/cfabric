@@ -103,10 +103,55 @@ static Value iter_slice_from_def(Lower *l, Value s, int def_id) {
 
 static Value iter_utf8_decode(Lower *l, Wire ptr, Wire pos, Binding next_out, bool want_next);
 
+static Value iter_map_entry_value(Lower *l, const RsIterDef *def, Wire handle,
+                                  Wire pos) {
+    Wire kslot = stack_bytes(l, 8, 8);
+    Type kp[3] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE), scalar(RS_TY_PTR) };
+    Wire ka[3] = { handle, pos, kslot };
+    int kid = runtime_cfrt_fn(l, "cf_map_key_at", scalar(RS_TY_PTR), kp, 3);
+    Wire kptr = call(l, true, kid, scalar(RS_TY_PTR), ka, 3);
+    Wire klen = load(scalar(RS_TY_USIZE), kslot, 0);
+    Type vp[2] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE) };
+    Wire va[2] = { handle, pos };
+    int vid = runtime_cfrt_fn(l, "cf_map_val_at", scalar(RS_TY_PTR), vp, 2);
+    Wire vptr = call(l, true, vid, scalar(RS_TY_PTR), va, 2);
+    Type kt = type(def->state_type, def->state_sid);
+    Type vt = type(def->base_elem_type, def->base_elem_sid);
+    Value kv;
+    if (kt.kind == RS_TY_STRUCT && lower_type_is_string_like(l, kt)) {
+        Wire kf = frame(l, kt);
+        Layout kl = layout(l, kt);
+        store(scalar(RS_TY_PTR), kf, (int)kl.offsets[0], kptr);
+        if (kl.size >= 16)
+            store(scalar(RS_TY_USIZE), kf, (int)kl.offsets[1], klen);
+        kv = value(kt, kf);
+    } else if (kt.kind == RS_TY_SLICE && kt.id >= 0 &&
+               (size_t)kt.id < l->mod->slice_count &&
+               l->mod->slices[kt.id].elem_type == RS_TY_U8) {
+        kv = value(kt, kptr);
+        kv.hi = klen;
+    } else {
+        kv = fetch(l, kt, kptr, 0);
+    }
+    Value vv = fetch(l, vt, vptr, 0);
+    Type it = type(def->item_type, def->item_sid);
+    if (def->map_mode == 1) return kv;
+    if (def->map_mode == 2) return vv;
+    Wire tf = frame(l, it);
+    Layout tl = layout(l, it);
+    put(l, tf, (int)tl.offsets[0], kv);
+    put(l, tf, (int)tl.offsets[1], vv);
+    return value(it, tf);
+}
+
 static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
     if (def_id < 0 || (size_t)def_id >= l->mod->iter_count)
         return unit();
     const RsIterDef *idf = &l->mod->iters[def_id];
+    if (idf->kind == RS_ITER_MAP_ENTRIES) {
+        Wire handle = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
+        return iter_map_entry_value(l, idf, handle, idx);
+    }
     if (idf->kind == RS_ITER_ENUMERATE) {
         /* Enumerate frames created by enumerate() adapters hold the inner
          * iterator frame at PTR (DESC == this def); frames passed through

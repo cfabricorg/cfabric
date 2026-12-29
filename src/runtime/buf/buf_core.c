@@ -401,6 +401,7 @@ typedef struct {
     size_t cap; /* power of two */
     size_t len;
     size_t vsz;
+    int order_kind; /* 0 unordered; >0 deterministic key ordering mode */
 } CfMap;
 
 static unsigned long long cf_map_hash(const unsigned char *p, size_t n) {
@@ -415,6 +416,49 @@ static unsigned long long cf_map_hash(const unsigned char *p, size_t n) {
 static void cf_map_bytes_copy(unsigned char *dst, const unsigned char *src,
                               size_t n) {
     for (size_t i = 0; i < n; i++) dst[i] = src[i];
+}
+
+static int cf_map_bytes_cmp(const unsigned char *a, size_t an,
+                            const unsigned char *b, size_t bn) {
+    size_t n = an < bn ? an : bn;
+    for (size_t i = 0; i < n; i++) {
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return an < bn ? -1 : an > bn ? 1 : 0;
+}
+
+/* Compare two map keys according to the compile-time ordering mode selected
+ * by the frontend. Modes 2..5 are unsigned 8/16/32/64-bit scalars and 6..9
+ * are the corresponding signed values; all other ordered modes sort raw key
+ * bytes lexicographically (strings and tuple/byte keys). */
+static int cf_map_key_cmp(const CfMapEntry *a, const CfMapEntry *b, int kind) {
+    if (kind >= 2 && kind <= 9 && a->klen == b->klen && a->klen <= 8) {
+        if (kind >= 2 && kind <= 5) {
+            uint64_t av = 0, bv = 0;
+            size_t n = a->klen;
+            for (size_t i = 0; i < n; i++) {
+                av |= (uint64_t)a->key[i] << (i * 8);
+                bv |= (uint64_t)b->key[i] << (i * 8);
+            }
+            return av < bv ? -1 : av > bv ? 1 : 0;
+        }
+        uint64_t au = 0, bu = 0;
+        size_t n = a->klen;
+        for (size_t i = 0; i < n; i++) {
+            au |= (uint64_t)a->key[i] << (i * 8);
+            bu |= (uint64_t)b->key[i] << (i * 8);
+        }
+        if (n > 0 && n < 8) {
+            uint64_t sign = (uint64_t)1 << (n * 8 - 1);
+            uint64_t mask = ~(((uint64_t)1 << (n * 8)) - 1);
+            if (au & sign) au |= mask;
+            if (bu & sign) bu |= mask;
+        }
+        uint64_t sign64 = (uint64_t)1 << 63;
+        uint64_t ka = au ^ sign64, kb = bu ^ sign64;
+        return ka < kb ? -1 : ka > kb ? 1 : 0;
+    }
+    return cf_map_bytes_cmp(a->key, a->klen, b->key, b->klen);
 }
 
 static int cf_map_key_eq(const CfMapEntry *e, const unsigned char *k,
@@ -530,29 +574,45 @@ size_t cf_map_len(void *map) {
     return m ? m->len : 0u;
 }
 
-void *cf_map_key_at(void *map, size_t ordinal, size_t *klen_out) {
-    CfMap *m = (CfMap *)map;
-    if (!m) return 0;
-    size_t seen = 0;
+static CfMapEntry *cf_map_entry_at(CfMap *m, size_t ordinal) {
+    if (!m || ordinal >= m->len) return 0;
+    if (m->order_kind == 0) {
+        size_t seen = 0;
+        for (size_t i = 0; i < m->cap; i++) {
+            if (m->entries[i].state != 1) continue;
+            if (seen++ == ordinal) return &m->entries[i];
+        }
+        return 0;
+    }
     for (size_t i = 0; i < m->cap; i++) {
         if (m->entries[i].state != 1) continue;
-        if (seen++ == ordinal) {
-            if (klen_out) *klen_out = m->entries[i].klen;
-            return m->entries[i].key;
+        size_t rank = 0;
+        for (size_t j = 0; j < m->cap; j++) {
+            if (i == j || m->entries[j].state != 1) continue;
+            if (cf_map_key_cmp(&m->entries[j], &m->entries[i],
+                               m->order_kind) < 0)
+                rank++;
         }
+        if (rank == ordinal) return &m->entries[i];
     }
     return 0;
 }
 
-void *cf_map_val_at(void *map, size_t ordinal) {
+void cf_map_set_order(void *map, int kind) {
     CfMap *m = (CfMap *)map;
-    if (!m) return 0;
-    size_t seen = 0;
-    for (size_t i = 0; i < m->cap; i++) {
-        if (m->entries[i].state != 1) continue;
-        if (seen++ == ordinal) return m->entries[i].val;
-    }
-    return 0;
+    if (m) m->order_kind = kind;
+}
+
+void *cf_map_key_at(void *map, size_t ordinal, size_t *klen_out) {
+    CfMapEntry *e = cf_map_entry_at((CfMap *)map, ordinal);
+    if (!e) return 0;
+    if (klen_out) *klen_out = e->klen;
+    return e->key;
+}
+
+void *cf_map_val_at(void *map, size_t ordinal) {
+    CfMapEntry *e = cf_map_entry_at((CfMap *)map, ordinal);
+    return e ? e->val : 0;
 }
 
 void cf_map_clear(void *map) {

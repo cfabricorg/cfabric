@@ -90,19 +90,21 @@ Known gaps surfaced by ctrs, in rough order of impact:
   written by byte length rather than `%s`, so NUL bytes are preserved.
 - `String::from_utf8`, `str::from_utf8`, `String::from_utf8_unchecked`,
   `String::from_utf8_lossy`, and `OsString::to_string_lossy` use a shared
-  runtime UTF-8 validator; owned conversions preserve byte lengths and lossy
-  conversions replace each maximal invalid subsequence with U+FFFD.
+  runtime UTF-8 validator; `Utf8Error` exposes `valid_up_to`/`error_len`, and
+  `FromUtf8Error` preserves bytes for `as_bytes`/`into_bytes`/`utf8_error`.
 - `std::env::vars`/`vars_os` iteration, `var_os` with a distinct `OsString`
   type, `OsString::to_string_lossy`, fully-qualified std type paths such as
   `std::collections::HashMap::<K, V>::new()`, and `std::process::Command`
   output capture now work and are checked against rustc in the oracle suite.
-- `BTreeMap` shares the map runtime storage but does not yet preserve sorted
-  key order for multi-entry debug/iteration.
-- Generic `Deref<Target = U>` bound inference and HRTB trait-object
-  dispatch are incomplete.
-- DST struct definitional coatings (unsized trailing fields) are not
-  represented; simple `Box<[T]>` indexing is covered by the book suite, but
-  general unsized trailing-field layouts remain incomplete.
+- `BTreeMap` uses runtime ordering modes so debug, ordinal access, and
+  `iter`/`keys`/`values`/`into_iter` sort string and scalar integer keys like
+  rustc; custom `Ord` comparators remain partial.
+- Generic `Deref<Target = U>` method forwarding works for common wrapper
+  targets such as `Vec` and `String`; general associated-type projections and
+  HRTB trait-object dispatch remain incomplete.
+- DST pointers to structs with `[T]`/`str` trailing fields are modeled as
+  fat pointers; general unsized trailing-field construction and dynamic
+  layouts remain incomplete.
 
 ## Rust Book Regression Suite
 
@@ -225,7 +227,8 @@ implementation:
   `cf_rust_fs_read_file`.
 - `io::stdin().read_line(&mut s)` lowers to `cf_rust_read_line`.
 - `String::trim()`, `trim_start()`, and `trim_end()` lower to
-  `cf_rust_str_trim`.
+  `cf_rust_str_trim`, which trims Unicode whitespace for both `String` and
+  `&str` receivers.
 - `HashMap` supports `get`/`insert`/`len`, `entry(key).or_insert(value)`,
   indexing, and compact `Debug` output (`{...}`).
 - `String::chars`, UTF-8 slicing, and `split_whitespace()` iteration/indexing
@@ -384,8 +387,9 @@ Book-suite implementation limits:
 - Trait method disambiguation covers inherited/inherent collisions and
   explicit `Trait::method` dispatch, but generic/blanket dispatch, all
   associated-type projections, and arbitrary UFCS/HRTB cases remain partial.
-- HashMap `Debug` output is compact (`{...}`); ordered iteration and entry
-  formatting are not fully modeled.
+- HashMap `Debug` output is compact (`{...}`); BTreeMap `Debug`/ordinal access
+  and basic map iterator methods use sorted runtime key ordering for strings
+  and scalar integers. Custom key comparators and ranges remain partial.
 - `fs::read_to_string`, `stdin().read_line()`, and `String::trim*` are
   targeted intrinsics; they do not imply general `std::io`/`std::fs` or async
   I/O support.
