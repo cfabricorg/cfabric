@@ -499,7 +499,7 @@ def differential_cases():
     out["indexed_scale"] = r"""
         #include <stdio.h>
         static void scale(float *y, long dst, float k, const float *x, long src, long n) {
-            for (long i = 0; i < n; ++i) y[dst+i] = (k * x[src+i]);
+            for (long i = 0; i < n; ++i) y[dst+i] = (x[src+i] * k);
         }
         static void scale64(double *y, const double *x, double k, int n) {
             for (int i = 2; i < n; ++i) y[i] = k * x[i];

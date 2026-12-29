@@ -2472,12 +2472,25 @@ static bool match_scaled_input(TokRange term, CfStr iv, LocalVar *iv_loc, LocalV
     term = tok_strip_parens(term);
     uint32_t mul = tok_find_top(term, TOK_STAR);
     if (mul == term.e) return false;
-    TokRange factor = tok_strip_parens((TokRange){term.s, mul});
-    return factor.e == factor.s + 1 && g_cf.tokens[factor.s].kind == TOK_IDENT &&
-           match_simd_row((TokRange){mul + 1, term.e}, iv, iv_loc, bound, row) &&
-           row->arr.base_ty == type &&
-           simd_scalar_local(tok_name(&g_cf.tokens[factor.s]), iv_loc, bound, type, scale) &&
-           (*scale)->global_idx < 0 && !(*scale)->type.volatile_quals && !(*scale)->type.atomic_level;
+    TokRange left = tok_strip_parens((TokRange){term.s, mul});
+    TokRange right = tok_strip_parens((TokRange){mul + 1, term.e});
+    /* Scalar multiplication commutes in Chapel and C. Accept the scalar
+     * on either side so `x[i] * k` reaches the same vector template. */
+    for (int side = 0; side < 2; side++) {
+        TokRange factor = side ? right : left;
+        TokRange operand = side ? left : right;
+        SimdRow candidate;
+        LocalVar *found = NULL;
+        if (factor.e != factor.s + 1 || g_cf.tokens[factor.s].kind != TOK_IDENT) continue;
+        if (!match_simd_row(operand, iv, iv_loc, bound, &candidate) ||
+            candidate.arr.base_ty != type) continue;
+        if (!simd_scalar_local(tok_name(&g_cf.tokens[factor.s]), iv_loc, bound, type, &found) ||
+            found->global_idx >= 0 || found->type.volatile_quals || found->type.atomic_level) continue;
+        *row = candidate;
+        *scale = found;
+        return true;
+    }
+    return false;
 }
 
 /* Split the left spine only. In y + (a*x + b*z) the parenthesized
