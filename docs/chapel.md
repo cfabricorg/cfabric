@@ -64,8 +64,9 @@ select the same frontend. The legacy translator has been removed.
 Promoted arrays must have matching shapes. Internal array arguments share
 a declared domain or pass checked views with identical index sets.
 The compiler uses a checked offset for general subscripts and can reuse a
-known domain coordinate directly. Hosted array programs use `calloc` and
-`free`. Invalid extents, bounds errors and allocation failures terminate
+known domain coordinate directly. Small nonempty local arrays with
+literal bounds can use zero-initialized stack storage within a 1 KiB
+budget per procedure. Larger or dynamic arrays use `calloc` and `free`. Invalid extents, bounds errors and allocation failures terminate
 the generated process. Avoid these paths inside a long-lived embedded host.
 
 The host implementation lowers supported `forall` bodies to serializable

@@ -64,11 +64,28 @@ static void domain_size(Parser *p, Domain *d) {
 
 #include "views.inc"
 
+/* Only literal, nonempty shapes qualify. Keep the aggregate budget
+ * per procedure bounded even across nested scopes and param loops. */
+static unsigned small_extent(Domain *d, int i) {
+    if (!d->lo[i] || !d->hi[i] || d->lo[i]->kind != LITERAL || d->hi[i]->kind != LITERAL)
+        return 0;
+    long long lo = strtoll(d->lo[i]->token.text, NULL, 10);
+    long long hi = strtoll(d->hi[i]->token.text, NULL, 10);
+    unsigned long long diff = (unsigned long long)hi - (unsigned long long)lo;
+    if (hi < lo || diff >= 256) return 0;
+    return (unsigned)diff + d->inclusive[i];
+}
+
 static void domain(Parser *p, Domain *d) {
     int id = d->id;
     for (int i = 0; i < d->rank; i++) {
         emit(p, "long long lo%d_%d = ", id, i);
         expr(p, d->lo[i]);
+        unsigned n = small_extent(d, i);
+        if (n) {
+            emit(p, ";\nint n%d_%d = %u;\n", id, i, n);
+            continue;
+        }
         emit(p, ";\nint n%d_%d = ch_extent(lo%d_%d, ", id, i, id, i);
         expr(p, d->hi[i]);
         emit(p, ", %d);\n", d->inclusive[i]);
@@ -78,6 +95,15 @@ static void domain(Parser *p, Domain *d) {
 
 static void array_decl(Parser *p, Symbol *sym) {
     const char *type = ctype(p, sym->type);
+    unsigned count = 1;
+    for (int i = 0; i < sym->domain->rank; i++) count *= small_extent(sym->domain, i);
+    unsigned bytes = count * (sym->type == F64 || sym->type == I64 ? 8 : 4);
+    if (count && bytes <= 1024 - p->stack_bytes && !cf_target_gpu()) {
+        sym->stack_storage = true;
+        p->stack_bytes += bytes;
+        emit(p, "%s v%d[%u] = {0};\n", type, sym->id, count);
+        return;
+    }
     emit(p, "%s *v%d = (%s*)ch_alloc(size%d, sizeof(%s));\n",
          type, sym->id, type, sym->domain->id, type);
 }
@@ -688,7 +714,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                 emit(p, ";\n");
             }
             for (Symbol *a = sym; a && !a->procedure; a = a->previous)
-                if (a->domain && a->type && !a->borrowed) emit(p, "free(v%d);\n", a->id);
+                if (a->domain && a->type && !a->borrowed && !a->stack_storage) emit(p, "free(v%d);\n", a->id);
             emit(p, "return%s; }\n", value ? " result" : "");
             break;
         case CALL_STMT:
@@ -700,7 +726,8 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
     }
     for (Stmt *d = first; d; d = d->next) {
         if (d->kind == DECL && d->symbol->type && d->symbol->domain && !d->symbol->borrowed)
-            for (Symbol *a = d->symbol; a; a = a->next_array) emit(p, "free(v%d);\n", a->id);
+            for (Symbol *a = d->symbol; a; a = a->next_array)
+                if (!a->stack_storage) emit(p, "free(v%d);\n", a->id);
     }
 }
 
@@ -1153,11 +1180,13 @@ void ch_lower(Parser *p) {
         emit(p, ") {\n");
         for (Symbol *a = sym->params; a; a = a->next_param)
             if (a->query) domain_size(p, a->domain);
+        p->stack_bytes = 0;
         if (fn == grid) grid_loop(p, fn->body);
         else statements(p, fn->body);
         emit(p, "}\n");
     }
     if (!entry && !p->main && library) return;
+    p->stack_bytes = 0;
     emit(p, "int main(void) {\n");
     if (entry) {
         if (entry->type != VOID_TYPE) emit(p, "return ");

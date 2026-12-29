@@ -826,6 +826,34 @@ class Chapel(unittest.TestCase):
             self.assertIn(f".reqntid {threads}, 1, 1", result.stdout)
             self.assertNotIn("Chapel CUDA tune", result.stderr)
 
+    def test_small_array_storage(self):
+        src = """
+            proc count(n:int) {
+                var total = 0;
+                for i in 0..<n {
+                    var hist: [1..9] int(32);
+                    hist[1+i%9] += 1;
+                    if i==12 then return total;
+                    total += hist[1+i%9];
+                }
+                return total;
+            }
+            writeln(count(20)); writeln(count(10));
+        """
+        result = self.check(src, "12\n10", "--netlist")
+        self.assertNotIn("extern=calloc", result.stderr)
+        self.assertNotIn("extern=free", result.stderr)
+        self.check("""
+            proc mixed(n:int) {
+                var a,b: [0..<96] int;
+                var c: [0..<n] int;
+                ref view = a[1..3];
+                view=2; b=4; c=5;
+                return b[95]+c[1]+a[2];
+            }
+            writeln(mixed(3));
+        """, "11")
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):

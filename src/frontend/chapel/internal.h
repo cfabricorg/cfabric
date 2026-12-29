@@ -44,7 +44,7 @@ struct Symbol {
     Expr *param;
     Domain *domain;      /* Named domain or array shape. */
     Domain *view;        /* Exported zero-based input with element strides. */
-    bool shared;
+    bool shared, stack_storage;
     bool strided;       /* The formal can receive noncontiguous storage. */
     Symbol *slice;       /* Parent of an allocation-free rectangular view. */
     Expr *fixed[MAX_RANK];
@@ -104,7 +104,7 @@ typedef struct {
     int line, depth, scope, next_id;
     Lexeme token;
     Symbol *symbols, *function;
-    unsigned inline_nodes;
+    unsigned inline_nodes, stack_bytes;
     Intent *intents;
     int forall_scope;
     Expr *view_extent;
