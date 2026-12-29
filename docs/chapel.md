@@ -1472,6 +1472,19 @@ infers both input shapes and returns `[batch, rows]`. The matrix grid
 header requires a matching adapter so older adapters cannot allocate a
 single row of results. CUDA uses the general outer grid loop.
 
+With `--gpu-auto-loop`, consecutive parallel loops that update the same
+dense FP32 elements can run as one grid. In
+[project_stages.chpl](../examples/chapel/project_stages.chpl) each token
+uses a precomputed inverse RMS. The compiler keeps the projection, scale,
+activation and residual in local scalars through the last store. To try it,
+run `./cfabric --gpu=cuda --gpu-auto-loop --gpu-tensor-cores=packed -sactivation=SILU examples/chapel/project_stages.chpl -o stages.ptx`.
+
+Use matching zero-based axes and launch attributes, distinct buffers for
+inputs and output, and a single assignment per following loop. Every read
+of the previous result must use the current output index. A reduction
+across output elements, such as computing a new RMS, needs a separate
+grid. Native execution retains the original loop boundaries.
+
 [project_residual.chpl](../examples/chapel/project_residual.chpl) names the
 FP32 reduction with `const sum`. Each subsequent immutable FP32 local can
 add a read-only bias or residual to the preceding value. An inline scalar

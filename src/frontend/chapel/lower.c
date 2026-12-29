@@ -774,7 +774,7 @@ static bool matrix_additions(Expr *e, Stmt *rows, Symbol *input) {
 }
 
 /* An inline activation can reuse the accumulated value (e.g. SiLU).
- * The only memory reads allowed are the checked additions above. */
+ * A per-token normalization scale can also multiply a projection. */
 static bool matrix_activation(Expr *e, Stmt *rows, Symbol *input) {
     if (e->type != F32) return false;
     switch (e->kind) {
@@ -783,7 +783,15 @@ static bool matrix_activation(Expr *e, Stmt *rows, Symbol *input) {
     case VARIABLE: return e->symbol == input;
     case UNARY: case MATH_CALL: return matrix_activation(e->left, rows, input);
     case BINARY:
-        if (e->right->kind == INDEX) return matrix_additions(e, rows, input);
+        if (e->right->kind == INDEX) {
+            Expr *factor = e->right;
+            if (!strcmp(e->token.text, "*"))
+                return e->left->kind == VARIABLE && e->left->symbol == input &&
+                       factor->symbol->pointer && factor->symbol->immutable && !factor->symbol->view &&
+                       factor->type == F32 && factor->left->kind == VARIABLE &&
+                       factor->left->symbol == rows->body->symbol;
+            return matrix_additions(e, rows, input);
+        }
         /* fall through */
     case MINIMUM: case MAXIMUM:
         return matrix_activation(e->left, rows, input) &&
@@ -818,7 +826,8 @@ static bool grid_matrix(Stmt *rows) {
     while (store && store->kind == DECL) {
         if (!store->symbol->immutable || store->symbol->type != F32 ||
             store->symbol->domain || !store->value ||
-            (input && !matrix_additions(store->value, rows, input))) return false;
+            (input && (!uses_symbol(store->value, input) ||
+                       !matrix_activation(store->value, rows, input)))) return false;
         input = store->symbol;
         store = store->next;
     }
@@ -845,6 +854,7 @@ static bool grid_local(Stmt *s) {
     return !s->symbol->domain && !s->symbol->pointer;
 }
 
+#include "fusion.inc"
 #include "rect_grid.inc"
 
 /* A uniform block loop keeps barriers outside the tail predicate, even
@@ -908,6 +918,7 @@ static Stmt *grid_function(Parser *p) {
     Stmt *loop = entry->body;
     if (loop && loop->kind == DECL && loop->domain && !loop->symbol->type && loop->next &&
         loop->next->kind == FOR_STMT && loop->next->domain == loop->domain) loop = loop->next;
+    fuse_grid_stages(p, loop);
     if (loop && (loop->block_size || loop->iterations)) {
         if (g_cf.target_arch != ARCH_CUDA)
             ch_error(p, loop->token, "GPU loop attributes currently require CUDA");

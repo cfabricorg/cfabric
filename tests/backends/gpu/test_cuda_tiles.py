@@ -1578,6 +1578,35 @@ def chapel_profile_cli(tmp, gpu):
     print('Chapel graph profile export and fresh-process import passed')
 
 
+def chapel_stages(tmp, gpu):
+    src = ROOT/'examples/chapel/project_stages.chpl'
+    pack = compile_ptx(tmp/'pack.ptx', ROOT/'examples/gpu/pack_mma.c')
+    for mode in ([], ['--gpu-tensor-cores'], ['--gpu-tensor-cores=packed']):
+        ptx = compile_ptx(tmp/'stages.ptx', src, '--gpu-auto-loop', '-sactivation=SILU', *mode)
+        assert ptx.count('.entry ') == 1 and 'ex2.approx.f32' in ptx
+        assert ('mma.sync' in ptx) == bool(mode)
+        if not gpu or (mode and gpu.sm < 80):
+            continue
+        rows, k, batch = 19, 32, 9
+        x = (C.c_float*(batch*k))(*(i%7-3 for i in range(batch*k)))
+        w = (C.c_uint16*(rows*k))(*(0x3f80 if i%3 else 0xbf80 for i in range(rows*k)))
+        scale = (C.c_float*batch)(*(1/(t+1) for t in range(batch)))
+        skip = (C.c_float*(rows*batch))(*(i%5 for i in range(rows*batch)))
+        y = (C.c_float*(rows*batch+2))(*([-999]*(rows*batch+2)))
+        weights = w
+        if mode and mode[0].endswith('packed'):
+            weights = (C.c_uint16*(32*k))()
+            gpu.run(pack, [w, weights], [(0, 0), (1, 0), rows, k], 2, 128)
+        gpu.run(ptx, [x, weights, scale, skip, y],
+                [(0, 0), (1, 0), (2, 0), (3, 0), (4, 4), rows, k, batch], 1, 32)
+        assert y[0] == y[-1] == -999
+        for i in range(rows*batch):
+            t, r = divmod(i, rows)
+            z = scale[t]*sum(x[t*k+j]*(1 if w[r*k+j] == 0x3f80 else -1) for j in range(k))
+            want = z/(1+math.exp(-z))+skip[i]
+            assert math.isclose(y[i+1], want, rel_tol=2e-6, abs_tol=1e-6), (mode, i, y[i+1], want)
+
+
 def chapel_matrix(tmp, gpu):
     pack = compile_ptx(tmp/'pack.ptx', ROOT/'examples/gpu/pack_mma.c')
     for fmt in ('bf16', 'f16'):
@@ -1830,6 +1859,7 @@ def test_cuda_tiles():
         chapel_fusion_tuning(Path(d), gpu)
         chapel_chain(Path(d), gpu)
         chapel_profile_cli(Path(d), gpu)
+        chapel_stages(Path(d), gpu)
         chapel_matrix(Path(d), gpu)
     if gpu:
         check(cu.cuCtxGetCurrent(C.byref(after)))

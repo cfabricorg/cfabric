@@ -934,6 +934,32 @@ class Chapel(unittest.TestCase):
         self.assertIn("loop extent", run(*flags, vector.replace("0..<n do", "0..<m do")).stderr)
         self.assertIn("require CUDA", run("--gpu=metal", *flags[1:], vector).stderr)
 
+    def test_auto_fuse_projection_stages(self):
+        src = EXAMPLES / "project_stages.chpl"
+        code = src.read_text()
+        for target, marker in (("cuda", "ex2.approx.f32"), ("hip", "expf("), ("metal", "metal::exp(")):
+            result = run("--gpu="+target, "--gpu-auto-loop", "-sactivation=SILU", src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(marker, result.stdout)
+        for bad in (code.replace("0..<rows do", "0..<cols do", 1),
+                    code.replace("= y[b*rows+r] *", "= y[b*rows+r+1] *"),
+                    code.replace("0..<batch do", "0..<cols do", 1),
+                    code.replace("invRms[b]", "invRms[r]"),
+                    code.replace("activate(y[b*rows+r])", "+ reduce [i in 0..<rows] y[b*rows+i]"),
+                    code.replace("y[b*rows+r] = activate", "y[b*cols+r] = activate")):
+            result = run("--gpu=cuda", "--gpu-auto-loop", "-M", EXAMPLES, "--lang=chapel", "-e", bad)
+            self.assertNotEqual(result.returncode, 0, bad)
+        vector = """use CTypes;
+            export proc rect(x: c_ptrConst(real(32)), y: c_ptr(real(32)), n: int(32)) {
+                forall i in 0..<n do y[i] = x[i];
+                forall j in 0..<n do y[j] = max(y[j], 0.0:real(32));
+            }"""
+        flags = ["--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e"]
+        result = run(*flags, vector)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("st.global"), 1)
+        self.assertIn("same output", run(*flags, vector.replace("max(y[j]", "max(y[0]")).stderr)
+
     def test_domain_relu(self):
         src = ROOT / "examples/chapel/relu.chpl"
         for flags in ([], ["--parallel=4", "--explain-parallel"]):
