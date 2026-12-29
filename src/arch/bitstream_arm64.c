@@ -3361,7 +3361,6 @@ static void emit_one_core_arm64(IPCore *core) {
             break;
         }
         case OP_FCMP: {
-            uint32_t rd = dst_int_reg(n, 8);
             uint32_t ft = is_f32 ? 0u : 1u;
             uint32_t cc;
             if (arm64_is_fp_zero(n->in1)) {
@@ -3378,6 +3377,21 @@ static void emit_one_core_arm64(IPCore *core) {
                 cc = arm64_fp_cc(n->aux);
                 emit32(0x1E202000u | (ft << 22) | (dm << 16) | (dn << 5));
             }
+            /* Keep NZCV for a sole select. The arms can load constants
+             * and local values without changing flags. Use the actual FP
+             * condition here, including a swapped comparison with zero. */
+            if (s_core_wire_uses[i] == 1) {
+                uint32_t u = arm64_next_live(core, i, s_arm_skip_emit, false);
+                while (u < core->end_node &&
+                       (g_cf.nodes[u].op == OP_FFLOP_RD || g_cf.nodes[u].op == OP_CONST))
+                    u = arm64_next_live(core, u, s_arm_skip_emit, false);
+                if (u < core->end_node && g_cf.nodes[u].op == OP_MUX && g_cf.nodes[u].in2 == i) {
+                    s_flag_wire = (int32_t)i;
+                    s_flag_cc = cc;
+                    break;
+                }
+            }
+            uint32_t rd = dst_int_reg(n, 8);
             emit32(0x9A9F07E0u | ((cc ^ 1u) << 12) | rd);
             store_int_dst(n, rd);
             break;
