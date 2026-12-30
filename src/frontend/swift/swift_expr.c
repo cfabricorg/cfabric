@@ -2096,7 +2096,7 @@ static int sw_actor_payload(SwiftParser *p, int type, unsigned char *seen) {
     if (seen[type]) return 1;
     seen[type] = 1;
     switch (p->types[type].kind) {
-    case SW_T_INT: case SW_T_BOOL: case SW_T_UINT8: case SW_T_INT64: case SW_T_INT32: case SW_T_UINT16: case SW_T_UINT32: case SW_T_UINT64: return 1;
+    case SW_T_INT: case SW_T_BOOL: case SW_T_UINT8: case SW_T_C_CHAR: case SW_T_INT64: case SW_T_INT32: case SW_T_UINT16: case SW_T_UINT32: case SW_T_UINT64: return 1;
     case SW_T_FLOAT: case SW_T_DOUBLE: case SW_T_DATA: case SW_T_STRING:
     case SW_T_URL: case SW_T_DATE: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
     case SW_T_RANGE: case SW_T_STRING_INDEX:
@@ -3364,14 +3364,14 @@ static int sw_integer_radix(SwiftParser *p, SwVal text, int line) {
 static SwVal sw_int_initializer(SwiftParser *p, SwVal text, int exact, int radix, int line) {
     int optional = exact ? sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT) : -1;
     if (exact && text.type >= 0 && (text.type == SW_TYPE_INT || p->types[text.type].kind == SW_T_INT64 ||
-        p->types[text.type].kind == SW_T_INT32 || p->types[text.type].kind == SW_T_UINT16 || p->types[text.type].kind == SW_T_UINT32 ||
+        p->types[text.type].kind == SW_T_C_CHAR || p->types[text.type].kind == SW_T_INT32 || p->types[text.type].kind == SW_T_UINT16 || p->types[text.type].kind == SW_T_UINT32 ||
         p->types[text.type].kind == SW_T_UINT8 || p->types[text.type].kind == SW_T_UINT64)) {
         uint16_t fits = p->types[text.type].kind == SW_T_UINT64 ?
             sw_compare(CC_LO, text.w[0], sw_const(INT64_MIN)) : sw_const(1);
         return (SwVal){.type = optional, .n = 2, .w = {fits, text.w[0]}};
     }
     if (text.type == SW_TYPE_INT) return text;
-    if (text.type >= 0 && (p->types[text.type].kind == SW_T_INT64 || p->types[text.type].kind == SW_T_INT32 || p->types[text.type].kind == SW_T_UINT16 || p->types[text.type].kind == SW_T_UINT32 || p->types[text.type].kind == SW_T_UINT8))
+    if (text.type >= 0 && (p->types[text.type].kind == SW_T_INT64 || p->types[text.type].kind == SW_T_C_CHAR || p->types[text.type].kind == SW_T_INT32 || p->types[text.type].kind == SW_T_UINT16 || p->types[text.type].kind == SW_T_UINT32 || p->types[text.type].kind == SW_T_UINT8))
         return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {text.w[0]}};
     if (text.type == SW_TYPE_DOUBLE || text.type == SW_TYPE_FLOAT) {
         /* Binary64 magnitude is monotone. Accept -2^63 but reject +2^63,
@@ -4123,7 +4123,7 @@ static SwVal sw_extremum(SwiftParser *p, const char *name, int line) {
         if (!args[i].integer_literal) type = args[i].type;
     }
     switch (p->types[type].kind) {
-    case SW_T_INT: case SW_T_DOUBLE: case SW_T_UINT8: case SW_T_INT64: case SW_T_INT32: case SW_T_UINT16: case SW_T_UINT32: case SW_T_UINT64:
+    case SW_T_INT: case SW_T_DOUBLE: case SW_T_UINT8: case SW_T_C_CHAR: case SW_T_INT64: case SW_T_INT32: case SW_T_UINT16: case SW_T_UINT32: case SW_T_UINT64:
     case SW_T_INSTANT: case SW_T_DURATION:
     case SW_T_STRING: case SW_T_CHARACTER: case SW_T_DATE: case SW_T_STRUCT:
         break;
@@ -4515,7 +4515,7 @@ static SwVal sw_extended_lifetime(SwiftParser *p, int line) {
 static SwVal sw_endian(SwiftParser *p, SwVal v, int swap) {
     static const int64_t masks[] = {INT64_C(0x00ff00ff00ff00ff), INT64_C(0x0000ffff0000ffff), UINT32_MAX};
     SwTKind kind = p->types[v.type].kind;
-    int stages = kind == SW_T_UINT8 ? 0 : kind == SW_T_UINT16 ? 1 : kind == SW_T_INT32 || kind == SW_T_UINT32 ? 2 : 3;
+    int stages = kind == SW_T_UINT8 || kind == SW_T_C_CHAR ? 0 : kind == SW_T_UINT16 ? 1 : kind == SW_T_INT32 || kind == SW_T_UINT32 ? 2 : 3;
     uint16_t bits = v.w[0];
     for (int j = 0; swap && j < stages; j++) {
         uint16_t shift = sw_const(8 << j), mask = sw_const(masks[j]);
@@ -5911,7 +5911,7 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_die(line, "UInt64 requires an integer");
             return (SwVal){.type = sw_type_intern(p, SW_T_UINT64, 0, 0), .n = 1, .w = {arg.w[0]}};
         }
-        if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt16") || !strcmp(tok.text, "UInt32") ||
+        if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "Int8") || !strcmp(tok.text, "CChar") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt16") || !strcmp(tok.text, "UInt32") ||
              (p->imports_coretext && !strcmp(tok.text, "CTFontTableTag")) ||
              (p->imports_graphics && (!strcmp(tok.text, "CGGlyph") || !strcmp(tok.text, "CGDirectDisplayID"))) ||
              (p->imports_power &&
@@ -5965,7 +5965,7 @@ SwVal sw_primary(SwiftParser *p) {
             }
             return exact ? sw_exact_integer(p, arg, kind, line) : sw_checked_integer(p, arg, kind, line);
         }
-        if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt16") || !strcmp(tok.text, "UInt32") || !strcmp(tok.text, "UInt64") || !strcmp(tok.text, "UInt")) && sw_accept_sym(p, ".")) {
+        if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "Int8") || !strcmp(tok.text, "CChar") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt16") || !strcmp(tok.text, "UInt32") || !strcmp(tok.text, "UInt64") || !strcmp(tok.text, "UInt")) && sw_accept_sym(p, ".")) {
             if (p->lex.t.kind != SW_ID ||
                 (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max")))
                 sw_die(line, "expected %s.min or %s.max", tok.text, tok.text);
@@ -8225,8 +8225,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             (!strcmp(field, "leadingZeroBitCount") || !strcmp(field, "trailingZeroBitCount") ||
              !strcmp(field, "nonzeroBitCount") || !strcmp(field, "bitWidth"))) {
             SwTKind kind = p->types[v.type].kind;
-            int width = kind == SW_T_UINT8 ? 8 : kind == SW_T_UINT16 ? 16 : kind == SW_T_INT32 || kind == SW_T_UINT32 ? 32 : 64;
+            int width = kind == SW_T_UINT8 || kind == SW_T_C_CHAR ? 8 : kind == SW_T_UINT16 ? 16 : kind == SW_T_INT32 || kind == SW_T_UINT32 ? 32 : 64;
             uint16_t bits = v.w[0], count;
+            if (kind == SW_T_C_CHAR)
+                bits = sw_node(OP_AND, FLAG_PURE, 0, bits, sw_const(UINT8_MAX), WIRE_NONE, 0);
             if (kind == SW_T_INT32)
                 bits = sw_node(OP_AND, FLAG_PURE, 0, bits, sw_const(UINT32_MAX), WIRE_NONE, 0);
             if (!strcmp(field, "bitWidth")) count = sw_const(width);
@@ -10027,8 +10029,8 @@ SwVal sw_unary(SwiftParser *p) {
         r.integer_literal = -value.integer_literal;
         r.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, zero, w, WIRE_NONE, 0);
         if (value.type >= 0 && p->types[value.type].kind == SW_T_INT64) r.type = value.type;
-        if (value.type >= 0 && p->types[value.type].kind == SW_T_INT32)
-            r = sw_checked_integer(p, r, SW_T_INT32, line);
+        if (value.type >= 0 && (p->types[value.type].kind == SW_T_INT32 || p->types[value.type].kind == SW_T_C_CHAR))
+            r = sw_checked_integer(p, r, p->types[value.type].kind, line);
         sw_nest_leave(p);
         return r;
     }
@@ -10456,12 +10458,14 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         (right.type == SW_TYPE_INT || sw_fixed_integer(p, right.type));
     int wide_left = mixed && p->types[left.type].kind == SW_T_UINT64;
     int wide_right = mixed && p->types[right.type].kind == SW_T_UINT64;
+    int signed8 = (left.type >= 0 && p->types[left.type].kind == SW_T_C_CHAR) ||
+                  (right.type >= 0 && p->types[right.type].kind == SW_T_C_CHAR);
     int signed32 = (left.type >= 0 && p->types[left.type].kind == SW_T_INT32) ||
                    (right.type >= 0 && p->types[right.type].kind == SW_T_INT32);
     int signed64 = (left.type >= 0 && p->types[left.type].kind == SW_T_INT64) ||
                    (right.type >= 0 && p->types[right.type].kind == SW_T_INT64);
-    if (!mixed && (signed32 || signed64)) {
-        int type = sw_type_intern(p, signed32 ? SW_T_INT32 : SW_T_INT64, 0, 0);
+    if (!mixed && (signed8 || signed32 || signed64)) {
+        int type = sw_type_intern(p, signed8 ? SW_T_C_CHAR : signed32 ? SW_T_INT32 : SW_T_INT64, 0, 0);
         left = sw_convert(p, left, type, line);
         right = sw_convert(p, right, type, line);
     }
@@ -10535,6 +10539,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         }
     }
     if (is_arith && signed64) r.type = left.type;
+    if (is_arith && signed8) return sw_checked_integer(p, r, SW_T_C_CHAR, line);
     if (is_arith && signed32) return sw_checked_integer(p, r, SW_T_INT32, line);
     if (is_arith && unsigned_type >= 0 && p->types[unsigned_type].kind != SW_T_UINT64) {
         r.type = SW_TYPE_INT;

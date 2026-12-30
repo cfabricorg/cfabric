@@ -3220,6 +3220,20 @@ print(cursor.take() == nil, cursor.input.dropFirst().isEmpty)
     assert r.returncode != 0 and "mutable scalar slice" in r.stderr, r.stderr
 
 def check_byte_integer():
+    cchar = r"""
+struct CStringArray {
+    let base: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+    let count: Int
+}
+let x: CChar = -128
+let y: Int8 = 127
+print(Int(x), Int(y), Int(x + 1), Int(-y))
+print(CChar(exactly: 128) == nil, Int8(exactly: -129) == nil, CChar(exactly: 127) == y)
+print(x.bitWidth, x.nonzeroBitCount, MemoryLayout<CChar>.size)
+print(CChar.min, Int8.max)
+"""
+    r = compiler("--lang=swift", "-e", cchar)
+    assert r.returncode == 0 and r.stdout == "-128 127 -127 -127\ntrue true true\n8 1 1\n-128 127\n", (r.stdout, r.stderr)
     source = r"""func next(_ x: UInt8) -> UInt8 { return x + 1 }
 let byte: UInt8 = 254
 let value = next(byte)

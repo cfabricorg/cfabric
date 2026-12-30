@@ -363,6 +363,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         if (!strcmp(name, "mode_t")) return sw_type_intern(p, SW_T_UINT16, 0, 0);
     }
     if (!strcmp(name, "UInt16")) return sw_type_intern(p, SW_T_UINT16, 0, 0);
+    if (!strcmp(name, "CChar") || !strcmp(name, "Int8")) return sw_type_intern(p, SW_T_C_CHAR, 0, 0);
     if (!strcmp(name, "UInt8")) return sw_type_intern(p, SW_T_UINT8, 0, 0);
     if (!strcmp(name, "Duration")) return sw_type_intern(p, SW_T_DURATION, 0, 0);
     if (!strcmp(name, "Int64")) return sw_type_intern(p, SW_T_INT64, 0, 0);
@@ -812,16 +813,16 @@ int sw_any_payload(SwiftParser *p, int type) {
 
 static SwVal sw_narrow_integer(SwiftParser *p, SwVal v, SwTKind kind, int exact, int line) {
     int type = sw_type_intern(p, kind, 0, 0);
-    int bits = kind == SW_T_UINT8 ? 8 : kind == SW_T_UINT16 ? 16 : 32;
+    int bits = kind == SW_T_UINT8 || kind == SW_T_C_CHAR ? 8 : kind == SW_T_UINT16 ? 16 : 32;
     if (!exact && v.type == type) return v;
-    if (v.type != SW_TYPE_INT && (v.type < 0 || (p->types[v.type].kind != SW_T_UINT64 &&
-        p->types[v.type].kind != SW_T_UINT16 && p->types[v.type].kind != SW_T_UINT32 && p->types[v.type].kind != SW_T_INT32 && p->types[v.type].kind != SW_T_INT64 &&
-        p->types[v.type].kind != SW_T_UINT8)))
-        sw_die(line, "%sInt%d requires an integer", kind == SW_T_INT32 ? "" : "U", bits);
+    int signed_kind = kind == SW_T_INT32 || kind == SW_T_C_CHAR;
+    if (v.type != SW_TYPE_INT && !sw_fixed_integer(p, v.type))
+        sw_die(line, "%sInt%d requires an integer", signed_kind ? "" : "U", bits);
     long long n;
-    if (!exact && kind == SW_T_INT32 && v.integer_literal && sw_const_eval(v.w[0], &n, 0)) {
-        if (n < INT32_MIN || n > INT32_MAX || (p->types[v.type].kind == SW_T_UINT64 && n < 0))
-            sw_die(line, "Int32 literal out of range");
+    if (!exact && signed_kind && v.integer_literal && sw_const_eval(v.w[0], &n, 0)) {
+        long long limit = 1LL << (bits - 1);
+        if (n < -limit || n >= limit || (p->types[v.type].kind == SW_T_UINT64 && n < 0))
+            sw_die(line, "Int%d literal out of range", bits);
         return (SwVal){.type = type, .n = 1, .w = {v.w[0]}};
     }
     if (!exact && kind == SW_T_UINT8 && v.integer_literal && sw_const_eval(v.w[0], &n, 0)) {
@@ -833,9 +834,9 @@ static SwVal sw_narrow_integer(SwiftParser *p, SwVal v, SwTKind kind, int exact,
         return (SwVal){.type = type, .n = 1, .w = {v.w[0]}};
     }
     uint16_t checked = v.w[0];
-    if (kind == SW_T_INT32) {
-        if (p->types[v.type].kind == SW_T_UINT64) bits = 31;
-        else checked = sw_node(OP_ADD, FLAG_PURE, 0, checked, sw_const(1LL << 31), WIRE_NONE, 0);
+    if (signed_kind) {
+        if (p->types[v.type].kind == SW_T_UINT64) bits--;
+        else checked = sw_node(OP_ADD, FLAG_PURE, 0, checked, sw_const(1LL << (bits - 1)), WIRE_NONE, 0);
     }
     uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, checked,
                             sw_const(1LL << bits), WIRE_NONE, 0);
@@ -902,6 +903,7 @@ int64_t sw_integer_bound(SwiftParser *p, int type, int maximum) {
     switch (p->types[type].kind) {
     case SW_T_INT: case SW_T_INT64: return maximum ? INT64_MAX : INT64_MIN;
     case SW_T_INT32: return maximum ? INT32_MAX : INT32_MIN;
+    case SW_T_C_CHAR: return maximum ? INT8_MAX : INT8_MIN;
     case SW_T_UINT8: return maximum ? UINT8_MAX : 0;
     case SW_T_UINT16: return maximum ? UINT16_MAX : 0;
     case SW_T_UINT32: return maximum ? UINT32_MAX : 0;
@@ -920,7 +922,7 @@ int sw_geometry_type(SwiftParser *p, int type) {
 int sw_fixed_integer(SwiftParser *p, int type) {
     if (type < 0) return 0;
     SwTKind kind = p->types[type].kind;
-    return kind == SW_T_INT32 || kind == SW_T_INT64 || kind == SW_T_UINT8 ||
+    return kind == SW_T_C_CHAR || kind == SW_T_INT32 || kind == SW_T_INT64 || kind == SW_T_UINT8 ||
            kind == SW_T_UINT16 || kind == SW_T_UINT32 || kind == SW_T_UINT64;
 }
 
@@ -1083,7 +1085,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         v.type = want;
         return v;
     }
-    if (wt->kind == SW_T_INT32 && v.type == SW_TYPE_INT && v.integer_literal)
+    if ((wt->kind == SW_T_INT32 || wt->kind == SW_T_C_CHAR) && v.type == SW_TYPE_INT && v.integer_literal)
         return sw_checked_integer(p, v, wt->kind, line);
     if ((wt->kind == SW_T_UINT16 || wt->kind == SW_T_UINT32 || wt->kind == SW_T_UINT8) && v.type == SW_TYPE_INT && v.integer_literal > 0)
         return sw_checked_integer(p, v, wt->kind, line);
@@ -1304,7 +1306,7 @@ int sw_memory_layout(SwiftParser *p, int line) {
         sw_die(line, "expected MemoryLayout size or stride");
     sw_next(&p->lex);
     switch (p->types[type].kind) {
-    case SW_T_BOOL: case SW_T_UINT8: return 1;
+    case SW_T_BOOL: case SW_T_C_CHAR: case SW_T_UINT8: return 1;
     case SW_T_UINT16: return 2;
     case SW_T_INT32: case SW_T_UINT32: case SW_T_FLOAT: return 4;
     case SW_T_INT64: case SW_T_UINT64: case SW_T_DOUBLE: return 8;
@@ -1441,7 +1443,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
         switch (p->types[elem].kind) {
         case SW_T_SCALAR: return sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0);
         case SW_T_CLASS: case SW_T_MTL_BUFFER: case SW_T_UT_TYPE: case SW_T_NS_COLOR: case SW_T_NS_FONT:
-        case SW_T_RANGE: case SW_T_OPTIONAL: case SW_T_BOOL: case SW_T_UINT8: case SW_T_UINT16: case SW_T_UINT32: case SW_T_INT32: case SW_T_STRING: case SW_T_SUBSTRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_DATE: case SW_T_INT64: case SW_T_UINT64:
+        case SW_T_RANGE: case SW_T_OPTIONAL: case SW_T_BOOL: case SW_T_C_CHAR: case SW_T_UINT8: case SW_T_UINT16: case SW_T_UINT32: case SW_T_INT32: case SW_T_STRING: case SW_T_SUBSTRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_DATE: case SW_T_INT64: case SW_T_UINT64:
         case SW_T_URL_PROTOCOL_CLASS: case SW_T_CONTINUATION: case SW_T_DATA: case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_FLOAT: case SW_T_ANY: case SW_T_VALUE_ARRAY: case SW_T_DICT: case SW_T_PROTOCOL:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
         default: break;
@@ -2007,6 +2009,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_NSNULL) snprintf(out, cap, "NSNull");
     else if (ty->kind == SW_T_FLOAT) snprintf(out, cap, "Float");
     else if (ty->kind == SW_T_DOUBLE) snprintf(out, cap, "Double");
+    else if (ty->kind == SW_T_C_CHAR) snprintf(out, cap, "Int8");
     else if (ty->kind == SW_T_UINT8) snprintf(out, cap, "UInt8");
     else if (ty->kind == SW_T_INT64) snprintf(out, cap, "Int64");
     else if (ty->kind == SW_T_INT32) snprintf(out, cap, "Int32");
