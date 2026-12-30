@@ -295,6 +295,34 @@ import in the shared compilation unit. Darwin also accepts a
 noncapturing closures use one native argument per nullable raw pointer.
 The importer does not bind arbitrary C functions.
 
+## Cross-compiling Swift for Apple Silicon
+
+A Linux host can emit a macOS ARM64 object with the Swift frontend.
+For example, compile this file on Linux and link the object on a Mac.
+
+```sh
+cat > geometry.swift <<'EOF'
+import CoreGraphics
+enum Alpha: CGFloat { case full = 1, dark = 0.75 }
+let size = CGSize(width: 4, height: 3)
+print(size.width * Alpha.dark.rawValue == 3.0)
+EOF
+MACOSX_DEPLOYMENT_TARGET=13.0 ./cfabric --target=arm64-macos -c -o geometry.o geometry.swift
+```
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=13.0 cc -arch arm64 geometry.o -framework Foundation -lobjc -o geometry
+./geometry
+```
+
+The macOS bindings cover selected operations on CGPoint, CGSize, CGRect,
+NSApplication, NSColor, NSFont, Bundle and UTType. CoreText support includes
+font registration and font size queries. The frontend implements these
+operations directly. Importing a framework does not expose every SDK declaration.
+In particular, full AppKit view subclasses and CoreText font cascades still
+need compiler work. The native regression cases live in
+`check_macos_terminal_features` in `tests/frontends/swift/test_swift.py`.
+
 ## Value structs and JSON on macOS
 
 Concrete structs can contain up to 64 stored fields within the 768-word
