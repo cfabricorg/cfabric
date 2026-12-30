@@ -257,7 +257,7 @@ typedef struct {
     uint64_t first[2], second[2];
     unsigned distance, branches, offset;
     unsigned char head[4], tail[4];
-    bool skip_middle, line_pairs;
+    bool skip_middle, line_pairs, local;
     uint8_t loop[128], last[256];
 } CfReShift;
 
@@ -453,6 +453,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     if (shift) {
         shift->skip_middle = false;
         shift->line_pairs = false;
+        shift->local = false;
         shift->starts = 0;
         shift->key_len = 0;
         shift->pairs = 0;
@@ -524,6 +525,9 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     }
     if (shift && d->anchored && d->end && !r.bytes[10])
         cf_re_plan_last(shift, d, &r, states);
+    if (shift && shift->key_len && !d->anchored && !d->end &&
+        d->min_len <= shift->key_len + 2)
+        shift->local = true;
     return NULL;
 }
 

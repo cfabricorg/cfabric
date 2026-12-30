@@ -1199,6 +1199,24 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
         if (!hit) break;
         const char *nl = memchr(hit, 10, end-hit);
         const char *next = nl ? nl+1 : end;
+        /* An unanchored match of a minimal window around a required key
+         * is already a match of the surrounding record. This avoids the
+         * full DFA scan for patterns such as [a-z]+->[a-z]+. */
+        if (plan->local && nl && hit > p && hit[-1] != 10 && hit+len < nl) {
+            unsigned char window[10];
+            memcpy(window, hit-1, len+2);
+            if (cf_re_test_span(cache->d, window, window+len+2, false)) {
+                hits++;
+                if (out) {
+                    const char *ls = line_start(p, hit);
+                    out->save(out->array, ls, next-ls);
+                }
+                p = next;
+                if (++candidates == 128 && p-base < 128*64)
+                    return hits+count_records(cache, p, end, 0, out);
+                continue;
+            }
+        }
         hit = line_start(p, hit);
         if (match_span(cache, hit, next)) {
             hits++;
@@ -1207,8 +1225,9 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
         p = next;
         /* Dense keys (for example a field present on every log line)
          * cost extra searches and backwards walks. Finish this block
-         * directly if candidates are less than 128 bytes apart on average. */
-        if (++candidates == 8 && p-base < 1024)
+         * directly if candidates are less than 64 bytes apart on average.
+         * Sample enough hits that one compact cluster cannot trigger it. */
+        if (++candidates == 128 && p-base < 128*64)
             return hits+count_records(cache, p, end, 0, out);
     }
     return hits;
