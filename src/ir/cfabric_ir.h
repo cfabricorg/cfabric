@@ -658,7 +658,7 @@ enum NetOp {
     OP_VLOAD,         /* 128-bit load: in0=base, in1=idx/WIRE_NONE, imm=off */
     OP_VSTORE,        /* 128-bit store: in0=base, in1=idx/WIRE_NONE, in2=val, imm=off */
     OP_VSPLAT,        /* broadcast scalar in0 to 128-bit lane kind aux=VEC_* */
-    OP_VADD,          /* 128-bit lane add (aux=VEC_*) */
+    OP_VADD,          /* 128-bit lane add (aux=VEC_*), imm=1 for ARM64 pairwise byte add */
     OP_VSUB,          /* 128-bit lane sub (aux=VEC_*) */
     OP_VMUL,          /* 128-bit lane mul (aux=VEC_*) */
     OP_VFMA,          /* 128-bit in2 + in0 * in1 (aux=VEC_F32x4/VEC_F64x2) */

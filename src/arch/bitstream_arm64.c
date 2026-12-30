@@ -4498,7 +4498,8 @@ static void emit_one_core_arm64(IPCore *core) {
             uint32_t vd = dst_fp_reg(n, 0);
             uint32_t opc = 0;
             if (op == OP_VADD) {
-                opc = (n->aux == VEC_I8x16) ? 0x4E208400u :   /* add.16b */
+                opc = (n->aux == VEC_I8x16 && n->imm == 1) ? 0x4E20BC00u : /* addp.16b */
+                      (n->aux == VEC_I8x16) ? 0x4E208400u :   /* add.16b */
                       (n->aux == VEC_I32x4) ? 0x4EA08400u :
                       (n->aux == VEC_I64x2) ? 0x4EE08400u :
                       (n->aux == VEC_F32x4) ? 0x4E20D400u : 0x4E60D400u;

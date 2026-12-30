@@ -3262,25 +3262,43 @@ static ExprVal synth_pair_search(uint32_t line, bool bulk) {
         return (ExprVal){synth_first_lane(bits, arm), cf_int_type(false)};
     }
 
+    if (arm) {
+        /* Pack 64 comparisons without a hit branch. Weight groups of
+         * four lanes in alternating high and low nibbles, then ADDP
+         * twice. SHRN #4 joins adjacent groups into one byte. CTZ
+         * returns 64 on an empty mask, the required miss sentinel. */
+        uint8_t vec = FLAG_PURE | FLAG_FLOAT;
+        uint16_t weights = emit_node(OP_VSPLAT, vec, VEC_I64x2,
+                                     emit_const_int(0x0804020180402010LL), WIRE_NONE, WIRE_NONE, 0);
+        for (int i = 0; i < 4; i++)
+            masks[i] = emit_node(OP_VBIT, vec, 0, masks[i], weights, WIRE_NONE, 0);
+        uint16_t a = emit_node(OP_VADD, vec, VEC_I8x16, masks[0], masks[1], WIRE_NONE, 1);
+        uint16_t b = emit_node(OP_VADD, vec, VEC_I8x16, masks[2], masks[3], WIRE_NONE, 1);
+        uint16_t packed = emit_node(OP_VADD, vec, VEC_I8x16, a, b, WIRE_NONE, 1);
+        uint16_t bits = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, packed, WIRE_NONE, WIRE_NONE, 4);
+        uint16_t lane = emit_node(OP_CTZ, FLAG_PURE | FLAG_NONNEG, 0, bits, WIRE_NONE, WIRE_NONE, 0);
+        return (ExprVal){lane, cf_int_type(false)};
+    }
+
     /* A miss needs just one scalar test. Only materialize the four
      * individual masks on a hit, without reading either stream again. */
     uint16_t lo = emit_node(OP_VBIT, FLAG_PURE | FLAG_FLOAT, 1, masks[0], masks[1], WIRE_NONE, 0);
     uint16_t hi = emit_node(OP_VBIT, FLAG_PURE | FLAG_FLOAT, 1, masks[2], masks[3], WIRE_NONE, 0);
     uint16_t mask = emit_node(OP_VBIT, FLAG_PURE | FLAG_FLOAT, 1, lo, hi, WIRE_NONE, 0);
-    uint16_t any = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, mask, WIRE_NONE, WIRE_NONE, arm ? 4 : 0);
+    uint16_t any = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, mask, WIRE_NONE, WIRE_NONE, 0);
     int slot = alloc_temp_int_slot();
     uint32_t done = alloc_label();
     emit_node(OP_FFLOP_WR, 0, 0, emit_const_int(64), WIRE_NONE, WIRE_NONE, slot);
     emit_cond_branch(OP_BRZ, any, done);
-    uint16_t bits = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, masks[3], WIRE_NONE, WIRE_NONE, arm ? 4 : 0);
+    uint16_t bits = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, masks[3], WIRE_NONE, WIRE_NONE, 0);
     uint16_t base = emit_const_int(48);
     for (int i = 2; i >= 0; i--) {
-        uint16_t prev = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, masks[i], WIRE_NONE, WIRE_NONE, arm ? 4 : 0);
+        uint16_t prev = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, masks[i], WIRE_NONE, WIRE_NONE, 0);
         uint16_t hit = emit_node(OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_NE, prev, WIRE_NONE, WIRE_NONE, 0);
         bits = emit_node(OP_MUX, FLAG_PURE, 0, prev, bits, hit, 0);
         base = emit_node(OP_MUX, FLAG_PURE | FLAG_NONNEG, 0, emit_const_int(i*16), base, hit, 0);
     }
-    uint16_t pos = emit_node(OP_ADD, FLAG_PURE | FLAG_NONNEG, 0, base, synth_first_lane(bits, arm), WIRE_NONE, 0);
+    uint16_t pos = emit_node(OP_ADD, FLAG_PURE | FLAG_NONNEG, 0, base, synth_first_lane(bits, false), WIRE_NONE, 0);
     emit_node(OP_FFLOP_WR, 0, 0, pos, WIRE_NONE, WIRE_NONE, slot);
     flush_and_invalidate_flops();
     emit_label(done);
