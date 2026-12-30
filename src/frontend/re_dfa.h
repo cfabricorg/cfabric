@@ -257,7 +257,7 @@ typedef struct {
     uint32_t mask[256], starts, ends;
     unsigned key_len, probe_a, probe_b;
     bool key_prefix, pair_tail;
-    uint8_t key_back, gap_len, gap_after, gap_key[8], span_width;
+    uint8_t key_back, key_after, gap_len, gap_after, gap_key[8], span_width;
     unsigned gap_a, gap_b;
     unsigned char pair_offset, pair_byte;
     unsigned char key[8];
@@ -767,7 +767,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->starts = 0;
         shift->key_len = 0;
         shift->key_prefix = false;
-        shift->key_back = shift->gap_len = 0;
+        shift->key_after = shift->key_back = shift->gap_len = 0;
         shift->pair_tail = false;
         shift->pair_offset = 0;
         shift->pairs = 0;
@@ -859,6 +859,15 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
             }
             d->next[s * d->width + k] = t | ((next & accept) ? 128 : 0);
         }
+    }
+    /* A confirmed literal prefix always enters the same DFA state.
+     * Byte-pair probes alone do not verify all of the literal. */
+    if (shift && shift->key_prefix && !shift->pairs && shift->key_len >= 2 &&
+        !d->anchored && !d->end && !r.bytes[10]) {
+        unsigned state = d->initial;
+        for (unsigned i = 0; i < shift->key_len && state < 128; i++)
+            state = d->next[state*d->width + d->classes[shift->key[i]]];
+        shift->key_after = state;
     }
     if (shift && !d->end && shift->key_len >= 2 && !r.bytes[10])
         cf_re_gap(shift, &r, seq, states, d);

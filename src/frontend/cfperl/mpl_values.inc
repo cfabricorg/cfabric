@@ -1477,8 +1477,12 @@ static V count_flanked(CfReShift *plan, const char *p, const char *end, Collecto
 }
 /* Only complete records enter this matcher. The gap cannot cross LF.
  * Resume the DFA after the first literal, retaining overlapping retries. */
-static int match_gap(CfReDfa *d, CfReShift *plan, const char *p, const char *end) {
-    unsigned state = d->initial;
+static int match_gap(CfReDfa *d, CfReShift *plan, const char *p, const char *end, unsigned after) {
+    unsigned state = after ? after : d->initial;
+    if (after) {
+        if (state >= 128) return 1;
+        p += plan->key_len;
+    }
     while (p < end) {
         state = d->next[(state << 8) + (unsigned char)*p++];
         if (!state || state >= 128) return state >= 128;
@@ -1492,6 +1496,27 @@ static int match_gap(CfReDfa *d, CfReShift *plan, const char *p, const char *end
         }
     }
     return 0;
+}
+/* Start after a fully verified prefix. No atom consumes LF, so a
+ * mismatch that resets the DFA also permits another vector probe.
+ * A miss needs neither a delimiter search nor a backwards walk. */
+static V count_verified(CfReDfa *d, CfReShift *plan, const char *p, const char *end, Collector *out) {
+    const char *base = p;
+    size_t len = plan->key_len;
+    V hits = 0;
+    while ((size_t)(end-p) >= len) {
+        p = find_probed(p, end-p, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
+        if (!p) break;
+        p += len;
+        unsigned state = plan->key_after;
+        while (state > 1 && state < 128 && p < end)
+            state = d->next[(state << 8) + (unsigned char)*p++];
+        if (state >= 128) {
+            hits++;
+            p = finish_match(out, base, p, end);
+        }
+    }
+    return hits;
 }
 /* Search complete blocks for mandatory bytes, then verify the candidate
  * record with the full matcher. No key contains a record separator. */
@@ -1540,7 +1565,8 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
         const char *start = hit;
         if (back) start = (size_t)(hit-p) < back ? p : hit-back;
         else if (!prefix) start = line_start(p, hit);
-        if (plan->gap_len ? match_gap(cache->d, plan, start, next) : match_span(cache, start, next)) {
+        if (plan->gap_len ? match_gap(cache->d, plan, start, next, filter ? 0 : plan->key_after)
+                          : match_span(cache, start, next)) {
             hits++;
             if (out) {
                 const char *record = prefix || back ? line_start(p, hit) : start;
@@ -1887,6 +1913,8 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
         if (filter) return count_candidates(cache, shift, p, end, out, filter);
     }
 ) "#endif\n" MPL_C(
+    if (!invert && !cache->literal && shift->key_after && !shift->gap_len)
+        return count_verified(d, shift, p, end, out);
     if (MPL_WORD_SEARCH && !invert && !cache->literal && shift->line_pairs)
         return count_line_pairs(d, shift, p, end, out);
     if (!cache->literal && shift->skip_middle)
