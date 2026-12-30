@@ -7113,8 +7113,9 @@ static int sw_objc_action(SwiftParser *p, SwClass *cd) {
     p->lex = look;
     sw_next(&p->lex);
     sw_access_modifier(p);
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var")) return 1;
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
-        sw_die(look.line, "expected instance method after @objc");
+        sw_die(look.line, "expected instance method or computed property after @objc");
     return 1;
 }
 
@@ -7539,12 +7540,12 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
         int unavailable = sw_unavailable_method(p);
         int setter = sw_class_access(p, cd, &isolated);
         if (sw_view_observer(p, cd, 1)) continue;
+        int action = sw_objc_action(p, cd);
         if (extension && (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "subscript") &&
              strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "typealias"))))
             sw_die(p->lex.line, "expected a method or computed property in class extension");
         int weak = sw_weak_property(p);
-        int action = sw_objc_action(p, cd);
         int convenience = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience");
         if (convenience) {
             sw_next(&p->lex);
@@ -7664,11 +7665,20 @@ next_class_binding:
                 } else sw_skip_block(p);
                 if (setter != SW_SET_DEFAULT && !getter->setter_core)
                     sw_die(fline, "read-only property has no setter");
+                if (action) {
+                    if (getter->ret_type != SW_TYPE_BOOL && getter->ret_type != SW_TYPE_DOUBLE)
+                        sw_die(fline, "@objc computed property requires Bool or Double");
+                    unsigned count = getter->setter_core ? 2 : 1;
+                    if (g_cf.core_count + count > MAX_CORES) sw_die(fline, "too many Objective-C accessors");
+                    cd->objc_actions[cd->nmethods - 1] = g_cf.core_count;
+                    g_cf.core_count += count;
+                }
                 getter->private_set = setter == SW_SET_PRIVATE;
                 if (setter == SW_SET_FILE) getter->setter_file = sw_source_file(fline);
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
+            if (action) sw_die(fline, "@objc requires a computed property");
             if (extension) sw_die(fline, "stored properties are not allowed in class extensions");
             if (cd->nfields == SW_MAX_CLASS_FIELDS)
                 sw_die(fline, "too many fields in class '%s'", cd->name);

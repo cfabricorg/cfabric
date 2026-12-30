@@ -2,6 +2,7 @@
 static void sw_capture_writeback(SwCaptureUpdates *updates);
 static void sw_index_check(uint16_t valid, int line);
 static uint16_t sw_compare(uint8_t cc, uint16_t a, uint16_t b);
+#include <ctype.h>
 #include "swift_objc.inc"
 
 

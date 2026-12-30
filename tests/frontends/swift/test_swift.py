@@ -7016,7 +7016,34 @@ print(size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel)
 size = Screen().getWindowSize()
 print(size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel)
 """
+    objcprefs = r"""
+import AppKit
+open class PreferencesView: NSView {
+    var smooth = false
+    var spacing = 1.0
+}
+extension PreferencesView {
+    @objc open var fontSmoothing: Bool {
+        get { return smooth }
+        set { smooth = newValue }
+    }
+    @objc open var lineSpacing: CGFloat {
+        get { return spacing }
+        set { spacing = newValue }
+    }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let pane = PreferencesView(frame: .zero)
+    print(pane.fontSmoothing, pane.lineSpacing == 1.0)
+    pane.fontSmoothing = true
+    pane.lineSpacing = 1.25
+    print(pane.smooth, pane.spacing == 1.25)
+} }
+Test.run()
+"""
     cases = [
+        ("objcprefs", objcprefs, "false true\ntrue true\n"),
         ("winsize", winsize, "0 0 0 0\n24 80 640 480\n"),
         ("workitem", workitem, "2 false\ntrue\nexecuted\nterminal\n"),
         ("bezier", bezier, "2 true 5 false\n"),

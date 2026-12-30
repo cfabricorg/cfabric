@@ -2252,7 +2252,7 @@ static uint16_t sw_parse_selector(SwiftParser *p, SwClass *cd, int line) {
     SwFunc *match = NULL;
     for (int i = 0; i < cd->nmethods; i++) {
         SwFunc *m = &cd->methods[i];
-        if (!cd->objc_actions[i] || strcmp(m->name, name.text) ||
+        if (!cd->objc_actions[i] || m->is_getter || strcmp(m->name, name.text) ||
             (arity >= 0 && m->nparams != arity)) continue;
         if (match) sw_die(line, "ambiguous selector '%s'", name.text);
         match = m;
@@ -2273,6 +2273,28 @@ static void sw_emit_actions(SwiftParser *p, SwClass *cd) {
     for (int i = 0; i < cd->nmethods; i++) {
         if (!cd->objc_actions[i]) continue;
         SwFunc *m = &cd->methods[i];
+        if (m->is_getter) {
+            int fp = m->ret_type == SW_TYPE_DOUBLE;
+            for (int set = 0; set <= !!m->setter_core; set++) {
+                unsigned id = cd->objc_actions[i] + set;
+                IPCore *core = sw_url_entry(p, id, 2 + set, set ? TY_VOID : fp ? TY_F64 : TY_I64);
+                snprintf(core->name, sizeof(core->name), "__swift_accessor_%u", id);
+                uint16_t args[2] = {sw_read_slot(0)};
+                if (cd->view_dealloc) args[0] = sw_view_state(p, cd, args[0]);
+                if (set && fp) {
+                    core->slots[2].is_fp = 1;
+                    g_cf.param_types[core->param_offset + 2] = (CType){.base = TY_F64};
+                    args[1] = sw_double_bits(p, sw_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0,
+                                                       WIRE_NONE, WIRE_NONE, WIRE_NONE, 2), 0);
+                } else if (set) args[1] = sw_actor_norm(sw_read_slot(2), 1, true);
+                uint16_t result = sw_call_raw(p, set ? m->setter_core : m->core, args, 1 + set, m->body_line);
+                if (!set && fp) result = sw_double_bits(p, result, 1);
+                sw_node(OP_RET, !set && fp ? FLAG_FLOAT : 0, 0, set ? WIRE_NONE : result, WIRE_NONE, WIRE_NONE, 0);
+                core->end_node = g_cf.node_count;
+                sw_batch_boundary();
+            }
+            continue;
+        }
         IPCore *core = sw_url_entry(p, cd->objc_actions[i], 2 + m->nparams, TY_VOID);
         snprintf(core->name, sizeof(core->name), "__swift_action_%u", cd->objc_actions[i]);
         /* The Objective-C caller supplies self, _cmd and an optional borrowed
@@ -2295,13 +2317,24 @@ static void sw_register_actions(SwiftParser *p, SwClass *cd, uint16_t cls, uint1
     for (int i = 0; i < cd->nmethods; i++) {
         if (!cd->objc_actions[i]) continue;
         SwFunc *m = &cd->methods[i];
-        uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->objc_actions[i]);
-        uint16_t method[] = {cls, sw_action_selector(p, m), imp, sw_url_cstring(m->nparams ? "v@:@" : "v@:")};
-        /* These actions are new methods. Never replace an inherited IMP. */
-        uint16_t inherited[] = {parent, method[1]};
-        uint16_t prior = sw_call_import(p, cf_objc_extern("class_getInstanceMethod", '@', "@@"), inherited, 2);
-        sw_require_objc(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, prior, sw_const(0), WIRE_NONE, 0), line);
-        sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
+        for (int set = 0; set <= (m->is_getter && m->setter_core); set++) {
+            uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->objc_actions[i] + set);
+            uint16_t sel;
+            const char *encoding = m->nparams ? "v@:@" : "v@:";
+            if (set) {
+                char name[64];
+                snprintf(name, sizeof(name), "set%c%s:", toupper((unsigned char)m->name[0]), m->name + 1);
+                sel = sw_objc_lookup(p, "sel_registerName", name);
+            } else sel = sw_action_selector(p, m);
+            if (m->is_getter)
+                encoding = m->ret_type == SW_TYPE_DOUBLE ? (set ? "v@:d" : "d@:") : (set ? "v@:B" : "B@:");
+            uint16_t method[] = {cls, sel, imp, sw_url_cstring(encoding)};
+            /* Never replace an inherited IMP. */
+            uint16_t inherited[] = {parent, sel};
+            uint16_t prior = sw_call_import(p, cf_objc_extern("class_getInstanceMethod", '@', "@@"), inherited, 2);
+            sw_require_objc(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, prior, sw_const(0), WIRE_NONE, 0), line);
+            sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
+        }
     }
 }
 
