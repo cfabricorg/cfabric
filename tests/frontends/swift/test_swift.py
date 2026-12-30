@@ -3575,6 +3575,17 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    finalfunc = r"""
+class Printer {
+    var count = 0
+    final func reset() { count = 42 }
+}
+let item = Printer()
+item.reset()
+print(item.count)
+"""
+    r = compiler("--lang=swift", "-e", finalfunc)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     pressure = r"""
 final class Pointer {
     var pressure: Float = 0

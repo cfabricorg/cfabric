@@ -6901,10 +6901,11 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         sw_die(p->lex.line, "@ObservationIgnored requires a property");
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) {
         sw_next(&p->lex);
-        /* Stored properties already use fixed offsets and subclasses
-         * cannot replace them with another stored property. */
-        if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "class") && strcmp(p->lex.t.text, "var")))
-            sw_die(p->lex.line, "expected a nested class or property after final");
+        /* Ordinary class methods already use direct calls. Native view
+         * overrides require additional subclass validation. */
+        if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "class") && strcmp(p->lex.t.text, "var") &&
+            (cd->view_dealloc || strcmp(p->lex.t.text, "func"))))
+            sw_die(p->lex.line, "expected a nested class, property or ordinary method after final");
     }
     if (explicit_actor) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
