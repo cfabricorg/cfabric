@@ -3340,19 +3340,51 @@ static uint16_t sw_view_parent(SwiftParser *p, SwClass *cd) {
     return sw_objc_lookup(p, "objc_getClass", sw_view_type_name(p->types[cd->view_base].ref));
 }
 
-static void sw_emit_view_bool_setter(SwiftParser *p, SwClass *cd, int hidden) {
-    IPCore *core = sw_url_entry(p, cd->bool_imp[hidden], 3, TY_VOID);
-    snprintf(core->name, sizeof(core->name), "__swift_view_bool_%u", cd->bool_imp[hidden]);
+static SwVal sw_view_rect(SwiftParser *p, uint16_t obj, const char *field, int line) {
+    /* KVC boxes the four-double return without assuming a scalar
+     * objc_msgSend return convention for an arm64 CGRect. */
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t key = sw_nsstring_object(p, sw_string_value(p, field, strlen(field), line), line);
+    uint16_t rect = sw_objc_send(p, "NSObject", "valueForKey:", obj, &key, 1);
+    sw_require_objc(rect, line);
+    uint16_t args[] = {sw_stack_buffer(p, 32), sw_const(32)};
+    sw_objc_send(p, "NSValue", "getValue:size:", rect, args, 2);
+    SwVal value = {.type = sw_named_type(p, "CGRect"), .n = 4};
+    for (int i = 0; i < 4; i++)
+        value.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, WIRE_NONE, i * 8);
+    sw_objc_reference(p, key, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return value;
+}
+
+static const char *const sw_view_setters[] = {"setEnabled:", "setHidden:", "setFrame:"};
+
+static void sw_emit_view_setter(SwiftParser *p, SwClass *cd, int property) {
+    int frame = property == SW_FRAME;
+    IPCore *core = sw_url_entry(p, cd->property_imp[property], frame ? 6 : 3, TY_VOID);
+    snprintf(core->name, sizeof(core->name), "__swift_view_set_%u", cd->property_imp[property]);
     uint16_t obj = sw_read_slot(0);
-    uint16_t prior = sw_objc_send(p, hidden ? "NSView" : "NSButton", hidden ? "isHidden" : "isEnabled", obj, NULL, 0);
+    uint16_t args[6] = {sw_stack_buffer(p, 16), sw_read_slot(1)};
+    uint16_t observe[5] = {sw_view_state(p, cd, obj)};
+    if (frame) {
+        SwVal old = sw_view_rect(p, obj, "frame", 1);
+        for (int i = 0; i < 4; i++) {
+            core->slots[2 + i].is_fp = 1;
+            g_cf.param_types[core->param_offset + 2 + i] = (CType){.base = TY_F64};
+            args[2 + i] = sw_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 2 + i);
+            observe[1 + i] = old.w[i];
+        }
+    } else {
+        int hidden = property == SW_HIDDEN;
+        uint16_t prior = sw_objc_send(p, hidden ? "NSView" : "NSButton", hidden ? "isHidden" : "isEnabled", obj, NULL, 0);
+        observe[1] = sw_actor_norm(prior, 1, true);
+        args[2] = sw_actor_norm(sw_read_slot(2), 1, true);
+    }
     uint16_t parent = sw_view_parent(p, cd);
-    uint16_t base = sw_stack_buffer(p, 16);
-    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, obj, 0);
-    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, parent, 8);
-    uint16_t args[] = {base, sw_read_slot(1), sw_actor_norm(sw_read_slot(2), 1, true)};
-    sw_call_import(p, cf_objc_extern("objc_msgSendSuper", 'v', "*@B"), args, 3);
-    uint16_t observe[] = {sw_view_state(p, cd, obj), sw_actor_norm(prior, 1, true)};
-    sw_call_raw(p, cd->bool_observer[hidden], observe, 2, 1);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, obj, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, parent, 8);
+    sw_call_import(p, cf_objc_extern("objc_msgSendSuper", 'v', frame ? "*@dddd" : "*@B"), args, frame ? 6 : 3);
+    sw_call_raw(p, cd->property_observer[property], observe, frame ? 5 : 2, 1);
     sw_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
     sw_batch_boundary();
@@ -3381,8 +3413,8 @@ void sw_emit_url_callbacks(SwiftParser *p) {
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
         sw_emit_actions(p, cd);
-        for (int hidden = 0; hidden < 2; hidden++)
-            if (cd->bool_imp[hidden]) sw_emit_view_bool_setter(p, cd, hidden);
+        for (int property = 0; property < SW_VIEW_PROPERTY_COUNT; property++)
+            if (cd->property_imp[property]) sw_emit_view_setter(p, cd, property);
         if (cd->view_dealloc) sw_emit_view_dealloc(p, cd);
         for (int j = 0; j < SW_VIEW_OVERRIDE_COUNT; j++)
             if (cd->view_overrides[j]) sw_emit_view_override(p, cd, j);
@@ -4548,9 +4580,10 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
     uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->view_dealloc);
     sw_register_actions(p, cd, cls, parent, line);
-    for (int hidden = 0; hidden < 2; hidden++) if (cd->bool_imp[hidden]) {
-        uint16_t setter = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->bool_imp[hidden]);
-        uint16_t method[] = {cls, sw_objc_lookup(p, "sel_registerName", hidden ? "setHidden:" : "setEnabled:"), setter, sw_url_cstring("v@:B")};
+    for (int property = 0; property < SW_VIEW_PROPERTY_COUNT; property++) if (cd->property_imp[property]) {
+        uint16_t setter = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->property_imp[property]);
+        uint16_t method[] = {cls, sw_objc_lookup(p, "sel_registerName", sw_view_setters[property]), setter,
+                             sw_url_cstring(property == SW_FRAME ? "v@:{CGRect={CGPoint=dd}{CGSize=dd}}" : "v@:B")};
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
     }
     static const char *const encodings[SW_VIEW_OVERRIDE_COUNT] = {
@@ -4723,12 +4756,15 @@ void sw_controller_set_view(SwiftParser *p, SwVar *self, int line) {
     sw_objc_send(p, "NSViewController", "setView:", obj, view.w, 1);
 }
 
-void sw_view_bool_set(SwiftParser *p, SwVal v, int hidden, int line) {
+void sw_view_property_set(SwiftParser *p, SwVal v, int property, int line) {
     sw_view_isolation(p, line);
-    SwVal value = sw_convert(p, sw_expr(p, 1), SW_TYPE_BOOL, line);
+    int type = property == SW_FRAME ? sw_named_type(p, "CGRect") : SW_TYPE_BOOL;
+    SwVal value = sw_convert(p, sw_typed_expr(p, type), type, line);
+    if (property == SW_FRAME)
+        for (int i = 0; i < 4; i++) value.w[i] = sw_double_bits(p, value.w[i], 1);
     uint16_t obj = v.w[0];
     if (sw_is_class(p, v.type)) obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, 0);
-    sw_objc_send(p, hidden ? "NSView" : "NSButton", hidden ? "setHidden:" : "setEnabled:", obj, value.w, 1);
+    sw_objc_send(p, property == SW_ENABLED ? "NSButton" : "NSView", sw_view_setters[property], obj, value.w, value.n);
 }
 
 void sw_alert_set(SwiftParser *p, SwVal v, const char *field, int line) {
@@ -4753,20 +4789,7 @@ static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int
     if (sw_view_update_name(field))
         return sw_view_update(p, obj, field, 0, line);
     if (!strcmp(field, "bounds") || !strcmp(field, "frame")) {
-        /* KVC boxes the four-double return without assuming a scalar
-         * objc_msgSend return convention for an arm64 CGRect. */
-        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-        uint16_t key = sw_nsstring_object(p, sw_string_value(p, field, strlen(field), line), line);
-        uint16_t rect = sw_objc_send(p, "NSObject", "valueForKey:", obj, &key, 1);
-        sw_require_objc(rect, line);
-        uint16_t args[] = {sw_stack_buffer(p, 32), sw_const(32)};
-        sw_objc_send(p, "NSValue", "getValue:size:", rect, args, 2);
-        SwVal value = {.type = sw_named_type(p, "CGRect"), .n = 4};
-        for (int i = 0; i < 4; i++)
-            value.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, WIRE_NONE, i * 8);
-        sw_objc_reference(p, key, 0);
-        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-        return value;
+        return sw_view_rect(p, obj, field, line);
     }
     if (!strcmp(field, "addCursorRect")) {
         sw_expect_sym(p, "(");

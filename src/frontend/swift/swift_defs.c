@@ -7041,18 +7041,19 @@ static int sw_unavailable_method(SwiftParser *p) {
 
 /* An inherited property observer calls the native setter, then receives
  * the previous value. It has no additional Swift field storage. */
-static int sw_view_bool_observer(SwiftParser *p, SwClass *cd, int declare) {
+static int sw_view_observer(SwiftParser *p, SwClass *cd, int declare) {
     if (!cd->view_dealloc || cd->appkit_controller ||
         p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")) return 0;
     SwLexer look = p->lex;
     sw_next(&look);
-    int hidden = !strcmp(look.t.text, "isHidden");
-    if (!hidden && (p->types[cd->view_base].ref != 4 || strcmp(look.t.text, "isEnabled"))) return 0;
+    int property = !strcmp(look.t.text, "frame") ? SW_FRAME : !strcmp(look.t.text, "isHidden") ? SW_HIDDEN : SW_ENABLED;
+    if (property == SW_ENABLED && (p->types[cd->view_base].ref != 4 || strcmp(look.t.text, "isEnabled"))) return 0;
     int line = look.t.line;
     p->lex = look;
     sw_next(&p->lex);
     sw_expect_sym(p, ":");
-    sw_expect_word(p, "Bool");
+    int type = property == SW_FRAME ? sw_named_type(p, "CGRect") : SW_TYPE_BOOL;
+    if (sw_parse_type(p) != type) sw_die(line, "invalid view observer type");
     sw_expect_sym(p, "{");
     sw_expect_word(p, "didSet");
     char params[16][48] = {"oldValue"};
@@ -7063,14 +7064,14 @@ static int sw_view_bool_observer(SwiftParser *p, SwClass *cd, int declare) {
         sw_expect_sym(p, ")");
     }
     if (declare) {
-        if (cd->bool_imp[hidden] || g_cf.core_count + 2 > MAX_CORES) sw_die(line, "invalid view property observer");
-        cd->bool_imp[hidden] = g_cf.core_count++;
-        cd->bool_observer[hidden] = g_cf.core_count++;
+        if (cd->property_imp[property] || g_cf.core_count + 2 > MAX_CORES) sw_die(line, "invalid view property observer");
+        cd->property_imp[property] = g_cf.core_count++;
+        cd->property_observer[property] = g_cf.core_count++;
         sw_skip_block(p);
     } else {
-        SwFunc method = {.core = cd->bool_observer[hidden], .is_setter = 1, .ret_type = SW_TYPE_VOID};
-        strcpy(method.name, hidden ? "__hiddenDidSet" : "__enabledDidSet");
-        int types[16] = {SW_TYPE_BOOL};
+        SwFunc method = {.core = cd->property_observer[property], .is_setter = 1, .ret_type = SW_TYPE_VOID};
+        strcpy(method.name, property == SW_FRAME ? "__frameDidSet" : property == SW_HIDDEN ? "__hiddenDidSet" : "__enabledDidSet");
+        int types[16] = {type};
         sw_emit_class_callable(p, cd, &method, params, types, 1, line, -1);
     }
     sw_expect_sym(p, "}");
@@ -7134,7 +7135,7 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
             SwLexer look = p->lex;
             sw_next(&look);
             int i = 0;
-            if (!strcmp(p->lex.t.text, "var") && (!strcmp(look.t.text, "isHidden") ||
+            if (!strcmp(p->lex.t.text, "var") && (!strcmp(look.t.text, "frame") || !strcmp(look.t.text, "isHidden") ||
                 (p->types[cd->view_base].ref == 4 && !strcmp(look.t.text, "isEnabled")))) return setter;
             while (i < SW_VIEW_OVERRIDE_COUNT && strcmp(look.t.text, sw_view_names[i])) i++;
             if (i == SW_VIEW_OVERRIDE_COUNT && cd->view_parent_name[0] && !strcmp(p->lex.t.text, "func")) {
@@ -7406,7 +7407,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
         int isolated;
         int unavailable = sw_unavailable_method(p);
         int setter = sw_class_access(p, cd, &isolated);
-        if (sw_view_bool_observer(p, cd, 1)) continue;
+        if (sw_view_observer(p, cd, 1)) continue;
         if (extension && (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "subscript") &&
              strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static"))))
@@ -9222,7 +9223,7 @@ void sw_class_functions(SwiftParser *p) {
         int isolated;
         (void)sw_unavailable_method(p);
         sw_class_access(p, cd, &isolated);
-        if (sw_view_bool_observer(p, cd, 0)) continue;
+        if (sw_view_observer(p, cd, 0)) continue;
         (void)sw_weak_property(p);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "lazy")) sw_next(&p->lex);
         (void)sw_objc_action(p, cd);

@@ -608,6 +608,18 @@ static SwVal sw_construct_struct(SwiftParser *p, SwStruct *sd, int line) {
     if (sd->from_generic && !sd->initializers && p->gen_types[sd->gen_tpl].has_init)
         sw_specialize_initializer(p, sd, &p->gen_types[sd->gen_tpl], line);
     sw_expect_sym(p, "(");
+    if (p->imports_graphics && !strcmp(sd->name, "CGRect") && sd->total_nvals == 4 &&
+        p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "x")) {
+        static const char *const labels[] = {"x", "y", "width", "height"};
+        SwVal rect = {.type = sd->type_id, .n = 4};
+        for (int i = 0; i < 4; i++) {
+            if (i) sw_expect_sym(p, ",");
+            sw_foundation_label(p, labels[i]);
+            rect.w[i] = sw_convert(p, sw_typed_expr(p, SW_TYPE_DOUBLE), SW_TYPE_DOUBLE, line).w[0];
+        }
+        sw_expect_sym(p, ")");
+        return rect;
+    }
     if (!strcmp(sd->name, "SIMD16<UInt8>")) {
         sw_expect_word(p, "repeating");
         sw_expect_sym(p, ":");

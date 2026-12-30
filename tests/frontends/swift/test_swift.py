@@ -6697,7 +6697,31 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    didframe = r"""
+import AppKit
+final class Pane: NSView {
+    var changes = 0
+    var prior = false
+    override var frame: NSRect {
+        didSet {
+            changes = changes + 1
+            prior = oldValue.size.width == 12
+            if frame.size != oldValue.size { super.setFrameSize(frame.size) }
+        }
+    }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let pane = Pane(frame: NSRect(x: 1, y: 2, width: 12, height: 6))
+    let view: NSView = pane
+    let before = pane.changes
+    view.frame = NSRect(x: 3, y: 4, width: 24, height: 7)
+    print(pane.changes - before, pane.prior, view.frame.size.width == 24)
+} }
+Test.run()
+"""
     cases = [
+        ("didframe", didframe, "1 true true\n"),
         ("viewdispatch", viewdispatch, "false false\ntrue false\ntrue\n"),
         ("pbdrop", pbdrop, "false\ntrue true\n"),
         ("pbfind", pbfind, "true\ncafé\ntrue\n"),

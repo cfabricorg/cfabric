@@ -435,6 +435,8 @@ struct SwVar {
 };
 
 
+enum { SW_ENABLED, SW_HIDDEN, SW_FRAME, SW_VIEW_PROPERTY_COUNT };
+
 enum { SW_VIEW_LAYER, SW_VIEW_OPAQUE, SW_VIEW_FLIPPED, SW_VIEW_ACCEPTS, SW_VIEW_HIT, SW_VIEW_BACKING, SW_VIEW_SIZE, SW_VIEW_RESIZE_SUBVIEWS, SW_VIEW_LAYOUT, SW_VIEW_DRAW, SW_VIEW_CURSOR,
        SW_VIEW_MOVE, SW_VIEW_UNHIDE, SW_VIEW_APPEARANCE, SW_VIEW_WILL_DRAW, SW_VIEW_BECOME, SW_VIEW_RESIGN, SW_VIEW_COMMAND, SW_VIEW_FINDER, SW_VIEW_SELECT_ALL, SW_VIEW_LOAD, SW_VIEW_APPEAR,
         SW_VIEW_KEY_DOWN, SW_VIEW_KEY_UP, SW_VIEW_FLAGS_CHANGED, SW_VIEW_CURSOR_UPDATE, SW_VIEW_MOUSE_DOWN,
@@ -457,7 +459,7 @@ typedef struct {
     int main_actor, observable, url_protocol, nsobject, nonisolated_deinit;
     uint32_t objc_class_off;
     unsigned url_callbacks, redirect_core, view_dealloc;
-    unsigned bool_imp[2], bool_observer[2]; /* isEnabled, isHidden */
+    unsigned property_imp[SW_VIEW_PROPERTY_COUNT], property_observer[SW_VIEW_PROPERTY_COUNT];
     int view_base, view_parent, inherited_fields;
     enum { SW_NO_CONTROLLER, SW_WINDOW_CONTROLLER, SW_VIEW_CONTROLLER } appkit_controller;
     int swift_parent, has_children, class_tag, is_final;
@@ -1321,7 +1323,7 @@ void sw_objc_reference(SwiftParser *p, uint16_t object, int retain);
 SwVal sw_layer_property(SwiftParser *p, SwVal target, const char *name, int write, int line);
 void sw_texture_descriptor_set(SwiftParser *p, SwVal target, const char *name, int line);
 void sw_controller_set_view(SwiftParser *p, SwVar *self, int line);
-void sw_view_bool_set(SwiftParser *p, SwVal v, int hidden, int line);
+void sw_view_property_set(SwiftParser *p, SwVal v, int property, int line);
 void sw_alert_set(SwiftParser *p, SwVal v, const char *field, int line);
 void sw_notification_set(SwiftParser *p, SwVal target, const char *name, int line);
 SwVal sw_calendar_zone(SwiftParser *p, SwVal cal, SwVal zone, int line);

@@ -3493,12 +3493,13 @@ assigned:
                 (void)sw_accept_sym(p, ";");
                 return;
             }
-            int hidden = path_n == 1 && !strcmp(path[0], "isHidden");
+            int property = path_n != 1 ? -1 : !strcmp(path[0], "frame") ? SW_FRAME :
+                           !strcmp(path[0], "isHidden") ? SW_HIDDEN : !strcmp(path[0], "isEnabled") ? SW_ENABLED : -1;
             SwClass *view = sw_is_class(p, v->type) ? &p->classes[p->types[v->type].ref] : NULL;
-            if (path_n == 1 && v->type >= 0 && (hidden || !strcmp(path[0], "isEnabled")) &&
-                ((p->types[v->type].kind == SW_T_NS_VIEW && (hidden || p->types[v->type].ref == 4)) ||
-                 (view && view->view_dealloc && !view->appkit_controller && (hidden || p->types[view->view_base].ref == 4)))) {
-                sw_view_bool_set(p, sw_read_var(p, v), hidden, path_line);
+            int native = view && view->view_dealloc && !view->appkit_controller ? view->view_base : v->type;
+            if (property >= 0 && native >= 0 && p->types[native].kind == SW_T_NS_VIEW &&
+                (property != SW_ENABLED || p->types[native].ref == 4)) {
+                sw_view_property_set(p, sw_read_var(p, v), property, path_line);
                 (void)sw_accept_sym(p, ";");
                 return;
             }

@@ -137,6 +137,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"pasteboardWithName:", "NSPasteboard", '@', "@", false},
         {"stringForType:", "NSPasteboard", '@', "@", false},
         {"clearContents", "NSPasteboard", 'q', "", false},
+        {"setFrame:", "NSView", 'v', "dddd", false},
         {"viewDidChangeBackingProperties", "NSView", 'v', "", false},
         {"setFrameSize:", "NSView", 'v', "dd", false},
         {"drawRect:", "NSView", 'v', "dddd", false},
