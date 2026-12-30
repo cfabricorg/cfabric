@@ -860,11 +860,14 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
             d->next[s * d->width + k] = t | ((next & accept) ? 128 : 0);
         }
     }
-    /* A confirmed literal prefix always enters the same DFA state.
-     * Byte-pair probes alone do not verify all of the literal. */
-    if (shift && shift->key_prefix && !shift->pairs && shift->key_len >= 2 &&
+    /* A verified key can start at atom zero or follow one required
+     * class. In the latter case every member enters the same state:
+     * only atom zero is live initially. For X+ only the last X matters.
+     * Always verify the literal, even when a pair probe is available. */
+    if (shift && (shift->key_prefix || shift->key_back) && shift->key_len >= 2 &&
         !d->anchored && !d->end && !r.bytes[10]) {
         unsigned state = d->initial;
+        if (shift->key_back) state = d->next[state*d->width + d->classes[first]];
         for (unsigned i = 0; i < shift->key_len && state < 128; i++)
             state = d->next[state*d->width + d->classes[shift->key[i]]];
         shift->key_after = state;

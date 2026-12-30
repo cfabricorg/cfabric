@@ -1477,25 +1477,17 @@ static V count_flanked(CfReShift *plan, const char *p, const char *end, Collecto
 }
 /* Only complete records enter this matcher. The gap cannot cross LF.
  * Resume the DFA after the first literal, retaining overlapping retries. */
-static int match_gap(CfReDfa *d, CfReShift *plan, const char *p, const char *end, unsigned after) {
-    unsigned state = after ? after : d->initial;
-    if (after) {
-        if (state >= 128) return 1;
-        p += plan->key_len;
-    }
-    while (p < end) {
-        state = d->next[(state << 8) + (unsigned char)*p++];
-        if (!state || state >= 128) return state >= 128;
+static int match_gap(CfReDfa *d, CfReShift *plan, const char *p, const char *end, unsigned state) {
+    while (p < end && state && state < 128) {
         if (plan->loop[state]) {
             p = find_probed(p, end-p, (const char *)plan->gap_key, plan->gap_len,
                             plan->gap_a, plan->gap_b);
             if (!p) return 0;
             state = plan->gap_after;
-            if (state >= 128) return 1;
             p += plan->gap_len;
-        }
+        } else state = d->next[(state << 8) + (unsigned char)*p++];
     }
-    return 0;
+    return state >= 128;
 }
 /* Start after a fully verified prefix. No atom consumes LF, so a
  * mismatch that resets the DFA also permits another vector probe.
@@ -1504,13 +1496,37 @@ static V count_verified(CfReDfa *d, CfReShift *plan, const char *p, const char *
     const char *base = p;
     size_t len = plan->key_len;
     V hits = 0;
-    while ((size_t)(end-p) >= len) {
-        p = find_probed(p, end-p, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
+    unsigned lead = plan->key_back != 0;
+    while ((size_t)(end-p) >= len+lead) {
+        p = find_probed(p+lead, end-p-lead, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
         if (!p) break;
+        /* A rejected class leaves p on the key, so the next search
+         * advances just one byte and preserves overlapping keys. */
+        if (lead && d->next[256+(unsigned char)p[-1]] == 1) continue;
         p += len;
         unsigned state = plan->key_after;
-        while (state > 1 && state < 128 && p < end)
-            state = d->next[(state << 8) + (unsigned char)*p++];
+        if (plan->gap_len) {
+            /* Reject failed continuations before searching for LF. Only
+             * a live wildcard loop needs the rest of the record. */
+            while (state > 1 && state < 128 && p < end && !plan->loop[state])
+                state = d->next[(state << 8) + (unsigned char)*p++];
+            if (state > 1 && state < 128 && p < end) {
+                const char *nl = memchr(p, 10, end-p);
+                const char *next = nl ? nl+1 : end;
+                if (match_gap(d, plan, p, next, state)) {
+                    hits++;
+                    if (out) {
+                        const char *start = line_start(base, p);
+                        out->save(out->array, start, next-start);
+                    }
+                }
+                p = next;
+                continue;
+            }
+        } else {
+            while (state > 1 && state < 128 && p < end)
+                state = d->next[(state << 8) + (unsigned char)*p++];
+        }
         if (state >= 128) {
             hits++;
             p = finish_match(out, base, p, end);
@@ -1565,7 +1581,7 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
         const char *start = hit;
         if (back) start = (size_t)(hit-p) < back ? p : hit-back;
         else if (!prefix) start = line_start(p, hit);
-        if (plan->gap_len ? match_gap(cache->d, plan, start, next, filter ? 0 : plan->key_after)
+        if (plan->gap_len ? match_gap(cache->d, plan, start, next, cache->d->initial)
                           : match_span(cache, start, next)) {
             hits++;
             if (out) {
@@ -1913,8 +1929,20 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
         if (filter) return count_candidates(cache, shift, p, end, out, filter);
     }
 ) "#endif\n" MPL_C(
-    if (!invert && !cache->literal && shift->key_after && !shift->gap_len)
+    if (!invert && !cache->literal && shift->key_after) {
+        /* Retain the cheaper pair scan when the class is selective. */
+        if (MPL_WORD_SEARCH && shift->pairs) {
+            const char *limit = end-p > 4096 ? p+4096 : end;
+            const char *s = p;
+            for (unsigned i = 0; i < 10; i++) {
+                s = find_pair(shift, s, limit);
+                if (!s || limit-s < 16)
+                    return count_candidates(cache, shift, p, end, out, 0);
+                s++;
+            }
+        }
         return count_verified(d, shift, p, end, out);
+    }
     if (MPL_WORD_SEARCH && !invert && !cache->literal && shift->line_pairs)
         return count_line_pairs(d, shift, p, end, out);
     if (!cache->literal && shift->skip_middle)
