@@ -2010,7 +2010,8 @@ static int parallel_lines(V limit, int fd, int probe,
                           void *ctx, int invert, V *counter, Collector *out) {
     struct stat st;
     double requested = number(limit);
-    if (!(requested >= 2) || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 2097152)
+    int serial = !(requested >= 2);
+    if ((serial && (!probe || out)) || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 2097152)
         return count_lines(0, fd, probe, scan, ctx, invert, counter, out);
     /* Share read-only pages across workers. Keep the buffered path for
      * filesystems that cannot map regular files. */
@@ -2021,7 +2022,7 @@ static int parallel_lines(V limit, int fd, int probe,
      * Darwin than reusing a bounded pread buffer per worker. */
     int use_map = 0;
 ) "#else\n" MPL_C(
-    int use_map = 1;
+    int use_map = !serial;
 ) "#endif\n" MPL_C(
     if (mode && (mode[0] == '0' || mode[0] == '1') && !mode[1]) use_map = mode[0] == '1';
     if (use_map) map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -2034,13 +2035,18 @@ static int parallel_lines(V limit, int fd, int probe,
             if (map != MAP_FAILED) munmap(map, st.st_size);
             return 1;
         }
-) "#ifdef __APPLE__\n" MPL_C(
         /* A very long record can force several reallocations and
-         * overlapping preads. Share pages when the probe has no LF.
-         * A failed mapping still uses the buffered reader. */
-        if (!mode && map == MAP_FAILED && !memchr(head, 10, sizeof(sample)))
+         * overlapping reads. Serial counts can scan the mapping
+         * directly, without allocating ranges or copying records. */
+        if (!use_map && !mode && !memchr(head, 10, sizeof(sample)))
             map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-) "#endif\n" MPL_C(
+        if (serial) {
+            if (map == MAP_FAILED)
+                return count_lines(0, fd, 0, scan, ctx, invert, counter, out);
+            add_hits(counter, scan(ctx, map, (const char *)map + st.st_size, invert, 0));
+            munmap(map, st.st_size);
+            return 0;
+        }
     }
     /* Leave binary and empty input before compiling a dynamic pattern. */
 ) "#ifdef MPL_RANGE_QUERY\n" MPL_C(
