@@ -1330,6 +1330,24 @@ static const char *find_pair(CfReShift *plan, const char *p, const char *end) {
     uint64_t a = plan->first[0], b = plan->second[0];
     uint64_t c = plan->first[1], d = plan->second[1];
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+    /* Test the choice together with a byte of the required literal.
+     * For a prefix this is its first byte, so the returned position
+     * is a possible match start, including the untested tail. */
+    if (plan->pairs && (plan->pair_offset || plan->pair_tail) && !plan->line_pairs) {
+        size_t right = plan->pair_offset+1;
+        unsigned first = plan->pair_byte;
+        size_t span = right + (plan->pair_tail ? 2 : 0);
+        while ((size_t)(end-p) > span) {
+            size_t n = end-p-span;
+            size_t off = probe_either(p, p+right, n, first, b, first, d);
+            p += off;
+            if (!plan->pair_tail || n-off < 16) return p;
+            if ((plan->last[(unsigned char)p[right+1]] & 1) &&
+                (plan->last[(unsigned char)p[right+2]] & 2)) return p;
+            p++;
+        }
+        return 0;
+    }
     if (end-p >= 17) {
         size_t n = end-p-1;
         size_t off = probe_either(p, p+1, n, a, b, c, d);
@@ -1465,6 +1483,10 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
     const char *base = p;
     unsigned candidates = 0;
     size_t len = plan->key_len;
+    int prefix = !filter && plan->key_prefix;
+) "#ifndef MPL_VECTOR_SEARCH\n" MPL_C(
+    if (MPL_WORD_SEARCH && plan->pairs) prefix = 0;
+) "#endif\n" MPL_C(
     while (p < end) {
         const char *hit =
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
@@ -1493,17 +1515,22 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
                 continue;
             }
         }
-        hit = line_start(p, hit);
-        if (match_span(cache, hit, next)) {
+        /* No match can start before the first mandatory prefix.
+         * Recover the full record only if it will be printed. */
+        const char *start = prefix ? hit : line_start(p, hit);
+        if (match_span(cache, start, next)) {
             hits++;
-            if (out) out->save(out->array, hit, next-hit);
+            if (out) {
+                const char *record = prefix ? line_start(p, hit) : start;
+                out->save(out->array, record, next-record);
+            }
         }
         p = next;
         /* Dense keys (for example a field present on every log line)
          * cost extra searches and backwards walks. Finish this block
          * directly if candidates are less than 64 bytes apart on average.
          * Sample enough hits that one compact cluster cannot trigger it. */
-        if (++candidates == 128 && p-base < 128*64)
+        if (!prefix && ++candidates == 128 && p-base < 128*64)
             return hits+count_records(cache, p, end, 0, out);
     }
     return hits;
@@ -1833,7 +1860,7 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     if (!invert && !cache->literal && shift->flanks)
         return count_flanked(shift, p, end, out);
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
-    if (!invert && !cache->literal && shift->filter_count) {
+    if (!invert && !cache->literal && shift->filter_count && !shift->pair_tail) {
         const CfReFilter *filter = choose_filter(shift, p, end);
         if (filter) return count_candidates(cache, shift, p, end, out, filter);
     }
@@ -2007,6 +2034,13 @@ static int parallel_lines(V limit, int fd, int probe,
             if (map != MAP_FAILED) munmap(map, st.st_size);
             return 1;
         }
+) "#ifdef __APPLE__\n" MPL_C(
+        /* A very long record can force several reallocations and
+         * overlapping preads. Share pages when the probe has no LF.
+         * A failed mapping still uses the buffered reader. */
+        if (!mode && map == MAP_FAILED && !memchr(head, 10, sizeof(sample)))
+            map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+) "#endif\n" MPL_C(
     }
     /* Leave binary and empty input before compiling a dynamic pattern. */
 ) "#ifdef MPL_RANGE_QUERY\n" MPL_C(

@@ -18,6 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 CFABRIC = ROOT / "cfabric"
 
+sys.path.insert(0, str(ROOT / "bench"))
+import cfgrep_complex
+
 
 def compiler(*args, no_opt=False, timeout=180):
     env = os.environ.copy()
@@ -31,6 +34,45 @@ def write(directory, name, text):
     path = Path(directory) / name
     path.write_text(text)
     return str(path)
+
+
+def check_complex_search(corpus, binaries):
+    # Keep every benchmark regex in the regular test suite. A failing
+    # search must be reproducible without installing the competing tools.
+    count = 0
+    source = [b"if (ok && ready) {", b"while (x || y) {", b"memcpy(dst, src, sizeof(obj));",
+              b"#if defined(__linux__)", b"#ifdef __APPLE__", b"return -42;", b"return NULL;",
+              b"return not_a_constant();", b"nothing"] * 128
+    for kind, patterns in cfgrep_complex.CASES.items():
+        rows = source if kind == "source" else [
+            line[:-1] for line in cfgrep_complex.records(kind, 128 * 1024)]
+        if kind == "events":
+            rows += [b'{"level":"INFOx","level":"FATAL"}', b'{"level":"DEBUG"}']
+        if kind == "access":
+            rows += [b"HTTP/1.1 50x HTTP/1.1 501 3", b"HTTP/1.1", b" 403 25", b"HTTP/1.1 404"]
+        (corpus / kind).write_bytes(b"\n".join(rows))
+        for pattern in patterns:
+            regex = re.compile(pattern.encode())
+            hits = [(i, s) for i, s in enumerate(rows, 1) if regex.search(s)]
+            assert 0 < len(hits) < len(rows), (kind, pattern)
+            numbered = b"".join(f"{kind}:{i}:".encode() + s + b"\n" for i, s in hits)
+            for binary in binaries:
+                for flag, expected in (("-c", f"{kind}:{len(hits)}\n".encode()), ("-n", numbered)):
+                    args = [binary, flag, "--", pattern, kind]
+                    got = subprocess.check_output(args, cwd=corpus, timeout=15)
+                    assert got == expected, args
+                    count += 1
+    # A loop back to an earlier atom is not a mandatory continuation.
+    rows = [b"abc1", b"abc2x", b"1abc", b"abc1abc2", b"abc1xx", b"abc2xy", b""] * 500
+    rows += [b"abc1"]
+    (corpus / "loops").write_bytes(b"\n".join(rows))
+    for pat in ("(abc[12])+", "([12]abc)+", "(abc[12]x)+", "abc[12]xy", "abc[12](xy)?"):
+        n = sum(bool(re.search(pat.encode(), row)) for row in rows)
+        for binary in binaries:
+            got = subprocess.check_output([binary, "-c", pat, "loops"], cwd=corpus, timeout=10)
+            assert got == f"loops:{n}\n".encode(), (binary, pat)
+            count += 1
+    return count
 
 
 def check_modules(tmp):
@@ -611,6 +653,7 @@ def check(tmp):
     scalar_search = Path(tmp) / "grep-scalar"
     r = compiler("--exe", "--no-simd", "-o", scalar_search, examples / "grep.pl")
     assert r.returncode == 0, r
+    count += check_complex_search(corpus, (search, scalar_search))
     # Failed flanks must preserve overlapping keys and later matches.
     # Include edge repetitions, inner loops, LF, and an unterminated tail.
     rows = [b"->a", b"a->", b"x->1 a->b", b"x->y->z", b"aaaaab", b"xaaa7",

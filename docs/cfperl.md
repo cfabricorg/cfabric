@@ -333,6 +333,13 @@ For a block of at least 8 KiB, the vector scanner samples the first
 and make this choice locally. The full matcher verifies each candidate
 record, so a change in the data distribution only affects speed.
 
+When a required literal begins every match, the scanner starts verification
+at the first candidate and finds the beginning of the line only for output.
+For a two-member class after a required literal, the scanner can check
+the first literal byte and the choice together. Two more mandatory bytes
+can reject short fields before record verification. An interior probe
+still requires checking the whole record.
+
 Dense keys can trigger record-by-record matching. Alternatives
 such as `(if|while)` can use two pairs when every branch requires one of
 them. The SIMD path can check up to four mandatory prefixes such as
@@ -388,7 +395,10 @@ the serial reader. The binary probe runs once before workers share a
 compiled pattern. Use this on files that remain stable during the scan.
 
 Linux workers share a read-only mapping by default. On macOS, each worker
-uses `pread` with its own buffer. Set `CFPERL_MMAP=1` to request mapping
+normally uses `pread` with its own buffer. On macOS, if the 8 KiB binary
+probe contains no LF, the parallel scanner tries mapping to avoid extending
+buffers across very long lines. A single record is still scanned by one
+worker. Set `CFPERL_MMAP=1` to request mapping
 or `CFPERL_MMAP=0` to force buffered reads on either system. Failed mappings
 fall back to `pread`. Truncating a mapped file can cause SIGBUS.
 For counts, each worker claims another range as soon as it finishes.

@@ -28,6 +28,8 @@ CASES = {
     ],
     "events": [
         r'"level":"(INFO|WARN|ERROR|FATAL)"',
+        r'"level":"[A-Z]+","retry":[1-9]',
+        r'"level":"[A-Z]+".*"elapsed":[89][0-9][0-9]',
         r'"level":"(INFO|WARN)".*"ok":true',
         r'"service":"(cache|auth)".*"level":"(ERROR|FATAL)"',
         r'"level":"(WARN|ERROR)".*"retry":[1-9]',

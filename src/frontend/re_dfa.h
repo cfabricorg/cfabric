@@ -256,6 +256,8 @@ typedef struct {
 typedef struct {
     uint32_t mask[256], starts, ends;
     unsigned key_len, probe_a, probe_b;
+    bool key_prefix, pair_tail;
+    unsigned char pair_offset, pair_byte;
     unsigned char key[8];
     unsigned pairs;
     uint64_t first[2], second[2];
@@ -506,23 +508,30 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
     uint64_t fixed = seq.required & seen & ~multi & ~r->bytes['\n'];
     uint64_t literals = fixed;
     unsigned char run[8];
-    unsigned len = 0;
+    bool prefix = false;
+    unsigned len = 0, start = 0;
     uint64_t next = 0;
     for (; fixed; fixed &= fixed-1) {
         uint64_t bit = fixed & -fixed;
-        if (next != bit) len = 0;
+        if (next != bit) {
+            len = 0;
+            prefix = unanchored && bit == 1 && seq.first == 1;
+            start = __builtin_ctzll(bit);
+        }
         unsigned c = 0;
         while (!(r->bytes[c] & bit)) c++;
         if (len < sizeof(run)) run[len++] = c;
         if (len > out->key_len) {
             memcpy(out->key, run, len);
             out->key_len = len;
+            out->key_prefix = prefix;
         }
         next = r->follow[__builtin_ctzll(bit)];
         /* A field label can be common while its value is selective.
          * A required two-member class after '=' in 'ms=[89]' gives
          * exactly two pairs to test, '=8' and '=9'. */
-        if (!(next & (next-1)) && (next & seq.required & multi) && !(next & r->bytes['\n'])) {
+        if (next > bit && !(bit & seq.last) && !(next & (next-1)) &&
+            (next & seq.required & multi) && !(next & r->bytes['\n'])) {
             unsigned n = 0;
             uint64_t ones = 0x0101010101010101ULL;
             for (unsigned j = 0; j < 256; j++) {
@@ -531,7 +540,34 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
                 out->first[n] = ones * c;
                 out->second[n++] = ones * j;
             }
-            if (n == 2) { out->pairs = 1; break; }
+            if (n == 2) {
+                out->pairs = 1;
+                /* This pair replaces the longest literal as the probe.
+                 * It can be in a later field after a variable gap. */
+                out->key_prefix = prefix;
+                /* For interior keys choose a selective byte of the
+                 * same literal instead of a common delimiter. */
+                unsigned probe = 0;
+                if (!prefix) {
+                    for (unsigned j = 1; j < len; j++)
+                        if (cf_re_byte_weight(run[j]) < cf_re_byte_weight(run[probe])) probe = j;
+                }
+                out->pair_offset = __builtin_ctzll(bit) - start - probe;
+                out->pair_byte = run[probe];
+                /* Two more required positions can rule out short
+                 * values such as 89 when the pattern needs 8xx. */
+                uint64_t a = r->follow[__builtin_ctzll(next)];
+                if (unanchored && a > next && !((next | a) & seq.last) &&
+                    (a & seq.required) && !(a & (a-1))) {
+                    uint64_t b = r->follow[__builtin_ctzll(a)];
+                    if (b > a && (b & seq.required) && !(b & (b-1)) && !((a | b) & r->bytes[10])) {
+                        out->pair_tail = true;
+                        for (unsigned j = 0; j < 256; j++)
+                            out->last[j] = (r->bytes[j] & a ? 1 : 0) | (r->bytes[j] & b ? 2 : 0);
+                    }
+                }
+                break;
+            }
         }
     }
 
@@ -653,6 +689,9 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->flanks = 0;
         shift->starts = 0;
         shift->key_len = 0;
+        shift->key_prefix = false;
+        shift->pair_tail = false;
+        shift->pair_offset = 0;
         shift->pairs = 0;
         shift->distance = 0;
         shift->words = false;
