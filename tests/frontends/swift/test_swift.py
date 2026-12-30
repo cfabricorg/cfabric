@@ -3389,6 +3389,15 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    noniso = r"""
+struct DataSet {
+    nonisolated(unsafe) private static let maximum = 42
+    static func limit() -> Int { maximum }
+}
+print(DataSet.limit())
+"""
+    r = compiler("--lang=swift", "-e", noniso)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     gnil = r"""
 final class List<T> {
     var makeEmpty: ((_ index: Int) -> T)? = nil

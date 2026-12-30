@@ -764,6 +764,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         sw_expect_sym(p, "(");
         sw_expect_word(p, "unsafe");
         sw_expect_sym(p, ")");
+        sw_access_modifier(p);
         SwLexer start = p->lex;
         sw_expect_word(p, "static");
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "let"))
