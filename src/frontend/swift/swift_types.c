@@ -381,6 +381,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         if (!strcmp(name, "NSKeyedArchiver")) return sw_type_intern(p, SW_T_NS_CODER, 1, 0);
         if (!strcmp(name, "NSKeyedUnarchiver")) return sw_type_intern(p, SW_T_NS_CODER, 2, 0);
     }
+    if (p->imports_foundation && !strcmp(name, "NSMutableAttributedString")) return sw_type_intern(p, SW_T_ATTRIBUTED_STRING, 1, 0);
     if (p->imports_foundation && !strcmp(name, "NSAttributedString")) return sw_type_intern(p, SW_T_ATTRIBUTED_STRING, 0, 0);
     if (p->imports_foundation && !strcmp(name, "CodingUserInfoKey"))
         return sw_type_intern(p, SW_T_USER_INFO_KEY, 0, 0);
@@ -2180,7 +2181,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
         snprintf(out, cap, "%s", ty->ref == 1 ? "NSKeyedArchiver" : ty->ref == 2 ? "NSKeyedUnarchiver" : "NSCoder");
     else if (ty->kind == SW_T_CA_LAYER) snprintf(out, cap, "%s", ty->ref ? "CAMetalLayer" : "CALayer");
     else if (ty->kind == SW_T_NS_VIEW) snprintf(out, cap, "%s", sw_view_type_name(ty->ref));
-    else if (ty->kind == SW_T_ATTRIBUTED_STRING) snprintf(out, cap, "NSAttributedString");
+    else if (ty->kind == SW_T_ATTRIBUTED_STRING) snprintf(out, cap, "%s", ty->ref ? "NSMutableAttributedString" : "NSAttributedString");
     else if (ty->kind == SW_T_SELECTOR) snprintf(out, cap, "Selector");
     else if (ty->kind == SW_T_DISPATCH_TIME) snprintf(out, cap, "DispatchTime");
     else if (ty->kind == SW_T_OBJECT_ID) snprintf(out, cap, "ObjectIdentifier");

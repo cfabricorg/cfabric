@@ -7163,7 +7163,21 @@ extension NSAttributedString.Key {
 let selection: NSAttributedString.Key = .selectionBackgroundColor
 print(NSAttributedString.Key.fullBackgroundColor.rawValue, selection.rawValue)
 """
+    mutableattr = r"""
+import AppKit
+extension NSMutableAttributedString {
+    func removeAttribute(_ attributeKey: NSAttributedString.Key) {
+        self.removeAttribute(attributeKey, range: NSRange(location: 0, length: length))
+    }
+}
+let text = NSMutableAttributedString(string: "A😀", attributes: [.foregroundColor: NSColor.white])
+let plain = NSAttributedString(string: "A😀")
+print(text.length, text.isEqual(to: plain))
+text.removeAttribute(.foregroundColor)
+print(text.string, text.isEqual(to: plain))
+"""
     cases = [
+        ("mutableattr", mutableattr, "3 false\nA😀 true\n"),
         ("attrkey", attrkey, "SwiftTerm_fullBackgroundColor SwiftTerm_selectionBackgroundColor\n"),
         ("colorext", colorext, "42\n"),
         ("cgstate", cgstate, "painted\n"),

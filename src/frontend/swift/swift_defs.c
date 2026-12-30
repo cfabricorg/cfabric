@@ -5902,7 +5902,7 @@ int sw_builtin_extension(SwiftParser *p, const char *name) {
             }
     }
     if (p->imports_foundation && (!strcmp(name, "UUID") || !strcmp(name, "CodingUserInfoKey") ||
-                                  !strcmp(name, "URLSession")))
+                                  !strcmp(name, "NSMutableAttributedString") || !strcmp(name, "URLSession")))
         return sw_named_type(p, name);
     return -1;
 }

@@ -4375,7 +4375,7 @@ void sw_texture_descriptor_set(SwiftParser *p, SwVal target, const char *field, 
     sw_objc_send(p, "MTLTextureDescriptor", usage ? "setUsage:" : "setStorageMode:", target.w[0], &arg, 1);
 }
 
-static SwVal sw_attributed_string(SwiftParser *p, int line) {
+static SwVal sw_attributed_string(SwiftParser *p, const char *name, int line) {
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "string");
     SwVal text = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
@@ -4404,13 +4404,13 @@ static SwVal sw_attributed_string(SwiftParser *p, int line) {
         } else sw_expect_word(p, "nil");
     }
     sw_expect_sym(p, ")");
-    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSAttributedString");
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
     uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
     uint16_t args[] = {sw_nsstring_object(p, text, line), dict};
     obj = sw_objc_send(p, "NSAttributedString", "initWithString:attributes:", obj, args, 2);
     sw_objc_reference(p, args[0], 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-    SwVal result = {.type = sw_named_type(p, "NSAttributedString"), .n = 1, .w = {obj}};
+    SwVal result = {.type = sw_named_type(p, name), .n = 1, .w = {obj}};
     sw_owned_result(p, result, line);
     return result;
 }

@@ -74,6 +74,7 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
     if (array) return type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET) ? type : -1;
     if (type == SW_TYPE_INT || type == SW_TYPE_DOUBLE || type == SW_TYPE_FLOAT) return type;
     if (sw_is_enum(p, type) || (type >= 0 && (p->types[type].kind == SW_T_FILE_MANAGER ||
+        p->types[type].kind == SW_T_ATTRIBUTE_KEY || p->types[type].kind == SW_T_PASTEBOARD_TYPE ||
         p->types[type].kind == SW_T_COCOA_CODE || p->types[type].kind == SW_T_URL_ERROR_CODE))) return type;
     return sw_is_struct(p, type) ? type : -1;
 }
@@ -5323,13 +5324,13 @@ SwVal sw_primary(SwiftParser *p) {
             sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
             return list;
         }
-        if (p->imports_foundation && !strcmp(tok.text, "NSAttributedString")) {
+        if (p->imports_foundation && (!strcmp(tok.text, "NSAttributedString") || !strcmp(tok.text, "NSMutableAttributedString"))) {
             sw_next(&p->lex);
-            if (sw_accept_sym(p, ".")) {
+            if (!strcmp(tok.text, "NSAttributedString") && sw_accept_sym(p, ".")) {
                 sw_expect_word(p, "Key");
                 return sw_string_key(p, line, SW_T_ATTRIBUTE_KEY);
             }
-            return sw_attributed_string(p, line);
+            return sw_attributed_string(p, tok.text, line);
         }
         if (p->imports_foundation && !strcmp(tok.text, "NSHashTable") && !sw_gen_type_find(p, tok.text))
             return sw_hash_table(p, line);
@@ -6595,6 +6596,10 @@ SwVal sw_primary(SwiftParser *p) {
                 int mi = sw_actor_method_index(ac, tok.text);
                 if (mi >= 0 && ac->methods[mi].is_getter)
                     return sw_isolated_method(p, ac, mi, line);
+            }
+            if (self && self->type >= 0 && p->types[self->type].kind == SW_T_ATTRIBUTED_STRING && !strcmp(tok.text, "length")) {
+                uint16_t n = sw_objc_send(p, NULL, "length", sw_read_var(p, self).w[0], NULL, 0);
+                return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {n}};
             }
             if (self && sw_is_enum(p, self->type)) {
                 SwEnum *en = &p->enums[p->types[self->type].ref];
@@ -8319,6 +8324,28 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         char field[48];
         cf_str_copy(field, sizeof(field), p->lex.t.text);
         sw_next(&p->lex);
+        /* The native range overload can share its name with an extension. */
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_ATTRIBUTED_STRING && p->types[v.type].ref &&
+            !strcmp(field, "removeAttribute") && !strcmp(p->lex.t.text, "(")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            char labels[2][48] = {"_", "range"};
+            if (sw_call_matches(look, 2, labels, NULL, NULL)) {
+                sw_next(&p->lex);
+                int type = sw_type_intern(p, SW_T_ATTRIBUTE_KEY, 0, 0);
+                SwVal key = sw_convert(p, sw_typed_expr(p, type), type, line);
+                sw_expect_sym(p, ",");
+                sw_foundation_label(p, "range");
+                SwVal range = sw_nsrange_argument(p, line);
+                sw_expect_sym(p, ")");
+                key.type = SW_TYPE_STRING;
+                uint16_t args[] = {sw_nsstring_object(p, key, line), range.w[0], range.w[1]};
+                sw_objc_send(p, "NSMutableAttributedString", "removeAttribute:range:", v.w[0], args, 3);
+                sw_objc_reference(p, args[0], 0);
+                v = sw_void_value();
+                continue;
+            }
+        }
         {
             SwFunc *method = sw_builtin_method(p, v.type, field, line);
             if (method && (method->is_getter || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))) {
@@ -8370,6 +8397,15 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             } else if (!strcmp(field, "string")) {
                 uint16_t string = sw_objc_send(p, NULL, "string", v.w[0], NULL, 0);
                 v = sw_nsstring_copy(p, string, SW_TYPE_STRING, line);
+            } else if (!strcmp(field, "isEqual")) {
+                sw_expect_sym(p, "(");
+                sw_foundation_label(p, "to");
+                SwVal other = sw_expr(p, 1);
+                if (other.type < 0 || p->types[other.type].kind != SW_T_ATTRIBUTED_STRING)
+                    sw_die(line, "expected NSAttributedString");
+                sw_expect_sym(p, ")");
+                uint16_t ok = sw_objc_send(p, "NSAttributedString", "isEqualToAttributedString:", v.w[0], other.w, 1);
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(ok, 1, true)}};
             } else sw_die(line, "unknown NSAttributedString member '%s'", field);
             continue;
         }

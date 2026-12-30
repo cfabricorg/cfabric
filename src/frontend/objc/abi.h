@@ -178,6 +178,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"CGContext", "NSGraphicsContext", '@', "", false},
         {"lockFocus", "NSImage", 'v', "", false},
         {"unlockFocus", "NSImage", 'v', "", false},
+        {"removeAttribute:range:", "NSMutableAttributedString", 'v', "@QQ", false},
+        {"isEqualToAttributedString:", "NSAttributedString", 'B', "@", false},
         {"viewDidChangeBackingProperties", "NSView", 'v', "", false},
         {"setFrameSize:", "NSView", 'v', "dd", false},
         {"drawRect:", "NSView", 'v', "dddd", false},
