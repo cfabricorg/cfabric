@@ -2896,6 +2896,18 @@ print(Manifest().format, Manifest().version)
 
 
 def check_class_array_defaults():
+    held = r"""
+final class Keys {
+    var held = [UInt64](repeating: 0, count: 1 << 10)
+    var mask = [UInt64](repeating: UInt64.max, count: 2)
+}
+let a = Keys()
+let b = Keys()
+a.held[1023] = 42
+print(a.held.count, a.held[1023], b.held[1023], a.mask[1] == UInt64.max)
+"""
+    r = compiler("--lang=swift", "-e", held)
+    assert r.returncode == 0 and r.stdout == "1024 42 0 true\n", (r.stdout, r.stderr)
     dcs = r"""
 struct Payload {
     let limit: Int

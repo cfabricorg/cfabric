@@ -3746,16 +3746,16 @@ static SwVal sw_input_read(SwiftParser *p, SwVal stream, int line) {
 }
 
 static SwVal sw_repeated_array(SwiftParser *p, int type, int line) {
-    if (p->types[type].kind != SW_T_VALUE_ARRAY || p->types[p->types[type].inner].kind != SW_T_UINT8)
-        sw_die(line, "repeated array constructor requires UInt8 elements");
+    if (p->types[type].kind != SW_T_VALUE_ARRAY || !sw_fixed_integer(p, p->types[type].inner))
+        sw_die(line, "repeated array constructor requires fixed-width integer elements");
     sw_foundation_label(p, "repeating");
-    SwVal byte = sw_convert(p, sw_expr(p, 1), p->types[type].inner, line);
+    SwVal element = sw_convert(p, sw_expr(p, 1), p->types[type].inner, line);
     sw_expect_sym(p, ",");
     sw_foundation_label(p, "count");
     uint16_t count = sw_int_wire(p, sw_expr(p, 1), "array count", line);
     sw_expect_sym(p, ")");
     uint16_t base = sw_byte_storage(p, count, line);
-    uint16_t fill[] = {base, count, byte.w[0]};
+    uint16_t fill[] = {base, count, element.w[0]};
     sw_cap_call(p, CF_RT_CAP_BLOCK_FILL8, fill, 3, line);
     return (SwVal){.type = type, .n = 2, .w = {base, count}};
 }

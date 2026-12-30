@@ -6550,8 +6550,16 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     if (cd && fi == SW_MAX_CLASS_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
     if (!ac && type < 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
         int collection = sw_parse_type(p);
-        sw_expect_sym(p, "(");
-        sw_expect_sym(p, ")");
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (cd && look.t.kind == SW_ID && !strcmp(look.t.text, "repeating")) {
+            if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+            cd->field_core[fi] = g_cf.core_count++;
+            sw_skip_parameters(p);
+        } else {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+        }
         if (cd) sw_default_field(cd, fi);
         return collection;
     }
