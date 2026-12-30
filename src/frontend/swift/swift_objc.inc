@@ -85,10 +85,9 @@ static SwVal sw_power_assertion(SwiftParser *p, const char *name, int line) {
     return status;
 }
 
-static void sw_load_notifications(SwiftParser *p, int line) {
+static void sw_load_framework(SwiftParser *p, const char *path, int line) {
     /* Both JIT and standalone executables initially load only Foundation. */
-    const char path[] = "/System/Library/Frameworks/UserNotifications.framework";
-    uint16_t str = sw_nsstring_object(p, sw_string_value(p, path, sizeof(path) - 1, line), line);
+    uint16_t str = sw_nsstring_object(p, sw_string_value(p, path, strlen(path), line), line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSBundle");
     uint16_t bundle = sw_objc_send(p, "NSBundle", "bundleWithPath:", cls, &str, 1);
     sw_objc_send(p, NULL, "release", str, NULL, 0);
@@ -104,7 +103,12 @@ uint16_t sw_system_singleton(SwiftParser *p, SwTKind kind, int line) {
     const char *name = manager ? "NSFileManager" : session ? "NSURLSession" : center ? "UNUserNotificationCenter" : "NSUserDefaults";
     const char *selector = manager ? "defaultManager" : session ? "sharedSession" : center ? "currentNotificationCenter" : "standardUserDefaults";
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    if (center) sw_load_notifications(p, line);
+    if (center) sw_load_framework(p, "/System/Library/Frameworks/UserNotifications.framework", line);
+    if (kind == SW_T_NS_APPLICATION) {
+        sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+        name = "NSApplication";
+        selector = "sharedApplication";
+    }
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
     uint16_t ref = sw_objc_send(p, name, selector,
                                 cls, NULL, 0);
@@ -367,6 +371,36 @@ static SwVal sw_notification_add(SwiftParser *p, uint16_t center, int line) {
 }
 
 static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (p->types[v.type].kind == SW_T_NS_APPLICATION) {
+        uint16_t result;
+        if (!strcmp(field, "isActive")) {
+            result = sw_objc_send(p, NULL, field, v.w[0], NULL, 0);
+        } else if (!strcmp(field, "setActivationPolicy")) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ".");
+            int policy = !strcmp(p->lex.t.text, "regular") ? 0 :
+                         !strcmp(p->lex.t.text, "accessory") ? 1 :
+                         !strcmp(p->lex.t.text, "prohibited") ? 2 : -1;
+            if (policy < 0) sw_die(line, "unknown application activation policy");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ")");
+            uint16_t arg = sw_const(policy);
+            result = sw_objc_send(p, NULL, "setActivationPolicy:", v.w[0], &arg, 1);
+        } else if (!strcmp(field, "activate")) {
+            sw_expect_sym(p, "(");
+            sw_foundation_label(p, "ignoringOtherApps");
+            SwVal arg = sw_convert(p, sw_expr(p, 1), SW_TYPE_BOOL, line);
+            sw_expect_sym(p, ")");
+            sw_objc_send(p, NULL, "activateIgnoringOtherApps:", v.w[0], arg.w, 1);
+            return sw_void_value();
+        } else if (!strcmp(field, "run")) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            sw_objc_send(p, NULL, "run", v.w[0], NULL, 0);
+            return sw_void_value();
+        } else sw_die(line, "unsupported NSApplication member '%s'", field);
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result, 1, true)}};
+    }
     if (p->types[v.type].kind == SW_T_USER_DEFAULTS && (!strcmp(field, "dictionary") ||
         !strcmp(field, "set") || !strcmp(field, "data") || !strcmp(field, "removeObject")))
         return sw_defaults_member(p, v.w[0], field, line);
@@ -518,7 +552,7 @@ static SwVal sw_calendar_trigger(SwiftParser *p, int line) {
     SwVal repeats = sw_convert(p, sw_expr(p, 1), SW_TYPE_BOOL, line);
     sw_expect_sym(p, ")");
     uint16_t args[] = {components.w[0], repeats.w[0]};
-    sw_load_notifications(p, line);
+    sw_load_framework(p, "/System/Library/Frameworks/UserNotifications.framework", line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "UNCalendarNotificationTrigger");
     uint16_t obj = sw_objc_send(p, "UNCalendarNotificationTrigger",
                                 "triggerWithDateMatchingComponents:repeats:", cls, args, 2);
@@ -837,6 +871,24 @@ static SwVal sw_native_bytes_optional(SwiftParser *p, uint16_t obj, int text, in
     uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
     int type = text ? SW_TYPE_STRING : sw_type_intern(p, SW_T_DATA, 0, 0);
     return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 3, .w = {ok, dst, len}};
+}
+
+/* Store UTType by canonical identifier. No autoreleased object crosses
+ * the pool boundary, including the nil result of a failed lookup. */
+static SwVal sw_uniform_type(SwiftParser *p, SwVal input, int mime, int property, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    sw_load_framework(p, "/System/Library/Frameworks/UniformTypeIdentifiers.framework", line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "UTType");
+    sw_require_objc(cls, line);
+    input.type = SW_TYPE_STRING;
+    uint16_t str = sw_nsstring_object(p, input, line);
+    uint16_t type = sw_objc_send(p, "UTType", mime ? "typeWithMIMEType:" : "typeWithIdentifier:", cls, &str, 1);
+    sw_objc_send(p, NULL, "release", str, NULL, 0);
+    uint16_t value = sw_objc_send(p, NULL, property ? "preferredMIMEType" : "identifier", type, NULL, 0);
+    SwVal result = sw_native_bytes_optional(p, value, 1, line);
+    if (!property) result.type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "UTType"));
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return result;
 }
 
 static SwVal sw_base64_data(SwiftParser *p, int line) {
@@ -2026,6 +2078,27 @@ static SwVal sw_process_snapshot(SwiftParser *p, int line, int arguments) {
     return result;
 }
 
+SwVal sw_current_directory(SwiftParser *p, int line) {
+    SwVal manager = {.type = sw_named_type(p, "FileManager"), .n = 1,
+                     .w = {sw_system_singleton(p, SW_T_FILE_MANAGER, line)}};
+    return sw_file_manager_member(p, manager, "currentDirectoryPath", line);
+}
+
+SwVal sw_environment_string(SwiftParser *p, SwVal key, SwVal fallback, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSProcessInfo");
+    uint16_t info = sw_objc_send(p, "NSProcessInfo", "processInfo", cls, NULL, 0);
+    uint16_t env = sw_objc_send(p, NULL, "environment", info, NULL, 0);
+    uint16_t str = sw_nsstring_object(p, key, line);
+    uint16_t obj = sw_objc_send(p, NULL, "objectForKey:", env, &str, 1);
+    sw_objc_reference(p, str, 0);
+    SwVal value = sw_native_bytes_optional(p, obj, 1, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    for (int i = 0; i < 2; i++)
+        fallback.w[i] = sw_node(OP_MUX, FLAG_PURE, 0, value.w[i+1], fallback.w[i], value.w[0], 0);
+    return fallback;
+}
+
 SwVal sw_process_environment(SwiftParser *p, int line) {
     return sw_process_snapshot(p, line, 0);
 }
@@ -2360,7 +2433,7 @@ static SwVal sw_foundation_new(SwiftParser *p, SwTKind kind, int line) {
         sw_die(line, "Foundation constructor requires native macOS");
     sw_expect_sym(p, "(");
     sw_expect_sym(p, ")");
-    if (kind == SW_T_NOTIFICATION_CONTENT) sw_load_notifications(p, line);
+    if (kind == SW_T_NOTIFICATION_CONTENT) sw_load_framework(p, "/System/Library/Frameworks/UserNotifications.framework", line);
     SwVal result = {.type = sw_type_intern(p, kind, 0, 0), .n = 1,
                     .w = {sw_objc_new(p, kind == SW_T_DATE_FORMATTER ? "NSDateFormatter" :
                                              kind == SW_T_NOTIFICATION_CONTENT ? "UNMutableNotificationContent" :
@@ -3493,4 +3566,107 @@ static SwVal sw_process_member(SwiftParser *p, SwVal task, const char *field, in
     if (method) return sw_void_value();
     return (SwVal){.type = running ? SW_TYPE_BOOL : SW_TYPE_INT, .n = 1,
                    .w = {sw_actor_norm(raw, running ? 1 : 32, running)}};
+}
+
+
+static SwVal sw_register_fonts(SwiftParser *p, int line) {
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    SwVal url = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "URL"), line);
+    sw_expect_sym(p, ",");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "process");
+    sw_expect_sym(p, ",");
+    sw_expect_word(p, "nil");
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t open[] = {sw_url_cstring("/System/Library/Frameworks/CoreText.framework/CoreText"), sw_const(1)};
+    uint16_t lib = sw_call_import(p, cf_objc_extern("dlopen", '@', "*i"), open, 2);
+    sw_require_objc(lib, line);
+    uint16_t lookup[] = {lib, sw_url_cstring("CTFontManagerRegisterFontsForURL")};
+    uint16_t fn = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
+    sw_require_objc(fn, line);
+    uint16_t args[] = {sw_foundation_url(p, url, line), sw_const(1), sw_const(0)};
+    SwVal result = sw_call_target(p, 0, fn, args, 3, SW_TYPE_INT, NULL, 0, line);
+    sw_call_import(p, cf_objc_extern("dlclose", 'i', "@"), &lib, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result.w[0], 1, true)}};
+}
+
+static SwVal sw_main_bundle(SwiftParser *p, int line) {
+    sw_next(&p->lex);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "main");
+    sw_expect_sym(p, ".");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSBundle");
+    uint16_t bundle = sw_objc_send(p, "NSBundle", "mainBundle", cls, NULL, 0);
+    SwVal result;
+    if (!strcmp(p->lex.t.text, "resourceURL")) {
+        sw_next(&p->lex);
+        result = sw_optional_url_snapshot(p, sw_objc_send(p, NULL, "resourceURL", bundle, NULL, 0), line);
+    } else {
+        sw_expect_word(p, "object");
+        sw_expect_sym(p, "(");
+        sw_foundation_label(p, "forInfoDictionaryKey");
+        SwVal key = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ")");
+        sw_expect_word(p, "as");
+        sw_expect_sym(p, "?");
+        sw_expect_word(p, "String");
+        uint16_t str = sw_nsstring_object(p, key, line);
+        uint16_t obj = sw_objc_send(p, NULL, "objectForInfoDictionaryKey:", bundle, &str, 1);
+        sw_objc_reference(p, str, 0);
+        uint16_t string_class = sw_objc_lookup(p, "objc_getClass", "NSString");
+        uint16_t ok = sw_objc_send(p, NULL, "isKindOfClass:", obj, &string_class, 1);
+        result = sw_native_bytes_optional(p, sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0),
+                                          sw_actor_norm(ok, 1, true), 0), 1, line);
+    }
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return result;
+}
+
+static SwVal sw_appkit_factory(SwiftParser *p, const char *name, int line) {
+    int font = !strcmp(name, "NSFont");
+    sw_next(&p->lex);
+    if (font) {
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "systemFont");
+    }
+    sw_expect_sym(p, "(");
+    int gray = !font && !strcmp(p->lex.t.text, "white");
+    const char *labels[] = {"srgbRed", "green", "blue", "alpha"};
+    const char *selector = font ? "systemFontOfSize:" :
+                           gray ? "colorWithWhite:alpha:" : "colorWithSRGBRed:green:blue:alpha:";
+    int count = font ? 1 : gray ? 2 : 4;
+    uint16_t args[4];
+    for (int i = 0; i < count; i++) {
+        if (i) sw_expect_sym(p, ",");
+        sw_foundation_label(p, font ? "ofSize" : gray ? (i ? "alpha" : "white") : labels[i]);
+        SwVal component = sw_convert(p, sw_typed_expr(p, SW_TYPE_DOUBLE), SW_TYPE_DOUBLE, line);
+        args[i] = sw_double_bits(p, component.w[0], 1);
+    }
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
+    uint16_t obj = sw_objc_send(p, name, selector, cls, args, count);
+    sw_require_objc(obj, line);
+    sw_objc_reference(p, obj, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_named_type(p, name), .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_appkit_property(SwiftParser *p, SwVal value, const char *field, int line) {
+    int font = p->types[value.type].kind == SW_T_NS_FONT;
+    if (font && !strcmp(field, "fontName"))
+        return sw_foundation_text(p, sw_objc_send(p, NULL, field, value.w[0], NULL, 0), line);
+    if (font ? strcmp(field, "pointSize") :
+        (strcmp(field, "redComponent") && strcmp(field, "greenComponent") &&
+         strcmp(field, "blueComponent") && strcmp(field, "alphaComponent")))
+        sw_die(line, "unsupported %s property '%s'", font ? "NSFont" : "NSColor", field);
+    uint16_t raw = sw_objc_send(p, NULL, field, value.w[0], NULL, 0);
+    return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, raw, 0)}};
 }

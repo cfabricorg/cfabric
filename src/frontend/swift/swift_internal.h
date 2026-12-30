@@ -72,13 +72,13 @@ typedef enum {
     SW_T_METATYPE, SW_T_KEY_PATH, SW_T_PARAM_LIST, SW_T_APPLICATION, SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT8, SW_T_UINT16, SW_T_INT32, SW_T_INT64, SW_T_UINT32, SW_T_UINT64, SW_T_UUID, SW_T_DATE, SW_T_DATE_INTERVAL, SW_T_ISO_STYLE, SW_T_ISO_OPTIONS, SW_T_DATE_FORMATTER, SW_T_CALENDAR, SW_T_TIME_ZONE, SW_T_LOCALE, SW_T_URL, SW_T_URL_COMPONENTS, SW_T_URL_REQUEST, SW_T_URL_RESPONSE, SW_T_HTTP_RESPONSE, SW_T_URL_ERROR, SW_T_NS_ERROR, SW_T_URL_ERROR_CODE, SW_T_URL_SESSION, SW_T_SESSION_CONFIGURATION, SW_T_URL_PROTOCOL_CLASS, SW_T_SESSION_BYTES, SW_T_NATIVE_DELEGATE, SW_T_URL_CHALLENGE, SW_T_URL_CREDENTIAL, SW_T_URL_TASK, SW_T_URL_DATA_TASK, SW_T_RAW_POINTER, SW_T_RAW_BUFFER, SW_T_C_POINTER, SW_T_FS_PATH, SW_T_C_CALLBACK, SW_T_OPAQUE_POINTER, SW_T_UNMANAGED, SW_T_TIMER, SW_T_QUEUE, SW_T_DIRECTORY_ENUMERATOR, SW_T_FILE_ATTRIBUTES, SW_T_ATTRIBUTE_NUMBER, SW_T_NS_REGEX, SW_T_MUTABLE_STRING, SW_T_PROCESS, SW_T_PIPE, SW_T_INPUT_STREAM, SW_T_FILE_HANDLE, SW_T_UTF8, SW_T_DICT, SW_T_VALUES, SW_T_KEYS, SW_T_ENUMERATED,
     SW_T_STREAM, SW_T_STREAM_WRITER, SW_T_STREAM_ITERATOR,
     SW_T_REVERSED_ARRAY, SW_T_LAZY_COMPACT, SW_T_CHARACTER_SET, SW_T_COCOA_ERROR, SW_T_COCOA_CODE, SW_T_CAUGHT_ERROR, SW_T_CONTINUATION, SW_T_TASK, SW_T_TASK_GROUP, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_JSON_ENCODER, SW_T_JSON_DECODER, SW_T_ENCODER, SW_T_SINGLE_ENCODING, SW_T_DECODER, SW_T_SINGLE_DECODING, SW_T_UNKEYED_DECODING, SW_T_KEYED_DECODING, SW_T_USER_INFO_KEY, SW_T_DATA, SW_T_NSSTRING, SW_T_VALUE_ARRAY, SW_T_SET, SW_T_CALLBACK, SW_T_MAIN_CALLBACK, SW_T_INOUT_CALLBACK, SW_T_DOUBLE, SW_T_FLOAT,
-    SW_T_ANY, SW_T_HASHER, SW_T_NSNULL, SW_T_OBJC_BOOL, SW_T_USER_DEFAULTS, SW_T_FILE_MANAGER, SW_T_NOTIFICATION_CENTER, SW_T_NOTIFICATION_CONTENT, SW_T_NOTIFICATION_TRIGGER, SW_T_DATE_COMPONENTS, SW_T_NOTIFICATION_SETTINGS
+    SW_T_ANY, SW_T_HASHER, SW_T_NSNULL, SW_T_OBJC_BOOL, SW_T_NS_APPLICATION, SW_T_NS_COLOR, SW_T_NS_FONT, SW_T_UT_TYPE, SW_T_USER_DEFAULTS, SW_T_FILE_MANAGER, SW_T_NOTIFICATION_CENTER, SW_T_NOTIFICATION_CONTENT, SW_T_NOTIFICATION_TRIGGER, SW_T_DATE_COMPONENTS, SW_T_NOTIFICATION_SETTINGS
 } SwTKind;
 
 static inline int sw_objc_kind(SwTKind kind) {
     if (kind == SW_T_URL_REQUEST || kind == SW_T_URL_RESPONSE || kind == SW_T_HTTP_RESPONSE)
         return cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG);
-    return kind == SW_T_NOTIFICATION_TRIGGER || kind == SW_T_DATE_COMPONENTS || kind == SW_T_NOTIFICATION_CONTENT || kind == SW_T_NOTIFICATION_SETTINGS || kind == SW_T_LOCALE || kind == SW_T_TIME_ZONE || kind == SW_T_DATE_FORMATTER || kind == SW_T_CALENDAR || kind == SW_T_NS_REGEX || kind == SW_T_DIRECTORY_ENUMERATOR || kind == SW_T_FILE_ATTRIBUTES || kind == SW_T_MUTABLE_STRING || kind == SW_T_URL_COMPONENTS || kind == SW_T_URL_TASK || kind == SW_T_URL_DATA_TASK ||
+    return kind == SW_T_NS_COLOR || kind == SW_T_NS_FONT || kind == SW_T_NOTIFICATION_TRIGGER || kind == SW_T_DATE_COMPONENTS || kind == SW_T_NOTIFICATION_CONTENT || kind == SW_T_NOTIFICATION_SETTINGS || kind == SW_T_LOCALE || kind == SW_T_TIME_ZONE || kind == SW_T_DATE_FORMATTER || kind == SW_T_CALENDAR || kind == SW_T_NS_REGEX || kind == SW_T_DIRECTORY_ENUMERATOR || kind == SW_T_FILE_ATTRIBUTES || kind == SW_T_MUTABLE_STRING || kind == SW_T_URL_COMPONENTS || kind == SW_T_URL_TASK || kind == SW_T_URL_DATA_TASK ||
            kind == SW_T_URL_SESSION || kind == SW_T_SESSION_CONFIGURATION ||
            kind == SW_T_NATIVE_DELEGATE || kind == SW_T_URL_CHALLENGE || kind == SW_T_URL_CREDENTIAL ||
            kind == SW_T_TIMER || kind == SW_T_QUEUE || kind == SW_T_PROCESS || kind == SW_T_PIPE ||
@@ -272,7 +272,7 @@ typedef struct SwInitializer {
     SwSave signature, body;
     int nparams, flat;
     uint64_t indirect;
-    int throwing, failable, error_type;
+    int throwing, failable, error_type, main_actor;
     char labels[SW_MAX_STRUCT_FIELDS][48];
     char names[SW_MAX_STRUCT_FIELDS][48];
     int types[SW_MAX_STRUCT_FIELDS];
@@ -292,6 +292,7 @@ typedef struct {
     int hashable, option_set;
     SwInitializer *raw_init;
     SwFunc *description_getter;
+    int description_field; /* one-based index of stored description */
     unsigned equality_core, less_core;
     SwInitializer *integer_literal_init;
     int pending_layout, laying_out;
@@ -737,6 +738,7 @@ typedef struct {
     char c_handles[512][64];
     struct { char name[64]; int value; } c_constants[SW_MAX_C_CONSTANTS];
     char c_modules[SW_MAX_C_MODULES][64];
+    int imports_coretext, imports_graphics, imports_appkit, imports_uniform_types;
     int imports_dispatch, imports_foundation, imports_darwin;
     int dynamic_lookup;
     int internal_enum_line;
@@ -1068,6 +1070,8 @@ void sw_emit_pending_noops(SwiftParser *p);
 SwVal sw_noop_value(SwiftParser *p, int type, int line);
 int sw_environment_expr(SwiftParser *p);
 SwVal sw_command_line_arguments(SwiftParser *p, int line);
+SwVal sw_current_directory(SwiftParser *p, int line);
+SwVal sw_environment_string(SwiftParser *p, SwVal key, SwVal fallback, int line);
 SwVal sw_process_environment(SwiftParser *p, int line);
 SwVal sw_default_struct(SwiftParser *p, int type, int pos, int line);
 SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line);
@@ -1318,6 +1322,8 @@ void sw_emit_json_decoders(SwiftParser *p);
 void sw_emit_json_encoders(SwiftParser *p);
 uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b, int line);
 int sw_duration_unit(SwiftParser *p, int line);
+int sw_dispatch_uptime_expr(SwiftParser *p);
+SwVal sw_dispatch_uptime(SwiftParser *p, int line);
 SwVal sw_clock_now(SwiftParser *p, int line);
 SwVal sw_current_calendar(SwiftParser *p, int line);
 SwVal sw_date_now(SwiftParser *p, int line);

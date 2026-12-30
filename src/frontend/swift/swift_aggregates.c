@@ -987,6 +987,7 @@ SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
     }
     if (sw_is_struct(p, v.type)) {
         SwStruct *sd = &p->structs[p->types[v.type].ref];
+        if (sd->description_field) return sw_struct_field(p, v, sd->description_field - 1);
         if (sd->description_getter)
             return sw_value_call_method(p, v.type, sd->name, sd->description_getter, v, line);
     }
@@ -1781,7 +1782,7 @@ int sw_dict_type(SwiftParser *p, int key, int value, int line) {
     SwTKind k = p->types[base].kind;
     if (!(k == SW_T_STRUCT && p->structs[p->types[base].ref].hashable) &&
         k != SW_T_INT && k != SW_T_STRING && k != SW_T_CHARACTER && k != SW_T_UUID && k != SW_T_USER_INFO_KEY && k != SW_T_URL &&
-        k != SW_T_BOOL && k != SW_T_UINT64)
+        k != SW_T_BOOL && !sw_fixed_integer(p, base))
         sw_die(line, "unsupported dictionary key type");
     if (sw_type_has_param(p, value)) sw_die(line, "unsupported dictionary value type");
     int type = sw_type_intern(p, SW_T_DICT, key, value);

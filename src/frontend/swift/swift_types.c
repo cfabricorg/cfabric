@@ -217,6 +217,14 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_HTTP_RESPONSE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URLResponse"))
         return sw_type_intern(p, SW_T_URL_RESPONSE, 0, 0);
+    if (p->imports_appkit && !strcmp(name, "NSColor"))
+        return sw_type_intern(p, SW_T_NS_COLOR, 0, 0);
+    if ((p->imports_appkit && !strcmp(name, "NSFont")) || (p->imports_coretext && !strcmp(name, "CTFont")))
+        return sw_type_intern(p, SW_T_NS_FONT, 0, 0);
+    if (p->imports_appkit && !strcmp(name, "NSApplication"))
+        return sw_type_intern(p, SW_T_NS_APPLICATION, 0, 0);
+    if (p->imports_uniform_types && !strcmp(name, "UTType"))
+        return sw_type_intern(p, SW_T_UT_TYPE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UserDefaults"))
         return sw_type_intern(p, SW_T_USER_DEFAULTS, 0, 0);
     if (p->imports_notifications && !strcmp(name, "UNNotificationSettings"))
@@ -247,7 +255,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_FILE_HANDLE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URLRequest"))
         return sw_type_intern(p, SW_T_URL_REQUEST, 0, 0);
-    if (p->imports_foundation && !strcmp(name, "URL"))
+    if ((p->imports_foundation && !strcmp(name, "URL")) || (p->imports_coretext && !strcmp(name, "CFURL")))
         return sw_type_intern(p, SW_T_URL, 0, 0);
     if (p->imports_foundation && !strcmp(name, "DateInterval")) return sw_type_intern(p, SW_T_DATE_INTERVAL, 0, 0);
     if (p->imports_foundation && !strcmp(name, "ISO8601DateFormatter")) return sw_type_intern(p, SW_T_DATE_FORMATTER, 1, 0);
@@ -271,7 +279,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && (!strcmp(name, "NSLock") || !strcmp(name, "NSRecursiveLock")))
         return sw_type_intern(p, SW_T_LOCK, !strcmp(name, "NSRecursiveLock"), 0);
     if (!strcmp(name, "Float")) return SW_TYPE_FLOAT;
-    if (!strcmp(name, "Double")) return SW_TYPE_DOUBLE;
+    if (!strcmp(name, "Double") || (p->imports_graphics && !strcmp(name, "CGFloat"))) return SW_TYPE_DOUBLE;
     if (!strcmp(name, "UInt16")) return sw_type_intern(p, SW_T_UINT16, 0, 0);
     if (!strcmp(name, "UInt8")) return sw_type_intern(p, SW_T_UINT8, 0, 0);
     if (!strcmp(name, "Duration")) return sw_type_intern(p, SW_T_DURATION, 0, 0);
@@ -362,6 +370,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     if (t->kind == SW_T_DECODER && p->json_user_info) return 2;
     if (t->kind == SW_T_DECODER || t->kind == SW_T_SINGLE_DECODING)
         return cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG) ? 1 : 2;
+    if (t->kind == SW_T_UT_TYPE) return 2; /* identifier string */
     if (t->kind == SW_T_CHARACTER_SET || t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_USER_INFO_KEY || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
@@ -1208,7 +1217,7 @@ int sw_set_insert_type(SwiftParser *p, int elem, int line) {
 }
 
 int sw_set_type(SwiftParser *p, int elem, int line) {
-    if (elem < 0 || (elem != SW_TYPE_INT && elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_CHARACTER &&
+    if (elem < 0 || (elem != SW_TYPE_INT && !sw_fixed_integer(p, elem) && elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_CHARACTER &&
                      p->types[elem].kind != SW_T_SUBSTRING && p->types[elem].kind != SW_T_STRING_INDEX &&
                      p->types[elem].kind != SW_T_UUID &&
                      p->types[elem].kind != SW_T_URL &&
@@ -1225,6 +1234,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem >= 0) {
         switch (p->types[elem].kind) {
         case SW_T_SCALAR: return sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0);
+        case SW_T_UT_TYPE: case SW_T_NS_COLOR: case SW_T_NS_FONT:
         case SW_T_RANGE: case SW_T_OPTIONAL: case SW_T_BOOL: case SW_T_UINT8: case SW_T_UINT16: case SW_T_UINT32: case SW_T_INT32: case SW_T_STRING: case SW_T_SUBSTRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_DATE: case SW_T_INT64: case SW_T_UINT64:
         case SW_T_URL_PROTOCOL_CLASS: case SW_T_CONTINUATION: case SW_T_DATA: case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_FLOAT: case SW_T_ANY: case SW_T_VALUE_ARRAY: case SW_T_DICT: case SW_T_PROTOCOL:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
@@ -1803,6 +1813,10 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
     else if (ty->kind == SW_T_NS_REGEX) snprintf(out, cap, "NSRegularExpression");
     else if (ty->kind == SW_T_FILE_MANAGER) snprintf(out, cap, "FileManager");
+    else if (ty->kind == SW_T_NS_COLOR) snprintf(out, cap, "NSColor");
+    else if (ty->kind == SW_T_NS_FONT) snprintf(out, cap, "NSFont");
+    else if (ty->kind == SW_T_NS_APPLICATION) snprintf(out, cap, "NSApplication");
+    else if (ty->kind == SW_T_UT_TYPE) snprintf(out, cap, "UTType");
     else if (ty->kind == SW_T_PROCESS) snprintf(out, cap, "Process");
     else if (ty->kind == SW_T_INPUT_STREAM) snprintf(out, cap, "InputStream");
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");

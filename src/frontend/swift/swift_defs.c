@@ -3,6 +3,20 @@
 
 
 
+int sw_dispatch_uptime_expr(SwiftParser *p) {
+    if ((!p->imports_foundation && !p->imports_dispatch) || !cf_target_darwin() ||
+        (g_cf.cli_flags & CLI_VERILOG) || p->lex.t.kind != SW_ID ||
+        strcmp(p->lex.t.text, "DispatchTime")) return 0;
+    sw_next(&p->lex);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "now");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "uptimeNanoseconds");
+    return 1;
+}
+
 int sw_environment_expr(SwiftParser *p) {
     if (!p->imports_foundation || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
         p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "ProcessInfo")) return 0;
@@ -674,8 +688,24 @@ static int sw_static_map_suffix(SwiftParser *p) {
 }
 
 static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@"))
-        return sw_task_local_decl(p, owner, declare);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (strcmp(look.t.text, "MainActor") || (g_cf.cli_flags & CLI_VERILOG))
+            return sw_task_local_decl(p, owner, declare);
+        sw_next(&look);
+        if (strcmp(look.t.text, "static")) return 0;
+        sw_next(&look);
+        if (strcmp(look.t.text, "func") && strcmp(look.t.text, "var")) return 0;
+        p->lex = look;
+        int saved = p->in_main_actor;
+        unsigned first = p->func_count;
+        p->in_main_actor = 1;
+        sw_static_function(p, owner, name, declare);
+        if (declare && p->func_count > first) p->funcs[first].main_actor = 1;
+        p->in_main_actor = saved;
+        return 1;
+    }
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static")) return 0;
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var"))) {
@@ -1099,8 +1129,20 @@ static SwInitializer *sw_append_initializer(SwiftParser *p, SwInitializer **tail
     return init;
 }
 
+static int sw_main_actor_init(SwiftParser *p) {
+    if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "@") || (g_cf.cli_flags & CLI_VERILOG)) return 0;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (strcmp(look.t.text, "MainActor")) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_ID || strcmp(look.t.text, "init")) return 0;
+    p->lex = look;
+    return 1;
+}
+
 static void sw_declare_initializer(SwiftParser *p, SwInitializer **tail, int line) {
     SwInitializer *init = sw_append_initializer(p, tail);
+    init->main_actor = sw_main_actor_init(p);
     if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many initializers");
     init->core = g_cf.core_count++;
     sw_next(&p->lex);
@@ -2504,7 +2546,9 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
         }
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+        SwLexer before_init = p->lex;
+        if ((p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) || sw_main_actor_init(p)) {
+            p->lex = before_init;
             sw_declare_initializer(p, &sd->initializers, line);
             continue;
         }
@@ -3147,6 +3191,16 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             } else if (defaults && !is_inout && param.kind == SW_T_DICT &&
                        param.ref == SW_TYPE_STRING && param.inner == SW_TYPE_STRING && sw_environment_expr(p)) {
                 defaults->default_int[nparams] = 1;
+            } else if (defaults && !is_inout && param.kind == SW_T_SET && p->lex.t.kind == SW_ID) {
+                SwStaticLet *item = sw_qualified_default(p, NULL);
+                if (item) {
+                    sw_next(&p->lex);
+                    sw_expect_sym(p, ".");
+                } else item = sw_static_let(p, p->type_scope, p->lex.t.text);
+                if (!item || item->type != ptypes[nparams] || item->task_local)
+                    sw_die(line, "expected matching static Set default");
+                defaults->default_int[nparams] = (item - p->static_lets) + 1;
+                sw_next(&p->lex);
             } else if (defaults && !is_inout && (param.kind == SW_T_SET || param.kind == SW_T_DICT)) {
                 sw_expect_sym(p, "[");
                 if (param.kind == SW_T_DICT) sw_expect_sym(p, ":");
@@ -3171,11 +3225,36 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 sw_expect_word(p, param.kind == SW_T_DATE ? "Date" : "UUID");
                 sw_expect_sym(p, "(");
                 sw_expect_sym(p, ")");
+            } else if (defaults && !is_inout && param.kind == SW_T_STRING && p->imports_foundation &&
+                       p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "FileManager")) {
+                sw_next(&p->lex);
+                sw_expect_sym(p, ".");
+                sw_expect_word(p, "default");
+                sw_expect_sym(p, ".");
+                sw_expect_word(p, "currentDirectoryPath");
+                defaults->default_int[nparams] = 0;
+            } else if (defaults && !is_inout && param.kind == SW_T_STRING && sw_environment_expr(p)) {
+                if (strcmp(p->lex.t.text, "[")) sw_die(line, "expected environment key");
+                int key = p->lex.pos;
+                sw_expect_sym(p, "[");
+                if (p->lex.t.kind != SW_STR || p->lex.t.interp) sw_die(line, "expected literal environment key");
+                sw_next(&p->lex);
+                sw_expect_sym(p, "]");
+                sw_expect_sym(p, "??");
+                SwStaticLet *fallback = sw_static_let(p, p->type_scope, p->lex.t.text);
+                if (!fallback || fallback->type != SW_TYPE_STRING || fallback->init_core || fallback->task_local)
+                    sw_die(line, "expected static string fallback");
+                /* Bind the fallback in the declaration scope, even if a caller shadows it. */
+                defaults->default_int[nparams] = ((int64_t)(1 + (fallback - p->static_lets)) << 32) | (uint32_t)key;
+                sw_next(&p->lex);
             } else if (defaults && !is_inout && param.kind == SW_T_STRING &&
                        p->lex.t.kind == SW_STR && !p->lex.t.interp) {
                 /* Replay from just after '=' to retain raw delimiter and escape handling. */
                 defaults->default_int[nparams] = default_pos;
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_UINT64 && sw_dispatch_uptime_expr(p)) {
+                /* The caller samples the clock when it omits this argument. */
+                defaults->default_int[nparams] = default_pos;
             } else if (defaults && !is_inout && param.kind == SW_T_DURATION) {
                 if (p->lex.t.kind == SW_ID) sw_expect_word(p, "Duration");
                 int64_t factor = sw_duration_unit(p, line);
@@ -3839,9 +3918,11 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
         }
         if (!strcmp(name, "CustomStringConvertible")) {
             int mi = sw_struct_member_index(sd, "description", 1);
-            if (mi < 0 || !sd->methods[mi].is_getter || sd->methods[mi].ret_type != SW_TYPE_STRING)
-                sw_die(line, "CustomStringConvertible requires a String description getter");
-            sd->description_getter = &sd->methods[mi];
+            int fi = sw_struct_field_index(sd, "description");
+            if (fi >= 0 && sd->fields[fi].type == SW_TYPE_STRING) sd->description_field = fi + 1;
+            else if (mi >= 0 && sd->methods[mi].is_getter && sd->methods[mi].ret_type == SW_TYPE_STRING)
+                sd->description_getter = &sd->methods[mi];
+            else sw_die(line, "CustomStringConvertible requires a String description getter");
         }
         int coding = !strcmp(name, "Decodable") ? SW_DERIVE_DECODE : sw_encoding_protocol(name);
         if (coding && (sd->encoder_body.line || (coding == SW_DERIVE_DECODE && custom_decode))) continue;
@@ -5535,6 +5616,17 @@ void sw_resolve_reference_fields(SwiftParser *p) {
 
 int sw_native_singleton_type(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID) return -1;
+    if (p->imports_appkit && !(g_cf.cli_flags & CLI_VERILOG) &&
+        (!strcmp(p->lex.t.text, "NSApplication") || !strcmp(p->lex.t.text, "NSApp")) &&
+        !sw_find_var(p, p->lex.t.text)) {
+        int global = !strcmp(p->lex.t.text, "NSApp");
+        sw_next(&p->lex);
+        if (!global) {
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "shared");
+        }
+        return sw_named_type(p, "NSApplication");
+    }
     int center = p->imports_notifications && !strcmp(p->lex.t.text, "UNUserNotificationCenter");
     int manager = p->imports_foundation && !strcmp(p->lex.t.text, "FileManager");
     int session = p->imports_foundation && !strcmp(p->lex.t.text, "URLSession");
@@ -5709,6 +5801,13 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
                (!strcmp(p->lex.t.text, "true") || !strcmp(p->lex.t.text, "false"))) {
         inferred = SW_TYPE_BOOL;
         value = !strcmp(p->lex.t.text, "true");
+        sw_next(&p->lex);
+    } else if (!ac && type >= 0 && p->types[type].kind == SW_T_ENUM && sw_accept_sym(p, ".")) {
+        SwToken member = p->lex.t;
+        if (member.kind != SW_ID) sw_die(line, "expected enum case");
+        sw_resolve_enum_default(p, type, &member);
+        value = member.value;
+        inferred = type;
         sw_next(&p->lex);
     } else if (ac && cf_target_darwin() && p->lex.t.kind == SW_ID &&
                !strcmp(p->lex.t.text, "ContinuousClock")) {
@@ -6470,6 +6569,16 @@ static int sw_declaration_metadata(SwiftParser *p) {
     if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "@")) return 0;
     SwLexer look = p->lex;
     sw_next(&look);
+    if (look.t.kind == SW_ID && !strcmp(look.t.text, "inline")) {
+        p->lex = look;
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "__always") && strcmp(p->lex.t.text, "never")))
+            sw_die(p->lex.t.line, "expected __always or never in @inline");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ")");
+        return 1;
+    }
     if (look.t.kind == SW_ID && !strcmp(look.t.text, "_spi")) {
         p->lex = look;
         sw_next(&p->lex);
@@ -6695,7 +6804,26 @@ int sw_native_decl(SwiftParser *p, int declare) {
         if (p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "expected a module name after 'import'");
         const char *module = p->lex.t.text;
-        if (cf_target_darwin() && !strcmp(module, "Foundation"))
+        if (cf_target_darwin() && (!strcmp(module, "AppKit") || !strcmp(module, "CoreGraphics") ||
+                                   !strcmp(module, "CoreText"))) {
+            if (!strcmp(module, "CoreText")) p->imports_coretext = 1;
+            if (!strcmp(module, "AppKit")) p->imports_appkit = 1;
+            p->imports_foundation = 1;
+            if (!p->imports_graphics) {
+                p->imports_graphics = 1;
+                SwLexer saved = p->lex;
+                p->lex = (SwLexer){.line = 1, .src =
+                    "struct CGPoint: Equatable { var x: Double; var y: Double } "
+                    "struct CGSize: Equatable { var width: Double; var height: Double } "
+                    "struct CGRect: Equatable { var origin: CGPoint; var size: CGSize }"};
+                sw_next(&p->lex);
+                while (p->lex.t.kind != SW_EOF) sw_struct_def(p);
+                p->lex = saved;
+            }
+        }
+        else if (cf_target_darwin() && !strcmp(module, "UniformTypeIdentifiers"))
+            p->imports_uniform_types = p->imports_foundation = 1;
+        else if (cf_target_darwin() && !strcmp(module, "Foundation"))
             p->imports_foundation = 1;
         else if (cf_target_darwin() && !strcmp(module, "Darwin"))
             p->imports_darwin = 1;
@@ -7296,6 +7424,16 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     }
     if (f->is_convenience) {
         sw_convenience_block(p, cd, line);
+    } else if (f->is_getter && !f->setter_core && p->types[f->ret_type].kind != SW_T_EFFECT_RESULT) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        int explicit_get = look.t.kind == SW_ID && !strcmp(look.t.text, "get");
+        if (explicit_get) {
+            sw_expect_sym(p, "{");
+            sw_expect_word(p, "get");
+        }
+        sw_function_block(p, 1);
+        if (explicit_get) sw_expect_sym(p, "}");
     } else if (f->is_getter) {
         SwCleanup scope;
         sw_cleanup_begin(p, &scope);
@@ -7585,9 +7723,12 @@ static SwInitializer *sw_emit_initializer(SwiftParser *p, SwInitializer *init, c
     snprintf(name, sizeof(name), "%s__init_%u", owner, init->core);
     if (init->throwing) type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
     if (init->failable) type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+    int saved_main_actor = p->in_main_actor;
+    p->in_main_actor = init->main_actor;
     sw_emit_free_function_body(p, name, name, init->core,
         init->names, init->types, init->nparams,
         type, init->flat, 0, 0, body.line, init);
+    p->in_main_actor = saved_main_actor;
     (void)sw_accept_sym(p, ";");
     return init->next;
 }
@@ -7667,7 +7808,7 @@ void sw_struct_functions(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+        if ((p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) || sw_main_actor_init(p)) {
             init = sw_emit_initializer(p, init, sd->name, sd->type_id);
             continue;
         }

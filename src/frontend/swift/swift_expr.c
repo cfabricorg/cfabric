@@ -364,7 +364,7 @@ static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int 
             (void)sw_actor_initialize(p, child, id, empty, 0, line);
             initial = sw_const(id);
         } else if (kind == SW_T_LOCK) initial = sw_make_lock(p, cd->fields[i].type, line);
-        else if (kind == SW_T_USER_DEFAULTS || kind == SW_T_NOTIFICATION_CENTER ||
+        else if (kind == SW_T_NS_APPLICATION || kind == SW_T_USER_DEFAULTS || kind == SW_T_NOTIFICATION_CENTER ||
                  kind == SW_T_FILE_MANAGER || kind == SW_T_URL_SESSION)
             initial = sw_system_singleton(p, kind, line);
         else initial = sw_const(cd->defaults[i]);
@@ -763,6 +763,8 @@ static SwVal sw_call_initializer(SwiftParser *p, int owner, int delegating, int 
                                  SwVal *supplied, uint64_t mask) {
     uint16_t args[MAX_CALL_ARGS];
     unsigned n = 0;
+    if (init->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "call to @MainActor initializer outside the main actor");
     if (delegating) {
         SwInitializer *caller = list;
         while (caller && &g_cf.cores[caller->core] != p->core) caller = caller->next;
@@ -3317,6 +3319,14 @@ static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
     return sw_effect_result(p, result, p->try_mode, line);
 }
 
+SwVal sw_dispatch_uptime(SwiftParser *p, int line) {
+    uint16_t clock_id = sw_const(8); /* Darwin CLOCK_UPTIME_RAW */
+    CType type = {.base = TY_I32};
+    uint16_t ns = sw_extern_call(p, "clock_gettime_nsec_np", (CType){.base = TY_U64},
+                                 &clock_id, 1, &type, line);
+    return (SwVal){.type = sw_type_intern(p, SW_T_UINT64, 0, 0), .n = 1, .w = {ns}};
+}
+
 /* Darwin CLOCK_MONOTONIC includes time asleep, unlike CLOCK_UPTIME_RAW. */
 SwVal sw_clock_now(SwiftParser *p, int line) {
     if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "ContinuousClock requires native macOS");
@@ -3756,7 +3766,7 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
         return sw_contextual_literal(p, target, 1);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
-        (p->types[type].inner == SW_TYPE_FLOAT || sw_is_struct(p, p->types[type].inner) ||
+        (sw_fixed_integer(p, p->types[type].inner) || p->types[type].inner == SW_TYPE_FLOAT || sw_is_struct(p, p->types[type].inner) ||
          p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type, 1);
     if (target >= 0 && p->types[target].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&
@@ -4752,6 +4762,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_word(p, "arguments");
             return sw_command_line_arguments(p, line);
         }
+        if (!sw_find_var(p, tok.text) && sw_dispatch_uptime_expr(p))
+            return sw_dispatch_uptime(p, line);
         if (!sw_find_var(p, tok.text) && sw_environment_expr(p))
             return sw_process_environment(p, line);
         if (sw_locale_identifier_expr(p)) {
@@ -4762,6 +4774,29 @@ SwVal sw_primary(SwiftParser *p) {
             SwVal identifier = sw_nsstring_copy(p, name, SW_TYPE_STRING, line);
             sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
             return identifier;
+        }
+        if (p->imports_appkit && (!strcmp(tok.text, "NSColor") || !strcmp(tok.text, "NSFont")) &&
+            !sw_find_var(p, tok.text)) return sw_appkit_factory(p, tok.text, line);
+        if (p->imports_coretext && !strcmp(tok.text, "CTFontGetSize") && !sw_func(p, tok.text)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            SwVal font = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "CTFont"), line);
+            sw_expect_sym(p, ")");
+            return sw_appkit_property(p, font, "pointSize", line);
+        }
+        if (p->imports_coretext && !strcmp(tok.text, "CTFontManagerRegisterFontsForURL") &&
+            !sw_find_var(p, tok.text) && !sw_func(p, tok.text))
+            return sw_register_fonts(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "Bundle") && !sw_find_var(p, tok.text))
+            return sw_main_bundle(p, line);
+        if (p->imports_uniform_types && !strcmp(tok.text, "UTType") && !sw_find_var(p, tok.text)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            int mime = !strcmp(p->lex.t.text, "mimeType");
+            if (mime) sw_foundation_label(p, "mimeType");
+            SwVal input = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+            sw_expect_sym(p, ")");
+            return sw_uniform_type(p, input, mime, 0, line);
         }
         int singleton = sw_native_singleton_type(p);
         if (singleton >= 0) {
@@ -4886,6 +4921,10 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ")");
             if (sw_is_string(p, values.type) || (values.type >= 0 && p->types[values.type].kind == SW_T_SUBSTRING))
                 return sw_array_transform(p, sw_materialize_field_payload(p, values, values.type, line), SW_COLLECT, line);
+            if (values.type >= 0 && p->types[values.type].kind == SW_T_UTF8) {
+                int byte = sw_type_intern(p, SW_T_UINT8, 0, 0);
+                return sw_materialize_field_payload(p, values, sw_array_type(p, byte, line), line);
+            }
             if (values.type >= 0 && p->types[values.type].kind == SW_T_SCALAR_VIEW)
                 return (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0),
                                .n = 2, .w = {values.w[0], values.w[1]}};
@@ -5311,10 +5350,23 @@ SwVal sw_primary(SwiftParser *p) {
             return lock;
         }
         if (p->imports_foundation && !(g_cf.cli_flags & CLI_VERILOG) &&
-            (!strcmp(tok.text, "log") || !strcmp(tok.text, "sqrt")) &&
+            (!strcmp(tok.text, "log") || !strcmp(tok.text, "sqrt") || !strcmp(tok.text, "pow")) &&
             !sw_find_var(p, tok.text) && !sw_func(p, tok.text) && !sw_static_callable(p, &tok, NULL) &&
             sw_accept_sym(p, "(")) {
             SwVal arg = sw_typed_expr(p, SW_TYPE_DOUBLE);
+            if (!strcmp(tok.text, "pow")) {
+                int type = arg.type == SW_TYPE_FLOAT ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE;
+                arg = sw_convert(p, arg, type, line);
+                sw_expect_sym(p, ",");
+                SwVal power = sw_convert(p, sw_typed_expr(p, type), type, line);
+                sw_expect_sym(p, ")");
+                uint16_t args[] = {sw_double_bits(p, arg.w[0], 1), sw_double_bits(p, power.w[0], 1)};
+                int single = type == SW_TYPE_FLOAT;
+                if (single) for (int i = 0; i < 2; i++) args[i] = sw_single(args[i]);
+                CType fp = {.base = single ? TY_F32 : TY_F64};
+                CType params[] = {fp, fp};
+                return sw_fp_result(p, type, sw_extern_call(p, single ? "powf" : "pow", fp, args, 2, params, line));
+            }
             sw_expect_sym(p, ")");
             int single = arg.type == SW_TYPE_FLOAT;
             if (!single) arg = sw_convert(p, arg, SW_TYPE_DOUBLE, line);
@@ -5323,6 +5375,13 @@ SwVal sw_primary(SwiftParser *p) {
             CType fp = {.base = single ? TY_F32 : TY_F64};
             const char *function = !strcmp(tok.text, "log") ? (single ? "logf" : "log") : (single ? "sqrtf" : "sqrt");
             return sw_fp_result(p, arg.type, sw_extern_call(p, function, fp, &x, 1, &fp, line));
+        }
+        if (p->imports_graphics && !strcmp(tok.text, "CGFloat") && !sw_find_var(p, tok.text)) {
+            if (!strcmp(p->lex.t.text, ".")) return sw_float_constant(p, SW_TYPE_DOUBLE, line);
+            sw_expect_sym(p, "(");
+            SwVal arg = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            return sw_float_convert(p, arg, SW_TYPE_DOUBLE, line);
         }
         if ((!strcmp(tok.text, "Double") || !strcmp(tok.text, "Float")) &&
             p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))
@@ -7566,7 +7625,18 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_file_manager_member(p, v, field, line);
             continue;
         }
-        if (v.type >= 0 && (p->types[v.type].kind == SW_T_USER_DEFAULTS ||
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_NS_COLOR || p->types[v.type].kind == SW_T_NS_FONT)) {
+            v = sw_appkit_property(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_UT_TYPE) {
+            if (!strcmp(field, "identifier")) v.type = SW_TYPE_STRING;
+            else if (!strcmp(field, "preferredMIMEType")) v = sw_uniform_type(p, v, 0, 1, line);
+            else sw_die(line, "unsupported UTType member '%s'", field);
+            continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_NS_APPLICATION ||
+                            p->types[v.type].kind == SW_T_USER_DEFAULTS ||
                             p->types[v.type].kind == SW_T_NOTIFICATION_SETTINGS ||
                             p->types[v.type].kind == SW_T_NOTIFICATION_CENTER)) {
             v = sw_system_member(p, v, field, line);
@@ -7609,6 +7679,32 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_TASK) {
             v = sw_task_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_SLICE &&
+            (!strcmp(field, "first") || !strcmp(field, "last")))
+            v = sw_rebase_slice(p, v, line);
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY && !strcmp(field, "reserveCapacity")) {
+            if (!sw_mutable_receiver(p, v)) sw_die(line, "reserveCapacity requires a mutable array");
+            sw_expect_sym(p, "(");
+            uint16_t n = sw_int_wire(p, sw_expr(p, 1), "reserveCapacity", line);
+            sw_expect_sym(p, ")");
+            /* Immutable snapshots allocate their backing storage on mutation. */
+            sw_index_check(sw_compare(CC_GE, n, sw_const(0)), line);
+            v = sw_void_value();
+            continue;
+        }
+        if (v.type >= 0 && !strcmp(field, "elementsEqual") &&
+            (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_VALUE_SLICE) &&
+            sw_fixed_integer(p, p->types[v.type].inner)) {
+            if (p->types[v.type].kind == SW_T_VALUE_SLICE) v = sw_rebase_slice(p, v, line);
+            sw_expect_sym(p, "(");
+            SwVal other = sw_typed_expr(p, v.type);
+            sw_expect_sym(p, ")");
+            if (other.type >= 0 && p->types[other.type].kind == SW_T_VALUE_SLICE)
+                other = sw_rebase_slice(p, other, line);
+            other = sw_convert(p, other, v.type, line);
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_array_equal_wire(p, v, other, line)}};
             continue;
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_VALUE_SLICE ||
@@ -10091,6 +10187,8 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
         return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2,
                        .w = {ok, sw_node(OP_MUX, FLAG_PURE, 0, value.w[0], sw_const(0), ok, 0)}};
     }
+    if (!test && !conditional && !forced && value.type == type && type >= 0 &&
+        (p->types[type].kind == SW_T_URL || p->types[type].kind == SW_T_NS_FONT)) return value;
     if (!test && !conditional && type == SW_TYPE_STRING && value.type >= 0 &&
         p->types[value.type].kind == SW_T_MUTABLE_STRING)
         return sw_foundation_text(p, value.w[0], line);

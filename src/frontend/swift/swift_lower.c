@@ -936,7 +936,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
     }
     if (t->kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t->ref];
-        if (sd->description_getter) {
+        if (sd->description_getter || sd->description_field) {
             sw_print_value(p, SW_TYPE_STRING, sw_stringify(p, value, line), line);
             return;
         }
@@ -1104,6 +1104,7 @@ SwVal sw_noop_value(SwiftParser *p, int type, int line) {
 
 SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     int type = f->ptypes[index];
+    if (p->types[type].kind == SW_T_UINT64) return sw_dispatch_uptime(p, line);
     if (p->types[type].kind == SW_T_CALENDAR) return sw_current_calendar(p, line);
     if (p->types[type].kind == SW_T_DATE) return sw_date_now(p, line);
     if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
@@ -1149,6 +1150,8 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     }
     if (p->types[type].kind == SW_T_DICT && f->default_int[index])
         return sw_process_environment(p, line);
+    if (p->types[type].kind == SW_T_SET && f->default_int[index])
+        return sw_static_value(p, &p->static_lets[f->default_int[index] - 1], line);
     if (p->types[type].kind == SW_T_SET || p->types[type].kind == SW_T_DICT)
         return (SwVal){.type = type, .n = 2, .w = {sw_const(0), sw_const(0)}};
     if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY) {
@@ -1159,12 +1162,17 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     if (type == SW_TYPE_STRING) {
         if (f->default_int[index] < 0)
             return sw_static_value(p, &p->static_lets[-1 - f->default_int[index]], line);
+        if (!f->default_int[index]) return sw_current_directory(p, line);
+        int fallback = (int)(f->default_int[index] >> 32);
         SwLexer literal = p->lex;
         literal.pos = (int)f->default_int[index];
         literal.line = line;
         sw_next(&literal);
         if (literal.t.kind != SW_STR || literal.t.interp) sw_die(line, "invalid string default");
-        return sw_literal_value(p, &literal.t, line);
+        SwVal key = sw_literal_value(p, &literal.t, line);
+        if (!fallback) return key;
+        SwVal other = sw_static_value(p, &p->static_lets[fallback - 1], line);
+        return sw_environment_string(p, key, other, line);
     }
     if (type == SW_TYPE_INT || type == SW_TYPE_BOOL || type == SW_TYPE_DOUBLE || p->types[type].kind == SW_T_DURATION)
         return (SwVal){.type = type, .n = 1, .w = {sw_const(f->default_int[index])}};

@@ -616,11 +616,11 @@ print(await log.record(Event.item(Ref())))"""
 
 
 def check_actor_capacity():
-    source = "\n".join(f"actor A{i} {{ func id() -> Int {{ {i} }} }}" for i in range(32))
-    r = compiler("--lang=swift", "-e", source + "\nlet a = A31()\nprint(await a.id())")
-    assert r.returncode == 0 and r.stdout == "31\n", (r.stdout, r.stderr)
+    source = "\n".join(f"actor A{i} {{ func id() -> Int {{ {i} }} }}" for i in range(64))
+    r = compiler("--lang=swift", "-e", source + "\nlet a = A63()\nprint(await a.id())")
+    assert r.returncode == 0 and r.stdout == "63\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", source + "\nactor Extra {}")
-    assert r.returncode != 0 and "at most 32 actors" in r.stderr, r.stderr
+    assert r.returncode != 0 and "at most 64 actors" in r.stderr, r.stderr
 
 
 def check_actor_registry():
@@ -2857,15 +2857,15 @@ try await read()
     assert r.returncode != 0 and "requires await" in r.stderr, r.stderr
 
 def check_class_capacity():
-    source = "".join(f"class C{i} {{ var n = {i} }}\n" for i in range(64))
-    r = compiler("--lang=swift", "-e", source + "print(C0().n, C63().n)")
-    assert r.returncode == 0 and r.stdout == "0 63\n", (r.stdout, r.stderr)
+    source = "".join(f"class C{i} {{ var n = {i} }}\n" for i in range(128))
+    r = compiler("--lang=swift", "-e", source + "print(C0().n, C127().n)")
+    assert r.returncode == 0 and r.stdout == "0 127\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", source + "class Extra {}")
     assert r.returncode != 0 and "too many classes" in r.stderr, r.stderr
 
 def check_protocol_capacity():
-    source = "".join(f"protocol P{i} {{}}\n" for i in range(63))
-    source += "protocol Last: P62 { func answer() -> Int }\n"
+    source = "".join(f"protocol P{i} {{}}\n" for i in range(255))
+    source += "protocol Last: P254 { func answer() -> Int }\n"
     r = compiler("--lang=swift", "-e", source +
                  "struct T: Last { func answer() -> Int { return 42 } } let t: Last = T(); print(t.answer())")
     assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
@@ -4731,6 +4731,70 @@ inspect("[")
 inspect(NSRegularExpression.escapedPattern(for: "a.b"))
 """, '(a)(b) 2\ninvalid\na\\.b 0\n'),
     )
+
+def check_macos_terminal_features():
+    if sys.platform != "darwin":
+        return
+    source = r"""
+import AppKit
+import CoreGraphics
+import CoreText
+import UniformTypeIdentifiers
+struct Message: CustomStringConvertible {
+    let description: String
+    @MainActor init(_ text: String) { self.description = text }
+}
+enum Options {
+    static let missing = "fallback"
+    static let blocked: Set<UInt8> = [0x03, 0x7f]
+    @MainActor static func text() -> Message { Message("ok") }
+    static func env(_ key: String = ProcessInfo.processInfo.environment["CF_TERMINAL"] ?? missing,
+                    directory: String = FileManager.default.currentDirectoryPath) {
+        print(key, directory == FileManager.default.currentDirectoryPath)
+    }
+    static func contains(_ byte: UInt8, set: Set<UInt8> = Options.blocked) -> Bool {
+        set.contains(byte)
+    }
+}
+enum Mode { case off, on }
+final class Counter {
+    var mode: Mode = .on
+    var value: Int { let n = 41; return n + 1 }
+    func time(_ now: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool { now > 0 }
+}
+@inline(__always)
+func bytes(_ short: Bool) -> [UInt8] { short ? [0x41] : [0x41, 0x42] }
+let counter = Counter()
+print(counter.mode == .on, counter.value, counter.time())
+print(Options.text(), Options.contains(3))
+Options.env()
+var data = Array("abc".utf8)
+data.reserveCapacity(10)
+print(data[1..<3].elementsEqual([98, 99]), bytes(false).count)
+let rect = CGRect(origin: CGPoint(x: 1, y: 2), size: CGSize(width: 3, height: 4))
+print(pow(rect.size.width, 2.0) == 9.0)
+let color = NSColor(srgbRed: 0.2, green: 0.3, blue: 0.4, alpha: 0.75)
+print(color.alphaComponent == 0.75)
+let font = NSFont.systemFont(ofSize: 13)
+print(CTFontGetSize(font as CTFont) == 13)
+print(Bundle.main.resourceURL != nil)
+print(UTType("public.png")?.preferredMIMEType ?? "missing")
+print(UTType(mimeType: "image/png")?.identifier ?? "missing")
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "terminal"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        for env, key in [({}, "fallback"), ({"CF_TERMINAL": "custom"}, "custom")]:
+            output = subprocess.check_output([exe], text=True, env=env, timeout=15)
+            assert output.splitlines() == ["true 42 true", "ok true", key + " true",
+                                           "true 2", "true", "true", "true", "true",
+                                           "image/png", "public.png"], output
+    invalid = source.replace("print(Options.text(), Options.contains(3))",
+                             'func invalid() -> Message { Message("bad") }')
+    r = compiler("--lang=swift", "--emit-only", "-e", invalid)
+    assert r.returncode and "@MainActor initializer" in r.stderr, r.stderr
+
 
 def check_command_line_arguments():
     if sys.platform != "darwin":
@@ -9971,9 +10035,9 @@ default: print(0)
 
 
 def check_enum_capacity():
-    source = "".join(f"enum E{i}: String {{ case value{i} }}\n" for i in range(256))
-    r = compiler("--lang=swift", "-e", source + "print(E0.value0.rawValue, E255.value255.rawValue)")
-    assert r.returncode == 0 and r.stdout == "value0 value255\n", (r.stdout, r.stderr)
+    source = "".join(f"enum E{i}: String {{ case value{i} }}\n" for i in range(512))
+    r = compiler("--lang=swift", "-e", source + "print(E0.value0.rawValue, E511.value511.rawValue)")
+    assert r.returncode == 0 and r.stdout == "value0 value511\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", source + "enum Overflow { case extra }")
     assert r.returncode > 0 and "too many enums" in r.stderr, r.stderr
 
@@ -11300,12 +11364,12 @@ def check_large_type_table():
 
 
 def check_struct_method_limit():
-    methods = [f"func m{i}() -> Int {{ self.n + {i} }}" for i in range(33)]
-    for count in (32, 33):
-        source = "struct Home { let n: Int\n" + "\n".join(methods[:count]) + "}\nprint(Home(n: 11).m31())"
+    methods = [f"func m{i}() -> Int {{ self.n + {i} }}" for i in range(65)]
+    for count in (64, 65):
+        source = "struct Home { let n: Int\n" + "\n".join(methods[:count]) + "}\nprint(Home(n: 11).m63())"
         r = compiler("--lang=swift", "-e", source)
-        if count == 32:
-            assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+        if count == 64:
+            assert r.returncode == 0 and r.stdout == "74\n", (r.stdout, r.stderr)
         else:
             assert r.returncode != 0 and "too many methods in struct" in r.stderr, r.stderr
 
@@ -12369,6 +12433,7 @@ def run_fast_tier(s2_cases):
     check_wide_pair()
     check_custom_decoder()
     check_collection_defaults_examples()
+    check_macos_terminal_features()
     check_command_line_arguments()
     check_process_environment()
     check_enum_collection()
@@ -12641,7 +12706,7 @@ def run_fast_tier(s2_cases):
         ("protocol P { func f() -> Int }\nclass C: P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
          "does not match protocol"),
         ("protocol P { let x: Int }\nprint(1)",
-         "protocol let properties/initializers are not in the S4c subset"),
+         "protocol properties require var"),
         ("protocol P { var x: Int { } }\nprint(1)",
          "requires { get } or { get set }"),
         ("protocol P { var x: Int { get } }\nstruct S: P { var y: Int }\nprint(1)",
@@ -12781,8 +12846,8 @@ def run_fast_tier(s2_cases):
          "stored properties are not allowed in struct extensions"),
         ("struct S { mutating func f(_ a: inout [Int]) { } }; print(1)",
          "'inout' parameters are only supported on free functions"),
-        ("protocol P { func f(_ a: inout [Int]) }; print(1)",
-         "'inout' parameters are only supported on free functions"),
+        ("protocol P { func f(_ a: inout [Int]) }; struct S: P { func f(_ a: [Int]) {} }; print(1)",
+         "method 'f' does not match protocol 'P'"),
         ("protocol Unsafe {}; actor Runner { func call(_ p: any Unsafe) -> Int { 1 } }",
          "actor method protocol must inherit Sendable"),
         ("actor A { init() {}; func f(_ a: inout [Int]) { } }; print(1)",
@@ -12901,7 +12966,7 @@ def run_fast_tier(s2_cases):
          "let x: Box<Int, Bool> = Box(value: 1)\nprint(1)",
          "expects 1 type arguments, got 2"),
         ("struct Box<T> { var value: T }\n"
-         "func f<T>(_ x: Box<T>) -> T { return x.value }\nprint(1)",
+         "func f<T>(_ x: Box<T>) -> T { return x.value }\nprint(f(1))",
          "cannot infer generic type parameter 'T' for 'f'"),
         ("class C { init<T>(_ x: Int) {} }\nprint(1)",
          "cannot infer generic type parameter 'T' for 'init'"),
@@ -12913,8 +12978,8 @@ def run_fast_tier(s2_cases):
          "init<U>(_ x: T, _ y: U) where U == T { self.a = x; self.b = y } }; "
          "let p = Pair(1, \"x\"); print(1)",
          "same-type requirement makes generic parameters equivalent"),
-        ("class C { init<T>(_ x: T) {}; init(_ y: Int) {} }\nprint(1)",
-         "duplicate init in class 'C'"),
+        ("class C { init(_ x: Int) {}; init(_ y: Int) {} }\nprint(1)",
+         "duplicate method 'init'"),
         ("struct Box<T> { var value: T }\nlet x = Box(value: nil)",
          "cannot infer generic type parameter 'T' for 'Box'"),
         ("struct Box<T> { var value: T }\nstruct Box { var x: Int }\nprint(1)",
@@ -12935,7 +13000,7 @@ def run_fast_tier(s2_cases):
         ("struct S { var x: Int; func f<T>(_ x: T) -> T { return x } }\n"
          "var s = S(x: 1); print(s.f<Int>(2))",
          "explicit generic arguments are not in the S8b subset"),
-        ("func make<T>() -> T { return 1 }\nprint(1)",
+        ("func make<T>() -> T { return 1 }\nprint(make())",
          "cannot infer generic type parameter 'T' for 'make'"),
         ("func f<T>(_ x: T) -> T { return x }\nprint(f(nil))",
          "cannot infer generic type parameter 'T' for 'f'"),
