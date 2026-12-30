@@ -1922,7 +1922,57 @@ typedef struct {
     Collector *out;
     uint64_t next;
     const char *map;
+    size_t span;
+    unsigned char *parts;
 } RangeScan;
+) "#ifdef MPL_RANGE_QUERY\n" MPL_C(
+/* Assign each record to the range containing its LF (or final byte).
+ * Only the bounded suffix can influence the answer. No worker walks
+ * across an arbitrarily long record to find the next range boundary. */
+static V count_tails(Query *q, const char *base, const char *p, const char *end,
+                     int final, size_t width, int invert) {
+    V hits = 0;
+    while (p < end) {
+        const char *nl = memchr(p, 10, end-p);
+        if (!nl && !final) break;
+        const char *next = nl ? nl+1 : end;
+        const char *left = (size_t)(next-base) > width ? next-width : base;
+        const char *start = line_start(left, nl ? nl : end);
+        hits += match_span(&q->cache->re, start, next) != invert;
+        p = next;
+    }
+    return hits;
+}
+/* A range owns its interior records. Save only three bits for the
+ * two edges: a hit before the first LF, whether there was an LF,
+ * and a hit after the last LF. Include enough of the preceding
+ * range to see a match crossing the cut, but never cross LF. */
+static V count_parts(RangeScan *job, CfRecordBuffer *buf, int64_t pos) {
+    size_t n = job->size-pos < job->width ? job->size-pos : job->width;
+    size_t overlap = pos ? job->span-1 : 0;
+    const char *base;
+    if (job->map == MAP_FAILED) {
+        if (!buf->data) buf->data = malloc(job->width+job->span);
+        if (!buf->data || !cf_read_at(job->fd, buf->data, n+overlap, pos-overlap)) exit(1);
+        base = buf->data;
+    } else base = job->map+pos-overlap;
+    const char *p = base+overlap, *end = p+n;
+    if (!job->parts)
+        return count_tails(job->ctx, base, p, end, pos+n == job->size, job->span, job->invert);
+    const char *nl = memchr(p, 10, n);
+    const char *first = line_start(base, p);
+    unsigned bits = job->scan(job->ctx, first, nl ? nl+1 : end, 0, 0) != 0;
+    V hits = 0;
+    if (nl) {
+        bits |= 2;
+        const char *last = line_start(nl+1, end);
+        if (last < end && job->scan(job->ctx, last, end, 0, 0)) bits |= 4;
+        if (nl+1 < last) hits = job->scan(job->ctx, nl+1, last, 0, 0);
+    }
+    job->parts[pos/job->width] = bits;
+    return hits;
+}
+) "#endif\n" MPL_C(
 typedef struct {
     RangeScan *job;
     pthread_t tid;
@@ -1987,6 +2037,14 @@ static void *scan_ranges(void *arg) {
     CfRecordBuffer buf = {0};
     int64_t step = (int64_t)job->workers * job->width;
     V hits = 0;
+) "#ifdef MPL_RANGE_QUERY\n" MPL_C(
+    /* Bounded work cannot extend past the cut. Stripe these chunks
+     * directly across workers, without a shared range counter. */
+    if (job->span) {
+        for (int64_t pos = (int64_t)w->index * job->width; pos < job->size; pos += step)
+            hits += count_parts(job, &buf, pos);
+    } else
+) "#endif\n" MPL_C(
     for (int64_t pos = (int64_t)w->index * job->width; pos < job->size;) {
         const char *p, *end;
         if (job->map != MAP_FAILED) {
@@ -2048,6 +2106,9 @@ static int parallel_lines(V limit, int fd, int probe,
 ) "#endif\n" MPL_C(
     if (mode && (mode[0] == '0' || mode[0] == '1') && !mode[1]) use_map = mode[0] == '1';
     if (use_map) map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    size_t span = 0;
+    int suffix = 0;
+    int long_line = 0;
     char sample[8192];
     const char *head = map == MAP_FAILED ? sample : map;
     if (probe) {
@@ -2057,24 +2118,39 @@ static int parallel_lines(V limit, int fd, int probe,
             if (map != MAP_FAILED) munmap(map, st.st_size);
             return 1;
         }
-        /* A very long record can force several reallocations and
-         * overlapping reads. Serial counts can scan the mapping
-         * directly, without allocating ranges or copying records. */
-        if (!use_map && !mode && !memchr(head, 10, sizeof(sample)))
-            map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-        if (serial) {
-            if (map == MAP_FAILED)
-                return count_lines(0, fd, 0, scan, ctx, invert, counter, out);
-            add_hits(counter, scan(ctx, map, (const char *)map + st.st_size, invert, 0));
-            munmap(map, st.st_size);
-            return 0;
-        }
+        long_line = !memchr(head, 10, sizeof(sample));
     }
     /* Leave binary and empty input before compiling a dynamic pattern. */
 ) "#ifdef MPL_RANGE_QUERY\n" MPL_C(
-    if (ctx) prepare_query(ctx);
+    if (ctx) {
+        Query *q = ctx;
+        prepare_query(q);
+        if (!out && long_line) {
+            Pattern *re = &q->cache->re;
+            if (!re->literal) {
+                span = q->cache->shift.span_width;
+                suffix = re->d->end;
+            } else if (!re->record_only && !re->lit.anchored && re->lit.len <= 63 &&
+                       (re->lit.len || re->lit.end)) {
+                span = re->lit.len+1;
+                suffix = re->lit.end;
+            }
+            if (!suffix && (invert || serial)) span = 0;
+        }
+    }
 ) "#endif\n" MPL_C(
-    int n = requested > 32 ? 32 : (int)requested;
+    /* Bounded scans use fixed-size reads even for very long records.
+     * Other plans still benefit from sharing pages across boundaries. */
+    if (!span && !use_map && !mode && long_line)
+        map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (serial && !span) {
+        if (map == MAP_FAILED)
+            return count_lines(0, fd, 0, scan, ctx, invert, counter, out);
+        add_hits(counter, scan(ctx, map, (const char *)map + st.st_size, invert, 0));
+        munmap(map, st.st_size);
+        return 0;
+    }
+    int n = serial ? 1 : requested > 32 ? 32 : (int)requested;
     if (n > st.st_size / 1048576) n = st.st_size / 1048576;
     /* Larger output ranges amortize ordered handoffs. */
     size_t width = out ? 1048576 : 524288;
@@ -2104,7 +2180,10 @@ static int parallel_lines(V limit, int fd, int probe,
     if (!out && map == MAP_FAILED && st.st_size >= (int64_t)n * 4194304)
         width = 1048576;
 ) "#endif\n" MPL_C(
-    RangeScan job = {fd, invert, n, st.st_size, width, scan, ctx, out, n * width, map};
+    size_t ranges = 1 + (st.st_size-1)/width;
+    unsigned char *parts = span && !suffix ? malloc(ranges) : 0;
+    if (!suffix && !parts) span = 0;
+    RangeScan job = {fd, invert, n, st.st_size, width, scan, ctx, out, n * width, map, span, parts};
     RangeWorker *workers = calloc(n, sizeof(RangeWorker));
     if (!workers) exit(1);
     for (int i = 0; i < n; i++) {
@@ -2138,6 +2217,18 @@ static int parallel_lines(V limit, int fd, int probe,
     }
 ) "#endif\n" MPL_C(
     if (map != MAP_FAILED) munmap(map, st.st_size);
+    if (parts) {
+        /* Only the join publishes the edge flags. No per-range waits. */
+        V hits = 0;
+        unsigned carry = 0;
+        for (size_t i = 0; i < ranges; i++) {
+            unsigned bits = parts[i];
+            carry |= bits & 1;
+            if (bits & 2) { hits += carry; carry = bits >> 2; }
+        }
+        add_hits(counter, hits+carry);
+        if (!MPL_NO_FREE) free(parts);
+    }
     if (!MPL_NO_FREE) free(workers);
     return 0;
 }

@@ -395,15 +395,22 @@ the serial reader. The binary probe runs once before workers share a
 compiled pattern. Use this on files that remain stable during the scan.
 
 Linux workers share a read-only mapping by default. On macOS, each worker
-normally uses `pread` with its own buffer. If the 8 KiB binary probe contains no LF,
-the macOS parallel scanner and single-worker counts on either system try
-mapping files of at least 2 MiB to avoid copying very long lines. A single record is still scanned by one
-worker. Set `CFPERL_MMAP=1` to request mapping
-or `CFPERL_MMAP=0` to force buffered reads on either system. Failed mappings
+normally uses `pread` with its own buffer. Set `CFPERL_MMAP=1` to request
+mapping or `CFPERL_MMAP=0` to force buffered reads. Failed mappings
 fall back to buffered reads. Truncating a mapped file can cause SIGBUS.
-For counts, each worker claims another range as soon as it finishes.
-Ranges are 512 KiB by default. Buffered macOS counts use 1 MiB when
-there are at least 4 MiB per worker.
+For ordinary counts each worker claims another range as soon as it
+finishes. Ranges are 512 KiB by default. Buffered macOS counts use 1 MiB
+when there are at least 4 MiB per worker.
+
+If the 8 KiB binary probe contains no LF, the compiler can split even
+a single long record across count workers for bounded, unanchored
+searches. Each worker reads every Nth range with a short overlap.
+For end-anchored matches only the worker containing the LF or final
+byte checks the suffix. For other eligible patterns workers record
+one byte per range and combine partial matches after joining, counting
+each matching record once. Other long-line scans try mapping to avoid
+growing buffers across record boundaries.
+
 For ordered printing, each of N workers reads every Nth range. Ranges
 start at 1 MiB. For short records, the scanner uses the existing 8 KiB
 binary probe to estimate how much space filenames and line numbers add.

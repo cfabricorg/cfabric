@@ -257,7 +257,7 @@ typedef struct {
     uint32_t mask[256], starts, ends;
     unsigned key_len, probe_a, probe_b;
     bool key_prefix, pair_tail;
-    uint8_t key_back, gap_len, gap_after, gap_key[8];
+    uint8_t key_back, gap_len, gap_after, gap_key[8], span_width;
     unsigned gap_a, gap_b;
     unsigned char pair_offset, pair_byte;
     unsigned char key[8];
@@ -744,6 +744,17 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     d->min_len = seq.min_len;
     d->first_byte = 0;
     if (shift) {
+        /* Without a backward edge, a match can consume each atom
+         * at most once. Allow one more byte for Perl's final LF. */
+        shift->span_width = 0;
+        if (!d->anchored && (options & CF_RE_BYTES) && (d->end || (seq.min_len && !r.bytes[10]))) {
+            shift->span_width = r.atoms+1;
+            for (unsigned i = 0; i < r.atoms; i++)
+                if (r.follow[i] & ((UINT64_C(1) << (i+1))-1)) {
+                    shift->span_width = 0;
+                    break;
+                }
+        }
         shift->skip_middle = false;
         shift->line_pairs = false;
         shift->filter_count = 0;
