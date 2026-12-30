@@ -457,7 +457,7 @@ typedef struct {
     int main_actor, observable, url_protocol, nsobject, nonisolated_deinit;
     uint32_t objc_class_off;
     unsigned url_callbacks, redirect_core, view_dealloc;
-    unsigned enabled_imp, enabled_observer;
+    unsigned bool_imp[2], bool_observer[2]; /* isEnabled, isHidden */
     int view_base, view_parent, inherited_fields;
     int window_controller;
     int swift_parent, has_children, class_tag, is_final;
@@ -1320,7 +1320,7 @@ uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line);
 void sw_objc_reference(SwiftParser *p, uint16_t object, int retain);
 SwVal sw_layer_property(SwiftParser *p, SwVal target, const char *name, int write, int line);
 void sw_texture_descriptor_set(SwiftParser *p, SwVal target, const char *name, int line);
-void sw_button_set(SwiftParser *p, SwVal v, int line);
+void sw_view_bool_set(SwiftParser *p, SwVal v, int hidden, int line);
 void sw_alert_set(SwiftParser *p, SwVal v, const char *field, int line);
 void sw_notification_set(SwiftParser *p, SwVal target, const char *name, int line);
 SwVal sw_calendar_zone(SwiftParser *p, SwVal cal, SwVal zone, int line);

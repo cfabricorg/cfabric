@@ -6453,9 +6453,10 @@ SwVal sw_primary(SwiftParser *p) {
                     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
                     return sw_view_member(p, obj, tok.text, line);
                 }
-                if (cd->view_dealloc && p->types[cd->view_base].ref == 4 && !strcmp(tok.text, "isEnabled")) {
+                if (cd->view_dealloc && !cd->window_controller && (!strcmp(tok.text, "isHidden") ||
+                    (p->types[cd->view_base].ref == 4 && !strcmp(tok.text, "isEnabled")))) {
                     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
-                    return sw_button_enabled(p, obj, line);
+                    return sw_view_bool(p, obj, !strcmp(tok.text, "isHidden"), line);
                 }
                 if (cd->view_dealloc && p->types[cd->view_base].ref == 2 && !strcmp(tok.text, "scrollerStyle")) {
                     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
@@ -8263,7 +8264,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_VIEW) {
             if (p->types[v.type].ref == 2 && !strcmp(field, "scrollerStyle"))
                 v = sw_scroller_style(p, v.w[0], line);
-            else if (p->types[v.type].ref == 4 && !strcmp(field, "isEnabled")) v = sw_button_enabled(p, v.w[0], line);
+            else if (!strcmp(field, "isHidden") || (p->types[v.type].ref == 4 && !strcmp(field, "isEnabled")))
+                v = sw_view_bool(p, v.w[0], !strcmp(field, "isHidden"), line);
             else v = sw_view_member(p, v.w[0], field, line);
             continue;
         }
@@ -9811,8 +9813,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             }
             if (mi < 0 && cd->view_dealloc && (!cd->window_controller || !strcmp(field, "window"))) {
                 uint16_t receiver = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
-                if (p->types[cd->view_base].ref == 4 && !strcmp(field, "isEnabled"))
-                    v = sw_button_enabled(p, receiver, line);
+                if (!strcmp(field, "isHidden") || (p->types[cd->view_base].ref == 4 && !strcmp(field, "isEnabled")))
+                    v = sw_view_bool(p, receiver, !strcmp(field, "isHidden"), line);
                 else if (p->types[cd->view_base].ref == 2 && !strcmp(field, "scrollerStyle"))
                     v = sw_scroller_style(p, receiver, line);
                 else v = sw_view_member(p, receiver, field, line);

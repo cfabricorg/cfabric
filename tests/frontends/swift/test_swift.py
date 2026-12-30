@@ -6506,7 +6506,32 @@ print(Prompt.begin(), Prompt.begin())
 Prompt.enabled = false
 print(Prompt.enabled)
 """
+    hidden = r"""
+import AppKit
+final class Action: NSView {
+    var changes = 0
+    var previous = false
+    override var isHidden: Bool {
+        didSet {
+            changes = changes + 1
+            previous = oldValue
+        }
+    }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let button = Action(frame: .zero)
+    let native: NSView = button
+    let before = button.changes
+    native.isHidden = true
+    print(button.previous, button.isHidden, button.changes - before)
+    button.isHidden = false
+    print(button.previous, button.isHidden, button.changes - before)
+} }
+Test.run()
+"""
     cases = [
+        ("hidden", hidden, "false true 1\ntrue false 2\n"),
         ("staticbool", staticbool, "true false\nfalse\n"),
         ("controller", controller, "12 true\n"),
         ("rectcheck", rectcheck, "true true true\n"),

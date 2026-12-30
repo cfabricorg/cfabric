@@ -121,6 +121,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"addCursorRect:cursor:", "NSView", 'v', "dddd@", false},
         {"invalidateCursorRectsForView:", "NSWindow", 'v', "@", false},
         {"initWithWindow:", "NSWindowController", '@', "@", false},
+        {"isHidden", "NSView", 'B', "", false},
+        {"setHidden:", "NSView", 'v', "B", false},
         {"viewDidChangeBackingProperties", "NSView", 'v', "", false},
         {"setFrameSize:", "NSView", 'v', "dd", false},
         {"drawRect:", "NSView", 'v', "dddd", false},

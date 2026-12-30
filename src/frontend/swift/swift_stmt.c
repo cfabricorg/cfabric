@@ -3481,11 +3481,12 @@ assigned:
                 (void)sw_accept_sym(p, ";");
                 return;
             }
-            if (path_n == 1 && v->type >= 0 && !strcmp(path[0], "isEnabled") &&
-                ((p->types[v->type].kind == SW_T_NS_VIEW && p->types[v->type].ref == 4) ||
-                 (sw_is_class(p, v->type) && p->classes[p->types[v->type].ref].view_dealloc &&
-                  p->types[p->classes[p->types[v->type].ref].view_base].ref == 4))) {
-                sw_button_set(p, sw_read_var(p, v), path_line);
+            int hidden = path_n == 1 && !strcmp(path[0], "isHidden");
+            SwClass *view = sw_is_class(p, v->type) ? &p->classes[p->types[v->type].ref] : NULL;
+            if (path_n == 1 && v->type >= 0 && (hidden || !strcmp(path[0], "isEnabled")) &&
+                ((p->types[v->type].kind == SW_T_NS_VIEW && (hidden || p->types[v->type].ref == 4)) ||
+                 (view && view->view_dealloc && !view->window_controller && (hidden || p->types[view->view_base].ref == 4)))) {
+                sw_view_bool_set(p, sw_read_var(p, v), hidden, path_line);
                 (void)sw_accept_sym(p, ";");
                 return;
             }

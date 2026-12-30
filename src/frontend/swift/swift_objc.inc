@@ -3257,11 +3257,11 @@ static uint16_t sw_view_parent(SwiftParser *p, SwClass *cd) {
     return sw_objc_lookup(p, "objc_getClass", sw_view_type_name(p->types[cd->view_base].ref));
 }
 
-static void sw_emit_button_setter(SwiftParser *p, SwClass *cd) {
-    IPCore *core = sw_url_entry(p, cd->enabled_imp, 3, TY_VOID);
-    snprintf(core->name, sizeof(core->name), "__swift_enabled_%u", cd->enabled_imp);
+static void sw_emit_view_bool_setter(SwiftParser *p, SwClass *cd, int hidden) {
+    IPCore *core = sw_url_entry(p, cd->bool_imp[hidden], 3, TY_VOID);
+    snprintf(core->name, sizeof(core->name), "__swift_view_bool_%u", cd->bool_imp[hidden]);
     uint16_t obj = sw_read_slot(0);
-    uint16_t prior = sw_objc_send(p, "NSButton", "isEnabled", obj, NULL, 0);
+    uint16_t prior = sw_objc_send(p, hidden ? "NSView" : "NSButton", hidden ? "isHidden" : "isEnabled", obj, NULL, 0);
     uint16_t parent = sw_view_parent(p, cd);
     uint16_t base = sw_stack_buffer(p, 16);
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, obj, 0);
@@ -3269,7 +3269,7 @@ static void sw_emit_button_setter(SwiftParser *p, SwClass *cd) {
     uint16_t args[] = {base, sw_read_slot(1), sw_actor_norm(sw_read_slot(2), 1, true)};
     sw_call_import(p, cf_objc_extern("objc_msgSendSuper", 'v', "*@B"), args, 3);
     uint16_t observe[] = {sw_view_state(p, cd, obj), sw_actor_norm(prior, 1, true)};
-    sw_call_raw(p, cd->enabled_observer, observe, 2, 1);
+    sw_call_raw(p, cd->bool_observer[hidden], observe, 2, 1);
     sw_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
     sw_batch_boundary();
@@ -3298,7 +3298,8 @@ void sw_emit_url_callbacks(SwiftParser *p) {
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
         sw_emit_actions(p, cd);
-        if (cd->enabled_imp) sw_emit_button_setter(p, cd);
+        for (int hidden = 0; hidden < 2; hidden++)
+            if (cd->bool_imp[hidden]) sw_emit_view_bool_setter(p, cd, hidden);
         if (cd->view_dealloc) sw_emit_view_dealloc(p, cd);
         for (int j = 0; j < SW_VIEW_OVERRIDE_COUNT; j++)
             if (cd->view_overrides[j]) sw_emit_view_override(p, cd, j);
@@ -4464,9 +4465,9 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
     uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->view_dealloc);
     sw_register_actions(p, cd, cls, parent, line);
-    if (cd->enabled_imp) {
-        uint16_t setter = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->enabled_imp);
-        uint16_t method[] = {cls, sw_objc_lookup(p, "sel_registerName", "setEnabled:"), setter, sw_url_cstring("v@:B")};
+    for (int hidden = 0; hidden < 2; hidden++) if (cd->bool_imp[hidden]) {
+        uint16_t setter = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->bool_imp[hidden]);
+        uint16_t method[] = {cls, sw_objc_lookup(p, "sel_registerName", hidden ? "setHidden:" : "setEnabled:"), setter, sw_url_cstring("v@:B")};
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
     }
     static const char *const encodings[SW_VIEW_OVERRIDE_COUNT] = {
@@ -4607,18 +4608,18 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
     return sw_void_value();
 }
 
-static SwVal sw_button_enabled(SwiftParser *p, uint16_t obj, int line) {
+static SwVal sw_view_bool(SwiftParser *p, uint16_t obj, int hidden, int line) {
     sw_view_isolation(p, line);
-    uint16_t raw = sw_objc_send(p, "NSButton", "isEnabled", obj, NULL, 0);
+    uint16_t raw = sw_objc_send(p, hidden ? "NSView" : "NSButton", hidden ? "isHidden" : "isEnabled", obj, NULL, 0);
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(raw, 1, true)}};
 }
 
-void sw_button_set(SwiftParser *p, SwVal v, int line) {
+void sw_view_bool_set(SwiftParser *p, SwVal v, int hidden, int line) {
     sw_view_isolation(p, line);
     SwVal value = sw_convert(p, sw_expr(p, 1), SW_TYPE_BOOL, line);
     uint16_t obj = v.w[0];
     if (sw_is_class(p, v.type)) obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, 0);
-    sw_objc_send(p, "NSButton", "setEnabled:", obj, value.w, 1);
+    sw_objc_send(p, hidden ? "NSView" : "NSButton", hidden ? "setHidden:" : "setEnabled:", obj, value.w, 1);
 }
 
 void sw_alert_set(SwiftParser *p, SwVal v, const char *field, int line) {
