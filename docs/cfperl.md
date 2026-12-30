@@ -443,79 +443,9 @@ Count mode (`-c`) stores only per-file results and prints them after joining.
 For numbered lines the scanner counts line breaks in skipped ranges
 64 bytes at a time on SIMD targets and formats the line number only on a hit.
 
-Run `python3 bench/benchmark_cfperl_grep.py` to compare native CFPerl,
-stock Perl, ripgrep, grep, git grep and bgrep if available on `PATH`.
-Speeds are relative to ripgrep (1.00×). Add `--lines` to time printing
-matching lines and check the sorted output, including duplicate lines.
-Use `--numbers` for the separate `-n` benchmark.
-By default the benchmark copies tracked files
-from the current `src/` tree into a temporary repository, checks per-file
-counts, and reports the median of five warm runs including process startup
-and file discovery. Tools use their default thread counts. Add `--single`
-to compare bare matches with lexical loops using a constant or a scalar
-pattern on one concatenated C file. This mode also measures sparse starts
-and an escaped suffix. Compilation time is excluded.
-
-Use `--large-file` to compare the default worker limit with `-j 1`,
-ripgrep and bgrep on twelve copies of the tracked source text in one
-file. Add `--lines` or `--numbers` to check byte-for-byte output order
-and `--memory` to report CPU use and peak RSS. Add `--separators` for
-fourteen searches covering identifiers, decimals, assignments, words and
-field accesses with a character class on one or both sides of a literal.
-Add `--modes` to `--large-file` for `-F`, `-i`, `-v`, combined `-v -i`,
-inverted digit counts and short alternatives.
-Use `--dense` to compare common and rare single bytes, short literals,
-character ranges, mixed classes and dot against the same controls.
-The large-file results divide median wall time by the number of input
-lines and 64-byte units. These figures measure aggregate throughput
-across workers, including process startup and output.
-
-Run `python3 bench/benchmark_cfperl_ranges.py` for ordered output on
-16 MiB files with two-, four-, eight- and sixteen-byte records. Every
-line matches. Add `--baseline /path/to/old/cfgrep` to compare builds.
-The runner checks each output digest against serial CFgrep before timing
-eight workers writing to the null device. It includes bgrep when available
-on `PATH`.
-
-Use `--native --complex` to compare ripgrep, bgrep and compiled `grep.pl`
-on 23 source searches. The extra patterns locate definitions and regex API
-references, follow field accesses, check early exits and platform guards,
-and search for stale names after a rename. They also cover sparse and
-high-volume output. The benchmark checks each tool's counts or output
-against the others, including the case where a search finds nothing.
-
-Add `--memory` on macOS or Linux. The benchmark builds a small launcher
-with `CC` (default `cc`), captures stdout through a pipe and uses `wait4`
-to measure each child process. The timer excludes the launcher build
-and startup.
-The reported MiB are the median of the individual peak resident set sizes
-for that search. This includes worker threads and buffered results.
-User and system milliseconds sum CPU time across the child's threads.
-CPU utilization is the median of each run's CPU time divided by wall
-time, with 100% representing one fully occupied core. Use `--compare-simd`
-to compare the default and [scalar](architecture.md#scalar-code-generation)
-builds alongside ripgrep and bgrep.
-
-```sh
-python3 bench/benchmark_cfperl_grep.py --compare-simd --memory --runs 30
-python3 bench/benchmark_cfperl_grep.py --native --complex --memory --runs 30
-python3 bench/benchmark_cfperl_grep.py --native --complex --memory --lines --runs 30
-python3 bench/benchmark_cfperl_grep.py --native --complex --memory --numbers --runs 30
-```
-
-Run `python3 bench/benchmark_cfperl_grep.py --compare-flags --runs 61`
-to time four builds of `grep.pl` on one snapshot. The benchmark compares
-the default build, `--syscalls`, [`--no-free`](linker.md#omitting-free-in-short-lived-programs)
-and both flags together. Add `--lines` to compare the same builds when
-printing matches, or `--numbers` to print numbered lines. All modes include
-ripgrep and bgrep when available.
-Supported Linux and macOS targets inline syscalls.
-With `--no-free`, CFPerl still joins workers but retains their arenas
-and line buffers until process exit.
-
+See the [cfgrep benchmarks](https://github.com/cfabricorg/cfgrep/blob/main/bench/README.md)
+for large-file, ordered output, memory and SIMD comparisons.
 For separate DFA construction and scan timings, build and run `bench/benchmark_regex.c`.
-Run `python3 bench/profile_cfperl_grep.py` for
-thread counts, discovery costs and controlled loop comparisons.
 
 ### Packages and objects
 

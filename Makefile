@@ -1115,7 +1115,6 @@ test-lean: all
 .PHONY: test-miniperl
 test-miniperl: test-cfperl
 test-cfperl: all
-	python3 tests/frontends/cfperl/test_benchmark_readme.py
 	python3 tests/frontends/cfperl/test_cfperl.py
 
 .PHONY: test-objc
@@ -1541,13 +1540,6 @@ doom-wad:
 REPS ?= 5
 bench-par: all
 	python3 bench/benchmark_parallel.py --reps $(REPS)
-
-.PHONY: bench-cfperl-readme bench-cfperl-render
-bench-cfperl-readme: $(TARGET)
-	python3 bench/cfperl_readme.py
-
-bench-cfperl-render:
-	python3 bench/cfperl_readme.py --render
 
 bench-rv64: all
 	python3 bench/rv64/benchmark_rv64.py

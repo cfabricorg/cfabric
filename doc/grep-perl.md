@@ -575,8 +575,8 @@ instructions executed per input byte.
 
 ## Repeat the experiments
 
-From the repository root, the [benchmark](../bench/benchmark_cfperl_grep.py)
-makes a temporary Git repository from the **current** tracked source tree.
+From the cfgrep repository root, the [benchmark](https://github.com/cfabricorg/cfgrep/blob/main/bench/benchmark_cfperl_grep.py)
+makes a temporary Git repository from the **current** tracked CFabric source tree.
 Put `rg` and `bgrep` on `PATH` to include them. These commands exercise
 different parts of the implementation.
 
@@ -590,7 +590,7 @@ python3 bench/profile_cfperl_grep.py
 
 The benchmark uses one warmup and the tools' default job limits.
 `--large-file` adds a serial cfgrep run and checks exact output order.
-The [profiler](../bench/profile_cfperl_grep.py) measures discovery, open
+The [profiler](https://github.com/cfabricorg/cfgrep/blob/main/bench/profile_cfperl_grep.py) measures discovery, open
 and close, binary probing, reading all lines and matching with constant
 and runtime patterns. These probes are most useful for identifying which
 stage to investigate next.
@@ -661,7 +661,7 @@ two instruction sequences.
 
 ## What to protect when changing the code
 
-Run `make test-cfperl`. The [regression suite](../tests/frontends/cfperl/test_cfperl.py)
+Run `python3 tests/test_cfgrep.py` from cfgrep. The [regression suite](https://github.com/cfabricorg/cfgrep/blob/main/tests/test_cfgrep.py)
 covers the cases that made these optimizations subtle. In particular,
 compare the original bytes at one and several workers for a line crossing
 multiple ranges, a missing final LF, a range with no hits, a range that
