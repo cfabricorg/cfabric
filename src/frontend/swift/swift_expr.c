@@ -4131,7 +4131,10 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         return sw_contextual_literal(p, type, 1);
     if (!sw_is_option_set(p, type)) return sw_expr_expected(p, 1, type);
     int line = p->lex.t.line;
-    if (!sw_accept_sym(p, "[")) return sw_option_element(p, type, line);
+    if (!sw_accept_sym(p, "[")) {
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) return sw_option_element(p, type, line);
+        return sw_convert(p, sw_expr_expected(p, 1, type), type, line);
+    }
     uint16_t bits = sw_const(0);
     while (!sw_accept_sym(p, "]")) {
         SwVal item = sw_option_element(p, type, line);
@@ -8296,6 +8299,18 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 uint16_t flag = sw_objc_send(p, NULL, "isEqual:", v.w[0], other.w, 1);
                 v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(flag, 1, true)}};
             } else sw_die(line, "unsupported NSObjectProtocol member '%s'", field);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_DRAG_INFO) {
+            if (!strcmp(field, "draggingPasteboard")) {
+                uint16_t board = sw_objc_send(p, "NSDraggingInfo", field, v.w[0], NULL, 0);
+                sw_objc_reference(p, board, 1);
+                v = (SwVal){.type = sw_named_type(p, "NSPasteboard"), .n = 1, .w = {board}};
+                sw_owned_result(p, v, line);
+            } else if (!strcmp(field, "draggingSourceOperationMask")) {
+                uint16_t mask = sw_objc_send(p, "NSDraggingInfo", field, v.w[0], NULL, 0);
+                v = sw_option_value(p, sw_named_type(p, "NSDragOperation"), mask, line);
+            } else sw_die(line, "unsupported NSDraggingInfo member '%s'", field);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_PASTEBOARD) {

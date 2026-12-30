@@ -3181,7 +3181,8 @@ const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
     "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand", "performTextFinderAction", "selectAll", "loadView", "viewDidAppear",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
         "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
-        "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent", "acceptsFirstMouse", "magnify"
+        "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent", "acceptsFirstMouse", "magnify",
+        "draggingEntered", "draggingUpdated", "prepareForDragOperation", "performDragOperation"
 };
 
 static const char *sw_view_selector(int i) {
@@ -3189,7 +3190,8 @@ static const char *sw_view_selector(int i) {
         "keyDown:", "keyUp:", "flagsChanged:", "cursorUpdate:", "mouseDown:", "mouseUp:", "mouseEntered:",
         "mouseExited:", "mouseDragged:", "mouseMoved:", "rightMouseDown:", "rightMouseUp:", "rightMouseDragged:",
         "otherMouseDown:", "otherMouseUp:", "otherMouseDragged:", "scrollWheel:", "pressureChangeWithEvent:",
-        "quickLookWithEvent:", "performKeyEquivalent:", "acceptsFirstMouse:", "magnifyWithEvent:"
+        "quickLookWithEvent:", "performKeyEquivalent:", "acceptsFirstMouse:", "magnifyWithEvent:",
+        "draggingEntered:", "draggingUpdated:", "prepareForDragOperation:", "performDragOperation:"
     };
     if (i >= SW_VIEW_KEY_DOWN) return events[i - SW_VIEW_KEY_DOWN];
     if (i == SW_VIEW_SELECT_ALL) return "selectAll:";
@@ -3292,7 +3294,7 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     SwFunc *method = &cd->methods[sw_class_method_index(cd, sw_view_names[kind])];
     int dimensions = (kind == SW_VIEW_DRAW || kind == SW_VIEW_DRAW_DIVIDER) ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_RESIZE_SUBVIEWS || kind == SW_VIEW_HIT) ? 2 : 0;
     int event = kind == SW_VIEW_COMMAND || sw_view_sender_method(kind) || kind >= SW_VIEW_KEY_DOWN;
-    int unit = kind >= SW_VIEW_BACKING && !sw_view_bool_method(kind);
+    int unit = kind >= SW_VIEW_BACKING && !sw_view_bool_method(kind) && !sw_view_drag_result(kind);
     IPCore *core = sw_url_entry(p, id, dimensions + event + 2, unit ? TY_VOID : kind == SW_VIEW_THICKNESS ? TY_F64 : TY_I64);
     snprintf(core->name, sizeof(core->name), "__swift_view_%u", id);
     uint16_t args[5] = {sw_view_state(p, cd, sw_read_slot(0))};
@@ -4602,7 +4604,8 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
         if (!id) continue;
         uint16_t selector = sw_objc_lookup(p, "sel_registerName", sw_view_selector(i));
         uint16_t fn = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
-        const char *signature = i >= SW_VIEW_KEY_DOWN && sw_view_bool_method(i) ? "B@:@" :
+        const char *signature = sw_view_drag_result(i) ? "Q@:@" :
+                                i >= SW_VIEW_KEY_DOWN && sw_view_bool_method(i) ? "B@:@" :
                                 i >= SW_VIEW_KEY_DOWN ? "v@:@" : encodings[i] ? encodings[i] : "v@:";
         uint16_t override[] = {cls, selector, fn, sw_url_cstring(signature)};
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), override, 4), line);
@@ -4717,6 +4720,8 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
             SwVal sender = sw_expr(p, 1);
             args[2] = sw_convert(p, sender, sw_named_type(p, "NSObjectProtocol"), line).w[0];
         }
+    } else if (kind >= SW_VIEW_DRAG_ENTER) {
+        args[2] = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "NSDraggingInfo"), line).w[0];
     } else if (kind == SW_VIEW_FIRST_MOUSE) {
         sw_foundation_label(p, "for");
         int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSEvent"));
@@ -4742,8 +4747,9 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, cls, 8);
         args[1] = sw_objc_lookup(p, "sel_registerName", selector);
         const char *abi = kind == SW_VIEW_COMMAND ? "*@*" : event ? "*@@" : draw ? "*@dddd" : resize ? "*@dd" : "*@";
-        result = sw_call_import(p, cf_objc_extern("objc_msgSendSuper", boolean ? 'B' : 'v', abi), args, dimensions + event + 2);
+        result = sw_call_import(p, cf_objc_extern("objc_msgSendSuper", sw_view_drag_result(kind) ? 'Q' : boolean ? 'B' : 'v', abi), args, dimensions + event + 2);
     } else result = sw_objc_send(p, kind == SW_VIEW_DRAW_DIVIDER ? "NSSplitView" : "NSView", selector, obj, args + 2, dimensions + event);
+    if (sw_view_drag_result(kind)) return sw_option_value(p, sw_named_type(p, "NSDragOperation"), result, line);
     if (boolean) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result, 1, true)}};
     return sw_void_value();
 }

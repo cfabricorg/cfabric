@@ -5059,10 +5059,13 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
              strcmp(cd->method_labels[index][0], "by"))) ||
             (i == SW_VIEW_FIRST_MOUSE && (!sw_is_optional(p, m->ptypes[0]) ||
              p->types[m->ptypes[0]].inner != sw_named_type(p, "NSEvent") || strcmp(cd->method_labels[index][0], "for"))) ||
-            (i >= SW_VIEW_KEY_DOWN && i != SW_VIEW_FIRST_MOUSE && (m->ptypes[0] != sw_named_type(p, "NSEvent") ||
+            (i >= SW_VIEW_DRAG_ENTER && (m->ptypes[0] != sw_named_type(p, "NSDraggingInfo") ||
+             strcmp(cd->method_labels[index][0], "_"))) ||
+            (sw_view_drag_result(i) && m->ret_type != sw_named_type(p, "NSDragOperation")) ||
+            (i >= SW_VIEW_KEY_DOWN && i < SW_VIEW_DRAG_ENTER && i != SW_VIEW_FIRST_MOUSE && (m->ptypes[0] != sw_named_type(p, "NSEvent") ||
              strcmp(cd->method_labels[index][0], "with"))) ||
             (sw_view_bool_method(i) && m->ret_type != SW_TYPE_BOOL) ||
-            (i >= SW_VIEW_BACKING && !sw_view_bool_method(i) && (m->has_result || p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)))
+            (i >= SW_VIEW_BACKING && !sw_view_bool_method(i) && !sw_view_drag_result(i) && (m->has_result || p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)))
             sw_die(cd->init.body_line, "invalid NSView override '%s'", name);
     }
     p->lex = saved;
@@ -8256,6 +8259,27 @@ static int sw_native_type(SwiftParser *p) {
 
 /* The macOS UNAuthorizationStatus cases have consecutive NSInteger
  * values starting at zero. The ephemeral case is unavailable on macOS. */
+static void sw_appkit_flags(SwiftParser *p, const char *name, const char *const *members,
+                            int count, int shift, int line) {
+    char source[128];
+    snprintf(source, sizeof(source), "struct %s: Equatable { let rawValue: UInt }", name);
+    SwLexer saved = p->lex;
+    p->lex = (SwLexer){.line = 1, .src = source};
+    sw_next(&p->lex);
+    sw_struct_def(p);
+    p->lex = saved;
+    SwStruct *flags = &p->structs[p->struct_count - 1];
+    flags->option_set = 1;
+    for (int i = 0; i < count; i++) {
+        if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(line, "too many static constants");
+        SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
+        item->owner = item->type = flags->type_id;
+        strcpy(item->name, members[i]);
+        item->literal = (SwToken){.kind = SW_INT, .line = line,
+            .value = !strcmp(members[i], "deviceIndependentFlagsMask") ? 0xffff0000U : 1U << (shift + i)};
+    }
+}
+
 static void sw_import_notifications(SwiftParser *p) {
     if (p->imports_notifications) return;
     p->imports_notifications = 1;
@@ -8449,38 +8473,15 @@ int sw_native_decl(SwiftParser *p, int declare) {
                     strcpy(item->name, responses[i].name);
                     item->literal = (SwToken){.kind = SW_INT, .line = saved.line, .value = responses[i].value};
                 }
-                p->lex = (SwLexer){.line = 1, .src =
-                    "struct NSEventPhase: Equatable { let rawValue: UInt }"};
-                sw_next(&p->lex);
-                sw_struct_def(p);
-                SwStruct *phase = &p->structs[p->struct_count - 1];
-                phase->option_set = 1;
+                static const char *const operations[] = {"copy", "link", "generic", "private", "move", "delete"};
                 static const char *const phases[] = {"began", "stationary", "changed", "ended", "cancelled", "mayBegin"};
-                for (int i = 0; i < 6; i++) {
-                    if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(saved.line, "too many static constants");
-                    SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
-                    item->owner = item->type = phase->type_id;
-                    strcpy(item->name, phases[i]);
-                    item->literal = (SwToken){.kind = SW_INT, .line = saved.line, .value = 1U << i};
-                }
-                p->lex = (SwLexer){.line = 1, .src =
-                    "struct NSEventModifierFlags: Equatable { let rawValue: UInt }"};
-                sw_next(&p->lex);
-                sw_struct_def(p);
-                SwStruct *flags = &p->structs[p->struct_count - 1];
-                flags->option_set = 1;
-                static const char *const names[] = {
+                static const char *const modifiers[] = {
                     "capsLock", "shift", "control", "option", "command", "numericPad",
                     "help", "function", "deviceIndependentFlagsMask"
                 };
-                for (int i = 0; i < 9; i++) {
-                    if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(saved.line, "too many static constants");
-                    SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
-                    item->owner = item->type = flags->type_id;
-                    strcpy(item->name, names[i]);
-                    item->literal = (SwToken){.kind = SW_INT, .line = saved.line,
-                        .value = i == 8 ? 0xffff0000U : 1U << (16 + i)};
-                }
+                sw_appkit_flags(p, "NSDragOperation", operations, 6, 0, saved.line);
+                sw_appkit_flags(p, "NSEventPhase", phases, 6, 0, saved.line);
+                sw_appkit_flags(p, "NSEventModifierFlags", modifiers, 9, 16, saved.line);
                 p->lex = saved;
             }
             p->imports_foundation = 1;

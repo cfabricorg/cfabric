@@ -279,6 +279,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_NS_FONT, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSObjectProtocol")) return sw_type_intern(p, SW_T_NS_OBJECT_PROTOCOL, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSCursor")) return sw_type_intern(p, SW_T_NS_CURSOR, 0, 0);
+    if (p->imports_appkit && !strcmp(name, "NSDraggingInfo")) return sw_type_intern(p, SW_T_NS_DRAG_INFO, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSPasteboard")) return sw_type_intern(p, SW_T_NS_PASTEBOARD, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSAlert")) return sw_type_intern(p, SW_T_NS_ALERT, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSMenuItem")) return sw_type_intern(p, SW_T_NS_MENU_ITEM, 0, 0);
@@ -2122,6 +2123,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_SELECTOR) snprintf(out, cap, "Selector");
     else if (ty->kind == SW_T_DISPATCH_TIME) snprintf(out, cap, "DispatchTime");
     else if (ty->kind == SW_T_OBJECT_ID) snprintf(out, cap, "ObjectIdentifier");
+    else if (ty->kind == SW_T_NS_DRAG_INFO) snprintf(out, cap, "NSDraggingInfo");
     else if (ty->kind == SW_T_NS_PASTEBOARD) snprintf(out, cap, "NSPasteboard");
     else if (ty->kind == SW_T_PASTEBOARD_TYPE) snprintf(out, cap, "NSPasteboard.PasteboardType");
     else if (ty->kind == SW_T_ATTRIBUTE_KEY) snprintf(out, cap, "NSAttributedString.Key");

@@ -6775,7 +6775,28 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    drag = r"""
+import AppKit
+final class Drop: NSView {
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard sender.draggingPasteboard.availableType(from: [.string]) != nil else { return [] }
+        let allowed = sender.draggingSourceOperationMask
+        return allowed.contains(.copy) ? .copy : allowed.intersection(.generic)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { !draggingEntered(sender).isEmpty }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { prepareForDragOperation(sender) }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let pane = Drop(frame: .zero)
+    let ops: NSDragOperation = [.copy, .generic, .move]
+    print(pane.isHidden, ops.rawValue, ops.contains(.copy), ops.intersection(.generic).rawValue)
+} }
+Test.run()
+"""
     cases = [
+        ("drag", drag, "false 21 true 4\n"),
         ("magnify", magnify, "1 5 true\n"),
         ("splitpane", splitpane, "true true true\n"),
         ("margin", margin, "4 true true true\n"),
