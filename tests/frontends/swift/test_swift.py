@@ -1455,6 +1455,22 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    nestedpromise = r"""
+enum Drops {
+    @MainActor private final class Promise {
+        var count = 42
+    }
+    @MainActor static func run() -> Int {
+        let promise = Promise()
+        return promise.count
+    }
+}
+print(Drops.run())
+"""
+    r = compiler("--lang=swift", "-e", nestedpromise)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", nestedpromise.replace("@MainActor static", "static"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
     enumactor = r"""
 final class Window {
     @MainActor private enum Cursors {

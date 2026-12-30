@@ -1502,6 +1502,7 @@ static int sw_nested_class(SwiftParser *p, int declare) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind != SW_ID || strcmp(look.t.text, "class")) return 0;
+        if (declare) p->final_class = 1;
         p->lex = look;
     }
     if (strcmp(p->lex.t.text, "class")) return 0;
@@ -1594,6 +1595,12 @@ static int sw_enum_access(SwiftParser *p, int declare) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "MainActor")) {
             sw_next(&p->lex);
             sw_access_modifier(p);
+            SwLexer nested = p->lex;
+            if (nested.t.kind == SW_ID && !strcmp(nested.t.text, "final")) sw_next(&nested);
+            if (nested.t.kind == SW_ID && !strcmp(nested.t.text, "class")) {
+                if (declare) p->main_actor_class = 1;
+                return 0;
+            }
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
                 if (declare) p->main_actor_enum = 1;
                 return 0;
