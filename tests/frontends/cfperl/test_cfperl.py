@@ -704,6 +704,28 @@ def check(tmp):
                                    capture_output=True, timeout=10)
                 assert (r.returncode, r.stdout == baseline, r.stderr) == (0, True, b""), (flags, jobs)
                 count += 1
+    # Fixed strings bypass regex parsing. Inversion must select empty
+    # lines and handle both the first and the unterminated last record.
+    rows = [b"", b"AbC", b"aBc", b"AbC[", b"abc.", b"[", b"\xff", b"123"]
+    rows += [b"!" * i + b"aBC" for i in range(129)]
+    rows += [b"x" * 2200000, b"", b"[", b"abc"]
+    (ranges / "modes").write_bytes(b"\n".join(rows))
+    for options, pat in [(["-F"], "["), (["-F"], "abc."), (["-F"], "C\n"),
+                         (["-F"], ""), (["-i"], "AbC"), (["-i"], "^abc$"),
+                         (["-i"], "a[bB]c"), ([], "[0-9]+"), ([], "x"), ([], ".")]:
+        regex = re.compile(re.escape(pat.encode()) if "-F" in options else pat.encode(),
+                           re.I if "-i" in options else 0)
+        for invert in (False, True):
+            hits = [(i, s) for i, s in enumerate(rows, 1)
+                    if bool(regex.search(s + (b"\n" if i < len(rows) else b""))) != invert]
+            numbered = b"".join(f"modes:{i}:".encode() + s + b"\n" for i, s in hits)
+            for binary in (search, scalar_search):
+                for flag, expected in (("-c", f"modes:{len(hits)}\n".encode() if hits else b""),
+                                       ("-n", numbered)):
+                    args = [binary, "-j", "2", *options, *(["-v"] if invert else []), flag, pat, "modes"]
+                    r = subprocess.run(args, cwd=ranges, capture_output=True, timeout=10)
+                    assert (r.returncode, r.stdout == expected, r.stderr) == (int(not hits), True, b""), args
+                    count += 1
     # Exercise both range readers on each host, including a long record
     # spanning multiple ranges and an unterminated final record.
     for mode in ("0", "1"):

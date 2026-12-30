@@ -153,7 +153,7 @@ else {
 # Keep the read/test loops simple so CFPerl can scan blocks and copy only
 # the selected lines. A single worker can print directly in discovery order.
 sub count_files {
-    my ($pattern, @paths) = @_;
+    my ($pattern, $fixed, $fold, $invert, @paths) = @_;
     my @out;
     for my $file (@paths) {
         # cfperl: parallel $file_jobs
@@ -161,7 +161,8 @@ sub count_files {
         if (-B INPUT) { close INPUT; next; }
         my $hits = 0;
         while (my $text = <INPUT>) {
-            if ($text =~ /$pattern/) { $hits++; }
+            if (($fixed ? index($text, $pattern) >= 0 :
+                 ($fold ? $text =~ /$pattern/i : $text =~ /$pattern/)) != !!$invert) { $hits++; }
         }
         close INPUT;
         if ($hits) { push @out, $file, ":", $hits, "\n"; }
@@ -170,14 +171,15 @@ sub count_files {
 }
 
 sub matching_lines {
-    my ($pattern, $sink, @paths) = @_;
+    my ($pattern, $fixed, $fold, $invert, $sink, @paths) = @_;
     for my $file (@paths) {
         my $prefix = $file . ":";
         my $buf = "";
         open INPUT, "<", $file or die "Cannot open file\n";
         if (-B INPUT) { close INPUT; next; }
         while (my $text = <INPUT>) {
-            if ($text =~ /$pattern/) {
+            if (($fixed ? index($text, $pattern) >= 0 :
+                 ($fold ? $text =~ /$pattern/i : $text =~ /$pattern/)) != !!$invert) {
                 chomp($text);
                 $buf .= $prefix . $text . "\n";
                 if (length($buf) >= 65536) {
@@ -192,7 +194,7 @@ sub matching_lines {
 }
 
 sub numbered_lines {
-    my ($pattern, $sink, @paths) = @_;
+    my ($pattern, $fixed, $fold, $invert, $sink, @paths) = @_;
     for my $file (@paths) {
         my $prefix = $file . ":";
         my $buf = "";
@@ -201,7 +203,8 @@ sub numbered_lines {
         my $line = 0;
         while (my $text = <INPUT>) {
             $line++;
-            if ($text =~ /$pattern/) {
+            if (($fixed ? index($text, $pattern) >= 0 :
+                 ($fold ? $text =~ /$pattern/i : $text =~ /$pattern/)) != !!$invert) {
                 chomp($text);
                 $buf .= $prefix . $line . ":" . $text . "\n";
                 if (length($buf) >= 65536) {
@@ -216,7 +219,7 @@ sub numbered_lines {
 }
 
 sub print_lines {
-    my ($pattern, @paths) = @_;
+    my ($pattern, $fixed, $fold, $invert, @paths) = @_;
     my $hits = 0;
     for my $file (@paths) {
         my $prefix = $file . ":";
@@ -224,7 +227,8 @@ sub print_lines {
         open INPUT, "<", $file or die "Cannot open file\n";
         if (-B INPUT) { close INPUT; next; }
         while (my $text = <INPUT>) {
-            if ($text =~ /$pattern/) {
+            if (($fixed ? index($text, $pattern) >= 0 :
+                 ($fold ? $text =~ /$pattern/i : $text =~ /$pattern/)) != !!$invert) {
                 chomp($text);
                 print $prefix, $text, "\n";
                 $hits++;
@@ -236,7 +240,7 @@ sub print_lines {
 }
 
 sub print_numbered {
-    my ($pattern, @paths) = @_;
+    my ($pattern, $fixed, $fold, $invert, @paths) = @_;
     my $hits = 0;
     for my $file (@paths) {
         my $prefix = $file . ":";
@@ -246,7 +250,8 @@ sub print_numbered {
         my $line = 0;
         while (my $text = <INPUT>) {
             $line++;
-            if ($text =~ /$pattern/) {
+            if (($fixed ? index($text, $pattern) >= 0 :
+                 ($fold ? $text =~ /$pattern/i : $text =~ /$pattern/)) != !!$invert) {
                 chomp($text);
                 print $prefix, $line, ":", $text, "\n";
                 $hits++;
@@ -260,16 +265,16 @@ sub print_numbered {
 # Claim a file and its destination together. Count results are small and
 # can share one queue. For text, send an end marker even for skipped files.
 sub search_files {
-    my ($pattern, $count, $numbers, $work, $done) = @_;
+    my ($pattern, $fixed, $fold, $invert, $count, $numbers, $work, $done) = @_;
     while (1) {
         my ($dest, $file) = $work->dequeue(2);
         if (!defined($dest)) { last; }
         if ($count) {
-            my $output = count_files($pattern, $file);
+            my $output = count_files($pattern, $fixed, $fold, $invert, $file);
             if (length($output)) { $done->enqueue($dest, $output); }
         } else {
-            if ($numbers) { numbered_lines($pattern, $dest, $file); }
-            else { matching_lines($pattern, $dest, $file); }
+            if ($numbers) { numbered_lines($pattern, $fixed, $fold, $invert, $dest, $file); }
+            else { matching_lines($pattern, $fixed, $fold, $invert, $dest, $file); }
             $dest->enqueue(undef);
         }
     }
@@ -277,7 +282,7 @@ sub search_files {
 }
 
 my $found = 0;
-my $parallel = !$list && !$quiet && !$invert && !$fold && !$fixed;
+my $parallel = !$list && !$quiet;
 my @batch;
 for my $file (@files) {
     if ($git) {
@@ -317,7 +322,7 @@ if (scalar @batch) {
     if (scalar @batch == 1) {
         $file_jobs = $jobs ? $jobs : 8;
         if ($count) {
-            my $result = count_files($pattern, $batch[0]);
+            my $result = count_files($pattern, $fixed, $fold, $invert, $batch[0]);
             if (length($result)) { print $result; exit 0; }
             exit 1;
         }
@@ -325,10 +330,16 @@ if (scalar @batch) {
     # Streaming also keeps the main thread busy draining ordered output.
     if (!$jobs) { $jobs = $count ? 12 : 8; }
     if ($jobs > scalar @batch) { $jobs = scalar @batch; }
-    if ($jobs == 1 && !$count) {
+    if ($jobs == 1) {
         for my $file (@batch) {
-            my $hits = $numbers ? print_numbered($pattern, $file) : print_lines($pattern, $file);
-            if ($hits) { $found = 1; }
+            if ($count) {
+                my $result = count_files($pattern, $fixed, $fold, $invert, $file);
+                if (length($result)) { print $result; $found = 1; }
+            } else {
+                my $hits = $numbers ? print_numbered($pattern, $fixed, $fold, $invert, $file)
+                                    : print_lines($pattern, $fixed, $fold, $invert, $file);
+                if ($hits) { $found = 1; }
+            }
         }
         exit ($found ? 0 : 1);
     }
@@ -358,11 +369,16 @@ if (scalar @batch) {
     # Let idle workers exit while the reader drains the final results.
     if ($i == scalar @batch) { $work->end(); }
     my @workers;
-    while (scalar @workers < $jobs) {
-        my $worker = threads->create("run_worker", $pattern, $count, $numbers, $work, $done);
+    # Counts have no live output consumer. Use the calling thread for
+    # one share of the work instead of parking it in join().
+    my $children = $count ? $jobs - 1 : $jobs;
+    while (scalar @workers < $children) {
+        my $worker = threads->create("run_worker", $pattern, $fixed, $fold, $invert, $count, $numbers, $work, $done);
         push @workers, $worker;
     }
-    if (!$count) {
+    if ($count) {
+        search_files($pattern, $fixed, $fold, $invert, $count, $numbers, $work, $done);
+    } else {
         my $slot = 0;
         for my $file (@batch) {
             my $stream = $streams[$slot];
@@ -400,8 +416,8 @@ exit ($found ? 0 : 1);
 =begin cfabric
 
 sub run_worker {
-    my ($pattern, $count, $numbers, $work, $done) = @_;
-    return search_files($pattern, $count, $numbers, $work, $done);
+    my ($pattern, $fixed, $fold, $invert, $count, $numbers, $work, $done) = @_;
+    return search_files($pattern, $fixed, $fold, $invert, $count, $numbers, $work, $done);
 }
 __END__
 
@@ -467,7 +483,8 @@ up to 32 files per worker and at most 512 files overall. They share a
 budget of 1024 queued chunks with at most 256 per file.
 A chunk ends at the first complete line reaching 64 KiB or at end of file.
 Counts are printed after all workers finish.
-B<-l>, B<-q>, B<-v>, B<-i> and B<-F> use the serial search loop.
+B<-F>, B<-i> and B<-v> use the same parallel paths. B<-l> and B<-q>
+use the serial search loop to stop at the first qualifying line.
 
 =item B<-l>
 

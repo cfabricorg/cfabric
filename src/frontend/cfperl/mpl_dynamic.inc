@@ -37,6 +37,7 @@ typedef struct {
     unsigned nmethods;
     unsigned sub_id, pattern_arg[MPL_MAX_FUNCS];
     bool pattern_fold[MPL_MAX_FUNCS];
+    unsigned fixed_arg[MPL_MAX_FUNCS], fold_arg[MPL_MAX_FUNCS];
     unsigned serial, unit;
 } MplDynamic;
 
@@ -258,16 +259,26 @@ static const char *mpl_access(MplDynamic *d, MplExpr *e, bool write) {
 
 /* A caller can offer a compiled pattern even through a forwarding
  * subroutine. Each scan still checks the value and flags before use. */
-static void mpl_pattern_parameter(MplDynamic *d, MplExpr *pattern, bool fold) {
-    if (!d->in_sub || d->pattern_arg[d->sub_id] || pattern->kind != MPL_E_VAR) return;
+static unsigned mpl_scalar_parameter(MplDynamic *d, MplExpr *e) {
+    if (!d->in_sub || !e || e->kind != MPL_E_VAR) return 0;
     MplSub *sub = &g_unit.prog->subs[d->sub_id];
-    for (unsigned j = 0; j < sub->nparams && sub->params[j].ptr[0] == '$'; j++) {
-        if (cf_str_eq(sub->params[j], pattern->text)) {
-            d->pattern_arg[d->sub_id] = j+1;
-            d->pattern_fold[d->sub_id] = fold;
-            return;
-        }
-    }
+    for (unsigned j = 0; j < sub->nparams && sub->params[j].ptr[0] == '$'; j++)
+        if (cf_str_eq(sub->params[j], e->text)) return j+1;
+    return 0;
+}
+
+static void mpl_pattern_parameter(MplDynamic *d, MplExpr *pattern, bool fold,
+                                  MplExpr *fixed_flag, MplExpr *fold_flag) {
+    unsigned id = d->sub_id;
+    if (!d->in_sub || d->pattern_arg[id]) return;
+    d->pattern_arg[id] = mpl_scalar_parameter(d, pattern);
+    d->pattern_fold[id] = fold;
+    d->fixed_arg[id] = mpl_scalar_parameter(d, fixed_flag);
+    d->fold_arg[id] = mpl_scalar_parameter(d, fold_flag);
+}
+
+static MplExpr *mpl_actual(MplExpr *e, unsigned arg) {
+    return arg && arg <= e->nargs ? e->args[arg-1] : NULL;
 }
 
 /* Keep @_ on the caller's stack. The comma expressions sequence each
@@ -275,7 +286,8 @@ static void mpl_pattern_parameter(MplDynamic *d, MplExpr *pattern, bool fold) {
 static const char *mpl_invoke(MplDynamic *d, MplExpr *e, unsigned id) {
     MplCode call = {0};
     if (!e->a && d->pattern_arg[id] && d->pattern_arg[id] <= e->nargs)
-        mpl_pattern_parameter(d, e->args[d->pattern_arg[id]-1], d->pattern_fold[id]);
+        mpl_pattern_parameter(d, mpl_actual(e, d->pattern_arg[id]), d->pattern_fold[id],
+                              mpl_actual(e, d->fixed_arg[id]), mpl_actual(e, d->fold_arg[id]));
     unsigned k = d->serial++, n = e->nargs + (e->a != NULL);
     mpl_add(&d->body, mpl_fmt("V args%u[%u];\n", k, n ? n : 1));
     mpl_add(&call, "(");
@@ -307,8 +319,13 @@ static const char *mpl_thread_create(MplDynamic *d, MplExpr *e) {
     }
     const char *plan = "0";
     unsigned arg = d->pattern_arg[id];
-    if (arg && arg <= n)
-        plan = mpl_fmt("job_pattern(args%u[%u],%d)", k, arg-1, d->pattern_fold[id]);
+    if (arg && arg <= n) {
+        unsigned fixed = d->fixed_arg[id], fold = d->fold_arg[id];
+        const char *mode = d->pattern_fold[id] ? "1" : "0";
+        if (fold && fold <= n) mode = mpl_fmt("truth(args%u[%u])", k, fold-1);
+        if (fixed && fixed <= n) mode = mpl_fmt("truth(args%u[%u])?MATCH_FIXED:%s", k, fixed-1, mode);
+        plan = mpl_fmt("job_pattern(args%u[%u],%s)", k, arg-1, mode);
+    }
     mpl_add(&call, mpl_fmt("start_job(sub%u,%u,args%u,%s,%s))", id, n, k, tail, plan));
     return call.data;
 }
@@ -954,6 +971,7 @@ static MplExpr *mpl_join_source(MplSub *sub) {
 
 typedef struct {
     MplExpr *read, *match, *counter, *array;
+    MplExpr *fixed, *fold, *invert;
     bool topic, printing;
     MplExpr *prefix, *number;
     MplExpr *chunk, *sink;
@@ -1006,9 +1024,53 @@ static bool mpl_chunk_body(MplStmt *block, MplCount *loop, MplExpr **parts, unsi
     return true;
 }
 
+/* Peel a loop-invariant choice between index, /i and an ordinary
+ * match. Both regexes and index must read the same two scalars. */
+static bool mpl_scalar_var(MplExpr *e) {
+    return e && e->kind == MPL_E_VAR && e->text.ptr[0] == '$';
+}
+
+static MplExpr *mpl_scan_choice(MplExpr *e, MplCount *options) {
+    if (e->kind == MPL_E_MATCH) return e;
+    if (e->kind == MPL_E_OP && MPL_IS(e->text, "!=")) {
+        MplExpr *flag = e->b;
+        for (int i = 0; i < 2; i++) {
+            if (flag->kind != MPL_E_UNARY || !MPL_IS(flag->text, "!")) return NULL;
+            flag = flag->a;
+        }
+        if (!mpl_scalar_var(flag)) return NULL;
+        options->invert = flag;
+        e = e->a;
+    }
+    MplExpr *index = NULL;
+    if (e->kind == MPL_E_TERNARY && e->b->kind == MPL_E_OP && MPL_IS(e->b->text, ">=")) {
+        index = e->b->a;
+        if (!mpl_scalar_var(e->a) || e->b->b->kind != MPL_E_NUM || e->b->b->num ||
+            index->kind != MPL_E_CALL || !MPL_IS(index->text, "index") || index->nargs != 2 ||
+            !mpl_scalar_var(index->args[0]) || !mpl_scalar_var(index->args[1])) return NULL;
+        options->fixed = e->a;
+        e = e->c;
+    }
+    MplExpr *fold = NULL;
+    if (e->kind == MPL_E_TERNARY) {
+        if (!mpl_scalar_var(e->a)) return NULL;
+        options->fold = e->a;
+        fold = e->b;
+        e = e->c;
+    }
+    if (e->kind != MPL_E_MATCH || !mpl_scalar_var(e->a) || !mpl_scalar_var(e->b) ||
+        (e->num & (MPL_RE_NEGATE | MPL_RE_FOLD))) return NULL;
+    if (index && (!cf_str_eq(index->args[0]->text, e->a->text) ||
+                  !cf_str_eq(index->args[1]->text, e->b->text))) return NULL;
+    if (fold && (fold->kind != MPL_E_MATCH || !mpl_scalar_var(fold->a) || !mpl_scalar_var(fold->b) ||
+                 (fold->num & (MPL_RE_NEGATE | MPL_RE_FOLD)) != MPL_RE_FOLD ||
+                 !cf_str_eq(fold->a->text, e->a->text) || !cf_str_eq(fold->b->text, e->b->text))) return NULL;
+    return e;
+}
+
 /* Fuse a regex test followed by an increment, a record push or a private
  * formatted join or print. Reject aliases, computed destinations and other effects. */
-static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *loop) {
+static bool mpl_count_body(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *loop, MplCount *options) {
     if (s->kind != MPL_S_WHILE) return false;
     MplExpr *read = s->e;
     bool topic = read->kind == MPL_E_READ;
@@ -1034,8 +1096,8 @@ static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *l
         test = block->body[1];
     }
     if (!test || test->kind != MPL_S_IF || test->nels) return false;
-    MplExpr *match = test->e;
-    if (match->kind != MPL_E_MATCH || (match->a && match->a->kind != MPL_E_VAR)) return false;
+    MplExpr *match = mpl_scan_choice(test->e, options);
+    if (!match || (match->a && match->a->kind != MPL_E_VAR)) return false;
     CfStr target = match->a ? match->a->text : CF_STR_LIT("$_");
     if (!cf_str_eq(target, subject) || (match->b && cf_str_eq(match->b->text, subject))) return false;
     MplStmt *body = mpl_single_statement(test);
@@ -1107,6 +1169,20 @@ static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *l
     return true;
 }
 
+static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *loop) {
+    MplCount options = {0};
+    if (!mpl_count_body(d, s, init, loop, &options)) return false;
+    MplExpr *flags[] = {options.fixed, options.fold, options.invert};
+    MplExpr *writes[] = {loop->match->a, loop->counter, loop->number, loop->chunk};
+    for (unsigned i = 0; i < 3; i++)
+        for (unsigned j = 0; flags[i] && j < 4; j++)
+            if (writes[j] && cf_str_eq(flags[i]->text, writes[j]->text)) return false;
+    loop->fixed = options.fixed;
+    loop->fold = options.fold;
+    loop->invert = options.invert;
+    return true;
+}
+
 static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool probe, CfStr limit) {
     d->count_lines = true;
     const char *source = fd ? mpl_fmt("0,%s,%d", fd, probe) :
@@ -1135,10 +1211,11 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     if (match->b) {
         unsigned id = d->serial++;
         d->runtime_regex = d->count_pattern = true;
-        mpl_pattern_parameter(d, match->b, !!(match->num & MPL_RE_FOLD));
+        mpl_pattern_parameter(d, match->b, !!(match->num & MPL_RE_FOLD), loop.fixed, loop.fold);
         mpl_add(&d->globals, mpl_fmt("static MPL_TLS CountPattern pattern%u;\n", id));
-        mpl_add(&d->body, mpl_fmt("Query q={&pattern%u,%s,%d,0};", id,
-                                   mpl_value(d, match->b), !!(match->num & MPL_RE_FOLD)));
+        const char *mode = loop.fold ? mpl_condition(d, loop.fold) : (match->num & MPL_RE_FOLD) ? "1" : "0";
+        if (loop.fixed) mode = mpl_fmt("(%s?MATCH_FIXED:%s)", mpl_condition(d, loop.fixed), mode);
+        mpl_add(&d->body, mpl_fmt("Query q={&pattern%u,%s,%s,0};", id, mpl_value(d, match->b), mode));
         scan = "count_pattern,&q";
     } else {
         scan = mpl_fmt("scan%u,0", mpl_count_span(d, match));
@@ -1151,8 +1228,9 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
         call = "parallel_lines";
         source = mpl_fmt("%s,%s,%d", mpl_name(d, limit, '$'), fd, probe);
     }
-    mpl_add(&d->body, mpl_fmt("%s%s(%s,%s,%d,%s);", probe ? "int skip=" : "",
-                               call, source, scan, !!(match->num & MPL_RE_NEGATE), dest));
+    const char *invert = loop.invert ? mpl_condition(d, loop.invert) : (match->num & MPL_RE_NEGATE) ? "1" : "0";
+    mpl_add(&d->body, mpl_fmt("%s%s(%s,%s,%s,%s);", probe ? "int skip=" : "",
+                               call, source, scan, invert, dest));
     if (loop.printing || loop.sink) mpl_add(&d->body, "flush_lines(&result);");
     if (fd) mpl_add(&d->body, mpl_fmt("close(%s);", fd));
     if (probe) mpl_add(&d->body, "if(skip)continue;");

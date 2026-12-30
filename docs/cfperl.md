@@ -304,9 +304,12 @@ can use one 32-bit Shift-And mask per byte value. Each worker caches the
 masks for its current scalar pattern. A worker allocates a transition
 table only when it needs to compile a regex or decode an escaped
 literal at that site. Plain literals use the original pattern bytes.
-A newline resets matching. Patterns
-that can consume a newline and inverted matches use the record-by-record
-matcher.
+A newline resets matching. The scanner can choose between a fixed
+`index` test, a folded regex and a plain regex once per scan when the
+subject, pattern and mode flags stay invariant within the test. Fixed
+strings containing LF still need record boundaries. ARM64 can invert a
+range test directly in its newline mask. Other inverted counts subtract
+positive hits from the record count.
 
 For plain searches and `-n`, a single worker can print directly. The
 scanner recognizes `chomp($s); print $prefix, $s, "\n";` with an optional
@@ -348,7 +351,10 @@ records stream directly from the input buffer.
 
 For one file, `grep.pl` uses up to eight workers, with at most one
 worker per MiB. For multiple files the default is up to eight workers
-when printing and twelve when counting.
+when printing and twelve when counting. Fixed strings (`-F`), case
+folding (`-i`) and inverted matches (`-v`) use these workers too.
+For counts the caller takes jobs from the same queue as its children.
+A single worker bypasses both queues.
 Use `-j N` to choose a different limit from 1 through 32. The main thread
 consumes chunks in file discovery order while the workers scan. A window
 of 32 files per worker, capped at 512, limits how far producers can run ahead.
