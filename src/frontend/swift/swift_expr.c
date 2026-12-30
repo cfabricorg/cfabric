@@ -1309,7 +1309,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
 
 
 
-static SwVal sw_read_class_storage(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line) {
+SwVal sw_read_class_storage(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line) {
     int ft = cd->fields[fi].type;
     if (cd->fields[fi].is_weak) {
         /* Arena addresses stay valid after deinit. Promote only live objects

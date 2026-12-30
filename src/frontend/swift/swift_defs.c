@@ -6082,8 +6082,9 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated")) {
         sw_next(&p->lex);
         sw_access_modifier(p);
-        if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "let")))
-            sw_die(p->lex.line, "nonisolated requires a static member or immutable Sendable field");
+        if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "let") &&
+                                      strcmp(p->lex.t.text, "deinit")))
+            sw_die(p->lex.line, "nonisolated requires deinit, a static member or an immutable Sendable field");
         if (!strcmp(p->lex.t.text, "let") && !sw_protocol_find(p, "Sendable"))
             sw_new_protocol(p, "Sendable", p->lex.line);
         *isolated = 0;
@@ -6295,6 +6296,7 @@ void sw_class_def(SwiftParser *p) {
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
             int dline = p->lex.t.line;
+            cd->nonisolated_deinit = cd->main_actor && !isolated;
             if (cd->deinit.name[0]) sw_die(dline, "duplicate deinit in class '%s'", cd->name);
             if (g_cf.core_count >= MAX_CORES) sw_die(dline, "too many class methods");
             sw_store_callable(&cd->deinit, "deinit", g_cf.core_count++, NULL, NULL, 0, SW_TYPE_VOID, 0);
@@ -7616,7 +7618,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     for (int i = 0; i < flat + 1; i++) (void)sw_new_slot(core);
 
     int saved_main_actor = p->in_main_actor;
-    p->in_main_actor = cd->main_actor || f->main_actor;
+    p->in_main_actor = (cd->main_actor || f->main_actor) && !(f == &cd->deinit && cd->nonisolated_deinit);
     IPCore *saved_core = p->core;
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;

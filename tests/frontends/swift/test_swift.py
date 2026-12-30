@@ -1406,6 +1406,23 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    cleanup = """final class Signal: Sendable { func close() { print("shutdown") } }
+final class State { deinit { print("released") } }
+@MainActor final class Driver {
+    nonisolated let signal = Signal()
+    let state = State()
+    var count = 0
+    nonisolated deinit { signal.close() }
+}
+enum Test { @MainActor static func run() { let driver = Driver(); print(driver.count) }
+}
+Test.run()
+"""
+    r = compiler("--lang=swift", "-e", cleanup)
+    assert r.returncode == 0 and r.stdout == "0\nshutdown\nreleased\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", cleanup.replace("signal.close()", "print(count)"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
+
     signal = """final class Signal: Sendable { let value = 42 }
 @MainActor final class Driver {
     nonisolated let signal: Signal

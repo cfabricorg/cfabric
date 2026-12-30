@@ -414,7 +414,9 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
     } else if (!cd->deinit.name[0] || p->core != &g_cf.cores[cd->deinit.core]) return;
     for (int i = 0; i < cd->nfields; i++) {
         if (cd->fields[i].is_weak || !sw_managed_type(p, cd->fields[i].type)) continue;
-        SwVal field = sw_class_load_field(p, cd, i, sw_read_slot(0), line);
+        /* Implicit destruction owns the storage even in nonisolated deinit.
+         * User expressions still pass through sw_class_load_field. */
+        SwVal field = sw_read_class_storage(p, cd, i, sw_read_slot(0), line);
         sw_refs(p, field.type, field.w, SW_RELEASE, line);
     }
     if (done) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
