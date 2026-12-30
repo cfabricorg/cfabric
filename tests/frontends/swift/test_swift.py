@@ -1420,6 +1420,15 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    methods = "".join(f"func value{i}(offset: Int) -> Int {{ return offset + {i} }}\n" for i in range(140))
+    large = "final class Renderer { " + methods + "}\n" + """
+extension Renderer { var last: Int { return value139(offset: 1) } }
+let renderer = Renderer()
+print(renderer.value0(offset: 3), renderer.last)
+"""
+    r = compiler("--lang=swift", "-e", large)
+    assert r.returncode == 0 and r.stdout == "3 140\n", (r.stdout, r.stderr)
+
     renderer = """@MainActor final class View { var width = 8 }
 final class Renderer {
     let width: Int

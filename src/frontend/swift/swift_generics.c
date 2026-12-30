@@ -737,6 +737,7 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         if (gt->nmethods > SW_MAX_METHODS)
             sw_die(line, "too many methods in generic type '%s'", gt->name);
         for (int i = 0; i < gt->nmethods; i++) {
+            sw_reserve_class_method(cd, line);
             if (gt->methods[i].is_generic) {
                 SwFunc *m = &cd->methods[cd->nmethods];
                 sw_instantiate_generic_type_method(p, tpl, &gt->methods[i],

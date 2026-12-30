@@ -6187,6 +6187,26 @@ static int sw_class_static(SwiftParser *p, SwClass *cd, int declare, int isolate
     return found;
 }
 
+/* Grow only during member collection, before overload resolution holds
+ * references to individual methods. Most classes have few members. */
+void sw_reserve_class_method(SwClass *cd, int line) {
+    if (cd->nmethods < cd->method_capacity) return;
+    if (cd->nmethods >= SW_MAX_CLASS_METHODS)
+        sw_die(line, "too many methods in class '%s'", cd->name);
+    int old = cd->method_capacity;
+    int capacity = old ? old * 2 : 4;
+    if (capacity > SW_MAX_CLASS_METHODS) capacity = SW_MAX_CLASS_METHODS;
+    SwFunc *methods = realloc(cd->methods, capacity * sizeof(*methods));
+    if (!methods) sw_die(line, "out of memory allocating class methods");
+    cd->methods = methods;
+    char (*labels)[16][48] = realloc(cd->method_labels, capacity * sizeof(*labels));
+    if (!labels) sw_die(line, "out of memory allocating class method labels");
+    cd->method_labels = labels;
+    memset(methods + old, 0, (capacity - old) * sizeof(*methods));
+    memset(labels + old, 0, (capacity - old) * sizeof(*labels));
+    cd->method_capacity = capacity;
+}
+
 void sw_class_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* class */
@@ -6294,7 +6314,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                 if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
                 if (is_let) sw_die(fline, "computed property requires var");
                 if (weak) sw_die(fline, "weak requires a stored property");
-                if (cd->nmethods == SW_MAX_CLASS_METHODS) sw_die(fline, "too many methods in class '%s'", cd->name);
+                sw_reserve_class_method(cd, fline);
                 SwFunc *getter = &cd->methods[cd->nmethods++];
                 sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
                 getter->is_getter = 1;
@@ -6361,8 +6381,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             int iline = p->lex.t.line;
-            if (cd->has_init && cd->nmethods == SW_MAX_CLASS_METHODS)
-                sw_die(iline, "too many initializers in class '%s'", cd->name);
+            if (cd->has_init) sw_reserve_class_method(cd, iline);
             int index = cd->has_init ? cd->nmethods++ : -1;
             SwFunc *init = index < 0 ? &cd->init : &cd->methods[index];
             cd->has_init = 1;
@@ -6388,8 +6407,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             if (prior >= 0 && (cd->methods[prior].is_generic || cd->methods[prior].is_getter ||
                 (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
                 sw_die(mline, "duplicate method '%s'", mname);
-            if (cd->nmethods == SW_MAX_CLASS_METHODS)
-                sw_die(mline, "too many methods in class '%s'", cd->name);
+            sw_reserve_class_method(cd, mline);
             SwFunc *method = &cd->methods[cd->nmethods++];
             sw_defer_class_member(p, method, mname, mline);
             if (action) {
