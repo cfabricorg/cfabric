@@ -638,6 +638,24 @@ def check(tmp):
             r = subprocess.run([binary, "-n", pat, "flanks"], cwd=corpus, capture_output=True, timeout=10)
             assert (r.returncode, r.stdout, r.stderr) == (0, expected, b""), pat
             count += 1
+    # Multiple hits in a window must carry to the first LF only. Vary
+    # every alignment, including LF in the context lanes of the next
+    # window, adjacent empty lines, long records and an unterminated hit.
+    rows = [b"a_a 1.2", b"123", b"", b"", b"Z", b""] * 300
+    for i in range(128):
+        rows += [b"!" * i + b"0.9 a_a", b"a_a" + b"!" * i, b"", b"0.0"]
+    rows += [b"1" + b"!" * 70000, b"!" * 65536 + b"a_a", b"\xff\0", b"0.9 a_a"]
+    (corpus / "windows").write_bytes(b"\n".join(rows))
+    for pat in (".", ".+", "[0-9]+", "[A-Z]", "[a-z]+", "a", "1", "[a-z]_[a-z]",
+                "[0-9][.]", "[.][0-9]", "[0-9][.][0-9]", "[a-z_]", "[0-9]*", r"[0-9\n]"):
+        selected = [(i, s) for i, s in enumerate(rows, 1)
+                    if re.search(pat.encode(), s + (b"\n" if i < len(rows) else b""))]
+        numbered = b"".join(f"windows:{i}:".encode() + s + b"\n" for i, s in selected)
+        for binary in (search, scalar_search):
+            for flag, expected in (("-c", f"windows:{len(selected)}\n".encode()), ("-n", numbered)):
+                got = subprocess.check_output([binary, flag, pat, "windows"], cwd=corpus, timeout=10)
+                assert got == expected, (binary, flag, pat)
+                count += 1
     # Anchored probes must include the first record, adjacent starts,
     # false positives, a dense block and a final line without LF.
     anchored = [b"static a", b"extern b", b"", b"xstatic c", b"error d"]

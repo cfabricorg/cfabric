@@ -24,6 +24,17 @@ PATTERNS = [
     ('Prefix control', '^static '),
     ('Keyword alternatives', '(return|break|continue)[ ;]'),
 ]
+DENSE_PATTERNS = [
+    ('Common letter', 'e'),
+    ('Space', ' '),
+    ('Semicolon', ';'),
+    ('Rare letter', 'Z'),
+    ('Digits', '[0-9]+'),
+    ('Uppercase letters', '[A-Z]'),
+    ('Lowercase letters', '[a-z]+'),
+    ('Any character', '.'),
+    ('Nonempty lines', '.+'),
+]
 SEPARATOR_PATTERNS = [
     ('Lowercase identifiers', '[a-z]+_[a-z]+'),
     ('Uppercase identifiers', '[A-Z]+_[A-Z]+'),
@@ -209,6 +220,8 @@ def main():
     output.add_argument("--numbers", dest="output", action="store_const", const="numbered",
                         help="time printing numbered matches")
     parser.set_defaults(output="count")
+    parser.add_argument("--dense", action="store_true",
+                        help="include single bytes, character ranges and dot")
     parser.add_argument("--separators", action="store_true",
                         help="include regexes with sparse and dense literal separators")
     parser.add_argument("--complex", action="store_true",
@@ -241,6 +254,8 @@ def main():
         if args.native:
             builds = {"CFPerl": "./cfgrep"}
         patterns = PATTERNS.copy()
+        if args.dense:
+            patterns.extend(DENSE_PATTERNS)
         if args.separators:
             patterns.extend(SEPARATOR_PATTERNS)
         if args.complex:

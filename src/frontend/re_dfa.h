@@ -257,7 +257,7 @@ typedef struct {
     uint64_t first[2], second[2];
     unsigned distance, branches, offset;
     unsigned char head[4], tail[4];
-    bool skip_middle, line_pairs, local;
+    bool skip_middle, line_pairs, local, interval;
     uint8_t loop[128], last[256];
     unsigned char flanks, low, high;
 } CfReShift;
@@ -486,6 +486,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     if (shift) {
         shift->skip_middle = false;
         shift->line_pairs = false;
+        shift->interval = false;
         shift->local = false;
         shift->flanks = 0;
         shift->starts = 0;
@@ -525,6 +526,19 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         d->classes[c] = k;
     }
     if (seq.min_len && starts == 1) d->first_byte = first;
+    /* A lone class or its positive repetition needs one matching
+     * byte anywhere in the record. LF is masked separately, so a
+     * gap consisting only of LF (as in dot) is harmless. */
+    if (shift) {
+        unsigned gap = low < 10 && first > 10;
+        shift->interval = (options & CF_RE_BYTES) && !d->anchored && !d->end &&
+            r.atoms == 1 && seq.min_len == 1 && !r.bytes[10] && starts &&
+            first-low+1 == starts+gap;
+        if (shift->interval) {
+            shift->low = low;
+            shift->high = first;
+        }
+    }
     /* A nonempty anchored match must start at the block boundary or
      * immediately after LF. Avoid probing common indentation bytes. */
     if (shift && (options & CF_RE_BYTES) && d->anchored && seq.min_len &&

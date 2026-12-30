@@ -284,6 +284,16 @@ required neighbor. The portable little-endian path tests seven or six
 positions per eight-byte load for frequent separators and uses `memchr`
 for sparse ones. Other patterns can require a full record
 match.
+
+For dense matches, ARM64 builds a newline mask from the same loads as
+the match mask. Adding the matches to a mask of non-newline bytes carries
+the first hit to the next newline. Further hits on the same line leave
+the carry set. A population count then gives the number of matching
+lines, with one carry bit saved for the next window. Numbered output
+uses the selected newline positions to locate each matching record.
+This also works for single ranges such as `[0-9]+`, dot and frequent
+one-byte literals. Sparse literal searches keep using `memchr`.
+
 Dense keys can trigger record-by-record matching. Alternatives
 such as `(if|while)` can use two pairs when every branch requires one of
 them. The SIMD path can check up to four mandatory prefixes such as
@@ -367,6 +377,8 @@ file. Add `--lines` or `--numbers` to check byte-for-byte output order
 and `--memory` to report CPU use and peak RSS. Add `--separators` for
 fourteen searches covering identifiers, decimals, assignments, words and
 field accesses with a character class on one or both sides of a literal.
+Use `--dense` to compare common and rare single bytes, character ranges
+and dot against the same controls.
 The large-file results divide median wall time by the number of input
 lines and 64-byte units. These figures measure aggregate throughput
 across workers, including process startup and output.
