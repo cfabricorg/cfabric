@@ -3559,6 +3559,18 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    pressure = r"""
+final class Pointer {
+    var pressure: Float = 0
+    var delta: Float = -0.5
+    var factor: Float = 2
+    var code: CChar = -7
+}
+let pointer = Pointer()
+print(pointer.pressure == 0, pointer.delta == -0.5, pointer.factor == 2, Int(pointer.code))
+"""
+    r = compiler("--lang=swift", "-e", pressure)
+    assert r.returncode == 0 and r.stdout == "true true true -7\n", (r.stdout, r.stderr)
     palette = r"""
 final class Image {
     var palette = [Int: UInt32]()

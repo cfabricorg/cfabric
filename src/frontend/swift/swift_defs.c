@@ -603,6 +603,10 @@ void sw_contextual_number(SwToken *token, int type) {
 static int sw_integer_field_type(SwiftParser *p, int type, SwToken token) {
     if (type < 0) return SW_TYPE_INT;
     SwTKind kind = p->types[type].kind;
+    if (kind == SW_T_C_CHAR) {
+        if (token.value < INT8_MIN || token.value > INT8_MAX) sw_die(token.line, "integer literal overflows Int8");
+        return type;
+    }
     if (kind == SW_T_INT32 && (token.value < INT32_MIN || token.value > INT32_MAX))
         sw_die(token.line, "integer literal overflows Int32");
     if (kind == SW_T_UINT8 || kind == SW_T_UINT16 || kind == SW_T_UINT32) {
@@ -6604,6 +6608,14 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     int negative = sw_accept_sym(p, "-");
     sw_contextual_number(&p->lex.t, type);
     if (negative) sw_negative_literal(p, type);
+    if (cd && type == SW_TYPE_FLOAT && (p->lex.t.kind == SW_INT || p->lex.t.kind == SW_DOUBLE)) {
+        /* Replay with the field's context to apply Float rounding. */
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+        cd->field_core[fi] = g_cf.core_count++;
+        sw_default_field(cd, fi);
+        sw_next(&p->lex);
+        return type;
+    }
     if (cd && p->imports_foundation && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "UUID")) {
         /* Reserve a per-instance expression body. Infer the type here and
          * let the regular expression parser validate the calls in pass 2. */
