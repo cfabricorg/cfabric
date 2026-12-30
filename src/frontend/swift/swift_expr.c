@@ -4839,6 +4839,10 @@ SwVal sw_primary(SwiftParser *p) {
             sw_extern_call(p, "exit", (CType){.base = TY_VOID}, code.w, 1, &status, line);
             return sw_void_value();
         }
+        if (p->imports_corevideo && !(g_cf.cli_flags & CLI_VERILOG) &&
+            (!strncmp(tok.text, "CVDisplayLink", 13) || !strcmp(tok.text, "kCVReturnSuccess") ||
+             !strcmp(tok.text, "kCVReturnError")) && !sw_func(p, tok.text) && !sw_find_var(p, tok.text))
+            return sw_display_link(p, tok.text, line);
         if (p->imports_quartzcore && !strcmp(tok.text, "CATransaction") && !sw_find_var(p, tok.text))
             return sw_ca_transaction(p, line);
         if (p->imports_appkit && (!strcmp(tok.text, "NSColor") || !strcmp(tok.text, "NSFont")) &&

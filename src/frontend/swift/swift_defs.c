@@ -6981,9 +6981,10 @@ int sw_native_decl(SwiftParser *p, int declare) {
         if (p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "expected a module name after 'import'");
         const char *module = p->lex.t.text;
-        if (cf_target_darwin() && (!strcmp(module, "QuartzCore") || !strcmp(module, "AppKit") ||
+        if (cf_target_darwin() && (!strcmp(module, "CoreVideo") || !strcmp(module, "QuartzCore") || !strcmp(module, "AppKit") ||
                                    !strcmp(module, "CoreGraphics") ||
                                    !strcmp(module, "CoreText"))) {
+            if (!strcmp(module, "CoreVideo")) p->imports_corevideo = 1;
             if (!strcmp(module, "QuartzCore")) p->imports_quartzcore = 1;
             if (!strcmp(module, "CoreText")) p->imports_coretext = 1;
             if (!strcmp(module, "AppKit")) p->imports_appkit = 1;

@@ -4930,6 +4930,27 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
             assert output.splitlines() == ["NSFont", "true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
+        display = r"""
+import CoreVideo
+var output: CVDisplayLink?
+let code = CVDisplayLinkCreateWithActiveCGDisplays(&output)
+print(kCVReturnError == -6660)
+if let link = output {
+    let id = CVDisplayLinkGetCurrentCGDisplay(link)
+    print(code == kCVReturnSuccess, !CVDisplayLinkIsRunning(link))
+    let result = CVDisplayLinkCreateWithCGDisplay(id, &output)
+    print((result == kCVReturnSuccess) == (output != nil))
+} else {
+    print(code != kCVReturnSuccess)
+}
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", display)
+        assert r.returncode == 0, r.stderr
+        output = subprocess.check_output([exe], text=True, timeout=15)
+        # Hosts without an active display must take the error path.
+        assert output in ("true\ntrue true\ntrue\n", "true\ntrue\n"), output
+        r = compiler("-o", exe, "--lang=swift", "-e", display.replace("var output", "let output"))
+        assert r.returncode != 0, r
         transaction = r"""
 import QuartzCore
 CATransaction.begin()

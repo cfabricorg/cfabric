@@ -3636,6 +3636,60 @@ static SwVal sw_main_bundle(SwiftParser *p, int line) {
     return result;
 }
 
+/* CVDisplayLink is a bridged, reference-counted Core Foundation object.
+ * The create calls transfer their +1 result to the caller's optional slot. */
+static SwVal sw_display_link(SwiftParser *p, const char *name, int line) {
+    int link = sw_named_type(p, "CVDisplayLink");
+    int status = sw_named_type(p, "CVReturn");
+    int display = sw_named_type(p, "CGDirectDisplayID");
+    sw_next(&p->lex);
+    if (!strcmp(name, "kCVReturnSuccess") || !strcmp(name, "kCVReturnError"))
+        return (SwVal){.type = status, .n = 1, .w = {sw_const(!strcmp(name, "kCVReturnSuccess") ? 0 : -6660)}};
+    int active = !strcmp(name, "CVDisplayLinkCreateWithActiveCGDisplays");
+    int create = active || !strcmp(name, "CVDisplayLinkCreateWithCGDisplay");
+    int set = !strcmp(name, "CVDisplayLinkSetCurrentCGDisplay");
+    int get = !strcmp(name, "CVDisplayLinkGetCurrentCGDisplay");
+    int running = !strcmp(name, "CVDisplayLinkIsRunning");
+    if (!create && !set && !get && !running && strcmp(name, "CVDisplayLinkStart") &&
+        strcmp(name, "CVDisplayLinkStop")) sw_die(line, "unsupported CoreVideo function '%s'", name);
+    sw_expect_sym(p, "(");
+    uint16_t args[2], buffer = 0;
+    int count = 0;
+    SwVar *out = NULL;
+    if (!create) args[count++] = sw_convert(p, sw_expr(p, 1), link, line).w[0];
+    if (set) sw_expect_sym(p, ",");
+    if (set || (create && !active))
+        args[count++] = sw_convert(p, sw_typed_expr(p, display), display, line).w[0];
+    if (create) {
+        if (!active) sw_expect_sym(p, ",");
+        sw_expect_sym(p, "&");
+        out = sw_var(p, p->lex.t.text, line);
+        if (!out->is_var || out->type != sw_type_intern(p, SW_T_OPTIONAL, 0, link))
+            sw_die(line, "expected mutable CVDisplayLink? output");
+        sw_next(&p->lex);
+        args[count++] = buffer = sw_stack_buffer(p, 8);
+        sw_node(OP_MEM_ST, 0, MEM_I64, buffer, WIRE_NONE, sw_const(0), 0);
+    }
+    sw_expect_sym(p, ")");
+    uint16_t open[] = {sw_url_cstring("/System/Library/Frameworks/CoreVideo.framework/CoreVideo"), sw_const(1)};
+    uint16_t lib = sw_call_import(p, cf_objc_extern("dlopen", '@', "*i"), open, 2);
+    sw_require_objc(lib, line);
+    uint16_t lookup[] = {lib, sw_url_cstring(name)};
+    uint16_t fn = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
+    sw_require_objc(fn, line);
+    SwVal result = sw_call_target(p, 0, fn, args, count, SW_TYPE_INT, NULL, 0, line);
+    sw_call_import(p, cf_objc_extern("dlclose", 'i', "@"), &lib, 1);
+    if (out) {
+        uint16_t object = sw_node(OP_MEM_LD, 0, MEM_I64, buffer, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, object, sw_const(0), WIRE_NONE, 0);
+        sw_release_value(p, sw_read_var(p, out), line);
+        sw_write_var(p, out, (SwVal){.type = out->type, .n = 2, .w = {valid, object}});
+    }
+    result.type = running ? SW_TYPE_BOOL : get ? display : status;
+    result.w[0] = sw_actor_norm(result.w[0], running ? 8 : 32, running || get);
+    return result;
+}
+
 static SwVal sw_ca_transaction(SwiftParser *p, int line) {
     sw_next(&p->lex);
     sw_expect_sym(p, ".");
