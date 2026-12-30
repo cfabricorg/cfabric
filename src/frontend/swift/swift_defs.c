@@ -5066,7 +5066,10 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
             (i >= SW_VIEW_DRAG_ENTER && (m->ptypes[0] != sw_named_type(p, "NSDraggingInfo") ||
              strcmp(cd->method_labels[index][0], "_"))) ||
             (sw_view_drag_result(i) && m->ret_type != sw_named_type(p, "NSDragOperation")) ||
-            (i >= SW_VIEW_KEY_DOWN && i < SW_VIEW_DRAG_ENTER && i != SW_VIEW_FIRST_MOUSE && (m->ptypes[0] != sw_named_type(p, "NSEvent") ||
+            (i == SW_WINDOW_RESPONDER && (!sw_is_optional(p, m->ptypes[0]) ||
+             p->types[m->ptypes[0]].inner != sw_named_type(p, "NSResponder") || strcmp(cd->method_labels[index][0], "_"))) ||
+            (i == SW_WINDOW_SEND && (m->ptypes[0] != sw_named_type(p, "NSEvent") || strcmp(cd->method_labels[index][0], "_"))) ||
+            (i >= SW_VIEW_KEY_DOWN && i < SW_WINDOW_SEND && i != SW_VIEW_FIRST_MOUSE && (m->ptypes[0] != sw_named_type(p, "NSEvent") ||
              strcmp(cd->method_labels[index][0], "with"))) ||
             (sw_view_bool_method(i) && m->ret_type != SW_TYPE_BOOL) ||
             (i >= SW_VIEW_BACKING && !sw_view_bool_method(i) && !sw_view_drag_result(i) && (m->has_result || p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)))
@@ -7170,7 +7173,8 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
                     cd->method_override[cd->nmethods] = 1;
                 return setter;
             }
-            if (i == SW_WINDOW_KEY || i == SW_WINDOW_MAIN || i == SW_WINDOW_CONSTRAIN) {
+            if (i == SW_WINDOW_KEY || i == SW_WINDOW_MAIN || i == SW_WINDOW_CONSTRAIN ||
+                (i >= SW_WINDOW_SEND && i <= SW_WINDOW_FULLSCREEN)) {
                 if (cd->appkit_controller != SW_NATIVE_WINDOW) sw_die(look.line, "window override requires NSWindow");
             } else if (cd->appkit_controller == SW_NATIVE_WINDOW && i != SW_VIEW_PERFORM_KEY_EQUIVALENT) {
                 sw_die(look.line, "unsupported NSWindow override '%s'", look.t.text);
@@ -8225,7 +8229,7 @@ void sw_access_modifier(SwiftParser *p) {
     }
     if (discardable) {
         SwLexer look = p->lex;
-        if (look.t.kind == SW_ID && (!strcmp(look.t.text, "mutating") || !strcmp(look.t.text, "static")))
+        if (look.t.kind == SW_ID && (!strcmp(look.t.text, "mutating") || !strcmp(look.t.text, "static") || !strcmp(look.t.text, "override")))
             sw_next(&look);
         if (look.t.kind != SW_ID || (strcmp(look.t.text, "func") && strcmp(look.t.text, "init")))
             sw_die(look.t.line, "@discardableResult requires a function or initializer");

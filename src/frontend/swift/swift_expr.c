@@ -1262,6 +1262,8 @@ static SwVal sw_class_call_impl(SwiftParser *p, SwClass *cd, SwFunc *m,
             for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
                 if (!base->view_overrides[i] || strcmp(m->name, sw_view_names[i])) continue;
                 uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), self_wire, WIRE_NONE, WIRE_NONE, 0);
+                if (i >= SW_WINDOW_SEND && i <= SW_WINDOW_FULLSCREEN)
+                    return sw_view_update(p, obj, m->name, 0, line);
                 if (i == SW_WINDOW_CONSTRAIN) return sw_window_constrain(p, obj, 0, line);
                 if (i == SW_WINDOW_KEY || i == SW_WINDOW_MAIN) return sw_window_flag(p, obj, m->name, line);
                 return sw_view_member(p, obj, cd->view_base, m->name, line);
@@ -8356,6 +8358,11 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_WINDOW) {
             sw_view_isolation(p, line);
+            int operation = sw_view_update_name(field);
+            if ((operation >= SW_WINDOW_SEND && operation <= SW_WINDOW_FULLSCREEN) || operation == SW_VIEW_PERFORM_KEY_EQUIVALENT) {
+                v = sw_view_update(p, v.w[0], field, 0, line);
+                continue;
+            }
             if (!strcmp(field, "constrainFrameRect")) {
                 v = sw_window_constrain(p, v.w[0], 0, line);
                 continue;

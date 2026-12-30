@@ -283,6 +283,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_appkit && !strcmp(name, "NSPasteboard")) return sw_type_intern(p, SW_T_NS_PASTEBOARD, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSAlert")) return sw_type_intern(p, SW_T_NS_ALERT, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSMenuItem")) return sw_type_intern(p, SW_T_NS_MENU_ITEM, 0, 0);
+    if (p->imports_appkit && !strcmp(name, "NSResponder")) return sw_type_intern(p, SW_T_NS_RESPONDER, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSScreen")) return sw_type_intern(p, SW_T_NS_SCREEN, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSWindow")) return sw_type_intern(p, SW_T_NS_WINDOW, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSEvent")) return sw_type_intern(p, SW_T_NS_EVENT, 0, 0);
@@ -999,6 +1000,13 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
             if (p->classes[src.ref].swift_parent == want) { v.type = want; return v; }
             for (int base = p->classes[src.ref].view_parent; base; base = p->classes[p->types[base].ref].view_parent) {
                 if (base == want) { v.type = want; return v; }
+            }
+        }
+        if (wt->kind == SW_T_NS_RESPONDER) {
+            if (src.kind == SW_T_NS_VIEW || src.kind == SW_T_NS_WINDOW) { v.type = want; return v; }
+            if (src.kind == SW_T_CLASS && p->classes[src.ref].view_dealloc) {
+                uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
+                return (SwVal){.type = want, .n = 1, .w = {native}};
             }
         }
         if (wt->kind == SW_T_NS_WINDOW && src.kind == SW_T_CLASS && p->classes[src.ref].appkit_controller == SW_NATIVE_WINDOW) {
@@ -2085,6 +2093,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_NS_CURSOR) snprintf(out, cap, "NSCursor");
     else if (ty->kind == SW_T_NS_ALERT) snprintf(out, cap, "NSAlert");
     else if (ty->kind == SW_T_NS_MENU_ITEM) snprintf(out, cap, "NSMenuItem");
+    else if (ty->kind == SW_T_NS_RESPONDER) snprintf(out, cap, "NSResponder");
     else if (ty->kind == SW_T_NS_SCREEN) snprintf(out, cap, "NSScreen");
     else if (ty->kind == SW_T_NS_WINDOW) snprintf(out, cap, "NSWindow");
     else if (ty->kind == SW_T_NS_EVENT) snprintf(out, cap, "NSEvent");

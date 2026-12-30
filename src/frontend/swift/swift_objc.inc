@@ -3182,6 +3182,7 @@ const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
         "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
         "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent", "acceptsFirstMouse", "magnify",
+        "sendEvent", "makeFirstResponder", "zoom", "toggleFullScreen",
         "draggingEntered", "draggingUpdated", "prepareForDragOperation", "performDragOperation"
 };
 
@@ -3191,6 +3192,7 @@ static const char *sw_view_selector(int i) {
         "mouseExited:", "mouseDragged:", "mouseMoved:", "rightMouseDown:", "rightMouseUp:", "rightMouseDragged:",
         "otherMouseDown:", "otherMouseUp:", "otherMouseDragged:", "scrollWheel:", "pressureChangeWithEvent:",
         "quickLookWithEvent:", "performKeyEquivalent:", "acceptsFirstMouse:", "magnifyWithEvent:",
+        "sendEvent:", "makeFirstResponder:", "zoom:", "toggleFullScreen:",
         "draggingEntered:", "draggingUpdated:", "prepareForDragOperation:", "performDragOperation:"
     };
     if (i >= SW_VIEW_KEY_DOWN) return events[i - SW_VIEW_KEY_DOWN];
@@ -3323,7 +3325,7 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
         SwVal value = {.type = method->ptypes[0], .n = 4,
                        .w = {sw_compare(CC_NE, sender, sw_const(0)), tag, sender, sw_const(0)}};
         width = sw_value_args(p, &value, args + 1, method->body_line);
-    } else if (kind == SW_VIEW_FIRST_MOUSE) {
+    } else if (kind == SW_VIEW_FIRST_MOUSE || kind == SW_WINDOW_RESPONDER) {
         args[2] = sw_read_slot(2);
         args[1] = sw_compare(CC_NE, args[2], sw_const(0));
         width = 2;
@@ -4812,17 +4814,27 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
             args[2] = sw_const(0);
         } else {
             SwVal sender = sw_expr(p, 1);
-            args[2] = sw_convert(p, sender, sw_named_type(p, "NSObjectProtocol"), line).w[0];
+            if (sw_is_optional(p, sender.type) && p->types[p->types[sender.type].inner].kind == SW_T_ANY &&
+                sender.n == 4 && p->in_main_actor && sw_is_class(p, p->type_scope) &&
+                p->classes[p->types[p->type_scope].ref].appkit_controller == SW_NATIVE_WINDOW) {
+                /* Only the native sender representations produced by the
+                 * callback bridge can be forwarded as Objective-C objects. */
+                uint16_t menu = sw_compare(CC_EQ, sender.w[1], sw_const(sw_named_type(p, "NSMenuItem")));
+                uint16_t object = sw_compare(CC_EQ, sender.w[1], sw_const(sw_named_type(p, "NSObjectProtocol")));
+                uint16_t valid = sw_node(OP_OR, FLAG_PURE, 0, menu, object, WIRE_NONE, 0);
+                sw_require_objc(sw_node(OP_MUX, FLAG_PURE, 0, valid, sw_const(1), sender.w[0], 0), line);
+                args[2] = sw_node(OP_MUX, FLAG_PURE, 0, sender.w[2], sw_const(0), sender.w[0], 0);
+            } else args[2] = sw_convert(p, sender, sw_named_type(p, "NSObjectProtocol"), line).w[0];
         }
     } else if (kind >= SW_VIEW_DRAG_ENTER) {
         args[2] = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "NSDraggingInfo"), line).w[0];
-    } else if (kind == SW_VIEW_FIRST_MOUSE) {
-        sw_foundation_label(p, "for");
-        int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSEvent"));
+    } else if (kind == SW_VIEW_FIRST_MOUSE || kind == SW_WINDOW_RESPONDER) {
+        if (kind == SW_VIEW_FIRST_MOUSE) sw_foundation_label(p, "for");
+        int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, kind == SW_WINDOW_RESPONDER ? "NSResponder" : "NSEvent"));
         SwVal value = sw_convert(p, sw_expr(p, 1), type, line);
         args[2] = sw_node(OP_MUX, FLAG_PURE, 0, value.w[1], sw_const(0), value.w[0], 0);
     } else if (event) {
-        sw_foundation_label(p, kind == SW_VIEW_COMMAND ? "by" : "with");
+        if (kind != SW_WINDOW_SEND) sw_foundation_label(p, kind == SW_VIEW_COMMAND ? "by" : "with");
         int type = sw_named_type(p, kind == SW_VIEW_COMMAND ? "Selector" : "NSEvent");
         args[2] = sw_convert(p, sw_expr(p, 1), type, line).w[0];
     }
@@ -4842,7 +4854,8 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
         args[1] = sw_objc_lookup(p, "sel_registerName", selector);
         const char *abi = kind == SW_VIEW_COMMAND ? "*@*" : event ? "*@@" : draw ? "*@dddd" : resize ? "*@dd" : "*@";
         result = sw_call_import(p, cf_objc_extern("objc_msgSendSuper", sw_view_drag_result(kind) ? 'Q' : boolean ? 'B' : 'v', abi), args, dimensions + event + 2);
-    } else result = sw_objc_send(p, kind == SW_VIEW_DRAW_DIVIDER ? "NSSplitView" : "NSView", selector, obj, args + 2, dimensions + event);
+    } else result = sw_objc_send(p, kind == SW_VIEW_DRAW_DIVIDER ? "NSSplitView" :
+                                 kind >= SW_WINDOW_SEND && kind <= SW_WINDOW_FULLSCREEN ? "NSWindow" : "NSView", selector, obj, args + 2, dimensions + event);
     if (sw_view_drag_result(kind)) return sw_option_value(p, sw_named_type(p, "NSDragOperation"), result, line);
     if (boolean) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result, 1, true)}};
     return sw_void_value();
@@ -4890,6 +4903,8 @@ static SwVal sw_scroller_style(SwiftParser *p, uint16_t obj, int line) {
 }
 
 static SwVal sw_view_member(SwiftParser *p, uint16_t obj, int view_type, const char *field, int line) {
+    int update = sw_view_update_name(field);
+    if (update >= SW_WINDOW_SEND && update <= SW_WINDOW_FULLSCREEN) sw_die(line, "expected NSWindow receiver");
     if (p->types[view_type].ref != 5 && (!strcmp(field, "dividerThickness") || !strcmp(field, "dividerColor") ||
         !strcmp(field, "drawDivider"))) sw_die(line, "divider members require NSSplitView");
     sw_view_isolation(p, line);
@@ -4904,7 +4919,7 @@ static SwVal sw_view_member(SwiftParser *p, uint16_t obj, int view_type, const c
         sw_owned_result(p, value, line);
         return value;
     }
-    if (sw_view_update_name(field))
+    if (update)
         return sw_view_update(p, obj, field, 0, line);
     if (!strcmp(field, "bounds") || !strcmp(field, "frame")) {
         return sw_view_rect(p, obj, field, line);

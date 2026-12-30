@@ -6836,7 +6836,38 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    winevents = r"""
+import AppKit
+final class Shell: NSWindow {
+    override var canBecomeKey: Bool { true }
+    var calls = 0
+    override func sendEvent(_ event: NSEvent) { calls = calls + 1 }
+    @discardableResult override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        return super.makeFirstResponder(responder)
+    }
+    override func zoom(_ sender: Any?) { toggleFullScreen(sender) }
+    override func toggleFullScreen(_ sender: Any?) { calls = calls + 10 }
+    override var canBecomeMain: Bool { true }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let shell = Shell(contentRect: NSRect(x: 0, y: 0, width: 240, height: 128),
+                      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                      backing: .buffered, defer: false)
+    let window: NSWindow = shell
+    let key = NSEvent.keyEvent(with: .keyDown, location: CGPoint(x: 0, y: 0),
+        modifierFlags: [], timestamp: 1.0, windowNumber: 0,
+        context: nil, characters: "A", charactersIgnoringModifiers: "a",
+        isARepeat: false, keyCode: 0)!
+    let before = shell.calls
+    window.sendEvent(key)
+    window.zoom(nil)
+    print(shell.calls - before, window.makeFirstResponder(nil))
+} }
+Test.run()
+"""
     cases = [
+        ("winevents", winevents, "11 true\n"),
         ("winrect", winrect, "true true true true\ntrue true\n"),
         ("winbase", winbase, "true true false\n"),
         ("drag", drag, "false 21 true 4\n"),
