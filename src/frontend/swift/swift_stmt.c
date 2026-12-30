@@ -2041,6 +2041,29 @@ void sw_for(SwiftParser *p) {
  * ordinary field store on the new element before publishing the array. */
 void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line) {
     int elem = p->types[array.type].inner;
+    if (p->types[array.type].kind == SW_T_VALUE_ARRAY && sw_is_class(p, elem)) {
+        /* Even a let array can reference mutable objects. Hold the selected
+         * instance while evaluating a RHS that could replace the array. */
+        SwClass *cd = &p->classes[p->types[elem].ref];
+        int fi = sw_class_field_index(cd, p->lex.t.text);
+        if (fi < 0 || cd->fields[fi].is_let || !sw_class_setter_visible(p, cd, fi, line))
+            sw_die(line, "expected a writable class field");
+        uint16_t pos = sw_value_array_index(p, array, index, line);
+        uint16_t addr = sw_array_elem_addr(p, array.w[0], pos, line);
+        uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+        SwVal owner = {.type = elem, .n = 1, .w = {obj}};
+        sw_retain_value(p, owner, line);
+        SwVal field = sw_class_load_field(p, cd, fi, obj, line);
+        field.lv_mem = 1;
+        field.lv_base = obj;
+        field.lv_byte_off = cd->field_off[fi] * 8;
+        sw_next(&p->lex);
+        sw_expect_sym(p, "=");
+        SwVal value = sw_convert(p, sw_typed_expr(p, field.type), field.type, line);
+        sw_store_binding(p, field, value, line);
+        sw_release_value(p, owner, line);
+        return;
+    }
     int subscript = p->types[array.type].kind == SW_T_DICT && sw_accept_sym(p, "[");
     if (subscript && p->types[elem].kind != SW_T_DICT && p->types[elem].kind != SW_T_VALUE_ARRAY &&
         !sw_is_array(p, elem)) sw_die(line, "expected a nested collection");

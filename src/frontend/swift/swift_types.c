@@ -1313,7 +1313,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem >= 0) {
         switch (p->types[elem].kind) {
         case SW_T_SCALAR: return sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0);
-        case SW_T_MTL_BUFFER: case SW_T_UT_TYPE: case SW_T_NS_COLOR: case SW_T_NS_FONT:
+        case SW_T_CLASS: case SW_T_MTL_BUFFER: case SW_T_UT_TYPE: case SW_T_NS_COLOR: case SW_T_NS_FONT:
         case SW_T_RANGE: case SW_T_OPTIONAL: case SW_T_BOOL: case SW_T_UINT8: case SW_T_UINT16: case SW_T_UINT32: case SW_T_INT32: case SW_T_STRING: case SW_T_SUBSTRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_DATE: case SW_T_INT64: case SW_T_UINT64:
         case SW_T_URL_PROTOCOL_CLASS: case SW_T_CONTINUATION: case SW_T_DATA: case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_FLOAT: case SW_T_ANY: case SW_T_VALUE_ARRAY: case SW_T_DICT: case SW_T_PROTOCOL:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);

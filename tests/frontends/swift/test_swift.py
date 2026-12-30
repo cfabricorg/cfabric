@@ -2538,6 +2538,30 @@ test()
 
 
 def check_class_deinit():
+    references = """final class Image {
+    var value = 12
+    deinit { print("released") }
+}
+func make() -> [Image] {
+    let image = Image()
+    return [image]
+}
+func run() {
+    var first = make()
+    let copy = first
+    let rows: [Int: [Image]] = [0: copy]
+    first.removeAll()
+    copy[0].value = 42
+    if let row = rows[0] { print(row[0].value) }
+}
+run()
+print("done")
+"""
+    r = compiler("--lang=swift", "-e", references)
+    assert r.returncode == 0 and r.stdout == "42\nreleased\ndone\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", references.replace("var value", "let value"))
+    assert r.returncode != 0 and "writable class field" in r.stderr, r.stderr
+
     cache = """final class Cache {
     var fallback: Font?? = nil
     let index: Int? = nil
