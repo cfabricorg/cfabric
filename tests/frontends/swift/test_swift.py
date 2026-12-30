@@ -6795,7 +6795,24 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    winbase = r"""
+import AppKit
+final class Shell: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let shell = Shell(contentRect: NSRect(x: 0, y: 0, width: 240, height: 128),
+                      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                      backing: .buffered, defer: false)
+    let window: NSWindow = shell
+    print(window.canBecomeKey, window.canBecomeMain, window.isKeyWindow)
+} }
+Test.run()
+"""
     cases = [
+        ("winbase", winbase, "true true false\n"),
         ("drag", drag, "false 21 true 4\n"),
         ("magnify", magnify, "1 5 true\n"),
         ("splitpane", splitpane, "true true true\n"),

@@ -1000,6 +1000,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
                 if (base == want) { v.type = want; return v; }
             }
         }
+        if (wt->kind == SW_T_NS_WINDOW && src.kind == SW_T_CLASS && p->classes[src.ref].appkit_controller == SW_NATIVE_WINDOW) {
+            uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
+            return (SwVal){.type = want, .n = 1, .w = {native}};
+        }
         if (wt->kind == SW_T_NS_VIEW && src.kind == SW_T_CLASS && p->classes[src.ref].view_dealloc &&
             !p->classes[src.ref].appkit_controller && (!wt->ref || want == p->classes[src.ref].view_base)) {
             uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);

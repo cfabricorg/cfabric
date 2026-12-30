@@ -5051,7 +5051,7 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
             (i == SW_VIEW_DIVIDER_COLOR && m->ret_type != sw_named_type(p, "NSColor")) ||
             (i == SW_VIEW_DRAW_DIVIDER && strcmp(cd->method_labels[index][0], "in")) ||
             ((i == SW_VIEW_DRAW || i == SW_VIEW_DRAW_DIVIDER) && m->ptypes[0] != sw_named_type(p, "CGRect")) ||
-            (i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS && m->ret_type != SW_TYPE_BOOL) ||
+            (i >= SW_VIEW_OPAQUE && i <= SW_WINDOW_MAIN && m->ret_type != SW_TYPE_BOOL) ||
             (i == SW_VIEW_LAYER && m->ret_type != sw_named_type(p, "CALayer")) ||
             (sw_view_sender_method(i) && (!sw_is_optional(p, m->ptypes[0]) ||
              p->types[p->types[m->ptypes[0]].inner].kind != SW_T_ANY || strcmp(cd->method_labels[index][0], "_"))) ||
@@ -7166,6 +7166,11 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
                     cd->method_override[cd->nmethods] = 1;
                 return setter;
             }
+            if (i == SW_WINDOW_KEY || i == SW_WINDOW_MAIN) {
+                if (cd->appkit_controller != SW_NATIVE_WINDOW) sw_die(look.line, "window override requires NSWindow");
+            } else if (cd->appkit_controller == SW_NATIVE_WINDOW && i != SW_VIEW_PERFORM_KEY_EQUIVALENT) {
+                sw_die(look.line, "unsupported NSWindow override '%s'", look.t.text);
+            }
             if ((cd->appkit_controller == SW_VIEW_CONTROLLER) != (i == SW_VIEW_LOAD || i == SW_VIEW_APPEAR))
                 sw_die(look.line, "invalid AppKit override '%s'", look.t.text);
             if ((i == SW_VIEW_THICKNESS || i == SW_VIEW_DIVIDER_COLOR || i == SW_VIEW_DRAW_DIVIDER) &&
@@ -7383,6 +7388,7 @@ void sw_class_def(SwiftParser *p) {
             if (!strcmp(p->lex.t.text, "NSWindowController")) cd->appkit_controller = SW_WINDOW_CONTROLLER;
             if (!strcmp(p->lex.t.text, "NSViewController")) cd->appkit_controller = SW_VIEW_CONTROLLER;
         }
+        if (base >= 0 && p->types[base].kind == SW_T_NS_WINDOW) cd->appkit_controller = SW_NATIVE_WINDOW;
         if (cd->appkit_controller || (base >= 0 && p->types[base].kind == SW_T_NS_VIEW)) {
             if (g_cf.target_arch != ARCH_ARM64 || (g_cf.cli_flags & CLI_VERILOG))
                 sw_die(line, "NSView subclasses require Apple Silicon");
@@ -9156,7 +9162,9 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         for (int i = 0; i < words; i++)
             sw_write_slot(p->class_init_mask_slot + i, sw_const(cd->default_mask[i]));
     }
-    if (cd->appkit_controller && p->class_init_core) {
+    if (cd->appkit_controller == SW_NATIVE_WINDOW && p->class_init_core) {
+        sw_die(line, "explicit NSWindow initializers are unsupported");
+    } else if (cd->appkit_controller && p->class_init_core) {
         if (f->is_convenience || f->is_generic || p->types[f->ret_type].kind == SW_T_EFFECT_RESULT)
             sw_die(line, "expected designated AppKit controller initializer");
         if (f->is_failable) {

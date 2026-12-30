@@ -420,13 +420,19 @@ SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *
         if ((int)nargs != init->nparams)
             sw_die(line, "class '%s' init expects %d arguments, got %u",
                    cd->name, init->nparams, nargs);
+    } else if (cd->appkit_controller == SW_NATIVE_WINDOW) {
+        if (nargs != 3) sw_die(line, "expected NSWindow content rectangle, style and backing arguments");
     } else if (nargs != 0 && !(cd->view_dealloc && nargs == 1)) {
         sw_die(line, "class '%s' has no init taking arguments", cd->name);
     }
     uint16_t obj = sw_alloc_object(p, cd, line);
     sw_init_class_fields(p, cd, obj, line);
-    if (!init && cd->appkit_controller) sw_die(line, "expected explicit AppKit controller initializer");
-    if (!init && cd->view_dealloc) {
+    if (!init && cd->appkit_controller == SW_NATIVE_WINDOW) {
+        uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t actual = sw_window_init(p, native, args);
+        sw_require_objc(sw_compare(CC_EQ, actual, native), line);
+    } else if (!init && cd->appkit_controller) sw_die(line, "expected explicit AppKit controller initializer");
+    else if (!init && cd->view_dealloc) {
         uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, 0);
         SwVal frame = {.type = sw_named_type(p, "CGRect"), .n = 4};
         if (nargs) frame = args[0];
@@ -555,7 +561,8 @@ SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
     unsigned nargs = 0;
     if (cd->view_dealloc && !cd->has_init) {
         sw_expect_sym(p, "(");
-        if (!sw_accept_sym(p, ")")) {
+        if (cd->appkit_controller == SW_NATIVE_WINDOW) nargs = sw_window_arguments(p, args, line);
+        else if (!sw_accept_sym(p, ")")) {
             sw_foundation_label(p, "frame");
             args[nargs++] = sw_typed_expr(p, sw_named_type(p, "CGRect"));
             sw_expect_sym(p, ")");
@@ -1255,6 +1262,7 @@ static SwVal sw_class_call_impl(SwiftParser *p, SwClass *cd, SwFunc *m,
             for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
                 if (!base->view_overrides[i] || strcmp(m->name, sw_view_names[i])) continue;
                 uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), self_wire, WIRE_NONE, WIRE_NONE, 0);
+                if (i == SW_WINDOW_KEY || i == SW_WINDOW_MAIN) return sw_window_flag(p, obj, m->name, line);
                 return sw_view_member(p, obj, cd->view_base, m->name, line);
             }
         }
@@ -8341,6 +8349,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_WINDOW) {
             sw_view_isolation(p, line);
+            if (!strcmp(field, "canBecomeKey") || !strcmp(field, "canBecomeMain") || !strcmp(field, "isKeyWindow")) {
+                v = sw_window_flag(p, v.w[0], field, line);
+                continue;
+            }
             if (!strcmp(field, "invalidateCursorRects")) {
                 sw_expect_sym(p, "(");
                 sw_foundation_label(p, "for");

@@ -3176,7 +3176,7 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 }
 
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
-    "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "dividerThickness", "dividerColor", "hitTest", "viewDidChangeBackingProperties",
+    "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "canBecomeKey", "canBecomeMain", "dividerThickness", "dividerColor", "hitTest", "viewDidChangeBackingProperties",
     "setFrameSize", "resizeSubviews", "layout", "draw", "drawDivider", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
     "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand", "performTextFinderAction", "selectAll", "loadView", "viewDidAppear",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
@@ -3194,6 +3194,8 @@ static const char *sw_view_selector(int i) {
         "draggingEntered:", "draggingUpdated:", "prepareForDragOperation:", "performDragOperation:"
     };
     if (i >= SW_VIEW_KEY_DOWN) return events[i - SW_VIEW_KEY_DOWN];
+    if (i == SW_WINDOW_KEY) return "canBecomeKeyWindow";
+    if (i == SW_WINDOW_MAIN) return "canBecomeMainWindow";
     if (i == SW_VIEW_SELECT_ALL) return "selectAll:";
     if (i == SW_VIEW_FINDER) return "performTextFinderAction:";
     if (i == SW_VIEW_COMMAND) return "doCommandBySelector:";
@@ -3339,6 +3341,7 @@ static uint16_t sw_view_parent(SwiftParser *p, SwClass *cd) {
         SwClass *base = &p->classes[p->types[cd->view_parent].ref];
         return sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(base->objc_class_off), WIRE_NONE, WIRE_NONE, 0);
     }
+    if (cd->appkit_controller == SW_NATIVE_WINDOW) return sw_objc_lookup(p, "objc_getClass", "NSWindow");
     if (cd->appkit_controller == SW_VIEW_CONTROLLER) return sw_objc_lookup(p, "objc_getClass", "NSViewController");
     if (cd->appkit_controller) return sw_objc_lookup(p, "objc_getClass", "NSWindowController");
     return sw_objc_lookup(p, "objc_getClass", sw_view_type_name(p->types[cd->view_base].ref));
@@ -4553,6 +4556,59 @@ static void sw_view_isolation(SwiftParser *p, int line) {
     if (!p->in_top_level && !p->in_main_actor) sw_die(line, "NSView requires main actor isolation");
 }
 
+static SwVal sw_window_flag(SwiftParser *p, uint16_t obj, const char *field, int line) {
+    sw_view_isolation(p, line);
+    const char *selector = !strcmp(field, "canBecomeKey") ? "canBecomeKeyWindow" :
+                           !strcmp(field, "canBecomeMain") ? "canBecomeMainWindow" : "isKeyWindow";
+    uint16_t flag = sw_objc_send(p, "NSWindow", selector, obj, NULL, 0);
+    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(flag, 1, true)}};
+}
+
+static unsigned sw_window_arguments(SwiftParser *p, SwVal *args, int line) {
+    sw_foundation_label(p, "contentRect");
+    int type = sw_named_type(p, "CGRect");
+    args[0] = sw_convert(p, sw_typed_expr(p, type), type, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "styleMask");
+    static const struct { const char *name; int bits; } masks[] = {
+        {"borderless", 0}, {"titled", 1}, {"closable", 2}, {"miniaturizable", 4},
+        {"resizable", 8}, {"unifiedTitleAndToolbar", 4096}, {"fullScreen", 16384},
+        {"fullSizeContentView", 32768}
+    };
+    int list = sw_accept_sym(p, "[");
+    int bits = 0;
+    while (!list || !sw_accept_sym(p, "]")) {
+        sw_expect_sym(p, ".");
+        int value = -1;
+        for (size_t i = 0; i < sizeof(masks) / sizeof(*masks); i++)
+            if (!strcmp(p->lex.t.text, masks[i].name)) value = masks[i].bits;
+        if (value < 0 || p->lex.t.kind != SW_ID) sw_die(line, "invalid NSWindow style mask");
+        bits |= value;
+        sw_next(&p->lex);
+        if (!list) break;
+        if (!sw_accept_sym(p, ",")) { sw_expect_sym(p, "]"); break; }
+    }
+    args[1] = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(bits)}};
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "backing");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "buffered");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "defer");
+    args[2] = sw_convert(p, sw_expr(p, 1), SW_TYPE_BOOL, line);
+    sw_expect_sym(p, ")");
+    return 3;
+}
+
+static uint16_t sw_window_init(SwiftParser *p, uint16_t obj, SwVal *values) {
+    uint16_t args[7];
+    for (int i = 0; i < 4; i++) args[i] = sw_double_bits(p, values[0].w[i], 1);
+    args[4] = values[1].w[0];
+    args[5] = sw_const(2); /* NSBackingStoreBuffered */
+    args[6] = values[2].w[0];
+    return sw_objc_send(p, "NSWindow", "initWithContentRect:styleMask:backing:defer:", obj, args, 7);
+}
+
 static uint16_t sw_view_frame(SwiftParser *p, uint16_t obj, SwVal frame, int line) {
     frame = sw_convert(p, frame, sw_named_type(p, "CGRect"), line);
     uint16_t args[4];
@@ -4595,6 +4651,7 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
         [SW_VIEW_HIT] = "@@:{CGPoint=dd}", [SW_VIEW_SIZE] = "v@:{CGSize=dd}",
         [SW_VIEW_FINDER] = "v@:@", [SW_VIEW_SELECT_ALL] = "v@:@", [SW_VIEW_COMMAND] = "v@::", [SW_VIEW_BECOME] = "B@:", [SW_VIEW_RESIGN] = "B@:",
         [SW_VIEW_RESIZE_SUBVIEWS] = "v@:{CGSize=dd}",
+        [SW_WINDOW_KEY] = "B@:", [SW_WINDOW_MAIN] = "B@:",
         [SW_VIEW_THICKNESS] = "d@:", [SW_VIEW_DIVIDER_COLOR] = "@@:",
         [SW_VIEW_DRAW_DIVIDER] = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}",
         [SW_VIEW_DRAW] = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
