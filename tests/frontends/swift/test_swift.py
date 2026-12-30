@@ -2011,6 +2011,22 @@ print(item.status)
     assert r.returncode != 0 and "setter for 'status' is private" in r.stderr, r.stderr
 
 def check_class_enum():
+    discardable = r"""
+protocol Host {
+    func active() -> Bool
+    @discardableResult func read() -> Bool
+    @discardableResult func write() -> Bool
+}
+struct Clipboard: Host {
+    func active() -> Bool { true }
+    func read() -> Bool { false }
+    func write() -> Bool { true }
+}
+let item = Clipboard()
+print(item.active(), item.read(), item.write())
+"""
+    r = compiler("--lang=swift", "-e", discardable)
+    assert r.returncode == 0 and r.stdout == "true false true\n", (r.stdout, r.stderr)
     source = """enum Cascade {
     private nonisolated(unsafe) static let base = 41
     static func value() -> Int { base + 1 }

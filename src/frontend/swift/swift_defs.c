@@ -5468,14 +5468,37 @@ void sw_resolve_protocols(SwiftParser *p) {
 }
 
 static int sw_protocol_method_attribute(SwiftParser *p) {
-    if (!sw_accept_sym(p, "@")) return 0;
-    sw_expect_word(p, "MainActor");
-    sw_access_modifier(p);
+    int isolated = 0, discardable = 0;
+    while (sw_accept_sym(p, "@")) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "discardableResult") && !discardable) {
+            discardable = 1;
+            sw_next(&p->lex);
+        } else {
+            if (isolated) sw_die(p->lex.line, "duplicate @MainActor");
+            sw_expect_word(p, "MainActor");
+            isolated = 1;
+        }
+        sw_access_modifier(p);
+    }
+    if (!isolated && !discardable) return 0;
     SwLexer look = p->lex;
-    if (look.t.kind == SW_ID && !strcmp(look.t.text, "static")) sw_next(&look);
-    if ((g_cf.cli_flags & CLI_VERILOG) || look.t.kind != SW_ID || strcmp(look.t.text, "func"))
-        sw_die(p->lex.line, "@MainActor requires a native protocol method");
-    return 1;
+    if (look.t.kind == SW_ID && (!strcmp(look.t.text, "static") || !strcmp(look.t.text, "mutating"))) sw_next(&look);
+    if ((isolated && (g_cf.cli_flags & CLI_VERILOG)) || look.t.kind != SW_ID || strcmp(look.t.text, "func"))
+        sw_die(p->lex.line, "%s requires a native protocol method", isolated ? "@MainActor" : "@discardableResult");
+    return isolated;
+}
+
+static int sw_protocol_requirement_end(SwLexer look) {
+    if (look.t.kind == SW_ID)
+        return !strcmp(look.t.text, "func") || !strcmp(look.t.text, "var") || !strcmp(look.t.text, "init") ||
+               !strcmp(look.t.text, "static") || !strcmp(look.t.text, "mutating") || !strcmp(look.t.text, "associatedtype");
+    if (look.t.kind != SW_SYM) return look.t.kind == SW_EOF;
+    if (strcmp(look.t.text, "@")) return !strcmp(look.t.text, ";") || !strcmp(look.t.text, "}");
+    sw_next(&look);
+    if (!strcmp(look.t.text, "discardableResult")) return 1;
+    if (strcmp(look.t.text, "MainActor")) return 0;
+    sw_next(&look);
+    return look.t.kind == SW_ID || !strcmp(look.t.text, "@");
 }
 
 static void sw_skip_method_requirement(SwiftParser *p, int line) {
@@ -5484,11 +5507,7 @@ static void sw_skip_method_requirement(SwiftParser *p, int line) {
     while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM &&
            (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "}")))) sw_next(&p->lex);
     sw_skip_parameters(p);
-    while (p->lex.t.kind != SW_EOF &&
-           !(p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) &&
-           !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var") ||
-             !strcmp(p->lex.t.text, "init") || !strcmp(p->lex.t.text, "static") ||
-             !strcmp(p->lex.t.text, "mutating") || !strcmp(p->lex.t.text, "associatedtype")))) sw_next(&p->lex);
+    while (!sw_protocol_requirement_end(p->lex)) sw_next(&p->lex);
 }
 
 void sw_protocol_def(SwiftParser *p) {
@@ -5744,22 +5763,8 @@ void sw_protocol_def(SwiftParser *p) {
                 sw_next(&p->lex);
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) sw_skip_parameters(p);
             }
-            if (sw_accept_sym(p, "->")) {
-                while (p->lex.t.kind != SW_EOF &&
-                       !(p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) &&
-                       !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var") ||
-                         !strcmp(p->lex.t.text, "mutating") || !strcmp(p->lex.t.text, "associatedtype")))) {
-                    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
-                        SwLexer look = p->lex;
-                        sw_next(&look);
-                        if (look.t.kind == SW_ID && !strcmp(look.t.text, "MainActor")) {
-                            sw_next(&look);
-                            if (look.t.kind == SW_ID && !strcmp(look.t.text, "func")) break;
-                        }
-                    }
-                    sw_next(&p->lex);
-                }
-            }
+            if (sw_accept_sym(p, "->"))
+                while (!sw_protocol_requirement_end(p->lex)) sw_next(&p->lex);
             pr->signature_end[mi] = p->lex.pos;
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var")) {
