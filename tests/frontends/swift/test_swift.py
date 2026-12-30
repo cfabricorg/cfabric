@@ -2538,6 +2538,22 @@ test()
 
 
 def check_class_deinit():
+    cache = """final class Cache {
+    var fallback: Font?? = nil
+    let index: Int? = nil
+}
+final class Font { let id = 4 }
+let cache = Cache()
+print(cache.fallback == nil, cache.index == nil)
+let missing: Font? = nil
+cache.fallback = missing
+print(cache.fallback == nil)
+"""
+    r = compiler("--lang=swift", "-e", cache)
+    assert r.returncode == 0 and r.stdout == "true true\nfalse\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", cache.replace("index: Int?", "index: Int"))
+    assert r.returncode != 0 and "nil requires" in r.stderr, r.stderr
+
     failable = """final class Texture {
     let count = 1
     deinit { print("texture") }

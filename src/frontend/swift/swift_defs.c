@@ -5762,6 +5762,8 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
         if (sw_is_class(p, owner) && sw_accept_sym(p, ":")) {
             fields[i].type = sw_parse_type(p);
             if (sw_accept_sym(p, "=")) {
+                if (sw_is_optional(p, fields[i].type) && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil"))
+                    continue;
                 sw_expect_sym(p, ".");
                 SwToken member = p->lex.t;
                 if (member.kind != SW_ID) sw_die(member.line, "expected enum case");
@@ -5952,8 +5954,17 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             sw_next(&look);
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, "<") && !sw_after_type_arguments(&look))
                 sw_die(line, "unterminated generic field type");
-            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
+            if (look.t.kind == SW_SYM && (!strcmp(look.t.text, "?") || !strcmp(look.t.text, "??"))) {
                 sw_next(&look);
+                if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
+                    SwLexer value = look;
+                    sw_next(&value);
+                    if (value.t.kind == SW_ID && !strcmp(value.t.text, "nil")) {
+                        look = value;
+                        sw_next(&look);
+                        cd->default_mask |= UINT64_C(1) << fi;
+                    }
+                }
                 if (!is_let && (look.t.kind != SW_SYM || strcmp(look.t.text, "{")))
                     cd->default_mask |= UINT64_C(1) << fi;
             } else if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
@@ -6056,6 +6067,12 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_expect_sym(p, "]");
         if (cd) cd->default_mask |= UINT64_C(1) << fi;
         if (ac) ac->has_default[fi] = 1;
+        return type;
+    }
+    if (!ac && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
+        if (!sw_is_optional(p, type)) sw_die(line, "nil requires an optional field type");
+        sw_next(&p->lex);
+        if (cd) cd->default_mask |= UINT64_C(1) << fi;
         return type;
     }
     int singleton = ac ? -1 : sw_native_singleton_type(p);
