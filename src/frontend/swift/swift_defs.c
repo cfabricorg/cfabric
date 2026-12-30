@@ -5184,11 +5184,12 @@ static void sw_inherit_class(SwiftParser *p, SwClass *cd) {
         sw_default_field(cd, j);
     }
     int own = cd->nmethods;
-    if (cd->swift_parent) {
-        if (cd->total_nvals > base->total_nvals) base->total_nvals = cd->total_nvals;
+    if (cd->swift_parent || cd->view_parent) {
+        if (cd->swift_parent && cd->total_nvals > base->total_nvals) base->total_nvals = cd->total_nvals;
         for (int j = 0; j < own; j++) {
             SwFunc *m = &cd->methods[j];
             if (!strcmp(m->name, "init")) continue;
+            if (cd->view_parent && !cd->method_override[j]) continue;
             int k = sw_class_method_index(base, m->name);
             if (k < 0 && !cd->method_override[j]) continue;
             if (k < 0 || !cd->method_override[j] || base->method_final[k])
@@ -5212,6 +5213,8 @@ static void sw_inherit_class(SwiftParser *p, SwClass *cd) {
         sw_reserve_class_method(cd, line);
         int j = cd->nmethods++;
         cd->methods[j] = *m;
+        cd->method_final[j] = base->method_final[i];
+        if (cd->view_parent) cd->method_override[j] = base->method_override[i];
         memcpy(cd->method_labels[j], base->method_labels[i], sizeof(cd->method_labels[j]));
     }
 }
@@ -7134,6 +7137,11 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
             if (!strcmp(p->lex.t.text, "var") && (!strcmp(look.t.text, "isHidden") ||
                 (p->types[cd->view_base].ref == 4 && !strcmp(look.t.text, "isEnabled")))) return setter;
             while (i < SW_VIEW_OVERRIDE_COUNT && strcmp(look.t.text, sw_view_names[i])) i++;
+            if (i == SW_VIEW_OVERRIDE_COUNT && cd->view_parent_name[0] && !strcmp(p->lex.t.text, "func")) {
+                if (p->collecting_declarations && cd->nmethods < SW_MAX_CLASS_METHODS)
+                    cd->method_override[cd->nmethods] = 1;
+                return setter;
+            }
             if ((cd->appkit_controller == SW_VIEW_CONTROLLER) != (i == SW_VIEW_LOAD || i == SW_VIEW_APPEAR))
                 sw_die(look.line, "invalid AppKit override '%s'", look.t.text);
             if (i == SW_VIEW_OVERRIDE_COUNT || strcmp(p->lex.t.text, i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS ? "var" : "func"))

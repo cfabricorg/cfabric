@@ -1145,7 +1145,7 @@ static unsigned sw_labeled_defaults(SwiftParser *p, SwFunc *f, char expected[16]
 }
 
 static SwVal sw_invoke_class_method(SwiftParser *p, SwClass *cd, SwFunc *m,
-                                    uint16_t self_wire, SwVal *args, unsigned nargs, SwCaptureUpdates *updates, int line) {
+                                    uint16_t self_wire, SwVal *args, unsigned nargs, SwCaptureUpdates *updates, int direct, int line) {
     if (!m->nonisolated) sw_check_class_isolation(p, cd, line);
     if (m->main_actor && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "method '%s.%s' requires main actor isolation", cd->name, m->name);
@@ -1172,19 +1172,30 @@ static SwVal sw_invoke_class_method(SwiftParser *p, SwClass *cd, SwFunc *m,
         }
     }
     uint16_t target = WIRE_NONE;
-    if (cd->has_children) {
+    if (!direct && (cd->has_children || cd->view_dealloc)) {
         uint16_t tag = WIRE_NONE;
         for (int i = 0; i < p->class_count; i++) {
             SwClass *child = &p->classes[i];
-            if (child->swift_parent != cd->type_id) continue;
+            if (cd->view_dealloc) {
+                int ancestor = child->view_parent;
+                while (ancestor && ancestor != cd->type_id)
+                    ancestor = p->classes[p->types[ancestor].ref].view_parent;
+                if (!ancestor) continue;
+            } else if (child->swift_parent != cd->type_id) continue;
             int k = sw_class_method_index(child, m->name);
-            if (k < 0 || !child->method_override[k]) continue;
+            if (k < 0 || !child->method_override[k] || child->methods[k].core == m->core) continue;
             if (target == WIRE_NONE) {
-                tag = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), self_wire, WIRE_NONE, WIRE_NONE, (cd->class_tag - 1) * 8);
+                if (cd->view_dealloc) {
+                    uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), self_wire, WIRE_NONE, WIRE_NONE, 0);
+                    tag = sw_call_import(p, cf_objc_extern("object_getClass", '@', "@"), &obj, 1);
+                } else tag = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), self_wire, WIRE_NONE, WIRE_NONE, (cd->class_tag - 1) * 8);
                 target = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, m->core);
             }
             uint16_t override = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, child->methods[k].core);
-            uint16_t match = sw_compare(CC_EQ, tag, sw_const(child->type_id));
+            uint16_t expected = cd->view_dealloc ?
+                sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(child->objc_class_off), WIRE_NONE, WIRE_NONE, 0) :
+                sw_const(child->type_id);
+            uint16_t match = sw_compare(CC_EQ, tag, expected);
             target = sw_node(OP_MUX, FLAG_PURE, 0, override, target, match, 0);
         }
     }
@@ -1220,14 +1231,14 @@ SwVal sw_class_subscript(SwiftParser *p, SwVal base, int write, int line) {
         sw_class_subscript_setter(&setter, m);
         m = &setter;
     }
-    return sw_invoke_class_method(p, cd, m, base.w[0], args, write ? 2 : 1, NULL, line);
+    return sw_invoke_class_method(p, cd, m, base.w[0], args, write ? 2 : 1, NULL, 0, line);
 }
 
-SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
-                                  uint16_t self_wire, int line) {
+static SwVal sw_class_call_impl(SwiftParser *p, SwClass *cd, SwFunc *m,
+                                uint16_t self_wire, int direct, int line) {
     /* Dispatch AppKit overrides through the concrete Objective-C class,
      * including calls made through a Swift superclass reference. */
-    if (cd->view_dealloc) {
+    if (!direct && cd->view_dealloc) {
         for (SwClass *base = cd; base; base = base->view_parent ? &p->classes[p->types[base->view_parent].ref] : NULL) {
             for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
                 if (!base->view_overrides[i] || strcmp(m->name, sw_view_names[i])) continue;
@@ -1246,7 +1257,11 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
                              m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, cd->method_labels[m - cd->methods], labels, args, nargs, line);
     } else if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
-    return sw_invoke_class_method(p, cd, m, self_wire, args, nargs, &updates, line);
+    return sw_invoke_class_method(p, cd, m, self_wire, args, nargs, &updates, direct, line);
+}
+
+SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m, uint16_t self_wire, int line) {
+    return sw_class_call_impl(p, cd, m, self_wire, 0, line);
 }
 
 static SwVal sw_pack_array_items(SwiftParser *p, int type, int elem, SwVal *items, unsigned n, int line) {
@@ -5093,6 +5108,15 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             sw_expect_sym(p, ".");
             SwToken method = p->lex.t;
+            int parent = p->classes[p->types[p->type_scope].ref].view_parent;
+            if (parent && !sw_view_update_name(method.text)) {
+                SwClass *base = &p->classes[p->types[parent].ref];
+                int index = sw_class_method_index(base, method.text);
+                if (index >= 0 && !base->methods[index].is_getter) {
+                    sw_next(&p->lex);
+                    return sw_class_call_impl(p, base, &base->methods[index], sw_read_slot(self->slots[0]), 1, line);
+                }
+            }
             if (p->classes[p->types[p->type_scope].ref].appkit_controller == SW_VIEW_CONTROLLER) {
                 if (strcmp(method.text, "viewDidAppear")) sw_die(line, "expected super.viewDidAppear()");
             }
@@ -6966,7 +6990,7 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
             if (match) {
                 p->lex = look;
                 SwVal args[16] = {item};
-                return sw_invoke_class_method(p, cd, match, sw_read_var(p, self).w[0], args, 1, NULL, line);
+                return sw_invoke_class_method(p, cd, match, sw_read_var(p, self).w[0], args, 1, NULL, 0, line);
             }
         }
     }

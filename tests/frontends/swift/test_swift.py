@@ -6671,7 +6671,34 @@ _ = board.setString("test", forType: .string)
 print(TerminalDrop.canRead(board), TerminalDrop.pasteboardTypes.count == NSBitmapImageRep.imageTypes.count + NSFilePromiseReceiver.readableDraggedTypes.count + 3)
 board.releaseGlobally()
 """
+    viewdispatch = r"""
+import AppKit
+class Base: NSView {
+    func accepts(_ name: String, explicit: Bool) -> Bool { return explicit && name == "link" }
+    func check() -> Bool { return accepts("link", explicit: true) }
+}
+class Mid: Base {}
+class Pane: Mid {
+    var enabled = false
+    override func accepts(_ name: String, explicit: Bool) -> Bool {
+        return enabled && super.accepts(name, explicit: explicit)
+    }
+}
+final class Child: Pane {}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let pane = Child(frame: .zero)
+    let base: Base = pane
+    print(base.check(), base.accepts("link", explicit: true))
+    pane.enabled = true
+    print(base.check(), base.accepts("other", explicit: true))
+    let original = Base(frame: .zero)
+    print(original.check())
+} }
+Test.run()
+"""
     cases = [
+        ("viewdispatch", viewdispatch, "false false\ntrue false\ntrue\n"),
         ("pbdrop", pbdrop, "false\ntrue true\n"),
         ("pbfind", pbfind, "true\ncafé\ntrue\n"),
         ("pbread", pbread, "true\ntrue\npublic.utf8-plain-text\n"),
