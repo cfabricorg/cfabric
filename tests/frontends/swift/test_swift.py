@@ -1663,6 +1663,18 @@ print(item.status)
     assert r.returncode != 0 and "setter for 'status' is private" in r.stderr, r.stderr
 
 def check_class_enum():
+    source = """final class Policy {
+    private var style: Style = .sound
+    var current: Style { style }
+    var count = 1
+}
+enum Style { case none, sound }
+let policy = Policy()
+print(policy.current == .sound, policy.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true 1\n", (r.stdout, r.stderr)
+
     source = """final class Job {
     enum State: String {
         case ready

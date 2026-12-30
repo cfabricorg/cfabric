@@ -4317,7 +4317,16 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
     p->type_scope = cd->type_id;
     for (int i = cd->has_init ? -1 : 0; i < cd->nmethods; i++) {
         SwFunc *m = i < 0 ? &cd->init : &cd->methods[i];
-        if (m->is_getter) continue;
+        if (m->is_getter) {
+            if (m->ret_type < 0) {
+                p->lex.pos = m->body_pos;
+                p->lex.line = m->body_line;
+                p->lex.t = m->body_tok;
+                sw_expect_sym(p, ":");
+                m->ret_type = sw_parse_type(p);
+            }
+            continue;
+        }
         p->lex.pos = m->body_pos;
         p->lex.line = m->body_line;
         p->lex.t = m->body_tok;
@@ -5552,6 +5561,14 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
         p->lex.t = sites[i].t;
         if (sw_is_class(p, owner) && sw_accept_sym(p, ":")) {
             fields[i].type = sw_parse_type(p);
+            if (sw_accept_sym(p, "=")) {
+                sw_expect_sym(p, ".");
+                SwToken member = p->lex.t;
+                if (member.kind != SW_ID) sw_die(member.line, "expected enum case");
+                sw_resolve_enum_default(p, fields[i].type, &member);
+                SwClass *cd = &p->classes[p->types[owner].ref];
+                cd->defaults[i] = member.value;
+            }
             continue;
         }
         if (sw_is_class(p, owner) && p->lex.t.kind == SW_ID) {
@@ -5721,8 +5738,20 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             sw_named_type(p, p->lex.t.text) < 0 && strcmp(p->lex.t.text, "any")) {
             SwLexer look = p->lex;
             sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
+                SwLexer init = look;
+                sw_next(&init);
+                if (init.t.kind == SW_SYM && !strcmp(init.t.text, ".")) {
+                    sw_next(&init);
+                    if (init.t.kind != SW_ID) sw_die(line, "expected enum case");
+                    sw_next(&init);
+                    look = init;
+                    cd->default_mask |= UINT64_C(1) << fi;
+                }
+            }
             if (look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
-                (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "@") || !strcmp(look.t.text, "}")))) {
+                (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "@") ||
+                 !strcmp(look.t.text, "{") || !strcmp(look.t.text, "}")))) {
                 cd->deferred_fields[fi] = annotation;
                 p->lex = look;
                 return SW_TYPE_INVALID;
@@ -6102,6 +6131,13 @@ void sw_class_def(SwiftParser *p) {
                 SwFunc *getter = &cd->methods[cd->nmethods++];
                 sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
                 getter->is_getter = 1;
+                if (ftype < 0) {
+                    SwSave *site = &cd->deferred_fields[cd->nfields];
+                    getter->body_pos = site->pos;
+                    getter->body_line = site->line;
+                    getter->body_tok = site->t;
+                    *site = (SwSave){0};
+                }
                 SwLexer look = p->lex;
                 sw_next(&look);
                 if (look.t.kind == SW_ID && !strcmp(look.t.text, "get")) {
@@ -6116,6 +6152,7 @@ void sw_class_def(SwiftParser *p) {
                         effects |= SW_THROWS;
                         sw_next(&p->lex);
                     }
+                    if (effects && ftype < 0) sw_die(fline, "effectful getter needs a known return type");
                     if (effects) getter->ret_type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, ftype);
                     sw_skip_block(p);
                     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "set")) {
