@@ -4130,6 +4130,23 @@ print(tools.count, tools[0].run(), tools[1].run(), tools[2].run())
 
 
 def check_float_examples():
+    vertex = """struct GlyphVertex {
+    var position: SIMD2<Float>
+    var texCoord: SIMD2<Float>
+    var color: SIMD4<Float>
+}
+func make(_ x: Float) -> GlyphVertex {
+    return GlyphVertex(position: SIMD2<Float>(x, x + 1), texCoord: SIMD2<Float>(0, 1), color: SIMD4<Float>(1, 0, 0, 1))
+}
+var vertex = make(2)
+vertex.position.y = 5
+print(vertex.position.x == 2, vertex.position.y == 5, vertex.texCoord.y == vertex.color.w, vertex.color.z == 0)
+"""
+    r = compiler("--lang=swift", "-e", vertex)
+    assert r.returncode == 0 and r.stdout == "true true true true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", vertex.replace("SIMD2<Float>", "SIMD2<Int>"))
+    assert r.returncode != 0 and "Float SIMD lanes" in r.stderr, r.stderr
+
     check_programs(
         ("float", r"""func embeddings() async throws -> [[Float]] {
     let v: [[Float]] = [[1.5, 2], [3.25, -0.5]]

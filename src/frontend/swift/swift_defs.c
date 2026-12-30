@@ -1493,6 +1493,7 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
         for (int i = 0; i < gt->ntypes; i++)
             if (!strcmp(token.text, gt->tnames[i])) return sw_parse_type(p);
     }
+    if (sw_float_vector_width(p, token.text)) return sw_parse_type(p);
     int template_alias = 0;
     if (look.t.kind == SW_SYM && !strcmp(look.t.text, "<"))
         for (int i = 0; i < p->module_alias_count; i++)

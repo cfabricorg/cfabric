@@ -1183,6 +1183,36 @@ void sw_tuple_label(SwiftParser *p, char labels[][48], int index) {
     sw_next(&p->lex);
 }
 
+int sw_float_vector_width(SwiftParser *p, const char *name) {
+    int width = !strcmp(name, "SIMD2") ? 2 : !strcmp(name, "SIMD4") ? 4 : 0;
+    return width && !sw_gen_type_find(p, name) && sw_named_type(p, name) < 0 ? width : 0;
+}
+
+/* Model lane access as ordinary Swift value fields. This is the compiler's
+ * internal flattened representation, independent of Metal buffer packing. */
+int sw_float_vector_type(SwiftParser *p, int width, int line) {
+    sw_expect_sym(p, "<");
+    if (sw_parse_type(p) != SW_TYPE_FLOAT) sw_die(line, "expected Float SIMD lanes");
+    sw_expect_sym(p, ">");
+    const char *name = width == 2 ? "SIMD2<Float>" : "SIMD4<Float>";
+    SwStruct *sd = sw_struct_find(p, name);
+    if (sd) return sd->type_id;
+    if (p->struct_count == SW_MAX_STRUCTS) sw_die(line, "too many structs");
+    int idx = p->struct_count++;
+    sd = &p->structs[idx];
+    memset(sd, 0, sizeof(*sd));
+    cf_str_copy(sd->name, sizeof(sd->name), name);
+    sd->type_id = sw_type_intern(p, SW_T_STRUCT, idx, 0);
+    sd->equatable = 1;
+    sd->nfields = sd->total_nvals = width;
+    for (int i = 0; i < width; i++) {
+        sd->fields[i].name[0] = "xyzw"[i];
+        sd->fields[i].type = SW_TYPE_FLOAT;
+        sd->field_off[i] = i;
+    }
+    return sd->type_id;
+}
+
 static int sw_tuple_layout(SwiftParser *p, const int *types, char labels[][48], int n, int line) {
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
@@ -1648,6 +1678,11 @@ int sw_parse_base_type(SwiftParser *p) {
             int value = sw_parse_type(p);
             sw_expect_sym(p, ">");
             t = sw_type_intern(p, SW_T_KEY_PATH, root, value);
+            resolved = 1;
+        }
+        int lanes = resolved ? 0 : sw_float_vector_width(p, name);
+        if (lanes) {
+            t = sw_float_vector_type(p, lanes, line);
             resolved = 1;
         }
         if (!resolved && !strcmp(name, "Result") && p->lex.t.kind == SW_SYM &&

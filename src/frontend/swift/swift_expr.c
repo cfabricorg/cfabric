@@ -5696,6 +5696,18 @@ SwVal sw_primary(SwiftParser *p) {
             }
             sw_qualify_type(p, tok.text, sizeof(tok.text));
         }
+        int lanes = sw_float_vector_width(p, tok.text);
+        if (lanes && !sw_find_var(p, tok.text)) {
+            int type = sw_float_vector_type(p, lanes, line);
+            SwVal vector = {.type = type, .n = lanes};
+            sw_expect_sym(p, "(");
+            for (int i = 0; i < lanes; i++) {
+                if (i) sw_expect_sym(p, ",");
+                vector.w[i] = sw_convert(p, sw_typed_expr(p, SW_TYPE_FLOAT), SW_TYPE_FLOAT, line).w[0];
+            }
+            sw_expect_sym(p, ")");
+            return vector;
+        }
         /* S8c: generic type construction and generic enum cases. */
         SwGenericType *gtype = sw_gen_type_find(p, tok.text);
         if (gtype && !sw_find_var(p, tok.text)) {
