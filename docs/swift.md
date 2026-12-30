@@ -86,9 +86,13 @@ name such as `Tools.View` outside the enclosing type. Static methods and
 initializers can use the short name inside it.
 Concrete enums, classes and structs support static functions and read-only
 computed properties such as `static var next: Int { current + 1 }`. Each
-read evaluates the getter. Stored mutable static properties and setters
-are unsupported. The same types support
-`static let` constants with integer, Double, Boolean and plain string literals,
+read evaluates the getter. On native targets, main actor isolation permits
+stored static Boolean flags initialized with literals, empty typed arrays
+and empty typed dictionaries. Structs and enums outside the main actor can
+use `nonisolated(unsafe) static var` with a string literal. The caller must
+serialize access to that storage. Computed setters remain unsupported.
+The same types support `static let` constants with integer ranges, integer,
+Double, Boolean and plain string literals,
 integer and string arrays, string-to-string dictionaries and direct constructors such as `static let shared = Store()`.
 Typed array literals can contain constructors and sibling constants, including
 arrays of structs declared in later files. Trailing commas are accepted.
@@ -341,7 +345,15 @@ runs the object. The broader framework tests live in
   initializer do not establish that AppKit can instantiate the subclass
   from a nib. Swift view subclasses can inherit fields and methods from a
   Swift-defined view, forward frame and coder initializers, and override
-  supported AppKit callbacks. General Swift virtual methods are unsupported.
+  supported AppKit callbacks. If neither class defines an initializer,
+  frame construction initializes stored defaults in both classes.
+  Views support `didSet` on `isHidden` and an optional event argument to
+  `acceptsFirstMouse(for:)`. General Swift virtual methods on views are unsupported.
+* Swift subclasses of NSWindowController can call `super.init(window:)`.
+  NSViewController subclasses can call `super.init(nibName: nil, bundle: nil)`,
+  assign `view` in `loadView()` and override `viewDidAppear()`. These controller
+  subclasses require explicit initialization. Their coder initializer is
+  limited to a `fatalError` path.
 * NSEvent supports key codes, repeat state and optional character strings.
   The key event factory accepts key-down and key-up events with
   `NSEvent.ModifierFlags` and a nil graphics context. The same option set
