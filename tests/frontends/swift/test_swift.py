@@ -5661,7 +5661,26 @@ let palette = Palette()
 palette.foreground = NSColor.white
 print(palette.changes, palette.foreground.alphaComponent == 1, palette.selected.greenComponent > 0.6, palette.ink.alphaComponent == 1)
 """
+    ideinit = r"""
+import AppKit
+final class Surface: NSView {
+    var count = 0
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    func stop() { print(count) }
+    isolated deinit { stop() }
+}
+enum Test {
+    @MainActor static func run() {
+        let surface = Surface(frame: CGRect.zero)
+        surface.count = 42
+        print("ready")
+    }
+}
+Test.run()
+"""
     cases = [
+        ("ideinit", ideinit, "ready\n42\n"),
         ("colors", colors, "1 true true true\n"),
         ("lifecycle", lifecycle, "15 true true\n"),
         ("inherited", inherited, "5 5 30\n3\n"),

@@ -6716,6 +6716,13 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "class"))
             sw_die(p->lex.line, "expected a nested class after final");
     }
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "isolated")) {
+        /* Main-actor classes already emit isolated teardown by default. */
+        if (!cd->main_actor) sw_die(p->lex.line, "isolated deinit requires a main actor class");
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "deinit"))
+            sw_die(p->lex.line, "expected deinit after isolated");
+    }
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated")) {
         sw_next(&p->lex);
         sw_access_modifier(p);
