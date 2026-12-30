@@ -1041,6 +1041,23 @@ typedef struct {
     int fold, ready;
 } Query;
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+/* Keep the two streams and four probe bytes invariant across the
+ * loop. On a miss return the start of the untested scalar tail. */
+static size_t probe_either(const char *p, const char *q, size_t n,
+                           unsigned a, unsigned b, unsigned c, unsigned d) {
+    size_t off = 0;
+    while (n-off >= 64) {
+        unsigned i = __builtin_cf_first_pair64(p+off, q+off, a, b, c, d);
+        if (i < 64) return off+i;
+        off += 64;
+    }
+    while (n-off >= 16) {
+        unsigned i = __builtin_cf_first_pair16(p+off, q+off, a, b, c, d);
+        if (i < 16) return off+i;
+        off += 16;
+    }
+    return off;
+}
 /* Both probes are relative to the beginning of each candidate.
  * The last partial vector goes to the ordinary matcher unchanged. */
 static const char *skip_prefixes(CfReShift *plan, const char *p, const char *end) {
@@ -1048,17 +1065,8 @@ static const char *skip_prefixes(CfReShift *plan, const char *p, const char *end
     const unsigned char *a = plan->head, *b = plan->tail;
     unsigned a0 = a[0], b0 = b[0], a1 = a[1], b1 = b[1];
     if (plan->branches == 2) {
-        while ((size_t)(end-p) >= 64+off) {
-            unsigned i = __builtin_cf_first_pair64(p+left, p+off, a0, b0, a1, b1);
-            if (i < 64) return p+i;
-            p += 64;
-        }
-        while ((size_t)(end-p) >= 16+off) {
-            unsigned i = __builtin_cf_first_pair16(p+left, p+off, a0, b0, a1, b1);
-            if (i < 16) return p+i;
-            p += 16;
-        }
-        return p;
+        if ((size_t)(end-p) <= off) return p;
+        return p+probe_either(p+left, p+off, end-p-off, a0, b0, a1, b1);
     }
     unsigned a2 = a[2], b2 = b[2];
     if (plan->branches == 3) {
@@ -1130,15 +1138,11 @@ static const char *find_pair(CfReShift *plan, const char *p, const char *end) {
     uint64_t a = plan->first[0], b = plan->second[0];
     uint64_t c = plan->first[1], d = plan->second[1];
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
-    while (end-p >= 65) {
-        unsigned i = __builtin_cf_first_pair64(p, p+1, a, b, c, d);
-        if (i < 64) return p+i;
-        p += 64;
-    }
-    while (end-p >= 17) {
-        unsigned i = __builtin_cf_first_pair16(p, p+1, a, b, c, d);
-        if (i < 16) return p+i;
-        p += 16;
+    if (end-p >= 17) {
+        size_t n = end-p-1;
+        size_t off = probe_either(p, p+1, n, a, b, c, d);
+        if (off < (n & ~(size_t)15)) return p+off;
+        p += off;
     }
 ) "#else\n" MPL_C(
     uint64_t ones = 0x0101010101010101ULL;
@@ -1183,6 +1187,24 @@ static V count_line_pairs(CfReDfa *d, CfReShift *plan, const char *p, const char
         const char *pair = find_pair(plan, nl, end);
         if (!pair) break;
         p = pair+1;
+    }
+    return hits;
+}
+/* A failed flank only rules out this occurrence. Keep overlapping
+ * keys and later matches on the same line in play. */
+static V count_flanked(CfReShift *plan, const char *p, const char *end, Collector *out) {
+    const char *base = p;
+    size_t len = plan->key_len;
+    V hits = 0;
+    while ((size_t)(end-p) >= len+2) {
+        const char *hit = find_probed(p+1, end-p-2, (const char *)plan->key, len,
+                                      plan->probe_a, plan->probe_b);
+        if (!hit) break;
+        if ((plan->last[(unsigned char)hit[-1]] & 1) &&
+            (plan->last[(unsigned char)hit[len]] & 2)) {
+            hits++;
+            p = finish_match(out, base, hit+len+1, end);
+        } else p = hit;
     }
     return hits;
 }
@@ -1251,6 +1273,8 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
         return count_literal(p, end, lit->text, lit->len, lit->probe_a, lit->probe_b, out);
     }
     CfReDfa *d = cache->d;
+    if (!invert && !cache->literal && shift->flanked)
+        return count_flanked(shift, p, end, out);
     if (MPL_WORD_SEARCH && !invert && !cache->literal && shift->line_pairs)
         return count_line_pairs(d, shift, p, end, out);
     if (!cache->literal && shift->skip_middle)

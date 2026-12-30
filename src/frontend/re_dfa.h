@@ -257,7 +257,7 @@ typedef struct {
     uint64_t first[2], second[2];
     unsigned distance, branches, offset;
     unsigned char head[4], tail[4];
-    bool skip_middle, line_pairs, local;
+    bool skip_middle, line_pairs, local, flanked;
     uint8_t loop[128], last[256];
 } CfReShift;
 
@@ -338,13 +338,14 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
 /* Find a literal present in every match. Adjacent positions in the
  * source need not be adjacent in the input, e.g. a+b or a(x)?b.
  * Extend the key only through a single mandatory successor. */
-static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReSequence seq) {
+static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReSequence seq, bool unanchored) {
     uint64_t seen = 0, multi = 0;
     for (unsigned c = 0; c < 256; c++) {
         multi |= seen & r->bytes[c];
         seen |= r->bytes[c];
     }
     uint64_t fixed = seq.required & seen & ~multi & ~r->bytes['\n'];
+    uint64_t literals = fixed;
     unsigned char run[8];
     unsigned len = 0;
     uint64_t next = 0;
@@ -374,6 +375,20 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
             if (n == 2) { out->pairs = 1; break; }
         }
     }
+
+    /* For class+ literal class+ one byte on either side suffices.
+     * All inner atoms must be the fixed key. Only the outer atoms
+     * may repeat, and neither may consume a record separator. */
+    len = out->key_len;
+    if (!unanchored || len < 2 || out->pairs || r->atoms != len+2 || r->bytes[10]) return;
+    uint64_t last = UINT64_C(1) << (len+1);
+    if (literals != last-2 || seq.required != (last << 1)-1 ||
+        (r->follow[0] & ~UINT64_C(1)) != 2 || (r->follow[len+1] & ~last)) return;
+    for (unsigned i = 1; i <= len; i++)
+        if (r->follow[i] != (UINT64_C(1) << (i+1))) return;
+    for (unsigned c = 0; c < 256; c++)
+        out->last[c] = (r->bytes[c] & 1) | ((r->bytes[c] & last) ? 2 : 0);
+    out->flanked = true;
 }
 
 static inline void cf_re_pack_shift(CfReShift *out, const CfReParser *r, CfReSequence seq) {
@@ -454,6 +469,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->skip_middle = false;
         shift->line_pairs = false;
         shift->local = false;
+        shift->flanked = false;
         shift->starts = 0;
         shift->key_len = 0;
         shift->pairs = 0;
@@ -461,7 +477,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         if (!d->anchored && !d->end && seq.min_len && memchr(pattern, '|', len))
             cf_re_pack_shift(shift, &r, seq);
         if ((options & CF_RE_BYTES) && seq.required)
-            cf_re_required_key(shift, &r, seq);
+            cf_re_required_key(shift, &r, seq, !d->anchored && !d->end);
         cf_re_probe(shift->key, shift->key_len, &shift->probe_a, &shift->probe_b);
         if ((options & CF_RE_BYTES) && !d->anchored && shift->key_len < 2 && !shift->pairs)
             cf_re_prefix_pairs(shift, &r, seq);

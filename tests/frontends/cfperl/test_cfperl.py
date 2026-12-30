@@ -611,6 +611,21 @@ def check(tmp):
     scalar_search = Path(tmp) / "grep-scalar"
     r = compiler("--exe", "--no-simd", "-o", scalar_search, examples / "grep.pl")
     assert r.returncode == 0, r
+    # Failed flanks must preserve overlapping keys and later matches.
+    # Include edge repetitions, inner loops, LF, and an unterminated tail.
+    rows = [b"->a", b"a->", b"x->1 a->b", b"x->y->z", b"aaaaab", b"xaaa7",
+            b"z--->q", b"1abc9", b"b->", b"y", b"xx->yy"]
+    rows += [b"!" * i + b"x->1 a->b" for i in range(128)]
+    (corpus / "flanks").write_bytes(b"\n".join(rows))
+    for pat in ("[a-z]+->[a-z]+", "[a-z]aa[0-9]", "[0-9]abc[0-9]", "[a-z]-+>[a-z]",
+                "^[a-z]+->[a-z]+", "[a-z]->[a-z]$", r"[a-z]->[a-z\n]"):
+        expected = b"".join(f"flanks:{i}:".encode() + s + b"\n"
+                            for i, s in enumerate(rows, 1)
+                            if re.search(pat.encode(), s + (b"\n" if i < len(rows) else b"")))
+        for binary in (search, scalar_search):
+            r = subprocess.run([binary, "-n", pat, "flanks"], cwd=corpus, capture_output=True, timeout=10)
+            assert (r.returncode, r.stdout, r.stderr) == (0, expected, b""), pat
+            count += 1
     # Anchored probes must include the first record, adjacent starts,
     # false positives, a dense block and a final line without LF.
     anchored = [b"static a", b"extern b", b"", b"xstatic c", b"error d"]
