@@ -3389,6 +3389,21 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    coordinates = r"""
+final class Coordinates {
+    var x, y, base: Int
+    var first, second: Int?
+    init() {
+        self.x = 2
+        self.y = 3
+        self.base = 4
+    }
+}
+let item = Coordinates()
+print(item.x, item.y, item.base, item.first == nil, item.second == nil)
+"""
+    r = compiler("--lang=swift", "-e", coordinates)
+    assert r.returncode == 0 and r.stdout == "2 3 4 true true\n", (r.stdout, r.stderr)
     style = r"""
 struct Style {
     let flag: Bool

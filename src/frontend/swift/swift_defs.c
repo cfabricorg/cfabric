@@ -6556,7 +6556,22 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             sw_next(&p->lex);
             if (sw_class_field_index(cd, fname) >= 0 || sw_class_method_index(cd, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
-            int ftype = sw_reference_field_type(p, cd, NULL, cd->nfields, fline, is_let);
+            char more[SW_MAX_CLASS_FIELDS][48];
+            int count = 0;
+            while (sw_accept_sym(p, ",")) {
+                if (cd->nfields + count + 1 >= SW_MAX_CLASS_FIELDS)
+                    sw_die(fline, "too many fields in class '%s'", cd->name);
+                if (p->lex.t.kind != SW_ID) sw_die(fline, "expected a field name");
+                cf_str_copy(more[count++], sizeof(more[0]), p->lex.t.text);
+                sw_next(&p->lex);
+            }
+            int ftype;
+            if (count) {
+                sw_expect_sym(p, ":");
+                ftype = sw_parse_type(p);
+                if (p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "=") || !strcmp(p->lex.t.text, "{")))
+                    sw_die(fline, "grouped fields require a shared type without an initializer");
+            } else ftype = sw_reference_field_type(p, cd, NULL, cd->nfields, fline, is_let);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
                 if (is_let) sw_die(fline, "computed property requires var");
@@ -6616,6 +6631,15 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             cd->fields[fi].private_set = setter == SW_SET_PRIVATE;
             if (setter == SW_SET_FILE) cd->fields[fi].setter_file = sw_source_file(fline);
             cd->deferred_fields[fi].t.line = fline;
+            for (int j = 0; j < count; j++) {
+                if (sw_class_field_index(cd, more[j]) >= 0 || sw_class_method_index(cd, more[j]) >= 0)
+                    sw_die(fline, "duplicate field '%s'", more[j]);
+                int next = cd->nfields++;
+                cd->fields[next] = cd->fields[fi];
+                strcpy(cd->fields[next].name, more[j]);
+                cd->deferred_fields[next].t.line = fline;
+                if (cd->default_mask & (UINT64_C(1) << fi)) cd->default_mask |= UINT64_C(1) << next;
+            }
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
             int dline = p->lex.t.line;
@@ -8158,6 +8182,10 @@ void sw_class_functions(SwiftParser *p) {
             if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
             SwToken field = p->lex.t;
             sw_next(&p->lex);
+            while (sw_accept_sym(p, ",")) {
+                if (p->lex.t.kind != SW_ID) sw_die(field.line, "expected a field name");
+                sw_next(&p->lex);
+            }
             int fi = sw_class_field_index(cd, field.text);
             if (fi >= 0 && cd->field_core[fi]) {
                 sw_emit_field_expression(p, cd->field_core[fi], cd->fields[fi].type, field.line);
