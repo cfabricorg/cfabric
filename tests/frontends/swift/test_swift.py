@@ -6029,6 +6029,28 @@ print(item.get(), item.get())
 """
         r = compiler("--lang=swift", "-e", generic_lock)
         assert r.returncode == 0 and r.stdout == "42 42\n", (r.stdout, r.stderr)
+        view_draw = r"""
+import AppKit
+final class Caret: NSView {
+    var matched = false
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func draw(_ rect: NSRect) {
+        matched = rect.origin.x == 1 && rect.origin.y == 2 && rect.size.width == 3 && rect.size.height == 4
+    }
+}
+enum Test {
+    @MainActor static func run() {
+        let caret = Caret(frame: CGRect.zero)
+        let view: NSView = caret
+        view.draw(CGRect(origin: CGPoint(x: 1, y: 2), size: CGSize(width: 3, height: 4)))
+        print(caret.matched)
+    }
+}
+Test.run()
+"""
+        r = compiler("--lang=swift", "-e", view_draw)
+        assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)
