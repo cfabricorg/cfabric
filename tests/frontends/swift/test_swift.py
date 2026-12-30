@@ -3642,6 +3642,21 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    nestedalias = r"""
+struct DataTable {
+    typealias Range = Util.LH
+    static let spans: [Range] = [Range(lo: 1, hi: 42)]
+}
+struct Util {
+    struct LH {
+        var lo: UInt32
+        var hi: UInt32
+    }
+}
+print(DataTable.spans[0].hi)
+"""
+    r = compiler("--lang=swift", "-e", nestedalias)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     dotinit = r"""
 struct Options {
     let width: Int

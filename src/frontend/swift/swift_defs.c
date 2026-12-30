@@ -202,8 +202,8 @@ void sw_parse_typealias(SwiftParser *p, int *naliases,
     SwGenericType *gt = p->generic_type_decl >= 0 ? &p->gen_types[p->generic_type_decl] : NULL;
     int member = gt && naliases == &gt->naliases && look.t.kind == SW_SYM && !strcmp(look.t.text, "<");
     SwStruct *sd = sw_is_struct(p, p->type_scope) ? &p->structs[p->types[p->type_scope].ref] : NULL;
-    if (sd && naliases == &sd->naliases && look.t.kind == SW_SYM && !strcmp(look.t.text, ".") &&
-        (sw_enum_find(p, p->lex.t.text) || sw_struct_find(p, p->lex.t.text) || sw_class_find(p, p->lex.t.text))) {
+    if (sd && naliases == &sd->naliases && p->lex.t.kind == SW_ID &&
+        look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
         types[idx] = sw_stored_type(p, &sd->deferred_aliases[idx], aname);
     } else if ((member || naliases == &p->module_alias_count) && p->lex.t.kind == SW_ID &&
         sw_named_type(p, p->lex.t.text) < 0 && (bare || !sw_gen_type_find(p, p->lex.t.text)) &&

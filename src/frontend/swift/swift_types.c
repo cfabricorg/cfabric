@@ -1807,7 +1807,7 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, SW_T_UNMANAGED, 0, object);
             resolved = 1;
         }
-        if (!resolved && (!strcmp(name, "Range") || !strcmp(name, "ClosedRange"))) {
+        if (!resolved && (!strcmp(name, "Range") || !strcmp(name, "ClosedRange")) && sw_lexical_alias(p, name) < 0) {
             sw_expect_sym(p, "<");
             int bound = sw_parse_type(p);
             if (bound != SW_TYPE_INT && bound != SW_TYPE_DOUBLE && bound != SW_TYPE_FLOAT &&
