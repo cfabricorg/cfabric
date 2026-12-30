@@ -7320,6 +7320,7 @@ void sw_access_modifier(SwiftParser *p) {
             discardable = 1;
             sw_next(&look);
             p->lex = look;
+            while (sw_declaration_metadata(p)) {}
         }
     }
     if (!discardable && p->lex.t.kind != SW_ID) return;

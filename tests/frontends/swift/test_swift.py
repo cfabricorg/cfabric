@@ -12625,6 +12625,7 @@ def check_discardable_result():
     source = """struct Workspace {
     private(set) var selected: Int
     @discardableResult
+    @inline(__always)
     public mutating func selectChat(id: Int) -> Bool {
         self.selected = id
         return true
