@@ -136,6 +136,15 @@ Run `make bench-cfperl-readme` to [add or refresh a machine](doc/cfperl-benchmar
 
 <!-- CFPERL-BENCH:END -->
 
+### Complex regexes across datasets
+
+[Full results and reproduction steps](doc/cfgrep-complex.md) cover 22
+patterns on C source, HTTP access logs, JSON events and CSV payments.
+On the 96 MiB JSON file on macOS, `"level":"(INFO|WARN|ERROR|FATAL)"`
+matched every record. bgrep took **27.07 ns per line** and cfgrep took
+**36.84 ns per line**. The tables include previous cfgrep timings and
+the Linux ARM64 Docker results.
+
 ## Documentation map
 
 | Area | Read |
