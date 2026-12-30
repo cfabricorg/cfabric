@@ -5194,7 +5194,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&look);
             if (strcmp(look.t.text, "ModifierFlags")) return sw_key_event(p, line);
         }
-        if (p->imports_appkit && (!strcmp(tok.text, "NSView") || !strcmp(tok.text, "NSVisualEffectView") || !strcmp(tok.text, "NSScroller")) && !sw_find_var(p, tok.text)) {
+        if (p->imports_appkit && (!strcmp(tok.text, "NSView") || !strcmp(tok.text, "NSVisualEffectView") || !strcmp(tok.text, "NSScroller") || !strcmp(tok.text, "NSTextView")) && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             return sw_view_init(p, tok.text, line);
         }

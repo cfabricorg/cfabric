@@ -6140,7 +6140,28 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    textview = r"""
+import AppKit
+final class Caret: NSTextView {
+    var matched = false
+    override func draw(_ rect: NSRect) {
+        matched = rect.origin.x == 1 && rect.origin.y == 2 && rect.size.width == 3 && rect.size.height == 4
+    }
+}
+enum Test {
+    @MainActor static func run() {
+        _ = NSApplication.shared
+        let caret = Caret(frame: CGRect.zero)
+        let text: NSTextView = caret
+        let view: NSView = text
+        view.draw(CGRect(origin: CGPoint(x: 1, y: 2), size: CGSize(width: 3, height: 4)))
+        print(caret.matched)
+    }
+}
+Test.run()
+"""
     cases = [
+        ("textview", textview, "true\n"),
         ("finder", finder, "0\ntrue\ntrue\n-3\n-2\n"),
         ("command", command, "true\nfalse\n"),
         ("focus", focus, "true true true 3\n"),

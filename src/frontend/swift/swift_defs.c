@@ -6990,7 +6990,7 @@ static int sw_view_root(SwiftParser *p, const char *name) {
         }
     }
     for (int n = 0; n <= p->view_header_count; n++) {
-        if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView") || !strcmp(name, "NSScroller"))
+        if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView") || !strcmp(name, "NSScroller") || !strcmp(name, "NSTextView"))
             return sw_named_type(p, name);
         SwClass *known = sw_class_find(p, name);
         if (known) return known->view_dealloc ? known->view_base : -1;
