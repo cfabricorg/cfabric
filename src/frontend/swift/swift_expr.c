@@ -4928,7 +4928,9 @@ SwVal sw_primary(SwiftParser *p) {
                 int width = sw_type_nvals(p, part.type);
                 if (part.n != width) sw_die(line, "tuple element has the wrong shape");
                 if (width > SW_MAX_WIRES - out.n) sw_die(line, "tuple exceeds the flattened wire limit");
-                tps[n++] = part.type;
+                /* A tuple stores an independent array snapshot. Its type
+                 * does not depend on the source variable's capacity. */
+                tps[n++] = sw_is_array(p, part.type) ? sw_array_type(p, SW_TYPE_INT, line) : part.type;
                 part = sw_copy_aggregate_field(p, part, part.type, line);
                 for (int j = 0; j < width; j++) out.w[out.n++] = part.w[j];
                 if (n > 1 && !sw_accept_sym(p, ",")) break;

@@ -1410,10 +1410,6 @@ static int sw_tuple_layout(SwiftParser *p, const int *types, char labels[][48], 
 int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, int line) {
     if (n < 1 || n > SW_MAX_STRUCT_FIELDS)
         sw_die(line, "tuple arity out of range");
-    for (int i = 0; i < n; i++) {
-        if (sw_is_array(p, types[i]))
-            sw_die(line, "arrays in tuples are not in the S6a subset");
-    }
     return sw_tuple_layout(p, types, labels, n, line);
 }
 

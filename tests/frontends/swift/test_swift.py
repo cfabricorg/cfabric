@@ -12614,6 +12614,22 @@ print(Prefix.marker == "💡")
 
 
 def check_tuple_labels():
+    tuplearray = r"""
+typealias LineCacheEntry = (lineAsString: String, lineOffsets: [Int])
+func make(_ n: Int) -> LineCacheEntry {
+    var offsets = [n, 8]
+    let entry = (lineAsString: "line", lineOffsets: offsets)
+    offsets[0] = 9
+    return entry
+}
+let first = make(42)
+let second = make(12)
+print(first.lineAsString, first.lineOffsets.count, first.lineOffsets[0], second.lineOffsets[0])
+let pair = ([1, 2], 3)
+print(pair.0[1], pair.1)
+"""
+    r = compiler("--lang=swift", "-e", tuplearray)
+    assert r.returncode == 0 and r.stdout == "line 2 42 12\n2 3\n", (r.stdout, r.stderr)
     unit_callback = r"""
 typealias Handler = (Int) -> ()
 func announce(_ value: Int) { print(value) }
@@ -15232,8 +15248,6 @@ def run_fast_tier(s2_cases):
          "compound assignment requires a typed array element"),
         ("var a = [1, 2, 3]; print(a.count())",
          "array count is a property, not a method"),
-        ("let p = ([1, 2], 3); print(1)",
-         "arrays in tuples are not in the S6a subset"),
         ("var a = [1, 2]; a = [1, 2, 3]; print(a[0])",
          "array capacity mismatch in the S6a subset"),
         ("var a = [1, 2, 3]; print(a[1..<9])",
