@@ -309,7 +309,14 @@ A newline resets matching. The scanner can choose between a fixed
 subject, pattern and mode flags stay invariant within the test. Fixed
 strings containing LF still need record boundaries. ARM64 can invert a
 range test directly in its newline mask. Other inverted counts subtract
-positive hits from the record count.
+positive hits from the record count. For inverted literal output, the
+scanner forwards the records between positive matches in order.
+
+For an unanchored ASCII case-insensitive literal, two precomputed byte
+masks clear the case bit only at letter positions. NEON or SSE compares
+64 candidate starts per window. On little-endian targets, literals up
+to eight bytes can then be checked with one masked word load. Neither
+step needs a lowercased copy of the input.
 
 For plain searches and `-n`, a single worker can print directly. The
 scanner recognizes `chomp($s); print $prefix, $s, "\n";` with an optional

@@ -708,10 +708,12 @@ def check(tmp):
     # lines and handle both the first and the unterminated last record.
     rows = [b"", b"AbC", b"aBc", b"AbC[", b"abc.", b"[", b"\xff", b"123"]
     rows += [b"!" * i + b"aBC" for i in range(129)]
-    rows += [b"x" * 2200000, b"", b"[", b"abc"]
+    rows += [b"abc{", b"aBc[", b"abC" * 30, b"AbC_" + b"!" * 70, b"abc\x7f",
+             b"x" * 2200000, b"", b"[", b"abc"]
     (ranges / "modes").write_bytes(b"\n".join(rows))
     for options, pat in [(["-F"], "["), (["-F"], "abc."), (["-F"], "C\n"),
                          (["-F"], ""), (["-i"], "AbC"), (["-i"], "^abc$"),
+                         (["-i"], r"abc\["), (["-i"], "ABC_"), (["-i"], "abc" * 30),
                          (["-i"], "a[bB]c"), ([], "[0-9]+"), ([], "x"), ([], ".")]:
         regex = re.compile(re.escape(pat.encode()) if "-F" in options else pat.encode(),
                            re.I if "-i" in options else 0)

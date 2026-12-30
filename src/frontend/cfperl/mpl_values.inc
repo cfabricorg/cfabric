@@ -566,6 +566,8 @@ typedef struct {
     V pattern;
     CfReLiteral lit;
     int literal, mode, record_only;
+    unsigned char mask_a, mask_b;
+    uint64_t word, mask;
 } Pattern;
 enum { MATCH_FOLD = 1, MATCH_FIXED = 2 };
 static const char *compile_pattern(Pattern *cache, V pattern, int fold, CfReShift *shift) {
@@ -589,14 +591,32 @@ static const char *compile_pattern(Pattern *cache, V pattern, int fold, CfReShif
      * table in the worker arena only if this thread needs a DFA. Plain
      * literals borrow the pattern, even when longer than the table. */
     char *decoded = 0;
-    if (!fold && memchr(p, '\\', len)) {
+    if ((!fold || shift) && memchr(p, '\\', len)) {
         if (len > sizeof(cache->d->next)) decoded = take(len);
         else {
             if (!cache->d) cache->d = take(sizeof(CfReDfa));
             decoded = (char *)cache->d->next;
         }
     }
-    cache->literal = !fold && cf_re_literal_bytes(&cache->lit, p, len, decoded);
+    cache->literal = (!fold || shift) && cf_re_literal_bytes(&cache->lit, p, len, decoded);
+    if (fold && cache->literal) {
+        CfReLiteral *lit = &cache->lit;
+        const unsigned char *text = (const unsigned char *)lit->text;
+        if (!lit->len || lit->anchored || lit->end) cache->literal = 0;
+        else {
+            /* Only ASCII letters have a case bit. Never fold punctuation
+             * (e.g. '[' and '{') or high bytes by clearing bit 5. */
+            if (lit->len > 64) lit->probe_b = lit->len-1;
+            cache->mask_a = cf_re_ascii_letter(text[lit->probe_a]) ? 0xdf : 0xff;
+            cache->mask_b = cf_re_ascii_letter(text[lit->probe_b]) ? 0xdf : 0xff;
+            cache->mask = cache->word = 0;
+            for (size_t i = 0; i < lit->len && i < 8; i++) {
+                uint64_t mask = cf_re_ascii_letter(text[i]) ? 0xdf : 0xff;
+                cache->mask |= mask << (8*i);
+                cache->word |= (text[i] & mask) << (8*i);
+            }
+        }
+    }
     if (!cache->literal) {
         if (!cache->d) cache->d = take(sizeof(CfReDfa));
         const char *err = cf_re_compile_plan(cache->d, p, len, fold, CF_RE_BYTES, shift);
@@ -1420,6 +1440,74 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
     }
     return hits;
 }
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+static size_t probe_masked(const char *p, const char *q, size_t n,
+                           unsigned a, unsigned b, unsigned x, unsigned y) {
+    size_t off = 0;
+    while (n-off >= 64) {
+        unsigned i = __builtin_cf_masked_pair64(p+off, q+off, a, b, x, y);
+        if (i < 64) return off+i;
+        off += 64;
+    }
+    return off;
+}
+) "#endif\n" MPL_C(
+/* A folded literal keeps the input untouched. Reject 64 candidate
+ * starts at once, then verify short words with a single masked load.
+ * The scalar tail also handles unaligned matches near the block end. */
+static V count_folded(Pattern *cache, const char *p, const char *end, Collector *out) {
+    CfReLiteral *lit = &cache->lit;
+    const unsigned char *text = (const unsigned char *)lit->text;
+    size_t len = lit->len;
+    uint64_t mask = cache->mask, expected = cache->word;
+    if ((size_t)(end-p) < len) return 0;
+    const char *limit = end-len+1;
+    const char *base = p;
+    V hits = 0;
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+    unsigned left = lit->probe_a, right = lit->probe_b;
+    unsigned x = cache->mask_a, y = cache->mask_b;
+    unsigned a = text[left] & x, b = text[right] & y;
+) "#endif\n" MPL_C(
+    while (p < limit) {
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+        p += probe_masked(p+left, p+right, limit-p, a, b, x, y);
+        if (p == limit) break;
+) "#endif\n" MPL_C(
+        if (MPL_WORD_SEARCH && len <= 8 && end-p >= 8) {
+            uint64_t word;
+            memcpy(&word, p, 8);
+            if ((word & mask) != expected) { p++; continue; }
+        } else {
+            size_t i = 0;
+            while (i < len) {
+                unsigned c = (unsigned char)p[i];
+                if (c != text[i] && (!cf_re_ascii_letter(c) || (c ^ text[i]) != 32)) break;
+                i++;
+            }
+            if (i != len) { p++; continue; }
+        }
+        hits++;
+        p = finish_match(out, base, p+len, end);
+    }
+    return hits;
+}
+
+/* The positive scanner reports selected records in order. Forward the
+ * gaps to the original collector, without building a list of offsets. */
+typedef struct { Collector *out; const char *cursor; V hits; } Gaps;
+static void save_gap(void *ctx, const char *p, size_t n) {
+    Gaps *gap = ctx;
+    const char *s = gap->cursor;
+    while (s < p) {
+        const char *lf = memchr(s, 10, p-s);
+        const char *next = lf ? lf+1 : p;
+        gap->out->save(gap->out->array, s, next-s);
+        gap->hits++;
+        s = next;
+    }
+    gap->cursor = p+n;
+}
 static void prepare_query(Query *q) {
     CountPattern *shared = inherited_pattern;
     if (same_pattern(shared, q->pattern, q->fold))
@@ -1446,7 +1534,15 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
 ) "#endif\n" MPL_C(
     if (invert && !out)
         return count_lf(p, end) + (p < end && end[-1] != 10) - count_pattern(ctx, p, end, 0, 0);
+    if (invert && cache->literal && lit->len) {
+        Gaps gap = {out, p, 0};
+        Collector positive = {&gap, save_gap, 0};
+        count_pattern(ctx, p, end, 0, &positive);
+        save_gap(&gap, end, 0);
+        return gap.hits;
+    }
     if (!invert && cache->literal && lit->len) {
+        if (cache->mode == MATCH_FOLD) return count_folded(cache, p, end, out);
         if (lit->anchored || lit->end)
             return count_anchored(p, end, lit->text, lit->len, lit->anchored, lit->end, out);
         return count_literal(p, end, lit->text, lit->len, lit->probe_a, lit->probe_b, out);
