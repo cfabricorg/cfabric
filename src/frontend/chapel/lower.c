@@ -1515,8 +1515,19 @@ static Stmt *simd_store(Stmt *loop) {
 }
 
 static void cuda_matrix_dot(Parser *p, int weight, int input, const char *type, bool aligned) {
+    bool pipeline = p->options->async_tiles && aligned;
+    if (pipeline)
+        emit(p, "const unsigned *plane = (const unsigned *)(v%d+tile*ch_k)+cf_cuda_lane();\n"
+                "cf_cuda_mma_prefetch(plane,0);\n", weight);
     emit(p, "for (long long k=0; k<ch_k; k+=16) {\n");
-    if (g_cf.gpu_packed_mma) {
+    if (pipeline) {
+        emit(p, "unsigned page = k & 16;\n"
+                "if (k+16 < ch_k) {\n"
+                "cf_cuda_mma_prefetch(plane+(k+16)*8,page^16);\n"
+                "cf_cuda_mma_wait_next();\n"
+                "} else cf_cuda_mma_drain();\n"
+                "unsigned long long a01=cf_cuda_mma_pair(page), a23=cf_cuda_mma_pair(page+8);\n");
+    } else if (g_cf.gpu_packed_mma) {
         emit(p, "const unsigned *a=(const unsigned *)(v%d+tile*ch_k+k*16)+cf_cuda_lane();\n"
                 "unsigned long long a01=a[0]|((unsigned long long)a[32]<<32);\n"
                 "unsigned long long a23=a[64]|((unsigned long long)a[96]<<32);\n", weight);
@@ -1572,7 +1583,8 @@ static void cuda_matrix(Parser *p, Stmt *rows) {
     if (paired) {
         /* K is a multiple of 16 and each lane starts on an even column.
          * Select once per tile and preserve MMA rounding on shifted views. */
-        emit(p, "if (!((unsigned long long)v%d&7)) {\n", x->symbol->id);
+        emit(p, "if (!((unsigned long long)v%d&7)%s) {\n", x->symbol->id,
+             p->options->async_tiles ? " && cf_cuda_block_size() <= 256 && ch_k >= 32" : "");
         cuda_matrix_dot(p, weight, x->symbol->id, type, true);
         emit(p, "} else {\n");
     }
@@ -1720,6 +1732,10 @@ void ch_lower(Parser *p) {
                 "extern float cf_cuda_warp_sum(float);\n");
     if (grid && g_cf.target_arch == ARCH_CUDA && p->options->row_lanes)
         emit(p, "extern float %s(float);\n", group_sum(p));
+    if (grid && p->options->async_tiles)
+        emit(p, "extern void cf_cuda_mma_prefetch(const unsigned *, unsigned);\n"
+                "extern void cf_cuda_mma_wait_next(void); extern void cf_cuda_mma_drain(void);\n"
+                "extern unsigned long long cf_cuda_mma_pair(unsigned);\n");
     if (grid && g_cf.gpu_tensor_cores)
         emit(p, "extern void cf_cuda_mma_zero(void); extern float cf_cuda_mma_read(unsigned);\n"
                 "extern unsigned long long cf_cuda_load_f32x2(const float *);\n"

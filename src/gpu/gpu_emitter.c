@@ -1903,6 +1903,8 @@ void cf_gpu_emit_source(void) {
                 if (!strcmp(name, "malloc")) alloc = true;
                 if (!strcmp(name, "free")) release = true;
                 if (!strcmp(name, "tanhf") && sm < 75) sm = 75;
+                if ((!strcmp(name, "cf_cuda_mma_prefetch") || !strcmp(name, "cf_cuda_mma_pair")) &&
+                    s_ptx_shared_bytes < 8192) s_ptx_shared_bytes = 8192;
                 if (!strcmp(name, "cf_cuda_shared")) ptx_require_shared(i, false);
                 if (!strcmp(name, "cf_cuda_shared_bytes")) ptx_require_shared(i, true);
                 if (!strncmp(name, "cf_cuda_mma_", 12) || !strcmp(name, "cf_cuda_to_bf16") ||

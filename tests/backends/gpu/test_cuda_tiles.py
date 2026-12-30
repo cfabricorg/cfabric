@@ -1634,10 +1634,15 @@ def chapel_matrix(tmp, gpu):
             assert 'mma.sync' not in scalar
             ptx = compile_ptx(tmp/'tensor.ptx', source, '--gpu-tensor-cores', *flags)
             tiled = compile_ptx(tmp/'packed.ptx', source, '--gpu-tensor-cores=packed', *flags)
+            pipeline = compile_ptx(tmp/'async.ptx', source, '--gpu-tensor-cores=packed',
+                                   '--gpu-async-tiles', *flags)
+            assert 'cf_scratch[8192]' in pipeline and 'cp.async' not in tiled
+            assert pipeline.count('cp.async.ca.shared.global') == 8
+            assert 'cp.async.wait_group 1;' in pipeline and 'cp.async.wait_group 0;' in pipeline
             assert 'mma.sync' in tiled and 'ld.global.b64' in tiled
             assert f'mma.sync.aligned.m16n8k16.row.col.f32.{fmt}.{fmt}.f32' in ptx
             assert '.local' not in ptx
-            for kernel in (scalar, ptx, tiled):
+            for kernel in (scalar, ptx, tiled, pipeline):
                 assert kernel.count('.entry ') == 1
                 assert ('ex2.approx.f32' in kernel) == (activation == 'SILU')
             if not gpu or gpu.sm < 80:
@@ -1685,6 +1690,10 @@ def chapel_matrix(tmp, gpu):
                     packed = (C.c_uint16*(length+1))(*packed[1:])
                 gpu.run(tiled, [x, packed, y, bias, skip], slots, 1, threads)
                 assert expected == bytes(y), (stem, fmt, rows, k, batch, 'packed')
+                C.memset(y, 0, C.sizeof(y))
+                y[0] = y[-1] = -9999
+                gpu.run(pipeline, [x, packed, y, bias, skip], slots, 1, threads)
+                assert expected == bytes(y), (stem, fmt, rows, k, batch, 'async')
                 for i in range(rows*batch):
                     t, r = divmod(i, rows)
                     ref = sum(x[t*k+j]*(((r*k+j)*3 % 13)-6) for j in range(k))

@@ -295,6 +295,30 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
         count--;
         for (unsigned j = 0; j < count; j++) args[j] = args[j + 1];
     }
+    /* Two pages of four 256-word planes. Each lane only consumes its own
+     * transfers, so independent warps need no block-wide synchronization. */
+    if ((count == 2 && !strcmp(name, "mma_prefetch")) ||
+        (count == 1 && !strcmp(name, "mma_pair"))) {
+        gpu_printf("  mov.u32 %%t0, %%tid.x;\n  mov.u32 %%t1, cf_scratch;\n"
+                   "  mad.lo.u32 %%t1, %%t0, 4, %%t1;\n"
+                   "  cvt.u32.u64 %%t2, %%r%u;\n"
+                   "  and.b32 %%t2, %%t2, %u;\n  mad.lo.u32 %%t1, %%t2, 256, %%t1;\n",
+                   args[count-1], count == 2 ? 16u : 24u);
+        if (count == 2) {
+            for (unsigned j = 0; j < 4; j++)
+                gpu_printf("  cp.async.ca.shared.global [%%t1+%u], [%%r%u+%u], 4;\n",
+                           j*1024, args[0], j*128);
+            gpu_printf("  cp.async.commit_group;\n");
+        } else {
+            gpu_printf("  ld.shared.u32 %%t2, [%%t1];\n  ld.shared.u32 %%t3, [%%t1+1024];\n"
+                       "  mov.b64 %%r%u, {%%t2,%%t3};\n", idx);
+        }
+        return true;
+    }
+    if (!count && (!strcmp(name, "mma_wait_next") || !strcmp(name, "mma_drain"))) {
+        gpu_printf("  cp.async.wait_group %u;\n", !strcmp(name, "mma_wait_next") ? 1u : 0u);
+        return true;
+    }
     if ((!count && !strcmp(name, "shared")) || (count == 1 && !strcmp(name, "shared_bytes"))) {
         gpu_printf("  mov.u64 %%addr, cf_scratch;\n  cvta.shared.u64 %%r%u, %%addr;\n", idx);
         return true;

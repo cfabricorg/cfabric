@@ -407,6 +407,7 @@ static void print_usage(void) {
         "  --gpu-inline-args       Pass void CUDA kernel arguments as a by-value slot array\n"
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
 #if CF_FRONTEND_CHAPEL
+        "  --gpu-async-tiles       Double-buffer packed CUDA tensor weights\n"
         "  --gpu-wmma              Enable RDNA3 wave32 matrix operations on packed HIP inputs\n"
         "  --gpu-token-tile=1|2|4|8  Reuse HIP weights across tokens\n"
         "  --gpu-row-lanes=4|8|16  Select a Chapel CUDA or HIP reduction subgroup\n"
@@ -661,6 +662,10 @@ static int chapel_option(int argc, char **argv, int i, ChapelOptions *options) {
             options->argc = argc;
             options->argv = argv;
         }
+        return 1;
+    }
+    if (!strcmp(arg, "--gpu-async-tiles")) {
+        if (options) options->async_tiles = true;
         return 1;
     }
     if (!strcmp(arg, "--gpu-wmma")) {
@@ -6443,6 +6448,8 @@ static int run_cli(int argc, char **argv) {
 #if CF_FRONTEND_CHAPEL
     ChapelProfile profile = {0};
     bool hip_grid = g_cf.target_arch == ARCH_HIP && !g_cf.gpu_gfx103x;
+    if (chapel_options.async_tiles && (!g_cf.gpu_packed_mma || ch_tune.requested || chapel_options.profile_path))
+        cf_die(0, "--gpu-async-tiles requires standalone --gpu-tensor-cores=packed");
     if (chapel_options.wmma && (!hip_grid || lang != CF_LANG_CHAPEL || !(g_cf.cli_flags & CLI_GPU_AUTOLOOP) ||
         chapel_options.row_lanes || chapel_options.token_tile || chapel_options.schedule))
         cf_die(0, "--gpu-wmma requires a standalone HIP grid without other schedules");
