@@ -1420,6 +1420,23 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    renderer = """@MainActor final class View { var width = 8 }
+final class Renderer {
+    let width: Int
+    @MainActor init(target: View) throws { self.width = target.width }
+    init(width: Int) { self.width = width }
+}
+func render(_ renderer: Renderer) -> Int { return renderer.width }
+func detached() -> Renderer { return Renderer(width: 4) }
+let renderer = try! Renderer(target: View())
+print(render(renderer), render(detached()))
+"""
+    r = compiler("--lang=swift", "-e", renderer)
+    assert r.returncode == 0 and r.stdout == "8 4\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", renderer +
+                 "func invalid(_ target: View) -> Renderer { try! Renderer(target: target) }")
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
+
     adapter = """@MainActor protocol Target {
     var width: Int { get }
     func draw() -> Int

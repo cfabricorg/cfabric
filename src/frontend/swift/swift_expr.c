@@ -382,6 +382,8 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
 
 static SwVal sw_invoke_initializer(SwiftParser *p, SwClass *cd, SwFunc *init, uint16_t obj,
                                    SwVal *args, unsigned nargs, int value_abi, int line) {
+    if (init->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "initializer of '%s' requires main actor isolation", cd->name);
     uint16_t flat[MAX_CALL_ARGS];
     unsigned nf = 0;
     flat[nf++] = obj;

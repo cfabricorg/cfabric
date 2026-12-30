@@ -6112,8 +6112,8 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     }
     int setter = sw_member_access(p);
     if (explicit_actor && (p->lex.t.kind != SW_ID ||
-        (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "static"))))
-        sw_die(p->lex.line, "expected a method or static member after @MainActor");
+        (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "init"))))
+        sw_die(p->lex.line, "expected a method, initializer or static member after @MainActor");
     if (ignored && (p->lex.t.kind != SW_ID ||
         (strcmp(p->lex.t.text, "let") && strcmp(p->lex.t.text, "var"))))
         sw_die(p->lex.line, "@ObservationIgnored requires a property");
@@ -6371,6 +6371,9 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             if (failable && (convenience || !strcmp(p->lex.t.text, "<")))
                 sw_die(iline, "init? requires a non-generic designated initializer");
             sw_defer_class_member(p, init, "init", iline);
+            if (isolated && !cd->main_actor && init->is_generic)
+                sw_die(iline, "generic @MainActor initializers are unsupported");
+            init->main_actor = isolated;
             init->is_failable = failable;
             init->is_convenience = convenience;
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
