@@ -6285,6 +6285,10 @@ SwVal sw_primary(SwiftParser *p) {
             if (!local && self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
                 int fi = sw_class_field_index(cd, tok.text);
+                if (cd->view_dealloc && !strcmp(tok.text, "addCursorRect") && fi < 0 && sw_class_method_index(cd, tok.text) < 0) {
+                    uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
+                    return sw_view_member(p, obj, tok.text, line);
+                }
                 if (fi >= 0 && sw_callable_field(p, cd->fields[fi].type))
                     return sw_class_load_field(p, cd, fi, sw_read_slot(self->slots[0]), line);
                 int mi = sw_class_member_index(cd, tok.text, 0);
@@ -6437,6 +6441,12 @@ SwVal sw_primary(SwiftParser *p) {
             }
             if (self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
+                if (cd->view_dealloc && (!strcmp(tok.text, "window") || !strcmp(tok.text, "bounds") ||
+                    !strcmp(tok.text, "frame")) && sw_class_field_index(cd, tok.text) < 0 &&
+                    sw_class_method_index(cd, tok.text) < 0) {
+                    uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
+                    return sw_view_member(p, obj, tok.text, line);
+                }
                 if (cd->view_dealloc && p->types[cd->view_base].ref == 4 && !strcmp(tok.text, "isEnabled")) {
                     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
                     return sw_button_enabled(p, obj, line);
@@ -8226,6 +8236,15 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_WINDOW) {
             sw_view_isolation(p, line);
+            if (!strcmp(field, "invalidateCursorRects")) {
+                sw_expect_sym(p, "(");
+                sw_foundation_label(p, "for");
+                SwVal view = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "NSView"), line);
+                sw_expect_sym(p, ")");
+                sw_objc_send(p, "NSWindow", "invalidateCursorRectsForView:", v.w[0], view.w, 1);
+                v = sw_void_value();
+                continue;
+            }
             if (strcmp(field, "windowNumber")) sw_die(line, "unsupported NSWindow member '%s'", field);
             uint16_t number = sw_objc_send(p, "NSWindow", field, v.w[0], NULL, 0);
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {number}};

@@ -4635,6 +4635,36 @@ static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int
     sw_view_isolation(p, line);
     if (sw_view_update_name(field))
         return sw_view_update(p, obj, field, 0, line);
+    if (!strcmp(field, "bounds") || !strcmp(field, "frame")) {
+        /* KVC boxes the four-double return without assuming a scalar
+         * objc_msgSend return convention for an arm64 CGRect. */
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t key = sw_nsstring_object(p, sw_string_value(p, field, strlen(field), line), line);
+        uint16_t rect = sw_objc_send(p, "NSObject", "valueForKey:", obj, &key, 1);
+        sw_require_objc(rect, line);
+        uint16_t args[] = {sw_stack_buffer(p, 32), sw_const(32)};
+        sw_objc_send(p, "NSValue", "getValue:size:", rect, args, 2);
+        SwVal value = {.type = sw_named_type(p, "CGRect"), .n = 4};
+        for (int i = 0; i < 4; i++)
+            value.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, WIRE_NONE, i * 8);
+        sw_objc_reference(p, key, 0);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        return value;
+    }
+    if (!strcmp(field, "addCursorRect")) {
+        sw_expect_sym(p, "(");
+        SwVal rect = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "CGRect"), line);
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "cursor");
+        int type = sw_named_type(p, "NSCursor");
+        SwVal cursor = sw_convert(p, sw_typed_expr(p, type), type, line);
+        sw_expect_sym(p, ")");
+        uint16_t args[5];
+        for (int i = 0; i < 4; i++) args[i] = sw_double_bits(p, rect.w[i], 1);
+        args[4] = cursor.w[0];
+        sw_objc_send(p, "NSView", "addCursorRect:cursor:", obj, args, 5);
+        return sw_void_value();
+    }
     if (!strcmp(field, "window")) {
         uint16_t window = sw_objc_send(p, "NSView", field, obj, NULL, 0);
         sw_objc_reference(p, window, 1);

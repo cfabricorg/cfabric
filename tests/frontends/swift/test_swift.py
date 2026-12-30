@@ -6436,7 +6436,27 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    rectcheck = r"""
+import AppKit
+final class Hotspot: NSView {
+    func refresh() {
+        window?.invalidateCursorRects(for: self)
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+enum Test {
+    @MainActor static func run() {
+        _ = NSApplication.shared
+        let box = CGRect(origin: CGPoint(x: 3, y: 7), size: CGSize(width: 24, height: 12))
+        let item = Hotspot(frame: box)
+        item.refresh()
+        print(item.bounds.size.width == 24, item.frame.origin.y == 7, item.bounds.origin.x == 0)
+    }
+}
+Test.run()
+"""
     cases = [
+        ("rectcheck", rectcheck, "true true true\n"),
         ("button", button, "true false 1\nfalse true 2\n"),
         ("families", families, "0\n2 Bold\n"),
         ("staticregex", staticregex, "1 true\nhttps?://(\\w+)\n"),
