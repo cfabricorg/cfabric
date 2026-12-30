@@ -99,7 +99,7 @@ static void sw_session_disposition(SwiftParser *p, char *name, size_t cap) {
 }
 
 const char *sw_view_type_name(int ref) {
-    return ref == 4 ? "NSButton" : ref == 3 ? "NSTextView" : ref == 2 ? "NSScroller" : ref == 1 ? "NSVisualEffectView" : "NSView";
+    return ref == 5 ? "NSSplitView" : ref == 4 ? "NSButton" : ref == 3 ? "NSTextView" : ref == 2 ? "NSScroller" : ref == 1 ? "NSVisualEffectView" : "NSView";
 }
 
 /* Leave member accesses such as .self or .rawValue for their callers. */
@@ -334,6 +334,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_appkit && !strcmp(name, "NSPoint")) return sw_named_type(p, "CGPoint");
     if (p->imports_appkit && !strcmp(name, "NSRect")) return sw_named_type(p, "CGRect");
     if (p->imports_appkit && !strcmp(name, "NSSize")) return sw_named_type(p, "CGSize");
+    if (p->imports_appkit && !strcmp(name, "NSSplitView")) return sw_type_intern(p, SW_T_NS_VIEW, 5, 0);
     if (p->imports_appkit && !strcmp(name, "NSButton")) return sw_type_intern(p, SW_T_NS_VIEW, 4, 0);
     if (p->imports_appkit && !strcmp(name, "NSTextView")) return sw_type_intern(p, SW_T_NS_VIEW, 3, 0);
     if (p->imports_appkit && !strcmp(name, "NSScroller")) return sw_type_intern(p, SW_T_NS_VIEW, 2, 0);

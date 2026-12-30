@@ -3176,8 +3176,8 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 }
 
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
-    "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "hitTest", "viewDidChangeBackingProperties",
-    "setFrameSize", "resizeSubviews", "layout", "draw", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
+    "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "dividerThickness", "dividerColor", "hitTest", "viewDidChangeBackingProperties",
+    "setFrameSize", "resizeSubviews", "layout", "draw", "drawDivider", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
     "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand", "performTextFinderAction", "selectAll", "loadView", "viewDidAppear",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
         "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
@@ -3198,6 +3198,7 @@ static const char *sw_view_selector(int i) {
     if (i == SW_VIEW_RESIZE_SUBVIEWS) return "resizeSubviewsWithOldSize:";
     if (i == SW_VIEW_SIZE) return "setFrameSize:";
     if (i == SW_VIEW_HIT) return "hitTest:";
+    if (i == SW_VIEW_DRAW_DIVIDER) return "drawDividerInRect:";
     if (i == SW_VIEW_DRAW) return "drawRect:";
     return sw_view_names[i];
 }
@@ -3289,10 +3290,10 @@ static SwVal sw_pasteboard_member(SwiftParser *p, uint16_t obj, const char *fiel
 static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     unsigned id = cd->view_overrides[kind];
     SwFunc *method = &cd->methods[sw_class_method_index(cd, sw_view_names[kind])];
-    int dimensions = kind == SW_VIEW_DRAW ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_RESIZE_SUBVIEWS || kind == SW_VIEW_HIT) ? 2 : 0;
+    int dimensions = (kind == SW_VIEW_DRAW || kind == SW_VIEW_DRAW_DIVIDER) ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_RESIZE_SUBVIEWS || kind == SW_VIEW_HIT) ? 2 : 0;
     int event = kind == SW_VIEW_COMMAND || sw_view_sender_method(kind) || kind >= SW_VIEW_KEY_DOWN;
     int unit = kind >= SW_VIEW_BACKING && !sw_view_bool_method(kind);
-    IPCore *core = sw_url_entry(p, id, dimensions + event + 2, unit ? TY_VOID : TY_I64);
+    IPCore *core = sw_url_entry(p, id, dimensions + event + 2, unit ? TY_VOID : kind == SW_VIEW_THICKNESS ? TY_F64 : TY_I64);
     snprintf(core->name, sizeof(core->name), "__swift_view_%u", id);
     uint16_t args[5] = {sw_view_state(p, cd, sw_read_slot(0))};
     if (dimensions) {
@@ -3323,9 +3324,10 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
         SwVal hit = sw_take_call_result(p, result, method->ret_type, NULL, 0);
         result = sw_node(OP_MUX, FLAG_PURE, 0, hit.w[1], sw_const(0), hit.w[0], 0);
     }
-    if (kind == SW_VIEW_LAYER || kind == SW_VIEW_HIT)
+    if (kind == SW_VIEW_LAYER || kind == SW_VIEW_HIT || kind == SW_VIEW_DIVIDER_COLOR)
         result = sw_objc_send(p, NULL, "autorelease", result, NULL, 0);
-    sw_node(OP_RET, 0, 0, unit ? WIRE_NONE : result, WIRE_NONE, WIRE_NONE, 0);
+    if (kind == SW_VIEW_THICKNESS) result = sw_double_bits(p, result, 1);
+    sw_node(OP_RET, kind == SW_VIEW_THICKNESS ? FLAG_FLOAT : 0, 0, unit ? WIRE_NONE : result, WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
     sw_batch_boundary();
 }
@@ -4591,6 +4593,8 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
         [SW_VIEW_HIT] = "@@:{CGPoint=dd}", [SW_VIEW_SIZE] = "v@:{CGSize=dd}",
         [SW_VIEW_FINDER] = "v@:@", [SW_VIEW_SELECT_ALL] = "v@:@", [SW_VIEW_COMMAND] = "v@::", [SW_VIEW_BECOME] = "B@:", [SW_VIEW_RESIGN] = "B@:",
         [SW_VIEW_RESIZE_SUBVIEWS] = "v@:{CGSize=dd}",
+        [SW_VIEW_THICKNESS] = "d@:", [SW_VIEW_DIVIDER_COLOR] = "@@:",
+        [SW_VIEW_DRAW_DIVIDER] = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}",
         [SW_VIEW_DRAW] = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
     };
     for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
@@ -4697,7 +4701,7 @@ static SwVal sw_view_init(SwiftParser *p, const char *name, int line) {
 
 static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int parent, int line) {
     int resize = !strcmp(field, "setFrameSize") || !strcmp(field, "resizeSubviews");
-    int draw = !strcmp(field, "draw");
+    int draw = !strcmp(field, "draw") || !strcmp(field, "drawDivider");
     int dimensions = draw ? 4 : resize ? 2 : 0;
     int kind = parent && !strcmp(field, "viewDidAppear") ? SW_VIEW_APPEAR : sw_view_update_name(field);
     int event = kind == SW_VIEW_COMMAND || sw_view_sender_method(kind) || kind >= SW_VIEW_KEY_DOWN;
@@ -4724,6 +4728,7 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
         args[2] = sw_convert(p, sw_expr(p, 1), type, line).w[0];
     }
     if (dimensions) {
+        if (kind == SW_VIEW_DRAW_DIVIDER) sw_foundation_label(p, "in");
         if (kind == SW_VIEW_RESIZE_SUBVIEWS) sw_foundation_label(p, "withOldSize");
         int type = sw_named_type(p, draw ? "CGRect" : "CGSize");
         SwVal geometry = sw_convert(p, sw_typed_expr(p, type), type, line);
@@ -4738,7 +4743,7 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
         args[1] = sw_objc_lookup(p, "sel_registerName", selector);
         const char *abi = kind == SW_VIEW_COMMAND ? "*@*" : event ? "*@@" : draw ? "*@dddd" : resize ? "*@dd" : "*@";
         result = sw_call_import(p, cf_objc_extern("objc_msgSendSuper", boolean ? 'B' : 'v', abi), args, dimensions + event + 2);
-    } else result = sw_objc_send(p, "NSView", selector, obj, args + 2, dimensions + event);
+    } else result = sw_objc_send(p, kind == SW_VIEW_DRAW_DIVIDER ? "NSSplitView" : "NSView", selector, obj, args + 2, dimensions + event);
     if (boolean) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result, 1, true)}};
     return sw_void_value();
 }
@@ -4784,8 +4789,21 @@ static SwVal sw_scroller_style(SwiftParser *p, uint16_t obj, int line) {
     return (SwVal){.type = sw_named_type(p, "NSScroller.Style"), .n = 1, .w = {style}};
 }
 
-static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int line) {
+static SwVal sw_view_member(SwiftParser *p, uint16_t obj, int view_type, const char *field, int line) {
+    if (p->types[view_type].ref != 5 && (!strcmp(field, "dividerThickness") || !strcmp(field, "dividerColor") ||
+        !strcmp(field, "drawDivider"))) sw_die(line, "divider members require NSSplitView");
     sw_view_isolation(p, line);
+    if (!strcmp(field, "dividerThickness")) {
+        uint16_t raw = sw_objc_send(p, "NSSplitView", field, obj, NULL, 0);
+        return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, raw, 0)}};
+    }
+    if (!strcmp(field, "dividerColor")) {
+        uint16_t color = sw_objc_send(p, "NSSplitView", field, obj, NULL, 0);
+        sw_objc_reference(p, color, 1);
+        SwVal value = {.type = sw_named_type(p, "NSColor"), .n = 1, .w = {color}};
+        sw_owned_result(p, value, line);
+        return value;
+    }
     if (sw_view_update_name(field))
         return sw_view_update(p, obj, field, 0, line);
     if (!strcmp(field, "bounds") || !strcmp(field, "frame")) {

@@ -5041,13 +5041,16 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         const char *name = sw_view_names[i];
         int index = sw_class_method_index(cd, name);
         SwFunc *m = index < 0 ? NULL : &cd->methods[index];
-        if (!m || m->is_generic || m->overloaded || m->nparams != (i == SW_VIEW_SIZE || i == SW_VIEW_RESIZE_SUBVIEWS || i == SW_VIEW_HIT || i == SW_VIEW_DRAW || i == SW_VIEW_COMMAND || sw_view_sender_method(i) || i >= SW_VIEW_KEY_DOWN) ||
-            m->is_getter != (i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS) || m->setter_core ||
+        if (!m || m->is_generic || m->overloaded || m->nparams != (i == SW_VIEW_SIZE || i == SW_VIEW_RESIZE_SUBVIEWS || i == SW_VIEW_HIT || i == SW_VIEW_DRAW || i == SW_VIEW_DRAW_DIVIDER || i == SW_VIEW_COMMAND || sw_view_sender_method(i) || i >= SW_VIEW_KEY_DOWN) ||
+            m->is_getter != (i >= SW_VIEW_OPAQUE && i <= SW_VIEW_DIVIDER_COLOR) || m->setter_core ||
             (i == SW_VIEW_HIT && (m->ptypes[0] != sw_named_type(p, "CGPoint") ||
              !sw_is_optional(p, m->ret_type) || p->types[m->ret_type].inner != sw_named_type(p, "NSView"))) ||
             (i == SW_VIEW_RESIZE_SUBVIEWS && strcmp(cd->method_labels[index][0], "withOldSize")) ||
             ((i == SW_VIEW_SIZE || i == SW_VIEW_RESIZE_SUBVIEWS) && m->ptypes[0] != sw_named_type(p, "CGSize")) ||
-            (i == SW_VIEW_DRAW && m->ptypes[0] != sw_named_type(p, "CGRect")) ||
+            (i == SW_VIEW_THICKNESS && m->ret_type != SW_TYPE_DOUBLE) ||
+            (i == SW_VIEW_DIVIDER_COLOR && m->ret_type != sw_named_type(p, "NSColor")) ||
+            (i == SW_VIEW_DRAW_DIVIDER && strcmp(cd->method_labels[index][0], "in")) ||
+            ((i == SW_VIEW_DRAW || i == SW_VIEW_DRAW_DIVIDER) && m->ptypes[0] != sw_named_type(p, "CGRect")) ||
             (i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS && m->ret_type != SW_TYPE_BOOL) ||
             (i == SW_VIEW_LAYER && m->ret_type != sw_named_type(p, "CALayer")) ||
             (sw_view_sender_method(i) && (!sw_is_optional(p, m->ptypes[0]) ||
@@ -7162,7 +7165,9 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
             }
             if ((cd->appkit_controller == SW_VIEW_CONTROLLER) != (i == SW_VIEW_LOAD || i == SW_VIEW_APPEAR))
                 sw_die(look.line, "invalid AppKit override '%s'", look.t.text);
-            if (i == SW_VIEW_OVERRIDE_COUNT || strcmp(p->lex.t.text, i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS ? "var" : "func"))
+            if ((i == SW_VIEW_THICKNESS || i == SW_VIEW_DIVIDER_COLOR || i == SW_VIEW_DRAW_DIVIDER) &&
+                p->types[cd->view_base].ref != 5) sw_die(look.line, "divider overrides require NSSplitView");
+            if (i == SW_VIEW_OVERRIDE_COUNT || strcmp(p->lex.t.text, i >= SW_VIEW_OPAQUE && i <= SW_VIEW_DIVIDER_COLOR ? "var" : "func"))
                 sw_die(look.line, "unsupported NSView override '%s'", look.t.text);
             if (p->collecting_declarations) {
                 if (cd->view_overrides[i] || g_cf.core_count >= MAX_CORES)
@@ -7315,7 +7320,7 @@ static int sw_view_root(SwiftParser *p, const char *name) {
         }
     }
     for (int n = 0; n <= p->view_header_count; n++) {
-        if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView") || !strcmp(name, "NSScroller") || !strcmp(name, "NSTextView") || !strcmp(name, "NSButton"))
+        if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView") || !strcmp(name, "NSScroller") || !strcmp(name, "NSTextView") || !strcmp(name, "NSButton") || !strcmp(name, "NSSplitView"))
             return sw_named_type(p, name);
         SwClass *known = sw_class_find(p, name);
         if (known) return known->view_dealloc && !known->appkit_controller ? known->view_base : -1;

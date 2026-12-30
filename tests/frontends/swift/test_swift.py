@@ -6731,7 +6731,27 @@ let layer = a.layers[0]
 layer.contentsScale = 3
 print(a.layers.count, a.layers[0].contentsScale == 3, a.layers[1].contentsScale == 1, b.layers[0].contentsScale == 1)
 """
+    splitpane = r"""
+import AppKit
+final class Split: NSSplitView {
+    var drew = false
+    override var dividerThickness: CGFloat { 2.5 }
+    override var dividerColor: NSColor { NSColor.white }
+    override func drawDivider(in rect: NSRect) {
+        drew = rect.size.width == 12
+    }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let pane = Split(frame: .zero)
+    let split: NSSplitView = pane
+    split.drawDivider(in: NSRect(x: 2, y: 1, width: 12, height: 7))
+    print(split.dividerThickness == 2.5, split.dividerColor.alphaComponent == 1, pane.drew)
+} }
+Test.run()
+"""
     cases = [
+        ("splitpane", splitpane, "true true true\n"),
         ("margin", margin, "4 true true true\n"),
         ("didframe", didframe, "1 true true\n"),
         ("viewdispatch", viewdispatch, "false false\ntrue false\ntrue\n"),
