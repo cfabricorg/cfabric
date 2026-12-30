@@ -5833,6 +5833,16 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
             sw_next(&look);
             int type = look.t.kind == SW_SYM && !strcmp(look.t.text, "<")
                 ? sw_parse_type(p) : sw_named_type(p, p->lex.t.text);
+            if (type >= 0 && look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                sw_next(&look);
+                SwStaticLet *item = sw_static_let(p, type, look.t.text);
+                if (!item || item->type < 0)
+                    sw_die(sites[i].line, "cannot infer field type from '%s.%s'", p->lex.t.text, look.t.text);
+                fields[i].type = item->type;
+                if (g_cf.core_count >= MAX_CORES) sw_die(sites[i].line, "too many field initializers");
+                cd->field_core[i] = g_cf.core_count++;
+                continue;
+            }
             if (!sw_is_actor(p, type) && !sw_is_class(p, type) && !sw_is_struct(p, type))
                 sw_die(sites[i].line, "expected a class, actor or struct constructor '%s'", p->lex.t.text);
             if (fields[i].type >= 0 && fields[i].type != type)
@@ -6246,11 +6256,14 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     } else if (cd && p->lex.t.kind == SW_ID) {
         SwSave start = {p->lex.pos, p->lex.line, p->lex.t};
         sw_next(&p->lex);
-        if (type >= 0 && !negative && sw_accept_sym(p, ".")) {
+        if (!negative && sw_accept_sym(p, ".")) {
             if (p->lex.t.kind != SW_ID) sw_die(line, "expected member name in field initializer");
             sw_next(&p->lex);
-            if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
-            cd->field_core[fi] = g_cf.core_count++;
+            if (type < 0) cd->deferred_fields[fi] = start;
+            else {
+                if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+                cd->field_core[fi] = g_cf.core_count++;
+            }
             cd->default_mask |= UINT64_C(1) << fi;
             return type;
         }

@@ -3389,6 +3389,19 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    inferred = r"""
+final class Buffer {
+    var saved = Cell.standard
+}
+struct Attribute { let value: Int }
+struct Cell {
+    static let standard = Attribute(value: 42)
+}
+let buffer = Buffer()
+print(buffer.saved.value)
+"""
+    r = compiler("--lang=swift", "-e", inferred)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     coordinates = r"""
 final class Coordinates {
     var x, y, base: Int
