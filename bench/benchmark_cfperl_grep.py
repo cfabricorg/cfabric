@@ -31,6 +31,14 @@ SEPARATOR_PATTERNS = [
     ('Assignments', '[a-z]+=[a-z]+'),
     ('Adjacent words', '[a-z]+ [a-z]+'),
     ('Field accesses', '[a-z]+->[a-z]+'),
+    ('Return statements', 'return[ ;]'),
+    ('Assignment targets', '[a-z]+='),
+    ('Numeric assignments', '=[0-9]+'),
+    ('Pointer names', '[a-z]+->'),
+    ('Member names', '[-]>[a-z]+'),
+    ('Words after spaces', ' [a-z]+'),
+    ('Statement endings', '[a-z]+;'),
+    ('CFabric names', 'cf_[a-z]+'),
 ]
 EXTRA_PATTERNS = [
     ('CFabric definitions', '^(static +)?(inline +)?[A-Za-z_][A-Za-z0-9_ *]+ +cf_[a-z0-9_]+[(]'),
