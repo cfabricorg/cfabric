@@ -1533,6 +1533,38 @@ static void save_gap(void *ctx, const char *p, size_t n) {
     gap->cursor = p+n;
 }
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
+/* An anchor permits at most one start per record. Count verified
+ * starts directly, keeping len bytes of lookahead for a trailing LF. */
+static V count_short_anchored(const char *p, const char *end, CfReLiteral *lit, int invert) {
+    size_t len = lit->len, step = 64-len;
+    unsigned a = (unsigned char)lit->text[0], b = (unsigned char)lit->text[len-1];
+    uint64_t expected = 0, mask = UINT64_MAX >> (64-8*len);
+    memcpy(&expected, lit->text, len);
+    uint64_t valid = UINT64_MAX >> len, first = 1;
+    uint64_t any_left = -(uint64_t)!lit->anchored, any_right = -(uint64_t)!lit->end;
+    V hits = 0, lines = 0;
+    while (end-p >= 71) {
+        uint64_t lf;
+        uint64_t pairs = __builtin_cf_pair_lines64(p, p+len-1, a, b, &lf);
+        uint64_t candidates = pairs & valid & ((lf << 1) | first | any_left)
+                              & ((lf >> len) | any_right);
+        if (len == 2) hits += __builtin_popcountll(candidates);
+        else while (candidates) {
+            uint64_t word;
+            memcpy(&word, p+__builtin_ctzll(candidates), 8);
+            hits += (word & mask) == expected;
+            candidates &= candidates-1;
+        }
+        if (invert) lines += __builtin_popcountll(lf & valid);
+        first = (lf >> (step-1)) & 1;
+        p += step;
+    }
+    if (invert) lines += count_lf(p, end) + (p < end && end[-1] != 10);
+    /* A partial first record can still contain a suffix. */
+    if (lit->anchored && !first) p = finish_match(0, p, p, end);
+    hits += count_anchored(p, end, lit->text, len, lit->anchored, lit->end, 0);
+    return invert ? lines-hits : hits;
+}
 /* Probe at candidate starts so the same loads give
  * the LF mask. Only verified words can select a line. Keep the
  * last seven bytes readable for unaligned eight-byte comparisons. */
@@ -1608,10 +1640,17 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
         return count_class(p, end, 0, 0, shift->nibbles, edges, invert, out);
     }
     if (cache->literal && (lit->anchored || lit->end)) {
+        /* Sparse prefixes can skip directly to LF + first byte.
+         * Dense indentation benefits from masking many starts at once. */
+        if (!invert && !lit->end && lit->len && lit->len <= 8 &&
+            !dense_separator(p, end, (unsigned char)*lit->text, 256))
+            return count_anchored(p, end, lit->text, lit->len, 1, 0, out);
         if (lit->len == 1) {
             unsigned edges = (lit->anchored ? CLASS_FIRST : 0) | (lit->end ? CLASS_LAST : 0);
             return count_class(p, end, (unsigned char)*lit->text, 0, 0, edges, invert, out);
         }
+        if (!out && lit->len >= 2 && lit->len <= 8)
+            return count_short_anchored(p, end, lit, invert);
         if (!lit->len && lit->anchored && lit->end)
             return count_class(p, end, 0, 255, 0, 0, !invert, out);
     }

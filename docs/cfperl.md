@@ -301,6 +301,12 @@ next window for `^`. For whole-line repetitions such as `^[a-z]+$`, the
 scanner looks for bytes outside the class and inverts the selection.
 Adjacent newline bits distinguish empty lines for `+`, `*` and `?`.
 
+In count mode, an anchored literal of two to eight bytes can match at
+most once per line. ARM64 filters candidate starts by the first byte,
+last byte and newline positions, then counts verified starts directly.
+Windows overlap by the literal length to include the following newline.
+Sparse prefixes keep the existing search for newline plus first byte.
+
 ARM64 also handles noncontiguous byte classes such as `[0-9a-fA-F]+`
 and `\w+` with two 16-byte tables. Each high nibble selects a row of
 accepted low nibbles. Identical rows share a bit. Two NEON table lookups

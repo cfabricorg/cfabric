@@ -34,7 +34,9 @@ MODE_PATTERNS = [
 ]
 DENSE_PATTERNS = [
     ('Leading letter or underscore', '^[A-Za-z_]'),
-    ('Statement endings', '[;{}]$'),
+    ('Two leading spaces', '^  '),
+    ('Call endings', r'\);$'),
+    ('Final punctuation', '[;{}]$'),
     ('Trailing lowercase letter', '[a-z]$'),
     ('Single character', '^.$'),
     ('Common letter', 'e'),

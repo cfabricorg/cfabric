@@ -646,8 +646,8 @@ def check(tmp):
         rows += [b"!" * i + b"0.9 a_a", b"a_a" + b"!" * i, b"", b"0.0"]
     rows += [b"1" + b"!" * 70000, b"!" * 65536 + b"a_a", b"\xff\0", b"0.9 a_a"]
     (corpus / "windows").write_bytes(b"\n".join(rows))
-    for pat in ("^[a-z]", "^[A-Z]+", "^[A-Za-z_]", "[a-z]$", "[.9]$", "^.$", "^.+$", "^$",
-                "^a", "9$", "^Z$", "^[a-zA-Z]+$", "^[A-Z]*$", "^[A-Z]?$",
+    for pat in ("^[a-z]", "^[A-Z]+", "^[A-Za-z_]", "[a-z]$", "[a2]$", "^.$", "^.+$", "^$",
+                "^a", "a$", "^Z$", "^[a-zA-Z]+$", "^[A-Z]*$", "^[A-Z]?$",
                 ".", ".+", "[0-9]+", "[A-Z]", "[a-z]+", "a", "1", "[a-z]_[a-z]",
                 "[0-9][.]", "[.][0-9]", "[0-9][.][0-9]", "[a-z_]", "[0-9]*", r"[0-9\n]"):
         selected = [(i, s) for i, s in enumerate(rows, 1)
@@ -702,6 +702,16 @@ def check(tmp):
             r = subprocess.run([binary, "-n", pat, "anchored"], cwd=corpus, capture_output=True, timeout=10)
             assert (r.returncode, r.stdout, r.stderr) == (0, expected, b""), pat
             count += 1
+    # Short anchored literals overlap windows by the length of the
+    # literal. A partial record in the tail may still match a suffix.
+    for pat in ("^st", " f$", "static f$", "^static f$", "^extern", "extern z$", "^extern z$"):
+        matches = sum(bool(re.search(pat.encode(), s)) for s in anchored)
+        for binary in (search, scalar_search):
+            for flags, n in (([], matches), (["-v"], len(anchored)-matches)):
+                args = [binary, "-c", *flags, pat, "anchored"]
+                got = subprocess.check_output(args, cwd=corpus, timeout=10)
+                assert got == f"anchored:{n}\n".encode(), args
+                count += 1
     # Put LF on both sides of and exactly at range boundaries. Also cover
     # empty ranges inside one very long line and a final record without LF.
     block = 262144
