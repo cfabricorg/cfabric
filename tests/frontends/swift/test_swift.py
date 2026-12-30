@@ -3389,6 +3389,21 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    wrapped = r"""
+public final class Line {
+    private var value = false
+    public internal(set) var wrapped: Bool {
+        get { value }
+        @inline(__always) set { value = newValue }
+    }
+}
+let line = Line()
+print(line.wrapped)
+line.wrapped = true
+print(line.wrapped)
+"""
+    r = compiler("--lang=swift", "-e", wrapped)
+    assert r.returncode == 0 and r.stdout == "false\ntrue\n", (r.stdout, r.stderr)
     inferred = r"""
 final class Buffer {
     var saved = Cell.standard

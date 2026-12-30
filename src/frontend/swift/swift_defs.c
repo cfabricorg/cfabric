@@ -6322,6 +6322,8 @@ static int sw_weak_property(SwiftParser *p) {
     return 1;
 }
 
+static int sw_declaration_metadata(SwiftParser *p);
+
 static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     *isolated = cd->main_actor;
     int ignored = 0;
@@ -6587,7 +6589,6 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                     sw_die(fline, "grouped fields require a shared type without an initializer");
             } else ftype = sw_reference_field_type(p, cd, NULL, cd->nfields, fline, is_let);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
-                if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
                 if (is_let) sw_die(fline, "computed property requires var");
                 if (weak) sw_die(fline, "weak requires a stored property");
                 sw_reserve_class_method(cd, fline);
@@ -6618,6 +6619,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                     if (effects && ftype < 0) sw_die(fline, "effectful getter needs a known return type");
                     if (effects) getter->ret_type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, ftype);
                     sw_skip_block(p);
+                    while (sw_declaration_metadata(p)) {}
                     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "set")) {
                         if (effects) sw_die(fline, "effectful getter cannot have a setter");
                         if (g_cf.core_count >= MAX_CORES) sw_die(fline, "too many class accessors");
@@ -6628,6 +6630,10 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                     }
                     sw_expect_sym(p, "}");
                 } else sw_skip_block(p);
+                if (setter != SW_SET_DEFAULT && !getter->setter_core)
+                    sw_die(fline, "read-only property has no setter");
+                if (setter == SW_SET_PRIVATE || setter == SW_SET_FILE)
+                    sw_die(fline, "restricted computed setters are unsupported");
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
@@ -8216,6 +8222,7 @@ void sw_class_functions(SwiftParser *p) {
                 SwFunc *getter = &cd->methods[mi];
                 sw_emit_class_callable(p, cd, getter, NULL, NULL, 0, field.line, -1);
                 if (getter->setter_core) {
+                    while (sw_declaration_metadata(p)) {}
                     sw_expect_word(p, "set");
                     char params[16][48] = {"newValue"};
                     if (sw_accept_sym(p, "(")) {
