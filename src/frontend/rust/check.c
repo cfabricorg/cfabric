@@ -23732,6 +23732,16 @@ static bool block_diverges(const RsBlock *block) {
 }
 
 static int s_check_recursion_depth = 0;
+static void rs_unit_name_for_module(int module_id, char *buf, size_t cap) {
+    if (!buf || !cap) return;
+    buf[0] = '\0';
+    int ci = module_id >= 0 ? rs_module_crate_index(module_id) : -1;
+    if (ci < 0) return;
+    size_t cl = 0;
+    const char *cn = rs_module_crate_name(ci, &cl);
+    if (!cn) return;
+    snprintf(buf, cap, "%.*s", (int)(cl < cap - 1 ? cl : cap - 1), cn);
+}
 static void check_fn_once(RsModule *mod, RsFn *fn) {
     if (fn->checked) return;
     fn->checked = true;
@@ -23746,9 +23756,18 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
     cf_diag_source_get(&saved_source);
     if (fn->source_path && fn->source)
         cf_micro_diag_set_source("rust", fn->source_path, fn->source);
+    char trace_unit[128];
+    rs_unit_name_for_module(fn->module_id, trace_unit, sizeof(trace_unit));
+    const char *trace_path = fn->source_path ? fn->source_path : "";
+    cf_driver_trace_event("check-fn-start", trace_unit[0] ? trace_unit : trace_path,
+                          trace_path, fn->name);
+    cf_driver_probe_event("check-item", trace_unit[0] ? trace_unit : trace_path,
+                          trace_path, fn->name);
     CfDiagContext saved_diag_ctx;
-    char *diag_unit = NULL;
-    char *diag_symbol = NULL;
+    char diag_unit[128];
+    char diag_symbol[512];
+    diag_unit[0] = '\0';
+    diag_symbol[0] = '\0';
     bool diag_json = cf_driver_json_diag();
     if (diag_json) {
         cf_diag_context_get(&saved_diag_ctx);
@@ -23756,19 +23775,12 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
         if (ci >= 0) {
             size_t cl = 0;
             const char *cn = rs_module_crate_name(ci, &cl);
-            if (cn) {
-                diag_unit = (char *)malloc(cl + 1);
-                if (diag_unit) {
-                    memcpy(diag_unit, cn, cl);
-                    diag_unit[cl] = '\0';
-                }
-            }
+            if (cn) snprintf(diag_unit, sizeof(diag_unit), "%.*s",
+                             (int)(cl < sizeof(diag_unit) - 1 ? cl : sizeof(diag_unit) - 1), cn);
         }
-        diag_symbol = (char *)malloc(fn->name_len + 1);
-        if (diag_symbol) {
-            memcpy(diag_symbol, fn->name, fn->name_len);
-            diag_symbol[fn->name_len] = '\0';
-        }
+        snprintf(diag_symbol, sizeof(diag_symbol), "%.*s",
+                 (int)(fn->name_len < sizeof(diag_symbol) - 1 ? fn->name_len : sizeof(diag_symbol) - 1),
+                 fn->name);
         cf_diag_set_context("check", diag_unit, diag_symbol);
     }
     RsCheckCtx ctx;
@@ -23923,11 +23935,10 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
     s_ctor_module_id = saved_ctor_mod;
     s_ctor_source_path = saved_ctor_path;
     s_ctor_source = saved_ctor_source;
-    if (diag_json) {
+    cf_driver_trace_event("check-fn-done", trace_unit[0] ? trace_unit : trace_path,
+                          trace_path, fn->name);
+    if (diag_json)
         cf_diag_context_restore(&saved_diag_ctx);
-        free(diag_unit);
-        free(diag_symbol);
-    }
     cf_diag_source_restore(&saved_source);
     s_cascade_suppress = saved_cascade;
     s_check_recursion_depth--;
@@ -23980,6 +23991,12 @@ static void check_fn_recoverable(RsModule *mod, RsFn *fn) {
         check_fn_once(mod, fn);
     } else {
         fn->check_failed = true;
+        char trace_unit[128];
+        rs_unit_name_for_module(fn->module_id, trace_unit, sizeof(trace_unit));
+        const char *trace_path = fn->source_path ? fn->source_path : "";
+        cf_driver_trace_event("check-fn-failed",
+                              trace_unit[0] ? trace_unit : trace_path,
+                              trace_path, fn->name);
         cf_diag_source_restore(&saved_source);
         cf_diag_context_restore(&saved_dctx);
         s_ctor_module_id = saved_ctor_mod;
@@ -24014,6 +24031,12 @@ static void check_const_recoverable(RsModule *mod, RsConstDef *cd) {
         check_const_once(mod, cd);
     } else {
         cd->check_failed = true;
+        char trace_unit[128];
+        rs_unit_name_for_module(cd->module_id, trace_unit, sizeof(trace_unit));
+        const char *trace_path = cd->source_path ? cd->source_path : "";
+        cf_driver_trace_event("check-const-failed",
+                              trace_unit[0] ? trace_unit : trace_path,
+                              trace_path, cd->name);
         cf_diag_source_restore(&saved_source);
         cf_diag_context_restore(&saved_dctx);
         s_suppress_errors = saved_suppress;
@@ -24036,6 +24059,208 @@ bool rs_const_filter_matches(const RsConstDef *cd) {
     snprintf(symbol, sizeof(symbol), "%.*s",
              (int)(cd->name_len < 255 ? cd->name_len : 255), cd->name);
     return cf_driver_match(unit, cd->source_path, symbol);
+}
+
+static void check_trait_impl_one(RsModule *mod, size_t i) {
+    const RsTraitImpl *ti = &mod->trait_impls[i];
+    if (ti->is_template)
+        return;
+    if (is_known_builtin_trait(ti->trait_name, ti->trait_len))
+        return;
+    int tid = rs_find_trait(mod, ti->trait_name, ti->trait_len);
+    if (tid < 0) {
+        rs_check_error_at(ti->span.line, ti->span.col,
+                               "unknown trait '%.*s'",
+                               (int)ti->trait_len, ti->trait_name);
+    }
+    const RsTraitDef *td = &mod->traits[tid];
+    if (ti->negative) return;
+    if (td->is_unsafe != ti->is_unsafe) {
+        if (getenv("CF_TRACE_TYPE"))
+            fprintf(stderr, "TRACE unsafe-fail trait=%.*s type=%.*s td_unsafe=%d ti_unsafe=%d line=%d\n",
+                    (int)ti->trait_len, ti->trait_name,
+                    (int)ti->type_len, ti->type_name,
+                    td->is_unsafe, ti->is_unsafe, ti->span.line);
+        rs_check_error_at(ti->span.line, ti->span.col,
+                               td->is_unsafe ? "trait requires unsafe impl"
+                                             : "unexpected unsafe impl for safe trait");
+    }
+    if (rs_parse_type_name(ti->type_name, ti->type_len) != RS_TY_INFER &&
+        !ti->method_prefix) {
+        bool concrete_args = ti->trait_arg_count > 0;
+        for (size_t ai9 = 0; ai9 < ti->trait_arg_count && ai9 < 4; ai9++) {
+            if (rs_type_is_unresolved(ti->trait_arg_types[ai9]) ||
+                rs_type_param_sid_index(ti->trait_arg_sids[ai9]) >= 0)
+                concrete_args = false;
+        }
+        if (!concrete_args) return;
+    }
+    if (ti->trait_arg_count > 0) {
+        for (size_t j = 0; j < i; j++) {
+            const RsTraitImpl *other = &mod->trait_impls[j];
+            if (other->trait_arg_count != ti->trait_arg_count) continue;
+            bool same_args = true;
+            for (size_t k = 0; k < ti->trait_arg_count && k < 4; k++)
+                if (other->trait_arg_types[k] != ti->trait_arg_types[k] ||
+                    other->trait_arg_sids[k] != ti->trait_arg_sids[k])
+                    same_args = false;
+            if (same_args && rs_slice_eq(other->trait_name, other->trait_len, ti->trait_name, ti->trait_len) &&
+                rs_slice_eq(other->type_name, other->type_len, ti->type_name, ti->type_len) &&
+                ti->span.pos != other->span.pos &&
+                !(ti->type_name && ti->type_len >= 8 &&
+                  memcmp(ti->type_name, "__cf_ref", 8) == 0)) {
+                rs_check_error_at(ti->span.line, ti->span.col,
+                                  "duplicate generic trait implementation");
+            }
+        }
+    }
+    for (size_t m = 0; m < td->method_count; m++) {
+        const RsTraitMethodSig *sig = &td->methods[m];
+        char mangled[1024];
+        const char *prefix = ti->method_prefix ? ti->method_prefix : ti->type_name;
+        size_t tlen = ti->method_prefix ? strlen(prefix) : ti->type_len;
+        if (tlen > 400) tlen = 400;
+        size_t mlen = sig->name_len < 80 ? sig->name_len : 80;
+        memcpy(mangled, prefix, tlen);
+        mangled[tlen] = '_';
+        mangled[tlen + 1] = '_';
+        memcpy(mangled + tlen + 2, sig->name, mlen);
+        const RsFn *fn = find_trait_impl_method(
+            mod, prefix, tlen, ti->trait_name, ti->trait_len,
+            sig->name, mlen, sig->param_count);
+        if (!fn) fn = find_fn(mod, mangled, tlen + 2 + mlen);
+        /* Generic impl methods carry the impl type parameters on
+
+         * the fn; find_fn skips templates, so fall back to the
+
+         * incl-generic finder for the exact name. */
+
+        if (!fn) fn = find_fn_incl_generic(mod, mangled, tlen + 2 + mlen);
+
+        if (!fn) {
+            for (size_t fi = 0; fi < mod->fn_count; fi++) {
+                const RsFn *cf = &mod->fns[fi];
+                if (cf->name_len < tlen + 2 + 2 + mlen) continue;
+                if (memcmp(cf->name, prefix, tlen) != 0 ||
+                    cf->name[tlen] != '_' || cf->name[tlen + 1] != '_')
+                    continue;
+                if (cf->name[cf->name_len - mlen - 2] != '_' ||
+                    cf->name[cf->name_len - mlen - 1] != '_' ||
+                    memcmp(cf->name + cf->name_len - mlen, sig->name, mlen) != 0)
+                    continue;
+                fn = cf;
+                break;
+            }
+        }
+        bool is_generic_method = false;
+        for (size_t gi = 0; gi < mod->generic_method_count; gi++) {
+            const RsGenericMethod *gm = &mod->generic_methods[gi];
+            if (gm->type_len == tlen && gm->method_len == mlen &&
+                memcmp(gm->type_name, ti->type_name, tlen) == 0 &&
+                memcmp(gm->method_name, sig->name, mlen) == 0) {
+                is_generic_method = true;
+                break;
+            }
+        }
+        if (is_generic_method) continue;
+        if (!fn) {
+            if (sig->has_default_body) continue;
+            rs_check_error_at(ti->span.line, ti->span.col,
+                                   "impl '%.*s' for '%.*s' is missing method '%.*s'",
+                                   (int)ti->trait_len, ti->trait_name,
+                                   (int)ti->type_len, ti->type_name,
+                                   (int)sig->name_len, sig->name);
+            continue;
+        }
+        if (sig->returns_param && ti->trait_arg_count == 1 &&
+            ti->argument != RS_TY_INFER && fn->ret_type != ti->argument) {
+            bool matched_overload = false;
+            for (size_t fi = 0; fi < mod->fn_count && !matched_overload; fi++) {
+                const RsFn *of = &mod->fns[fi];
+                bool prefix_ok = of->name_len >= tlen + 2 &&
+                    memcmp(of->name, prefix, tlen) == 0 &&
+                    of->name[tlen] == '_' && of->name[tlen + 1] == '_';
+                bool method_ok = of->name_len >= mlen &&
+                    memcmp(of->name + of->name_len - mlen, sig->name, mlen) == 0;
+                if (prefix_ok && method_ok && of->ret_type == ti->argument)
+                    matched_overload = true;
+            }
+            if (!matched_overload)
+                rs_check_error_at(fn->span.line, fn->span.col, "trait return type mismatch");
+        }
+        if (fn->is_unsafe != sig->is_unsafe) {
+            if (getenv("CF_TRACE_TYPE"))
+                fprintf(stderr, "TRACE safety-fail trait=%.*s type=%.*s method=%.*s fnunsafe=%d sigunsafe=%d fn=%.*s line=%d\n",
+                        (int)ti->trait_len, ti->trait_name,
+                        (int)ti->type_len, ti->type_name,
+                        (int)sig->name_len, sig->name,
+                        fn->is_unsafe, sig->is_unsafe,
+                        (int)fn->name_len, fn->name, fn->span.line);
+            rs_check_error_at(fn->span.line, fn->span.col,
+                                   "method '%.*s' safety differs from trait declaration",
+                                   (int)sig->name_len, sig->name);
+        }
+        if (fn->param_count != sig->param_count) {
+            rs_check_error_at(fn->span.line, fn->span.col,
+                                   "method '%.*s::%.*s' has %zu parameter(s), trait '%.*s' expects %zu",
+                                   (int)ti->type_len, ti->type_name,
+                                   (int)sig->name_len, sig->name,
+                                   fn->param_count,
+                                   (int)ti->trait_len, ti->trait_name,
+                                   sig->param_count);
+        }
+    }
+}
+
+static void check_trait_impl_recoverable(RsModule *mod, size_t i) {
+    const RsTraitImpl *ti = &mod->trait_impls[i];
+    if (!cf_driver_recover_check()) {
+        CfDiagSourceContext saved_source;
+        cf_diag_source_get(&saved_source);
+        if (ti->source_path && ti->source)
+            cf_micro_diag_set_source("rust", ti->source_path, ti->source);
+        check_trait_impl_one(mod, i);
+        cf_diag_source_restore(&saved_source);
+        return;
+    }
+    if (cf_recovery_budget_exhausted()) return;
+    CfDiagSourceContext saved_source;
+    CfDiagContext saved_dctx;
+    cf_diag_source_get(&saved_source);
+    cf_diag_context_get(&saved_dctx);
+    bool saved_suppress = s_suppress_errors;
+    bool saved_cascade = s_cascade_suppress;
+    char unit[128];
+    unit[0] = '\0';
+    int ci = ti->module_id >= 0 ? rs_module_crate_index(ti->module_id) : -1;
+    if (ci >= 0) {
+        size_t cl = 0;
+        const char *cn = rs_module_crate_name(ci, &cl);
+        if (cn) snprintf(unit, sizeof(unit), "%.*s",
+                         (int)(cl < 127 ? cl : 127), cn);
+    }
+    char symbol[256];
+    size_t tl = ti->type_len < 255 ? ti->type_len : 255;
+    memcpy(symbol, ti->type_name ? ti->type_name : "", tl);
+    symbol[tl] = '\0';
+    if (ti->source_path && ti->source)
+        cf_micro_diag_set_source("rust", ti->source_path, ti->source);
+    cf_diag_set_context("check", unit, symbol);
+    s_suppress_errors = false;
+    s_cascade_suppress = false;
+    CfRecoveryFrame frame;
+    if (!cf_recovery_begin(&frame)) {
+        check_trait_impl_one(mod, i);
+    } else if (setjmp(frame.env) == 0) {
+        check_trait_impl_one(mod, i);
+    } else {
+        // Recovered at this trait-impl boundary; continue with the next impl.
+    }
+    cf_recovery_end(&frame);
+    cf_diag_source_restore(&saved_source);
+    cf_diag_context_restore(&saved_dctx);
+    s_suppress_errors = saved_suppress;
+    s_cascade_suppress = saved_cascade;
 }
 
 static void check_trait_impls(RsModule *mod) {
@@ -24105,151 +24330,7 @@ static void check_trait_impls(RsModule *mod) {
             if (!cf_driver_match(unit, ti->source_path, symbol))
                 continue;
         }
-        if (is_known_builtin_trait(ti->trait_name, ti->trait_len))
-            continue;
-        int tid = rs_find_trait(mod, ti->trait_name, ti->trait_len);
-        if (tid < 0) {
-            rs_check_error_at(ti->span.line, ti->span.col,
-                                   "unknown trait '%.*s'",
-                                   (int)ti->trait_len, ti->trait_name);
-        }
-        const RsTraitDef *td = &mod->traits[tid];
-        if (ti->negative) continue;
-        if (td->is_unsafe != ti->is_unsafe) {
-            if (getenv("CF_TRACE_TYPE"))
-                fprintf(stderr, "TRACE unsafe-fail trait=%.*s type=%.*s td_unsafe=%d ti_unsafe=%d line=%d\n",
-                        (int)ti->trait_len, ti->trait_name,
-                        (int)ti->type_len, ti->type_name,
-                        td->is_unsafe, ti->is_unsafe, ti->span.line);
-            rs_check_error_at(ti->span.line, ti->span.col,
-                                   td->is_unsafe ? "trait requires unsafe impl"
-                                                 : "unexpected unsafe impl for safe trait");
-        }
-        if (rs_parse_type_name(ti->type_name, ti->type_len) != RS_TY_INFER &&
-            !ti->method_prefix) {
-            bool concrete_args = ti->trait_arg_count > 0;
-            for (size_t ai9 = 0; ai9 < ti->trait_arg_count && ai9 < 4; ai9++) {
-                if (rs_type_is_unresolved(ti->trait_arg_types[ai9]) ||
-                    rs_type_param_sid_index(ti->trait_arg_sids[ai9]) >= 0)
-                    concrete_args = false;
-            }
-            if (!concrete_args) continue;
-        }
-        if (ti->trait_arg_count > 0) {
-            for (size_t j = 0; j < i; j++) {
-                const RsTraitImpl *other = &mod->trait_impls[j];
-                if (other->trait_arg_count != ti->trait_arg_count) continue;
-                bool same_args = true;
-                for (size_t k = 0; k < ti->trait_arg_count && k < 4; k++)
-                    if (other->trait_arg_types[k] != ti->trait_arg_types[k] ||
-                        other->trait_arg_sids[k] != ti->trait_arg_sids[k])
-                        same_args = false;
-                if (same_args && rs_slice_eq(other->trait_name, other->trait_len, ti->trait_name, ti->trait_len) &&
-                    rs_slice_eq(other->type_name, other->type_len, ti->type_name, ti->type_len) &&
-                    ti->span.pos != other->span.pos &&
-                    !(ti->type_name && ti->type_len >= 8 &&
-                      memcmp(ti->type_name, "__cf_ref", 8) == 0)) {
-                    rs_check_error_at(ti->span.line, ti->span.col,
-                                      "duplicate generic trait implementation");
-                }
-            }
-        }
-        for (size_t m = 0; m < td->method_count; m++) {
-            const RsTraitMethodSig *sig = &td->methods[m];
-            char mangled[1024];
-            const char *prefix = ti->method_prefix ? ti->method_prefix : ti->type_name;
-            size_t tlen = ti->method_prefix ? strlen(prefix) : ti->type_len;
-            if (tlen > 400) tlen = 400;
-            size_t mlen = sig->name_len < 80 ? sig->name_len : 80;
-            memcpy(mangled, prefix, tlen);
-            mangled[tlen] = '_';
-            mangled[tlen + 1] = '_';
-            memcpy(mangled + tlen + 2, sig->name, mlen);
-            const RsFn *fn = find_trait_impl_method(
-                mod, prefix, tlen, ti->trait_name, ti->trait_len,
-                sig->name, mlen, sig->param_count);
-            if (!fn) fn = find_fn(mod, mangled, tlen + 2 + mlen);
-            /* Generic impl methods carry the impl type parameters on
-
-             * the fn; find_fn skips templates, so fall back to the
-
-             * incl-generic finder for the exact name. */
-
-            if (!fn) fn = find_fn_incl_generic(mod, mangled, tlen + 2 + mlen);
-
-            if (!fn) {
-                for (size_t fi = 0; fi < mod->fn_count; fi++) {
-                    const RsFn *cf = &mod->fns[fi];
-                    if (cf->name_len < tlen + 2 + 2 + mlen) continue;
-                    if (memcmp(cf->name, prefix, tlen) != 0 ||
-                        cf->name[tlen] != '_' || cf->name[tlen + 1] != '_')
-                        continue;
-                    if (cf->name[cf->name_len - mlen - 2] != '_' ||
-                        cf->name[cf->name_len - mlen - 1] != '_' ||
-                        memcmp(cf->name + cf->name_len - mlen, sig->name, mlen) != 0)
-                        continue;
-                    fn = cf;
-                    break;
-                }
-            }
-            bool is_generic_method = false;
-            for (size_t gi = 0; gi < mod->generic_method_count; gi++) {
-                const RsGenericMethod *gm = &mod->generic_methods[gi];
-                if (gm->type_len == tlen && gm->method_len == mlen &&
-                    memcmp(gm->type_name, ti->type_name, tlen) == 0 &&
-                    memcmp(gm->method_name, sig->name, mlen) == 0) {
-                    is_generic_method = true;
-                    break;
-                }
-            }
-            if (is_generic_method) continue;
-            if (!fn) {
-                if (sig->has_default_body) continue;
-                rs_check_error_at(ti->span.line, ti->span.col,
-                                       "impl '%.*s' for '%.*s' is missing method '%.*s'",
-                                       (int)ti->trait_len, ti->trait_name,
-                                       (int)ti->type_len, ti->type_name,
-                                       (int)sig->name_len, sig->name);
-                continue;
-            }
-            if (sig->returns_param && ti->trait_arg_count == 1 &&
-                ti->argument != RS_TY_INFER && fn->ret_type != ti->argument) {
-                bool matched_overload = false;
-                for (size_t fi = 0; fi < mod->fn_count && !matched_overload; fi++) {
-                    const RsFn *of = &mod->fns[fi];
-                    bool prefix_ok = of->name_len >= tlen + 2 &&
-                        memcmp(of->name, prefix, tlen) == 0 &&
-                        of->name[tlen] == '_' && of->name[tlen + 1] == '_';
-                    bool method_ok = of->name_len >= mlen &&
-                        memcmp(of->name + of->name_len - mlen, sig->name, mlen) == 0;
-                    if (prefix_ok && method_ok && of->ret_type == ti->argument)
-                        matched_overload = true;
-                }
-                if (!matched_overload)
-                    rs_check_error_at(fn->span.line, fn->span.col, "trait return type mismatch");
-            }
-            if (fn->is_unsafe != sig->is_unsafe) {
-                if (getenv("CF_TRACE_TYPE"))
-                    fprintf(stderr, "TRACE safety-fail trait=%.*s type=%.*s method=%.*s fnunsafe=%d sigunsafe=%d fn=%.*s line=%d\n",
-                            (int)ti->trait_len, ti->trait_name,
-                            (int)ti->type_len, ti->type_name,
-                            (int)sig->name_len, sig->name,
-                            fn->is_unsafe, sig->is_unsafe,
-                            (int)fn->name_len, fn->name, fn->span.line);
-                rs_check_error_at(fn->span.line, fn->span.col,
-                                       "method '%.*s' safety differs from trait declaration",
-                                       (int)sig->name_len, sig->name);
-            }
-            if (fn->param_count != sig->param_count) {
-                rs_check_error_at(fn->span.line, fn->span.col,
-                                       "method '%.*s::%.*s' has %zu parameter(s), trait '%.*s' expects %zu",
-                                       (int)ti->type_len, ti->type_name,
-                                       (int)sig->name_len, sig->name,
-                                       fn->param_count,
-                                       (int)ti->trait_len, ti->trait_name,
-                                       sig->param_count);
-            }
-        }
+        check_trait_impl_recoverable(mod, i);
     }
 }
 
@@ -24261,8 +24342,10 @@ static void check_const_once(RsModule *mod, RsConstDef *cd) {
     CfDiagSourceContext saved_source;
     cf_diag_source_get(&saved_source);
     CfDiagContext saved_diag_ctx;
-    char *diag_unit = NULL;
-    char *diag_symbol = NULL;
+    char diag_unit[128];
+    char diag_symbol[512];
+    diag_unit[0] = '\0';
+    diag_symbol[0] = '\0';
     bool diag_json = cf_driver_json_diag();
     if (diag_json) {
         cf_diag_context_get(&saved_diag_ctx);
@@ -24270,19 +24353,12 @@ static void check_const_once(RsModule *mod, RsConstDef *cd) {
         if (ci >= 0) {
             size_t cl = 0;
             const char *cn = rs_module_crate_name(ci, &cl);
-            if (cn) {
-                diag_unit = (char *)malloc(cl + 1);
-                if (diag_unit) {
-                    memcpy(diag_unit, cn, cl);
-                    diag_unit[cl] = '\0';
-                }
-            }
+            if (cn) snprintf(diag_unit, sizeof(diag_unit), "%.*s",
+                             (int)(cl < sizeof(diag_unit) - 1 ? cl : sizeof(diag_unit) - 1), cn);
         }
-        diag_symbol = (char *)malloc(cd->name_len + 1);
-        if (diag_symbol) {
-            memcpy(diag_symbol, cd->name, cd->name_len);
-            diag_symbol[cd->name_len] = '\0';
-        }
+        snprintf(diag_symbol, sizeof(diag_symbol), "%.*s",
+                 (int)(cd->name_len < sizeof(diag_symbol) - 1 ? cd->name_len : sizeof(diag_symbol) - 1),
+                 cd->name);
         cf_diag_set_context("check", diag_unit, diag_symbol);
     }
     RsCheckCtx ctx;
@@ -24301,6 +24377,15 @@ static void check_const_once(RsModule *mod, RsConstDef *cd) {
     }
     if (cd->source_path && cd->source)
         cf_micro_diag_set_source("rust", cd->source_path, cd->source);
+    char trace_unit[128];
+    rs_unit_name_for_module(cd->module_id, trace_unit, sizeof(trace_unit));
+    const char *trace_path = cd->source_path ? cd->source_path : "";
+    cf_driver_trace_event("check-const-start",
+                          trace_unit[0] ? trace_unit : trace_path,
+                          trace_path, cd->name);
+    cf_driver_probe_event("check-item",
+                          trace_unit[0] ? trace_unit : trace_path,
+                          trace_path, cd->name);
     if (cd->type == RS_TY_ARRAY) {
         if (cd->value->kind == RS_EXPR_ARRAY_LIT) {
             for (size_t ei = 0; ei < cd->value->u.array_lit.elems.count; ei++)
@@ -24317,11 +24402,11 @@ static void check_const_once(RsModule *mod, RsConstDef *cd) {
         contextualize_expr(mod, cd->value, cd->type, cd->struct_id);
     }
     check_expr(&ctx, cd->value);
-    if (diag_json) {
+    cf_driver_trace_event("check-const-done",
+                          trace_unit[0] ? trace_unit : trace_path,
+                          trace_path, cd->name);
+    if (diag_json)
         cf_diag_context_restore(&saved_diag_ctx);
-        free(diag_unit);
-        free(diag_symbol);
-    }
     cf_diag_source_restore(&saved_source);
     s_cascade_suppress = saved_cascade;
 }

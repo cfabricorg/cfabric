@@ -994,8 +994,10 @@ static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
     if (fn->source_path && fn->source)
         cf_micro_diag_set_source("rust", fn->source_path, fn->source);
     CfDiagContext saved_diag_ctx;
-    char *diag_unit = NULL;
-    char *diag_symbol = NULL;
+    char diag_unit[128];
+    char diag_symbol[512];
+    diag_unit[0] = '\0';
+    diag_symbol[0] = '\0';
     bool diag_json = cf_driver_json_diag();
     if (diag_json) {
         cf_diag_context_get(&saved_diag_ctx);
@@ -1003,19 +1005,12 @@ static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
         if (ci >= 0) {
             size_t cl = 0;
             const char *cn = rs_module_crate_name(ci, &cl);
-            if (cn) {
-                diag_unit = (char *)malloc(cl + 1);
-                if (diag_unit) {
-                    memcpy(diag_unit, cn, cl);
-                    diag_unit[cl] = '\0';
-                }
-            }
+            if (cn) snprintf(diag_unit, sizeof(diag_unit), "%.*s",
+                             (int)(cl < sizeof(diag_unit) - 1 ? cl : sizeof(diag_unit) - 1), cn);
         }
-        diag_symbol = (char *)malloc(fn->name_len + 1);
-        if (diag_symbol) {
-            memcpy(diag_symbol, fn->name, fn->name_len);
-            diag_symbol[fn->name_len] = '\0';
-        }
+        snprintf(diag_symbol, sizeof(diag_symbol), "%.*s",
+                 (int)(fn->name_len < sizeof(diag_symbol) - 1 ? fn->name_len : sizeof(diag_symbol) - 1),
+                 fn->name);
         cf_diag_set_context("check", diag_unit, diag_symbol);
     }
     s_borrow_fn = fn->name;
@@ -1048,11 +1043,8 @@ static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
     }
 tail_ok:;
     borrow_block(&ctx, &fn->body, true);
-    if (diag_json) {
+    if (diag_json)
         cf_diag_context_restore(&saved_diag_ctx);
-        free(diag_unit);
-        free(diag_symbol);
-    }
     cf_diag_source_restore(&saved_source);
 }
 

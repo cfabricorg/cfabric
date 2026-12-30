@@ -2521,6 +2521,26 @@ def test_frontend_helper_recovery_filtering_source_trace():
         assert any("_rs_closure_" in (rec.get("symbol") or "")
                    for rec in closure_records), closure_records
 
+        # Trait-impl validation participates in recovery at item boundaries.
+        trait_file = root / "trait_recover.rs"
+        trait_file.write_text(
+            "trait A { fn a(&self); fn b(&self); }\n"
+            "struct S;\n"
+            "impl A for S { }\n"
+            "struct T;\n"
+            "impl A for T { }\n"
+            "fn main() -> i32 { 0 }\n")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--recover-check", "--max-errors=2",
+             "--diag-format=jsonl", str(trait_file)],
+            capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+        trait_records = [json.loads(line) for line in res.stderr.splitlines()
+                         if line.startswith("{")]
+        assert len(trait_records) == 2, trait_records
+        assert {rec.get("symbol") for rec in trait_records} == {"S", "T"}, trait_records
+        assert all("missing method" in rec.get("message", "") for rec in trait_records), trait_records
+
         # Generic trace/probe hooks are opt-in and stage-scoped.
         trace_file = root / "probe_demo.rs"
         trace_file.write_text("fn main() -> i32 { 0 }\n")
@@ -2530,7 +2550,9 @@ def test_frontend_helper_recovery_filtering_source_trace():
             capture_output=True, text=True)
         assert res.returncode == 0, res.stderr
         assert "cfabric: trace stage=parse" in res.stderr, res.stderr
+        assert "cfabric: trace stage=check-fn-start" in res.stderr, res.stderr
         assert "cfabric: probe stage=check" in res.stderr, res.stderr
+        assert "cfabric: probe stage=check-item" in res.stderr, res.stderr
 
         # C/C++ unit filtering skips nonmatching TUs before frontend analysis.
         cfile = root / "cfilter.c"

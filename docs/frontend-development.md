@@ -200,7 +200,7 @@ as before.
   `CfRecoveryFrame` plus `cf_recovery_begin()` / `cf_recovery_end()` /
   `cf_recovery_try_error()`, and `cf_micro_diag_v_error_at()` automatically
   routes through an active frame. Rust installs these frames at top-level
-  function and constant boundaries. Recoverable semantic errors are emitted
+  function, constant, and trait-impl validation boundaries. Recoverable semantic errors are emitted
   immediately through `cf_diag_emit()` (human or JSONL), the failed item is
   skipped and marked `check_failed`, diagnostic/source/suppression state is
   restored, and checking continues with the next independent item.
@@ -242,9 +242,12 @@ as before.
   hooks emit opt-in lines such as
   `cfabric: trace stage=check-start unit=app path=...` and
   `cfabric: probe stage=check unit=app path=...` at stage boundaries for Rust,
-  C, and C++. Rust's legacy `CF_RUST_TRACE` env variable remains supported for
-  compatibility. `--dump-after` and per-expression trace hooks are still
-  future work.
+  C, and C++. Per-item events are emitted when tracing/probing matches:
+  `check-fn-start`/`check-fn-done`/`check-fn-failed`,
+  `check-const-start`/`check-const-done`/`check-const-failed`, and
+  `probe stage=check-item` with the symbol name. Rust's legacy `CF_RUST_TRACE`
+  env variable remains supported for compatibility. `--dump-after` and
+  per-expression trace hooks are still future work.
 - **cfpkg provider helpers:** `cfpkg_append_check_flags()` is centralized in
   `tools/cfpkg/provider.c` and shared by the Rust and generic providers. A
   generic multi-unit check-plan interface for C++/C# providers is still future
@@ -269,7 +272,8 @@ across Rust, C++, and C#:
 2. **Recovery hardening**
    - Generalize cascade suppression beyond direct failed-item references to
      transitive dependency/signature failures.
-   - Extend item-boundary recovery to trait/impl validation where independent.
+   - Extend item-boundary recovery beyond trait-impl validation to trait
+     supertraits/type and associated-item validation where independent.
    - Add tests ensuring failed items are never rechecked and state restoration
      is complete across nested/recursive checks and non-Rust frontends using
      the shared recovery frame.
@@ -293,10 +297,10 @@ across Rust, C++, and C#:
    - Keep development/filter checks isolated from normal cache entries.
 
 6. **Benchmarks**
-   - Record full check vs `--check-only` vs `--stop-after=parse` on a real
-     dependency graph and a multi-TU C++ project.
-   - Measure filtered/incremental runs and verify normal compile performance is
-     unchanged.
+   - `tools/bench_frontend_check.py` now provides a repeatable parse/check/
+     filtered/lower comparison harness with a synthetic Rust fixture.
+   - Extend measurements to a real dependency graph and multi-TU C++ project,
+     and verify normal compile performance is unchanged.
 
 ## Extending to a new frontend or improving one
 
@@ -369,6 +373,29 @@ across Rust, C++, and C#:
    - `test_frontend_check_driver_options` and
      `test_frontend_helper_recovery_filtering_source_trace` are the current
      reference tests.
+
+## Benchmarks
+
+Use `tools/bench_frontend_check.py` to compare staged checks for one or more
+source files. With no file argument it generates a synthetic Rust fixture:
+
+```sh
+python3 tools/bench_frontend_check.py
+python3 tools/bench_frontend_check.py --repeat 5 --filter-symbol main bench/rust/raytracer.rs
+python3 tools/bench_frontend_check.py --json file.cpp
+```
+
+Example run on a development host with the synthetic Rust fixture:
+
+| Mode | Median ms | Relative to check |
+| :--- | ---: | ---: |
+| `parse` (`--stop-after=parse`) | 31.1 | 0.49 |
+| `check` (`--check-only --stop-after=check`) | 64.1 | 1.00 |
+| `check+filter:main` | 33.5 | 0.52 |
+| `lower` (`--stop-after=lower`) | 74.2 | 1.16 |
+
+The script is intended for relative comparisons and regression checks; record
+timings on the target host rather than treating these numbers as absolute.
 
 ## Development loop and inspection
 
