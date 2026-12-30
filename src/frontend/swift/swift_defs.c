@@ -6162,10 +6162,18 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
                 ? sw_parse_type(p) : sw_named_type(p, p->lex.t.text);
             if (type >= 0 && look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
                 sw_next(&look);
-                SwStaticLet *item = sw_static_let(p, type, look.t.text);
-                if (!item || item->type < 0)
-                    sw_die(sites[i].line, "cannot infer field type from '%s.%s'", p->lex.t.text, look.t.text);
-                fields[i].type = item->type;
+                SwToken member = look.t;
+                sw_next(&look);
+                if (look.t.kind == SW_SYM && !strcmp(look.t.text, "(")) {
+                    SwStaticLet factory = {.owner = type, .type = -1, .literal = member, .factory = 1};
+                    cf_str_copy(factory.inferred_member, sizeof(factory.inferred_member), member.text);
+                    fields[i].type = sw_static_type(p, &factory);
+                } else {
+                    SwStaticLet *item = sw_static_let(p, type, member.text);
+                    if (!item || item->type < 0)
+                        sw_die(sites[i].line, "cannot infer field type from '%s.%s'", p->lex.t.text, member.text);
+                    fields[i].type = item->type;
+                }
                 if (g_cf.core_count >= MAX_CORES) sw_die(sites[i].line, "too many field initializers");
                 cd->field_core[i] = g_cf.core_count++;
                 continue;
@@ -6616,6 +6624,13 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         if (!negative && sw_accept_sym(p, ".")) {
             if (p->lex.t.kind != SW_ID) sw_die(line, "expected member name in field initializer");
             sw_next(&p->lex);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                if (type >= 0) sw_skip_parameters(p);
+                else {
+                    sw_expect_sym(p, "(");
+                    sw_expect_sym(p, ")");
+                }
+            }
             if (type < 0) cd->deferred_fields[fi] = start;
             else {
                 if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");

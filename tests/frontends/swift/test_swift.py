@@ -3499,6 +3499,20 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    fieldfactory = r"""
+final class Window {
+    var count = Palette.initial()
+    let title: String = Palette.name()
+}
+enum Palette {
+    static func initial() -> Int { return 42 }
+    static func name() -> String { return "ink" }
+}
+let window = Window()
+print(window.count, window.title)
+"""
+    r = compiler("--lang=swift", "-e", fieldfactory)
+    assert r.returncode == 0 and r.stdout == "42 ink\n", (r.stdout, r.stderr)
     factory = r"""
 final class Parser {
     static let shared = Parser.make()
