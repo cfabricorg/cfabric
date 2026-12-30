@@ -7304,7 +7304,8 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             if (p->collecting_declarations) p->main_actor_enum = 1;
         } else if (p->lex.t.kind != SW_ID ||
-                   (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "init")))
+                   (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "init") &&
+                    !(cd->main_actor && !strcmp(p->lex.t.text, "var"))))
             sw_die(p->lex.line, "expected a method, initializer, nested class or static member after @MainActor");
     }
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "isolated")) {
@@ -7318,8 +7319,9 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         sw_next(&p->lex);
         sw_access_modifier(p);
         if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "let") &&
-                                      strcmp(p->lex.t.text, "deinit") && strcmp(p->lex.t.text, "func")))
-            sw_die(p->lex.line, "nonisolated requires func, deinit, a static member or an immutable Sendable field");
+                                      strcmp(p->lex.t.text, "deinit") && strcmp(p->lex.t.text, "func") &&
+                                      !(cd->main_actor && !strcmp(p->lex.t.text, "var"))))
+            sw_die(p->lex.line, "nonisolated requires a method, computed property, deinit, static member or immutable Sendable field");
         if (!strcmp(p->lex.t.text, "let") && !sw_protocol_find(p, "Sendable"))
             sw_new_protocol(p, "Sendable", p->lex.line);
         *isolated = 0;
@@ -7628,6 +7630,7 @@ next_class_binding:
                 SwFunc *getter = &cd->methods[cd->nmethods++];
                 sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
                 getter->is_getter = 1;
+                getter->nonisolated = cd->main_actor && !isolated;
                 if (ftype < 0) {
                     SwSave *site = &cd->deferred_fields[cd->nfields];
                     getter->body_pos = site->pos;
@@ -7678,6 +7681,8 @@ next_class_binding:
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
+            if (cd->main_actor && !isolated && !is_let)
+                sw_die(fline, "nonisolated stored properties require an immutable Sendable field");
             if (action) sw_die(fline, "@objc requires a computed property");
             if (extension) sw_die(fline, "stored properties are not allowed in class extensions");
             if (cd->nfields == SW_MAX_CLASS_FIELDS)
@@ -9497,6 +9502,7 @@ next_class_initializer:
                     sw_store_callable(&setter, getter->name, getter->setter_core, params, types, 1,
                                       SW_TYPE_VOID, sw_value_arg_count(sw_type_nvals(p, types[0])));
                     setter.is_setter = 1;
+                    setter.nonisolated = getter->nonisolated;
                     sw_emit_class_callable(p, cd, &setter, params, types, 1, field.line, -1);
                     sw_expect_sym(p, "}");
                 }

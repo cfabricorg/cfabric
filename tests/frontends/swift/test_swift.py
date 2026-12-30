@@ -1455,6 +1455,19 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    isogetter = r"""
+@MainActor final class Driver {
+    var count = 0
+    @MainActor private var current: Int { count }
+    nonisolated var dimensions: Int { 42 }
+}
+func value(_ driver: Driver) -> Int { driver.dimensions }
+print(value(Driver()))
+"""
+    r = compiler("--lang=swift", "-e", isogetter)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", isogetter.replace("{ 42 }", "{ count }"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
     discardiso = r"""
 @MainActor final class Clipboard {
     @discardableResult
