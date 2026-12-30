@@ -2037,6 +2037,22 @@ print(item.status)
     assert r.returncode != 0 and "setter for 'status' is private" in r.stderr, r.stderr
 
 def check_class_enum():
+    nestedimage = r"""
+protocol Image { var width: Int { get } }
+class TerminalView {}
+extension TerminalView {
+    enum Mode { case fit, fill }
+    final class AppleImage: Image {
+        let width: Int
+        init(_ value: Int) { self.width = value }
+        func mode() -> Mode { return .fit }
+    }
+}
+let item = TerminalView.AppleImage(42)
+print(item.width, item.mode() == .fit)
+"""
+    r = compiler("--lang=swift", "-e", nestedimage)
+    assert r.returncode == 0 and r.stdout == "42 true\n", (r.stdout, r.stderr)
     nestedext = r"""
 class TerminalView {}
 extension TerminalView {
