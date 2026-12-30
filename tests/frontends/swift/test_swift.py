@@ -6051,6 +6051,17 @@ Test.run()
 """
         r = compiler("--lang=swift", "-e", view_draw)
         assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+        named_font = r"""
+import AppKit
+final class Fonts {
+    var font = NSFont(name: "NoSuchTherm2Font", size: 8) ?? NSFont(name: "Courier", size: 8)!
+}
+let fonts = Fonts()
+let missing = NSFont(name: "NoSuchTherm2Font", size: 12)
+print(fonts.font.pointSize == 8, missing == nil)
+"""
+        r = compiler("--lang=swift", "-e", named_font)
+        assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

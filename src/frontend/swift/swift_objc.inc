@@ -4442,6 +4442,26 @@ static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int
 static SwVal sw_appkit_factory(SwiftParser *p, const char *name, int line) {
     int font = !strcmp(name, "NSFont");
     sw_next(&p->lex);
+    if (font && sw_accept_sym(p, "(")) {
+        sw_foundation_label(p, "name");
+        SwVal family = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "size");
+        SwVal size = sw_convert(p, sw_typed_expr(p, SW_TYPE_DOUBLE), SW_TYPE_DOUBLE, line);
+        sw_expect_sym(p, ")");
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
+        uint16_t args[] = {sw_nsstring_object(p, family, line), sw_double_bits(p, size.w[0], 1)};
+        uint16_t obj = sw_objc_send(p, name, "fontWithName:size:", cls, args, 2);
+        sw_objc_reference(p, obj, 1);
+        sw_objc_send(p, NULL, "release", args[0], NULL, 0);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, name));
+        SwVal result = {.type = type, .n = 2, .w = {sw_compare(CC_NE, obj, sw_const(0)), obj}};
+        sw_owned_result(p, result, line);
+        return result;
+    }
     if (font) {
         sw_expect_sym(p, ".");
         sw_expect_word(p, "systemFont");

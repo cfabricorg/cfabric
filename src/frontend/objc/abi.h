@@ -63,6 +63,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"setAnimationDuration:", "CATransaction", 'v', "d", false},
         {"animationDuration", "CATransaction", 'd', "", false},
         {"systemFontOfSize:", "NSFont", '@', "d", false},
+        {"fontWithName:size:", "NSFont", '@', "@d", false},
         {"pointSize", NULL, 'd', "", false},
         {"fontName", NULL, '@', "", false},
         {"sharedApplication", "NSApplication", '@', "", false},

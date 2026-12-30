@@ -6467,6 +6467,24 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
+    } else if (cd && p->imports_appkit && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "NSFont")) {
+        int font = sw_named_type(p, "NSFont");
+        for (;;) {
+            sw_expect_word(p, "NSFont");
+            int system = sw_accept_sym(p, ".");
+            if (system) sw_expect_word(p, "systemFont");
+            sw_skip_parameters(p);
+            if (system || sw_accept_sym(p, "!")) {
+                inferred = font;
+                break;
+            }
+            if (!sw_accept_sym(p, "??")) {
+                inferred = sw_type_intern(p, SW_T_OPTIONAL, 0, font);
+                break;
+            }
+        }
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+        cd->field_core[fi] = g_cf.core_count++;
     } else if (cd && p->imports_foundation && cf_target_darwin() && p->lex.t.kind == SW_ID &&
                (!strcmp(p->lex.t.text, "DispatchQueue") || !strcmp(p->lex.t.text, "NSMapTable") ||
                 (p->imports_quartzcore && (!strcmp(p->lex.t.text, "CALayer") || !strcmp(p->lex.t.text, "CAMetalLayer"))))) {
