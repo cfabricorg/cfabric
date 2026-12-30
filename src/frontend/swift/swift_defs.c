@@ -5010,7 +5010,9 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
              p->types[p->types[m->ptypes[0]].inner].kind != SW_T_ANY || strcmp(cd->method_labels[index][0], "_"))) ||
             (i == SW_VIEW_COMMAND && (m->ptypes[0] != sw_named_type(p, "Selector") ||
              strcmp(cd->method_labels[index][0], "by"))) ||
-            (i >= SW_VIEW_KEY_DOWN && (m->ptypes[0] != sw_named_type(p, "NSEvent") ||
+            (i == SW_VIEW_FIRST_MOUSE && (!sw_is_optional(p, m->ptypes[0]) ||
+             p->types[m->ptypes[0]].inner != sw_named_type(p, "NSEvent") || strcmp(cd->method_labels[index][0], "for"))) ||
+            (i >= SW_VIEW_KEY_DOWN && i != SW_VIEW_FIRST_MOUSE && (m->ptypes[0] != sw_named_type(p, "NSEvent") ||
              strcmp(cd->method_labels[index][0], "with"))) ||
             (sw_view_bool_method(i) && m->ret_type != SW_TYPE_BOOL) ||
             (i >= SW_VIEW_BACKING && !sw_view_bool_method(i) && (m->has_result || p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)))

@@ -6530,7 +6530,27 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    firstmouse = r"""
+import AppKit
+final class Item: NSView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        if let event { return event.modifierFlags.contains(.shift) }
+        return super.acceptsFirstMouse(for: event)
+    }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let view: NSView = Item(frame: .zero)
+    let key = NSEvent.keyEvent(with: .keyDown, location: CGPoint(x: 0, y: 0),
+        modifierFlags: [.shift], timestamp: 1.0, windowNumber: 0,
+        context: nil, characters: "A", charactersIgnoringModifiers: "a",
+        isARepeat: false, keyCode: 0)!
+    print(view.acceptsFirstMouse(for: nil), view.acceptsFirstMouse(for: key))
+} }
+Test.run()
+"""
     cases = [
+        ("firstmouse", firstmouse, "false true\n"),
         ("hidden", hidden, "false true 1\ntrue false 2\n"),
         ("staticbool", staticbool, "true false\nfalse\n"),
         ("controller", controller, "12 true\n"),

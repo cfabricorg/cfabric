@@ -3181,7 +3181,7 @@ const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
     "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand", "performTextFinderAction", "selectAll",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
         "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
-        "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent"
+        "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent", "acceptsFirstMouse"
 };
 
 static const char *sw_view_selector(int i) {
@@ -3189,7 +3189,7 @@ static const char *sw_view_selector(int i) {
         "keyDown:", "keyUp:", "flagsChanged:", "cursorUpdate:", "mouseDown:", "mouseUp:", "mouseEntered:",
         "mouseExited:", "mouseDragged:", "mouseMoved:", "rightMouseDown:", "rightMouseUp:", "rightMouseDragged:",
         "otherMouseDown:", "otherMouseUp:", "otherMouseDragged:", "scrollWheel:", "pressureChangeWithEvent:",
-        "quickLookWithEvent:", "performKeyEquivalent:"
+        "quickLookWithEvent:", "performKeyEquivalent:", "acceptsFirstMouse:"
     };
     if (i >= SW_VIEW_KEY_DOWN) return events[i - SW_VIEW_KEY_DOWN];
     if (i == SW_VIEW_SELECT_ALL) return "selectAll:";
@@ -3235,6 +3235,10 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
         SwVal value = {.type = method->ptypes[0], .n = 4,
                        .w = {sw_compare(CC_NE, sender, sw_const(0)), tag, sender, sw_const(0)}};
         width = sw_value_args(p, &value, args + 1, method->body_line);
+    } else if (kind == SW_VIEW_FIRST_MOUSE) {
+        args[2] = sw_read_slot(2);
+        args[1] = sw_compare(CC_NE, args[2], sw_const(0));
+        width = 2;
     } else if (event) args[1] = sw_read_slot(2);
     uint16_t result = sw_call_raw(p, method->core, args, width + 1, method->body_line);
     if (kind == SW_VIEW_HIT) {
@@ -4482,7 +4486,7 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
         if (!id) continue;
         uint16_t selector = sw_objc_lookup(p, "sel_registerName", sw_view_selector(i));
         uint16_t fn = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
-        const char *signature = i == SW_VIEW_PERFORM_KEY_EQUIVALENT ? "B@:@" :
+        const char *signature = i >= SW_VIEW_KEY_DOWN && sw_view_bool_method(i) ? "B@:@" :
                                 i >= SW_VIEW_KEY_DOWN ? "v@:@" : encodings[i] ? encodings[i] : "v@:";
         uint16_t override[] = {cls, selector, fn, sw_url_cstring(signature)};
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), override, 4), line);
@@ -4583,6 +4587,11 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
             SwVal sender = sw_expr(p, 1);
             args[2] = sw_convert(p, sender, sw_named_type(p, "NSObjectProtocol"), line).w[0];
         }
+    } else if (kind == SW_VIEW_FIRST_MOUSE) {
+        sw_foundation_label(p, "for");
+        int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSEvent"));
+        SwVal value = sw_convert(p, sw_expr(p, 1), type, line);
+        args[2] = sw_node(OP_MUX, FLAG_PURE, 0, value.w[1], sw_const(0), value.w[0], 0);
     } else if (event) {
         sw_foundation_label(p, kind == SW_VIEW_COMMAND ? "by" : "with");
         int type = sw_named_type(p, kind == SW_VIEW_COMMAND ? "Selector" : "NSEvent");
