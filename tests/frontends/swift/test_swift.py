@@ -6922,7 +6922,24 @@ let rect = Path(rect: NSRect(x: 1, y: 2, width: 3, height: 4))
 let image = Image(size: NSSize(width: 4, height: 5))
 print(path.elementCount, path.lineWidth == 2.5, rect.elementCount, image.isTemplate)
 """
+    workitem = r"""
+import Foundation
+import Dispatch
+typealias TerminalEventWorkItem = DispatchWorkItem
+typealias TerminalCallbackQueue = DispatchQueue
+let entry = TerminalEventWorkItem { print("executed") }
+let pending = TerminalEventWorkItem(block: { print("cancelled item ran") })
+let items = [entry, pending]
+print(items.count, entry.isCancelled)
+pending.cancel()
+print(items[1].isCancelled)
+items[1].perform()
+entry.perform()
+let queue = TerminalCallbackQueue(label: "terminal")
+print(queue.label)
+"""
     cases = [
+        ("workitem", workitem, "2 false\ntrue\nexecuted\nterminal\n"),
         ("bezier", bezier, "2 true 5 false\n"),
         ("winstyle", winstyle, "true true true\ntrue true\ntrue\n"),
         ("winevents", winevents, "11 true\n"),

@@ -233,7 +233,9 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if ((p->imports_foundation || p->imports_dispatch) && cf_target_darwin() &&
         (!strcmp(name, "DispatchSourceTimer") || !strcmp(name, "DispatchSourceRead")))
         return sw_type_intern(p, SW_T_TIMER, !strcmp(name, "DispatchSourceRead"), 0);
-    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "DispatchQueue"))
+    if ((p->imports_foundation || p->imports_dispatch) && cf_target_darwin() && !strcmp(name, "DispatchWorkItem"))
+        return sw_type_intern(p, SW_T_WORK_ITEM, 0, 0);
+    if ((p->imports_foundation || p->imports_dispatch) && cf_target_darwin() && !strcmp(name, "DispatchQueue"))
         return sw_type_intern(p, SW_T_QUEUE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Pipe"))
         return sw_type_intern(p, SW_T_PIPE, 0, 0);
@@ -1473,7 +1475,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem >= 0) {
         switch (p->types[elem].kind) {
         case SW_T_SCALAR: return sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0);
-        case SW_T_NS_IMAGE: case SW_T_NS_PATH: case SW_T_PASTEBOARD_TYPE: case SW_T_CA_LAYER: case SW_T_CLASS: case SW_T_MTL_BUFFER: case SW_T_UT_TYPE: case SW_T_NS_COLOR: case SW_T_NS_FONT:
+        case SW_T_WORK_ITEM: case SW_T_NS_IMAGE: case SW_T_NS_PATH: case SW_T_PASTEBOARD_TYPE: case SW_T_CA_LAYER: case SW_T_CLASS: case SW_T_MTL_BUFFER: case SW_T_UT_TYPE: case SW_T_NS_COLOR: case SW_T_NS_FONT:
         case SW_T_RANGE: case SW_T_OPTIONAL: case SW_T_BOOL: case SW_T_C_CHAR: case SW_T_UINT8: case SW_T_UINT16: case SW_T_UINT32: case SW_T_INT32: case SW_T_STRING: case SW_T_SUBSTRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_DATE: case SW_T_INT64: case SW_T_UINT64:
         case SW_T_URL_PROTOCOL_CLASS: case SW_T_CONTINUATION: case SW_T_DATA: case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_FLOAT: case SW_T_ANY: case SW_T_VALUE_ARRAY: case SW_T_DICT: case SW_T_PROTOCOL:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
@@ -2085,6 +2087,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
         snprintf(out, cap, "Unmanaged<%s>", p->classes[p->types[ty->inner].ref].name);
     else if (ty->kind == SW_T_OPAQUE_POINTER) snprintf(out, cap, "OpaquePointer");
     else if (ty->kind == SW_T_TIMER) snprintf(out, cap, "%s", ty->ref ? "DispatchSourceRead" : "DispatchSourceTimer");
+    else if (ty->kind == SW_T_WORK_ITEM) snprintf(out, cap, "DispatchWorkItem");
     else if (ty->kind == SW_T_QUEUE) snprintf(out, cap, "DispatchQueue");
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
     else if (ty->kind == SW_T_NS_REGEX) snprintf(out, cap, "NSRegularExpression");

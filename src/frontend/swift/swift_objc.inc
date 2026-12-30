@@ -2345,6 +2345,42 @@ static uint16_t sw_objc_new(SwiftParser *p, const char *name) {
     return sw_objc_send(p, "NSObject", "new", cls, NULL, 0);
 }
 
+static SwVal sw_dispatch_item(SwiftParser *p, int type, int line) {
+    int labeled = sw_accept_sym(p, "(");
+    if (labeled) sw_foundation_label(p, "block");
+    int callback = sw_type_intern(p, SW_T_CALLBACK, 0, sw_type_intern(p, SW_T_UNIT, 0, 0));
+    SwVal body = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")
+        ? sw_closure_value(p, callback, line) : sw_convert(p, sw_expr(p, 1), callback, line);
+    if (labeled) sw_expect_sym(p, ")");
+    uint16_t args[] = {sw_const(0), sw_native_block(p, &p->dispatch_handler, body.w[0], line)};
+    uint16_t block = sw_call_import(p, cf_objc_extern("dispatch_block_create", '@', "Q@"), args, 2);
+    sw_require_objc(block, line);
+    SwVal item = {.type = type, .n = 1, .w = {block}};
+    sw_owned_result(p, item, line);
+    return item;
+}
+
+static SwVal sw_dispatch_item_member(SwiftParser *p, SwVal item, const char *field, int line) {
+    if (!strcmp(field, "isCancelled")) {
+        uint16_t raw = sw_call_import(p, cf_objc_extern("dispatch_block_testcancel", 'q', "@"), item.w, 1);
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_NE, raw, sw_const(0))}};
+    }
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    if (!strcmp(field, "cancel")) {
+        sw_call_import(p, cf_objc_extern("dispatch_block_cancel", 'v', "@"), item.w, 1);
+    } else if (!strcmp(field, "perform")) {
+        /* Invoke the dispatch block itself so libdispatch observes cancellation. */
+        uint16_t invoke = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), item.w[0], WIRE_NONE, WIRE_NONE, 16);
+        uint16_t arg = sw_node(OP_ARG, 0, 0, item.w[0], WIRE_NONE, WIRE_NONE, 8);
+        g_cf.nodes[arg].next = UINT16_MAX;
+        uint16_t call = sw_node(OP_CALL_IND, 0, 1, invoke, WIRE_NONE, WIRE_NONE, 1);
+        g_cf.nodes[call].next = 0;
+        p->core->has_calls = true;
+    } else sw_die(line, "unsupported DispatchWorkItem member '%s'", field);
+    return sw_void_value();
+}
+
 static SwVal sw_queue_new(SwiftParser *p, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "DispatchQueue requires native macOS");

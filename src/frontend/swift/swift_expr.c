@@ -5643,8 +5643,11 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if ((p->imports_foundation || p->imports_dispatch) && !strcmp(tok.text, "DispatchSource") && !sw_find_var(p, tok.text))
             return sw_timer_new(p, line);
-        if ((p->imports_foundation || p->imports_dispatch) && !strcmp(tok.text, "DispatchQueue") && !sw_find_var(p, tok.text))
-            return sw_queue_new(p, line);
+        if ((p->imports_foundation || p->imports_dispatch) && !sw_find_var(p, tok.text)) {
+            int type = sw_named_type(p, tok.text);
+            if (type >= 0 && p->types[type].kind == SW_T_WORK_ITEM) return sw_dispatch_item(p, type, line);
+            if (type >= 0 && p->types[type].kind == SW_T_QUEUE) return sw_queue_new(p, line);
+        }
         if (!strcmp(tok.text, "Hasher") && !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
             return (SwVal){.type = sw_type_intern(p, SW_T_HASHER, 0, 0), .n = 1,
@@ -8975,6 +8978,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_TIMER) {
             v = sw_timer_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_WORK_ITEM) {
+            v = sw_dispatch_item_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_QUEUE && !strcmp(field, "async")) {
