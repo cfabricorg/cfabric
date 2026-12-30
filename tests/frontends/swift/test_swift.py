@@ -3559,6 +3559,18 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    sixel = r"""
+class ImageLimits {
+    static let maximumPixelBytes = 64 * 1024 * 1024
+    static let maximumPixels = maximumPixelBytes / 4
+    static let maximumPixelWrites = 4 * maximumPixels
+    static let mask: UInt64 = 255
+    static let nibble = mask >> 4
+}
+print(ImageLimits.maximumPixels, ImageLimits.maximumPixelWrites, ImageLimits.nibble)
+"""
+    r = compiler("--lang=swift", "-e", sixel)
+    assert r.returncode == 0 and r.stdout == "16777216 67108864 15\n", (r.stdout, r.stderr)
     lazyfield = r"""
 final class Host {
     var count = 0

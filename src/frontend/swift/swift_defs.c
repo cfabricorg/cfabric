@@ -971,7 +971,15 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         sw_next(&look);
         /* A bare sibling reference uses the same deferred type lookup as
          * Owner.member, including forward references and cycle detection. */
-        if (p->imports_foundation && !strcmp(literal.text, "NSHashTable") &&
+        SwStaticLet *number = sw_static_let(p, owner, literal.text);
+        if (number && !number->init_core && number->type >= 0 &&
+            (number->type == SW_TYPE_INT || p->types[number->type].kind == SW_T_UINT64) &&
+            look.t.kind == SW_SYM && !look.t.text[1] &&
+            (strchr("+-*/%&|^", look.t.text[0]) ||
+             ((look.t.text[0] == '<' || look.t.text[0] == '>') && look.src[look.pos] == look.t.text[0]))) {
+            literal.kind = number->type == SW_TYPE_INT ? SW_INT : SW_UINT;
+            if (annotation < 0) annotation = number->type;
+        } else if (p->imports_foundation && !strcmp(literal.text, "NSHashTable") &&
             !sw_gen_type_find(p, literal.text) && !strcmp(look.t.text, "<")) {
             int table = sw_parse_type(p);
             if (annotation >= 0 && annotation != table) sw_die(literal.line, "static hash table type mismatch");
