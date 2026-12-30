@@ -654,30 +654,38 @@ static void save_line(void *array, const char *p, size_t n) {
 static const char mpl_range_turns[] =
     "#include <pthread.h>\n#define MPL_RANGE_OUTPUT 1\n"
     MPL_C(
-enum { RANGE_NUMBER = 1, RANGE_PRINT = 2 };
+enum { RANGE_NUMBER, RANGE_PRINT };
+enum { TURN_EMPTY, TURN_READY, TURN_WAITING };
 typedef struct RangeTurn {
     pthread_mutex_t lock;
     pthread_cond_t changed;
     struct RangeTurn *next;
-    int ready;
+    int ready[2];
     uint64_t base;
 } RangeTurn;
+/* Each token has one producer and one consumer. A token cannot
+ * return until this worker passes it on. Publish the base with the
+ * number token and only enter pthreads when a waiter registers. */
 static uint64_t await_turn(RangeTurn *t, int kind) {
-    pthread_mutex_lock(&t->lock);
-    while (!(t->ready & kind))
-        if (pthread_cond_wait(&t->changed, &t->lock)) exit(2);
-    t->ready &= ~kind;
-    uint64_t base = t->base;
-    pthread_mutex_unlock(&t->lock);
-    return base;
+    int *slot = &t->ready[kind];
+    if (__atomic_load_n(slot, 2) != TURN_READY &&
+        __atomic_exchange_n(slot, TURN_WAITING, 2) != TURN_READY) {
+        pthread_mutex_lock(&t->lock);
+        while (__atomic_load_n(slot, 2) != TURN_READY)
+            if (pthread_cond_wait(&t->changed, &t->lock)) exit(2);
+        pthread_mutex_unlock(&t->lock);
+    }
+    __atomic_store_n(slot, TURN_EMPTY, 0);
+    return kind == RANGE_NUMBER ? t->base : 0;
 }
 static void pass_turn(RangeTurn *t, int kind, uint64_t base) {
     t = t->next;
-    pthread_mutex_lock(&t->lock);
     if (kind == RANGE_NUMBER) t->base = base;
-    t->ready |= kind;
-    pthread_cond_signal(&t->changed);
-    pthread_mutex_unlock(&t->lock);
+    if (__atomic_exchange_n(&t->ready[kind], TURN_READY, 3) == TURN_WAITING) {
+        pthread_mutex_lock(&t->lock);
+        pthread_cond_signal(&t->changed);
+        pthread_mutex_unlock(&t->lock);
+    }
 }
 );
 
@@ -1298,7 +1306,7 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
 /* Printing uses cyclic ranges for ordered handoffs. Count workers claim
  * the next available range after scanning their initial assignments. */
 static const char mpl_parallel_lines[] =
-    "#include <pthread.h>\n#include <sys/stat.h>\n#define CF_RECORD_INTERRUPTED MPL_INTERRUPTED\n"
+    "#include <pthread.h>\n#include <sys/stat.h>\n#include <sys/mman.h>\n#define CF_RECORD_INTERRUPTED MPL_INTERRUPTED\n"
 #include "mpl_record_ranges.inc"
     MPL_C(
 typedef struct {
@@ -1309,6 +1317,7 @@ typedef struct {
     void *ctx;
     Collector *out;
     uint64_t next;
+    const char *map;
 } RangeScan;
 typedef struct {
     RangeScan *job;
@@ -1327,7 +1336,7 @@ typedef struct {
 static void init_writer(RangeWorker *w, RangeWorker *next, Collector *out) {
     RangeTurn *t = &w->turn;
     t->next = &next->turn;
-    if (!w->index) t->ready = RANGE_NUMBER | RANGE_PRINT;
+    if (!w->index) t->ready[RANGE_NUMBER] = t->ready[RANGE_PRINT] = TURN_READY;
     if (pthread_mutex_init(&t->lock, 0) || pthread_cond_init(&t->changed, 0)) exit(2);
     LineBuffer *source = out->array;
     w->block.prefix = source->prefix;
@@ -1363,7 +1372,19 @@ static void *scan_ranges(void *arg) {
     V hits = 0;
     for (int64_t pos = (int64_t)w->index * job->width; pos < job->size;) {
         const char *p, *end;
-        if (!cf_record_range(&buf, job->fd, pos, job->size, job->width, &p, &end)) {
+        if (job->map != MAP_FAILED) {
+            const char *limit = job->map + job->size;
+            p = job->map + pos;
+            end = job->size-pos > job->width ? p+job->width : limit;
+            if (pos && p[-1] != 10) {
+                const char *lf = memchr(p, 10, end-p);
+                p = lf ? lf+1 : end;
+            }
+            if (p < end && end < limit && end[-1] != 10) {
+                const char *lf = memchr(end, 10, limit-end);
+                end = lf ? lf+1 : limit;
+            }
+        } else if (!cf_record_range(&buf, job->fd, pos, job->size, job->width, &p, &end)) {
             fprintf(stderr, "cannot read file range\n");
             exit(1);
         }
@@ -1393,11 +1414,23 @@ static int parallel_lines(V limit, int fd, int probe,
     double requested = number(limit);
     if (!(requested >= 2) || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 2097152)
         return count_lines(0, fd, probe, scan, ctx, invert, counter, out);
+    /* Share read-only pages across workers. Keep the buffered path for
+     * filesystems that cannot map regular files. */
+    void *map = MAP_FAILED;
+) "#ifdef __APPLE__\n" MPL_C(
+    /* For short-lived count scans on Darwin, faults and teardown
+     * cost more than reusing a bounded pread buffer per worker. */
+    if (out)
+) "#endif\n" MPL_C(
+        map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (probe) {
         char sample[8192];
-        if (!cf_read_at(fd, sample, sizeof(sample), 0))
+        if (map == MAP_FAILED && !cf_read_at(fd, sample, sizeof(sample), 0))
             return count_lines(0, fd, probe, scan, ctx, invert, counter, out);
-        if (memchr(sample, 0, sizeof(sample))) return 1;
+        if (memchr(map == MAP_FAILED ? sample : map, 0, sizeof(sample))) {
+            if (map != MAP_FAILED) munmap(map, st.st_size);
+            return 1;
+        }
     }
     /* Leave binary and empty input before compiling a dynamic pattern. */
 ) "#ifdef MPL_RANGE_QUERY\n" MPL_C(
@@ -1408,7 +1441,7 @@ static int parallel_lines(V limit, int fd, int probe,
     /* Larger output ranges amortize ordered handoffs. Counting needs
      * only an input block and benefits from a smaller working set. */
     size_t width = out ? 1048576 : 524288;
-    RangeScan job = {fd, invert, n, st.st_size, width, scan, ctx, out, n * width};
+    RangeScan job = {fd, invert, n, st.st_size, width, scan, ctx, out, n * width, map};
     RangeWorker *workers = calloc(n, sizeof(RangeWorker));
     if (!workers) exit(1);
     for (int i = 0; i < n; i++) {
@@ -1441,6 +1474,7 @@ static int parallel_lines(V limit, int fd, int probe,
         }
     }
 ) "#endif\n" MPL_C(
+    if (map != MAP_FAILED) munmap(map, st.st_size);
     if (!MPL_NO_FREE) free(workers);
     return 0;
 }

@@ -236,9 +236,10 @@ can only cost time. Both loads stay inside the readable span and every
 candidate has room for the entire needle.
 
 * ARM64 NEON and x86-64 SSE2 process four groups of 16 candidate starts.
-  They combine the four masks and first ask whether **any** lane matched.
-  Only a nonzero result needs the exact first position. A 16-position loop
-  handles shorter spans.
+  ARM64 weights the comparison bytes, uses pairwise adds and narrows
+  the result to one bit per position. A trailing-zero count yields the
+  first position, or 64 on a miss. SSE2 selects the first position only
+  on a hit. A 16-position loop handles shorter spans.
 * Little-endian scalar code can still check eight offsets per machine word.
   XOR each load with its repeated probe byte and OR the two results. A zero
   byte identifies a candidate. The first marked byte is sufficient.
@@ -246,12 +247,11 @@ candidate has room for the entire needle.
   collisions can use `memmem`. Four failed verifications in fewer than
   128 bytes are a reason to abandon the two-probe loop for that span.
 
-In the M1 disassembly the pairs of `cmeq.16b` instructions feed an
-`and.16b` for each group. Three `orr.16b` operations merge the masks.
-`shrn`, a transfer to an integer register and `cbz` let the common miss
-skip lane selection. This is worth checking in the binary. Having a vector
-compare in the source says little about how much scalar work remains on
-every miss.
+In the M1 disassembly, each pair of `cmeq.16b` comparisons feeds an
+`and.16b`. A second AND assigns a distinct bit to each of eight lanes.
+Two levels of `addp.16b` collect groups of four bits. The groups alternate
+between the high and low nibbles, so `shrn #4` packs them in input order.
+The same `rbit` and `clz` sequence handles hits and misses.
 
 ### Use the pattern's structure
 
@@ -265,6 +265,7 @@ search plans. The frontend owns Perl's record and final-newline semantics.
 | `^(static\|extern) ` | Probe LF followed by either `s` or `e`, then verify the candidate record with the DFA |
 | `^OK$` | Check both boundaries and the literal bytes |
 | `cf_re_[a-z]+` | Look for a mandatory run of bytes, then run the full matcher only on candidate records |
+| `[a-z]+->[a-z]+` | Find `->` and check its immediate neighbors against precomputed byte classes |
 | `ms=[89]` | Filter on either `=8` or `=9` when the field name is common |
 | `(TODO\|FIXME\|HACK\|XXX)` | Probe two common offsets across up to four mandatory prefixes in parallel |
 | `^a.*[;}]$` | Once the wildcard loop is active, the last byte decides whether the line ends in a delimiter |
@@ -277,8 +278,8 @@ once the wildcard is active. A trailing space still needs the full matcher.
 The planner checks agreement across the relevant automaton states before
 allowing a shortcut.
 
-Filters can backfire. If the first eight candidate records finish within
-the first 1,024 bytes, the mandatory-key path switches to ordinary record
+Filters can backfire. If the first 128 candidate records finish within
+the first 8,192 bytes, the mandatory-key path switches to ordinary record
 matching for the rest of that block. This avoids paying for a search plus
 a backwards walk on almost every line. Conversely, a long line with a
 false prefix need not stay in the slower matcher. Once the automaton
@@ -389,7 +390,7 @@ work on a single file. We needed two different ways to divide the input.
 |---|---:|---|
 | Several files, counts | 12 | Take the next file from a shared queue |
 | Several files, plain or numbered text | 8 | Take a file and its reply queue together |
-| One eligible large file | 8 | Read independent ranges with `pread` |
+| One eligible large file | 8 | Scan independent file ranges |
 | `-l`, `-q`, `-v`, `-i` or `-F` | 1 | Use the general serial loop |
 
 `-j 0` selects defaults. An explicit limit is 1 through 32. The script caps
@@ -448,9 +449,11 @@ ahead without giving hundreds of files the same allowance.
 
 For a private regular file of at least 2 MiB on 64-bit Linux or macOS,
 the native loop can use up to one worker per whole MiB, including the
-calling thread. The binary probe runs once. Each worker shares the open
-descriptor and immutable pattern and uses `pread` with its own offset and
-buffer. For printing with three workers the assignments are `0,3,6…`, `1,4,7…` and
+calling thread. The binary probe runs once. Workers share the open
+descriptor and immutable pattern. On Linux and for printing on macOS
+they scan the same read-only mapping. For counts on macOS and when
+mapping fails they use `pread` with a reusable buffer per worker.
+For printing with three workers the assignments are `0,3,6…`, `1,4,7…` and
 `2,5,8…`. The file needs to remain stable during the scan.
 
 Counting uses 512 KiB ranges. After its first range, each worker takes
@@ -460,13 +463,13 @@ at join, avoiding an atomic update per match. Printing uses 1 MiB ranges
 to amortize the coordination cost and a reusable 2 MiB output block per
 worker.
 
-**Who owns a line split by a boundary?** Move every interior cut forward
-through the first LF at or after the cut, or to EOF. Both neighbors apply
-the same rule. A 4 KiB lookahead usually finds the end. If a single line
-spans several cuts, several adjusted boundaries coincide. The intervening
-ranges are empty. Only the owner extends its read until the line ends.
-[record_ranges.h](../src/frontend/record_ranges.h) implements this rule
-independently of Perl.
+**Who owns a line split by a boundary?** In a mapping, the worker
+whose range contains the first byte owns the line. It scans past its
+range through the next LF or EOF. The next worker skips the partial
+line within its own bounds. Ranges entirely inside a line are empty.
+The buffered fallback in [record_ranges.h](../src/frontend/record_ranges.h)
+moves every interior cut through the first LF at or after the cut,
+with a 4 KiB lookahead. Both approaches preserve whole records.
 
 Numbering and printing have different dependencies. In `print_range`, each
 worker counts its own records, including a final unterminated one. It
@@ -484,8 +487,10 @@ current one finishes printing.
 A separate turn controls stdout. A worker waits only when it needs its
 first write. It keeps the turn through every flush for that range. Even B,
 which prints nothing, must receive and pass the turn. Otherwise C would
-wait forever. This separation is what allows parallel formatting, bounded
-output buffers and exact serial order to coexist.
+wait forever. Each turn has one producer and one consumer. A worker
+can take a ready turn with an acquire load. Otherwise it registers
+as waiting and rechecks under the mutex before sleeping. The producer
+signals the condition variable only if it saw a registered waiter.
 
 ## What we measured
 

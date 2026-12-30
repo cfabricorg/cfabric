@@ -262,8 +262,10 @@ buffer and position.
 
 For unanchored literal searches, CFPerl uses estimated byte frequencies
 to choose two probe positions. ARM64 NEON and x86-64 SSE2 check 64
-positions per iteration and identify the first matching lane only on a
-hit. Shorter spans use 16 positions or a scalar tail. The portable
+positions per iteration. ARM64 packs the comparison results into a
+64-bit mask and counts trailing zeros to find the first candidate.
+An empty mask yields 64. SSE2 selects a lane only on a hit.
+Shorter spans use 16 positions or a scalar tail. The portable
 little-endian path checks eight positions. Both loads stay inside the
 input span. Each candidate gets a full comparison. Anchored literals
 probe a newline next to the first or last byte and handle the first and
@@ -271,8 +273,11 @@ last records separately. `index` uses the same bounded search with the
 first and last bytes.
 
 For scalar regexes with a required literal, the scanner searches entire
-blocks for that literal and verifies each candidate line with the full
-matcher. Dense keys can trigger record-by-record matching. Alternatives
+blocks for that literal. For patterns like `[a-z]+->[a-z]+`, the compiler
+precomputes which bytes can appear immediately before and after the
+literal. Two table lookups then decide each occurrence. Other patterns
+can require a full record match.
+Dense keys can trigger record-by-record matching. Alternatives
 such as `(if|while)` can use two pairs when every branch requires one of
 them. The SIMD path can check up to four mandatory prefixes such as
 `(TODO|FIXME|HACK|XXX)`. It resumes vector scanning when the DFA returns
@@ -300,15 +305,20 @@ Limits below two, files smaller than 2 MiB and nonregular inputs keep
 the serial reader. The binary probe runs once before workers share a
 compiled pattern. Use this on files that remain stable during the scan.
 
-Workers read independent ranges with `pread`. For counts, each worker
-claims another 512 KiB range as soon as it finishes. For ordered printing,
-each of N workers reads every Nth 1 MiB range.
+Linux workers share a read-only mapping, as do macOS workers printing
+matches. For counts on macOS and whenever mapping fails, each worker
+uses `pread` with its own buffer. Truncating a mapped file can cause
+SIGBUS. Use `-j 1` for files that may shrink.
+For counts, each worker claims another 512 KiB range as soon as it finishes.
+For ordered printing, each of N workers reads every Nth 1 MiB range.
 Boundaries advance through the next newline, so even a record spanning
 several ranges belongs to one worker. For numbered matches, each worker
 counts its line breaks and passes the next starting number to its
 successor before formatting. Each worker reuses a 2 MiB output buffer
 and waits for the previous range to finish printing before its first
-write. Larger records stream directly from the input buffer.
+write. Ready turns use atomics. Only a worker waiting for a turn and
+the worker waking it need the mutex and condition variable. Larger
+records stream directly from the input buffer.
 
 For one file, `grep.pl` uses up to eight workers, with at most one
 worker per MiB. For multiple files the default is up to eight workers
