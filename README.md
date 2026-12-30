@@ -108,27 +108,31 @@ Run `make bench-cfperl-readme` to [add or refresh a machine](doc/cfperl-benchmar
 
 ### Apple M1 Max · Darwin arm64 · [apple-m1-max-darwin-arm64](bench/cfperl-results/apple-m1-max-darwin-arm64.json)
 
-2026-12-30 · CFabric `f8813daf7` · bgrep 0.1.9 · ripgrep 16.0.0 (rev 669cb4c755)
+2026-12-30 · CFabric `090c32032` · bgrep 0.1.9 · ripgrep 16.0.0 (rev 669cb4c755) · **High system load**
 
 | Count pattern | CFgrep | bgrep | ripgrep |
 | --- | ---: | ---: | ---: |
-| `return` | **10.69 ms (2.69 ns)** | 13.43 ms (3.39 ns) | 49.23 ms (12.41 ns) |
-| `^static␠` | **9.63 ms (2.43 ns)** | 17.16 ms (4.32 ns) | 43.36 ms (10.93 ns) |
-| `^static (inline )?[a-z_]+` | **10.04 ms (2.53 ns)** | 17.56 ms (4.43 ns) | 45.41 ms (11.44 ns) |
-| `^(static\|extern)␠` | **9.94 ms (2.51 ns)** | 13.03 ms (3.28 ns) | 61.73 ms (15.55 ns) |
-| `(return\|break\|continue)[ ;]` | **14.24 ms (3.59 ns)** | 19.07 ms (4.80 ns) | 87.85 ms (22.14 ns) |
-| `(static\|extern) [a-z]+` | **10.78 ms (2.72 ns)** | 14.19 ms (3.57 ns) | 66.42 ms (16.74 ns) |
-| `(return\|continue)[ ;]` | **12.52 ms (3.15 ns)** | 17.82 ms (4.49 ns) | 78.63 ms (19.81 ns) |
-| `(TODO\|FIXME)[: ]` | **9.48 ms (2.39 ns)** | 10.86 ms (2.74 ns) | 50.13 ms (12.63 ns) |
-| `[a-z]+->[a-z]+` | **14.08 ms (3.55 ns)** | 29.95 ms (7.55 ns) | 138.31 ms (34.85 ns) |
-| `^[A-Za-z_]` | **10.57 ms (2.66 ns)** | 22.06 ms (5.56 ns) | 143.32 ms (36.11 ns) |
-| `[a-z]$` | **10.08 ms (2.54 ns)** | 109.47 ms (27.58 ns) | 409.94 ms (103.29 ns) |
-| `[;{}]$` | **10.16 ms (2.56 ns)** | 40.67 ms (10.25 ns) | 256.18 ms (64.55 ns) |
-| `^.$` | **10.34 ms (2.61 ns)** | 24.51 ms (6.18 ns) | 148.46 ms (37.41 ns) |
-| `\);$` | **9.86 ms (2.48 ns)** | 25.89 ms (6.52 ns) | 103.15 ms (25.99 ns) |
-| `(if\|in)` | **10.53 ms (2.65 ns)** | 28.76 ms (7.25 ns) | 216.67 ms (54.60 ns) |
-| `(if\|in\|is\|it)` | **12.62 ms (3.18 ns)** | 26.80 ms (6.75 ns) | 243.73 ms (61.41 ns) |
-| `(==\|!=\|<=\|>=)` | **12.86 ms (3.24 ns)** | 23.50 ms (5.92 ns) | 83.19 ms (20.96 ns) |
+| `return` | **10.82 ms (2.73 ns)** | 13.74 ms (3.46 ns) | 49.91 ms (12.57 ns) |
+| `^static␠` | **9.57 ms (2.41 ns)** | 17.06 ms (4.30 ns) | 43.17 ms (10.88 ns) |
+| `^static (inline )?[a-z_]+` | **9.89 ms (2.49 ns)** | 17.06 ms (4.30 ns) | 45.25 ms (11.40 ns) |
+| `^(static\|extern)␠` | **10.57 ms (2.66 ns)** | 13.72 ms (3.46 ns) | 62.18 ms (15.67 ns) |
+| `(return\|break\|continue)[ ;]` | **14.15 ms (3.57 ns)** | 19.98 ms (5.03 ns) | 86.65 ms (21.83 ns) |
+| `(static\|extern) [a-z]+` | **11.03 ms (2.78 ns)** | 14.57 ms (3.67 ns) | 65.83 ms (16.59 ns) |
+| `(return\|continue)[ ;]` | **12.71 ms (3.20 ns)** | 17.99 ms (4.53 ns) | 78.72 ms (19.84 ns) |
+| `(TODO\|FIXME)[: ]` | **9.76 ms (2.46 ns)** | 10.52 ms (2.65 ns) | 50.11 ms (12.63 ns) |
+| `[a-z]+->[a-z]+` | **14.05 ms (3.54 ns)** | 30.25 ms (7.62 ns) | 138.81 ms (34.98 ns) |
+| `^[A-Za-z_]` | **10.38 ms (2.61 ns)** | 23.03 ms (5.80 ns) | 142.20 ms (35.83 ns) |
+| `[a-z]$` | **9.68 ms (2.44 ns)** | 114.94 ms (28.96 ns) | 406.19 ms (102.35 ns) |
+| `[;{}]$` | **10.05 ms (2.53 ns)** | 42.38 ms (10.68 ns) | 255.94 ms (64.49 ns) |
+| `^.$` | **9.90 ms (2.49 ns)** | 23.48 ms (5.92 ns) | 148.00 ms (37.29 ns) |
+| `\);$` | **10.15 ms (2.56 ns)** | 25.12 ms (6.33 ns) | 102.61 ms (25.85 ns) |
+| `(if\|in)` | **10.43 ms (2.63 ns)** | 30.99 ms (7.81 ns) | 215.90 ms (54.40 ns) |
+| `(if\|in\|is\|it)` | **18.75 ms (4.72 ns)** | 39.45 ms (9.94 ns) | 257.52 ms (64.89 ns) |
+| `(==\|!=\|<=\|>=)` | **15.31 ms (3.86 ns)** | 27.98 ms (7.05 ns) | 83.34 ms (21.00 ns) |
+| `[0-9][0-9]` | **11.67 ms (2.94 ns)** | 21.04 ms (5.30 ns) | 388.19 ms (97.81 ns) |
+| `[A-Z][a-z]+` | **12.11 ms (3.05 ns)** | 24.42 ms (6.15 ns) | 400.79 ms (100.99 ns) |
+| `[a-z][a-z]$` | **10.31 ms (2.60 ns)** | 108.41 ms (27.32 ns) | 405.72 ms (102.23 ns) |
+| `[a-z][a-z][0-9][0-9]` | **12.59 ms (3.17 ns)** | 72.60 ms (18.29 ns) | 395.63 ms (99.69 ns) |
 
 <!-- CFPERL-BENCH:END -->
 
