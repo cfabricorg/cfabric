@@ -971,7 +971,17 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         sw_next(&look);
         /* A bare sibling reference uses the same deferred type lookup as
          * Owner.member, including forward references and cycle detection. */
-        if ((look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
+        if (p->imports_foundation && !strcmp(literal.text, "NSHashTable") &&
+            !sw_gen_type_find(p, literal.text) && !strcmp(look.t.text, "<")) {
+            int table = sw_parse_type(p);
+            if (annotation >= 0 && annotation != table) sw_die(literal.line, "static hash table type mismatch");
+            annotation = table;
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "weakObjects");
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            bare = 1;
+        } else if ((look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
              (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "}")))) &&
             strcmp(literal.text, "true") && strcmp(literal.text, "false")) {
             if (strlen(literal.text) >= sizeof(inferred_member)) sw_die(member.line, "static name too long");

@@ -5994,7 +5994,29 @@ enum Test {
 }
 Test.run()
 """
+    statichash = r"""
+import AppKit
+final class Item: NSView {
+    var count = 42
+    @MainActor private static let views = NSHashTable<Item>.weakObjects()
+    @MainActor static func addOnce() {
+        let item = Item(frame: .zero)
+        views.add(item)
+        views.add(item)
+        let items = views.allObjects
+        print(items.count, items[0].count)
+        views.remove(item)
+        print(views.allObjects.isEmpty, items[0].count)
+    }
+    @MainActor static func run() {
+        addOnce()
+        print(views.allObjects.isEmpty)
+    }
+}
+Item.run()
+"""
     cases = [
+        ("statichash", statichash, "1 42\ntrue 42\ntrue\n"),
         ("win", win, "detached\n"),
         ("flags", flags, "true false 1179648\n1048576 true\n43 true\n"),
         ("cursor", cursor, "true true true\n"),
