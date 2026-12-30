@@ -525,7 +525,7 @@ static inline uint64_t sw_field_mask(const SwClass *cd, int word) {
 typedef struct {
     char name[48];
     int type;
-    int is_settable, default_nil, nonisolated;
+    int is_settable, default_nil, nonisolated, extension_only;
     unsigned default_core;
     SwDeferredType deferred;
 } SwProtoProp;

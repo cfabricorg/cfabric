@@ -2661,6 +2661,22 @@ print(w == Window(range: 2..<4, totalCount: 6), full.upperBound, full == (2...5)
 
 
 def check_protocol_getters():
+    glyphgetter = r"""
+protocol Provider {
+    var generation: Int { get }
+}
+extension Provider {
+    var cacheIdentity: Int { self.generation + 2 }
+}
+struct Face: Provider { let generation: Int }
+struct Other: Provider { let generation: Int; let cacheIdentity: Int }
+func identity(_ p: Provider) -> Int { p.cacheIdentity }
+let face = Face(generation: 40)
+let other = Other(generation: 1, cacheIdentity: 7)
+print(face.cacheIdentity, identity(other), other.cacheIdentity)
+"""
+    r = compiler("--lang=swift", "-e", glyphgetter)
+    assert r.returncode == 0 and r.stdout == "42 3 7\n", (r.stdout, r.stderr)
     source = """protocol Label { var title: String { get } }
 struct Row: Label, Identifiable {
     let name: String

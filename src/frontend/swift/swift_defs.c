@@ -6112,14 +6112,23 @@ static int sw_protocol_getter_site(SwiftParser *p, SwProtocol *pr, int isolated,
     sw_next(&p->lex);
     int line = p->lex.t.line;
     int pi = p->lex.t.kind == SW_ID ? sw_protocol_prop_index(pr, p->lex.t.text) : -1;
-    if (pi < 0) sw_die(line, "protocol '%s' has no property '%s'", pr->name, p->lex.t.text);
+    if (pi < 0) {
+        if (!declare || p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= sizeof(pr->props[0].name))
+            sw_die(line, "invalid protocol extension property");
+        if (pr->nprops == SW_MAX_PROTO_PROPS) sw_die(line, "too many protocol properties");
+        pi = pr->nprops++;
+        pr->props[pi] = (SwProtoProp){.extension_only = 1, .type = -1};
+        strcpy(pr->props[pi].name, p->lex.t.text);
+    }
     SwProtoProp *prop = &pr->props[pi];
     if (isolated && !pr->main_actor) sw_die(line, "isolated getter for nonisolated protocol");
     if (prop->nonisolated) sw_die(line, "nonisolated property requires an immutable stored witness");
     if (prop->is_settable) sw_die(line, "protocol property requires a setter");
     sw_next(&p->lex);
     sw_expect_sym(p, ":");
-    if (sw_parse_type(p) != prop->type) sw_die(line, "protocol getter type mismatch");
+    int type = sw_parse_type(p);
+    if (prop->extension_only && prop->type < 0) prop->type = type;
+    if (type != prop->type) sw_die(line, "protocol getter type mismatch");
     if (declare) {
         if (prop->default_core) sw_die(line, "duplicate default getter for '%s'", prop->name);
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many protocol getter cores");

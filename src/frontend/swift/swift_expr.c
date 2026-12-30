@@ -1976,6 +1976,9 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
         sw_die(line, "access to @MainActor protocol '%s' requires main actor isolation", pr->name);
     if (receiver.n != 2 || !sw_is_protocol(p, receiver.type))
         sw_die(line, "malformed protocol value");
+    /* A getter introduced by an extension has no dynamic witness. */
+    if (prop->extension_only)
+        return sw_call_flat(p, prop->default_core, receiver.w, 2, prop->type, NULL, 0, line);
     int n = sw_type_nvals(p, prop->type);
     if (n > SW_MAX_WIRES) sw_die(line, "protocol property exceeds the wire limit");
     unsigned result_slots[SW_MAX_WIRES];

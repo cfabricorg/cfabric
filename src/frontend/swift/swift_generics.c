@@ -1984,6 +1984,7 @@ void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
             }
             for (int ri = 0; ri < pr->nprops; ri++) {
                 SwProtoProp *req = &pr->props[ri];
+                if (req->extension_only) continue;
                 int fi = -1;
                 for (int k = 0; k < nfields; k++)
                     if (!strcmp(fields[k].name, req->name)) { fi = k; break; }
@@ -2282,6 +2283,7 @@ static void sw_validate_properties(SwiftParser *p, const char *kind, const char 
         SwProtocol *pr = &p->protocols[protos[pi]];
         for (int ri = 0; ri < pr->nprops; ri++) {
             SwProtoProp *req = &pr->props[ri];
+            if (req->extension_only) continue;
             int fi = -1;
             for (int k = 0; k < nfields; k++)
                 if (!strcmp(fields[k].name, req->name)) { fi = k; break; }
