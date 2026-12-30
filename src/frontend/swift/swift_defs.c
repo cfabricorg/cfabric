@@ -766,6 +766,36 @@ static int sw_static_transform_suffix(SwiftParser *p) {
     return 1;
 }
 
+/* Infer a qualified collection's map result from a leading constructor.
+ * The initializer core still type checks the whole closure. */
+static int sw_static_member_map(SwiftParser *p, int *annotation) {
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_ID) return 0;
+    sw_next(&look);
+    SwLexer suffix = look;
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_ID || strcmp(look.t.text, "map")) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "{")) return 0;
+    if (*annotation < 0) {
+        sw_next(&look);
+        if (look.t.kind != SW_ID || sw_named_type(p, look.t.text) < 0) return 0;
+        SwLexer saved = p->lex;
+        p->lex = look;
+        int elem = sw_parse_type(p);
+        int call = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
+        p->lex = saved;
+        if (!call) return 0;
+        *annotation = sw_array_type(p, elem, look.t.line);
+    }
+    p->lex = suffix;
+    return sw_static_transform_suffix(p);
+}
+
 /* Empty collections have a zero base and count. Main actor isolation
  * serializes updates to this shared storage. */
 static int sw_static_storage(SwiftParser *p, int owner, int declare) {
@@ -985,6 +1015,8 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             }
         }
     }
+    if (!bare && !minus && !map_source[0] && !raw_map && literal.kind == SW_ID)
+        bare = sw_static_member_map(p, &annotation);
     char inferred_member[48] = {0};
     int factory = 0;
     int environment_flag = !minus && !deferred.line && sw_environment_expr(p);
@@ -998,7 +1030,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         if (p->lex.t.kind != SW_STR || p->lex.t.interp) sw_die(member.line, "expected literal environment value");
         sw_next(&p->lex);
     }
-    if (!environment_flag && !raw_map && !map_source[0] && literal.kind == SW_ID && !minus && !deferred.line) {
+    if (!bare && !environment_flag && !raw_map && !map_source[0] && literal.kind == SW_ID && !minus && !deferred.line) {
         SwLexer look = p->lex;
         sw_next(&look);
         /* A bare sibling reference uses the same deferred type lookup as
@@ -1288,6 +1320,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
                 else if (sw_accept_sym(p, ".")) {
                     if (p->lex.t.kind != SW_ID) sw_die(literal.line, "expected static array member");
                     sw_next(&p->lex);
+                    (void)sw_static_transform_suffix(p);
                 }
                 bare = 1;
             }

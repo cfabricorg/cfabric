@@ -6636,7 +6636,27 @@ _ = board.clearContents()
 print(board.string(forType: .string) == nil)
 board.releaseGlobally()
 """
+    pbdrop = r"""
+import AppKit
+@MainActor
+enum TerminalDrop {
+    private static let imageTypes = NSBitmapImageRep.imageTypes.map { NSPasteboard.PasteboardType($0) }
+    static let pasteboardTypes: [NSPasteboard.PasteboardType] =
+        [.fileURL, .URL, .string] + imageTypes +
+        NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+
+    static func canRead(_ pasteboard: NSPasteboard) -> Bool {
+        pasteboard.availableType(from: pasteboardTypes) != nil
+    }
+}
+let board = NSPasteboard.withUniqueName()
+print(TerminalDrop.canRead(board))
+_ = board.setString("test", forType: .string)
+print(TerminalDrop.canRead(board), TerminalDrop.pasteboardTypes.count == NSBitmapImageRep.imageTypes.count + NSFilePromiseReceiver.readableDraggedTypes.count + 3)
+board.releaseGlobally()
+"""
     cases = [
+        ("pbdrop", pbdrop, "false\ntrue true\n"),
         ("pbfind", pbfind, "true\ncafé\ntrue\n"),
         ("pbread", pbread, "true\ntrue\npublic.utf8-plain-text\n"),
         ("pb", pb, "public.file-url public.url public.utf8-plain-text\ntrue true true\n"),
