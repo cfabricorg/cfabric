@@ -5857,7 +5857,27 @@ final class Item: NSView {
 }
 Item.run()
 """
+    objproto = r"""
+import AppKit
+final class Observer {
+    var first, second: NSObjectProtocol?
+}
+enum Test {
+    @MainActor static func run() {
+        let observer = Observer()
+        print(observer.first == nil, observer.second == nil)
+        let view = NSView(frame: CGRect.zero)
+        observer.first = view
+        let object: NSObjectProtocol = observer.first!
+        print(object.isEqual(view))
+        observer.first = nil
+        print(observer.first == nil, object.isEqual(view))
+    }
+}
+Test.run()
+"""
     cases = [
+        ("objproto", objproto, "true true\ntrue\ntrue true\n"),
         ("hashtable", hashtable, "1 42\ntrue 42\ntrue\n"),
         ("scroller", scroller, "42 true true\n"),
         ("events", events, "43 true\n"),

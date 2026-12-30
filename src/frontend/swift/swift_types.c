@@ -257,6 +257,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_NS_COLOR, 0, 0);
     if ((p->imports_appkit && !strcmp(name, "NSFont")) || (p->imports_coretext && !strcmp(name, "CTFont")))
         return sw_type_intern(p, SW_T_NS_FONT, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "NSObjectProtocol")) return sw_type_intern(p, SW_T_NS_OBJECT_PROTOCOL, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSEvent")) return sw_type_intern(p, SW_T_NS_EVENT, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSApplication"))
         return sw_type_intern(p, SW_T_NS_APPLICATION, 0, 0);
@@ -950,6 +951,14 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         return sw_convert(p, sw_collect_view(p, v, line), want, line);
     if (v.type >= 0) {
         SwType src = p->types[v.type];
+        if (wt->kind == SW_T_NS_OBJECT_PROTOCOL) {
+            if (src.kind == SW_T_CLASS && p->classes[src.ref].view_dealloc) {
+                uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
+                return (SwVal){.type = want, .n = 1, .w = {native}};
+            }
+            if (sw_objc_kind(src.kind) && v.n == 1)
+                return (SwVal){.type = want, .n = 1, .w = {v.w[0]}};
+        }
         if (wt->kind == SW_T_CLASS && src.kind == SW_T_CLASS) {
             for (int base = p->classes[src.ref].view_parent; base; base = p->classes[p->types[base].ref].view_parent) {
                 if (base == want) { v.type = want; return v; }
@@ -2025,6 +2034,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_CV_DISPLAY_LINK) snprintf(out, cap, "CVDisplayLink");
     else if (ty->kind == SW_T_NS_COLOR) snprintf(out, cap, "NSColor");
     else if (ty->kind == SW_T_NS_FONT) snprintf(out, cap, "NSFont");
+    else if (ty->kind == SW_T_NS_OBJECT_PROTOCOL) snprintf(out, cap, "NSObjectProtocol");
     else if (ty->kind == SW_T_NS_EVENT) snprintf(out, cap, "NSEvent");
     else if (ty->kind == SW_T_NS_APPLICATION) snprintf(out, cap, "NSApplication");
     else if (ty->kind == SW_T_UT_TYPE) snprintf(out, cap, "UTType");
