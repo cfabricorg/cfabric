@@ -317,15 +317,30 @@ MACOSX_DEPLOYMENT_TARGET=13.0 cc -arch arm64 geometry.o -framework Foundation -l
 
 The Swift frontend implements selected SDK operations directly. Importing
 a framework exposes only the declarations that the frontend implements.
-The macOS regression cases in `check_macos_terminal_features` in
-`tests/frontends/swift/test_swift.py` exercise these features.
+Run the AppKit object tests from the repository root on Linux or macOS.
 
-* AppKit support includes NSApplication, NSColor, NSFont, NSView frame
-  initialization and selected NSView subclass callbacks for hit testing,
-  layout, resizing, backing layers and backing property changes. An NSView
-  subclass inherits main actor isolation. Native callbacks use Objective-C
-  dispatch. Direct calls to a Swift coder initializer do not establish that
-  AppKit can instantiate the subclass from a nib.
+```sh
+PYTHONPATH=tests/frontends/swift python3 -B -c 'import test_swift as t; t.check_arm64_appkit_objects()'
+```
+
+The test checks the Mach-O header and architecture on both hosts. On
+Apple Silicon it also runs each program through the JIT and links and
+runs the object. The broader framework tests live in
+`check_macos_terminal_features` in the same file.
+
+* AppKit support includes NSApplication, NSColor and NSFont, including
+  failable named font lookup. Swift classes can directly subclass NSView
+  or NSVisualEffectView. Supported callbacks include hit testing, layout,
+  resizing, drawing, cursor resets, backing layers and backing property
+  changes. Subclasses inherit main actor isolation. Native callbacks and
+  `@objc` actions use Objective-C dispatch. Direct calls to a Swift coder
+  initializer do not establish that AppKit can instantiate the subclass
+  from a nib. Inheriting from another Swift-defined view still requires
+  compiler work.
+* NSEvent supports key codes, repeat state and optional character strings.
+  The key event factory accepts key-down and key-up events with empty
+  modifier flags and a nil graphics context. Importing Carbon.HIToolbox
+  provides selected virtual keys for arrows, editing and the numeric keypad.
 * CoreGraphics includes CGPoint, CGSize and CGRect. CoreText includes font
   registration, font sizes, color glyph traits and font table queries.
   Foundation includes Bundle and selected attributed string operations.
