@@ -5055,9 +5055,15 @@ static int sw_constrained_extension(SwiftParser *p, int declare) {
 
 /* A plain extension may appear before the type it extends.
  * Replay its declarations after collecting the top-level type names. */
-static void sw_declare_extension(SwiftParser *p);
+static void sw_class_members(SwiftParser *p, SwClass *cd, int extension);
+static void sw_declare_extension(SwiftParser *p, int index);
 
 void sw_extension_def(SwiftParser *p) {
+    if (p->plain_extension_count < SW_MAX_FUNCS && p->extension_main_actor[p->plain_extension_count]) {
+        p->plain_extensions[p->plain_extension_count++] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        sw_skip_definition(p);
+        return;
+    }
     if (sw_constrained_extension(p, 1)) return;
     /* A nested type may be needed for its owner's layout
      * during declaration collection, before deferred extensions run. */
@@ -5072,7 +5078,7 @@ void sw_extension_def(SwiftParser *p) {
             if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "class") ||
                 (enum_owner && (!strcmp(p->lex.t.text, "enum") || !strcmp(p->lex.t.text, "struct"))))) {
                 p->lex = saved;
-                sw_declare_extension(p);
+                sw_declare_extension(p, -1);
                 return;
             }
         }
@@ -5329,7 +5335,7 @@ static int sw_default_signature(SwiftParser *p, SwProtocol *pr, SwFunc *req,
     return flat;
 }
 
-static void sw_declare_extension(SwiftParser *p) {
+static void sw_declare_extension(SwiftParser *p, int index) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
     if (p->lex.t.kind != SW_ID)
@@ -5338,6 +5344,11 @@ static void sw_declare_extension(SwiftParser *p) {
     cf_str_copy(pname, sizeof(pname), p->lex.t.text);
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
+    if (index >= 0 && p->extension_main_actor[index]) {
+        SwClass *owner = sw_class_find(p, pname);
+        if (!owner || !owner->main_actor)
+            sw_die(line, "@MainActor extension requires a main actor class '%s'", pname);
+    }
     int builtin = sw_builtin_extension(p, pname);
     if (builtin >= 0) {
         sw_builtin_members(p, pname, builtin, 1);
@@ -5384,10 +5395,11 @@ static void sw_declare_extension(SwiftParser *p) {
         return;
     }
     SwClass *cd = sw_class_find(p, pname);
-    if (cd && sw_accept_sym(p, ":")) {
-        sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
-        sw_expect_sym(p, "{");
-        sw_expect_sym(p, "}");
+    if (cd && index >= 0) {
+        if (sw_accept_sym(p, ":"))
+            sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
+        p->extension_first_method[index] = cd->nmethods;
+        sw_class_members(p, cd, 1);
         return;
     }
     SwProtocol *pr = sw_protocol_find(p, pname);
@@ -5562,7 +5574,7 @@ void sw_collect_extensions(SwiftParser *p) {
         p->lex.pos = ext.pos;
         p->lex.line = ext.line;
         p->lex.t = ext.t;
-        sw_declare_extension(p);
+        sw_declare_extension(p, i);
     }
     p->lex = saved;
 }
@@ -6205,11 +6217,21 @@ void sw_class_def(SwiftParser *p) {
         if (!superclass || sw_accept_sym(p, ","))
             sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
     }
+    sw_class_members(p, cd, 0);
+    if (!cd->has_init && cd->default_mask != (cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1))
+        sw_die(line, "class '%s' requires an explicit init", cd->name);
+}
+
+static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
+    int outer = p->type_scope;
     p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;
         int setter = sw_class_access(p, cd, &isolated);
+        if (extension && (p->lex.t.kind != SW_ID ||
+            (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static"))))
+            sw_die(p->lex.line, "expected a method or computed property in class extension");
         int weak = sw_weak_property(p);
         int action = sw_objc_action(p, cd);
         int convenience = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience");
@@ -6229,7 +6251,7 @@ void sw_class_def(SwiftParser *p) {
             continue;
         }
         if (p->lex.t.kind == SW_EOF)
-            sw_die(line, "unterminated class '%s'", cd->name);
+            sw_die(p->lex.line, "unterminated class '%s'", cd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_parse_typealias(p, &cd->naliases, cd->alias_names,
                                cd->alias_types, SW_MAX_TYPEALIASES);
@@ -6295,6 +6317,7 @@ void sw_class_def(SwiftParser *p) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
+            if (extension) sw_die(fline, "stored properties are not allowed in class extensions");
             if (cd->nfields == SW_MAX_CLASS_FIELDS)
                 sw_die(fline, "too many fields in class '%s'", cd->name);
             int fi = cd->nfields++;
@@ -6366,8 +6389,6 @@ void sw_class_def(SwiftParser *p) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
-    if (!cd->has_init && cd->default_mask != (cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1))
-        sw_die(line, "class '%s' requires an explicit init", cd->name);
     p->type_scope = outer;
 }
 
@@ -7021,6 +7042,12 @@ int sw_native_decl(SwiftParser *p, int declare) {
         if (declare) p->main_actor_protocol = 1;
         return 0;
     }
+    if (isolated && !observable && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "extension") &&
+        !(g_cf.cli_flags & CLI_VERILOG)) {
+        if (declare && p->plain_extension_count < SW_MAX_FUNCS)
+            p->extension_main_actor[p->plain_extension_count] = 1;
+        return 0;
+    }
     if (isolated || observable) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "class") ||
             sw_current_def_is_generic_type(p) || (g_cf.cli_flags & CLI_VERILOG))
@@ -7571,8 +7598,7 @@ void sw_extension_functions(SwiftParser *p) {
         return;
     }
     if (look.t.kind == SW_ID && sw_class_find(p, look.t.text)) {
-        /* Only empty conformance bodies pass the declaration check. */
-        sw_skip_definition(p);
+        sw_class_functions(p);
         return;
     }
     int line = p->lex.t.line;
@@ -7765,6 +7791,14 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
 
 
 void sw_class_functions(SwiftParser *p) {
+    int extension = !strcmp(p->lex.t.text, "extension");
+    int first_method = 0;
+    if (extension) {
+        int i = 0;
+        while (i < p->plain_extension_count && p->plain_extensions[i].pos != p->lex.pos) i++;
+        if (i == p->plain_extension_count) sw_die(p->lex.line, "missing class extension declaration");
+        first_method = p->extension_first_method[i];
+    }
     int line = p->lex.t.line;
     sw_next(&p->lex);
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a class name");
@@ -7781,7 +7815,7 @@ void sw_class_functions(SwiftParser *p) {
             sw_next(&p->lex);
     }
     p->type_scope = cd->type_id;
-    int next_method = 0, saw_init = 0;
+    int next_method = first_method, saw_init = 0;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;
@@ -7899,7 +7933,7 @@ void sw_class_functions(SwiftParser *p) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
-    if (cd->implicit_deinit)
+    if (!extension && cd->implicit_deinit)
         sw_emit_class_callable(p, cd, &cd->deinit, NULL, NULL, 0, line, -1);
     p->type_scope = outer;
 }

@@ -679,6 +679,8 @@ typedef struct {
     SwFunc string_getters[SW_MAX_METHODS];
     int string_getter_file[SW_MAX_METHODS];
     SwSave plain_extensions[SW_MAX_FUNCS];
+    int extension_first_method[SW_MAX_FUNCS];
+    unsigned char extension_main_actor[SW_MAX_FUNCS];
     int plain_extension_count;
     SwGenericType gen_types[SW_MAX_GEN_TYPES];
     int gen_type_count;

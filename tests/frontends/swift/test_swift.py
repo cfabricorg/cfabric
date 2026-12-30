@@ -1406,6 +1406,37 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    adapter = """@MainActor protocol Target {
+    var width: Int { get }
+    func draw() -> Int
+}
+@MainActor final class View {
+    var size = 4
+    func original() -> Int { return size }
+}
+@MainActor extension View: Target {
+    var width: Int { return original() }
+    func draw() -> Int { return width + 1 }
+}
+extension View {
+    var scale: Int {
+        get { return size }
+        set { size = newValue }
+    }
+    func twice() -> Int { return draw() * 2 }
+}
+let view = View()
+print(view.width, view.draw())
+view.scale = 6
+print(view.scale, view.twice())
+"""
+    r = compiler("--lang=swift", "-e", adapter)
+    assert r.returncode == 0 and r.stdout == "4 5\n6 14\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", adapter + "extension View { var other = 3 }")
+    assert r.returncode != 0 and "stored properties" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", adapter + "func invalid(_ v: View) -> Int { v.draw() }")
+    assert r.returncode != 0 and "main actor isolation" in r.stderr, r.stderr
+
     cleanup = """final class Signal: Sendable { func close() { print("shutdown") } }
 final class State { deinit { print("released") } }
 @MainActor final class Driver {
