@@ -3692,6 +3692,18 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    lateclassalias = r"""
+struct Frame { let width: View.Dimension }
+protocol Target { func take(_ frame: Frame) }
+final class View {}
+extension View {
+    func sample() -> Int { return 1 }
+    typealias Dimension = Int
+}
+print(Frame(width: 42).width)
+"""
+    r = compiler("--lang=swift", "-e", lateclassalias)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     palette = r"""
 enum Color: String, CaseIterable {
     case red, green, blue

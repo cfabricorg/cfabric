@@ -505,6 +505,7 @@ typedef struct {
     int naliases;
     char alias_names[SW_MAX_TYPEALIASES][48];
     int alias_types[SW_MAX_TYPEALIASES];
+    unsigned alias_pos[SW_MAX_TYPEALIASES];
 } SwClass;
 
 static inline void sw_default_field(SwClass *cd, int i) {

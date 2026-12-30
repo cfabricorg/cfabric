@@ -430,6 +430,13 @@ int sw_type_lookup(SwiftParser *p, const char *name, int line) {
     int saved = p->lex.t.line;
     p->lex.t.line = line;
     int type = sw_named_type(p, name);
+    const char *dot = type < 0 ? strrchr(name, '.') : NULL;
+    if (dot && dot != name && dot - name < SW_QUALIFIED_NAME_SIZE) {
+        char owner[SW_QUALIFIED_NAME_SIZE];
+        memcpy(owner, name, dot - name);
+        owner[dot - name] = 0;
+        type = sw_find_alias_type(p, sw_named_type(p, owner), dot + 1);
+    }
     p->lex.t.line = saved;
     if (type < 0) sw_die(line, "unknown type '%s'", name);
     return type;

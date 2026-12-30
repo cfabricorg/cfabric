@@ -6271,7 +6271,50 @@ static void sw_declare_extension(SwiftParser *p, int index) {
 
 
 
+/* Protocol signatures can force layout of structs referring to an alias
+ * in a later class extension. Collect simple, known targets first. */
+static void sw_collect_class_aliases(SwiftParser *p) {
+    SwLexer saved = p->lex;
+    int scope = p->type_scope;
+    for (int i = 0; i < p->plain_extension_count; i++) {
+        SwSave ext = p->plain_extensions[i];
+        SwLexer look = saved;
+        look.pos = ext.pos;
+        look.line = ext.line;
+        look.t = ext.t;
+        sw_next(&look);
+        SwClass *cd = look.t.kind == SW_ID ? sw_class_find(p, look.t.text) : NULL;
+        if (!cd) continue;
+        sw_next(&look);
+        if (look.t.kind != SW_SYM || strcmp(look.t.text, "{")) continue;
+        p->type_scope = cd->type_id;
+        int depth = 1;
+        while (depth) {
+            sw_next(&look);
+            if (look.t.kind == SW_EOF) sw_die(ext.line, "unterminated class extension");
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "{")) depth++;
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "}")) depth--;
+            if (depth != 1 || look.t.kind != SW_ID || strcmp(look.t.text, "typealias")) continue;
+            SwLexer rhs = look;
+            sw_next(&rhs);
+            sw_next(&rhs);
+            if (rhs.t.kind != SW_SYM || strcmp(rhs.t.text, "=")) continue;
+            sw_next(&rhs);
+            if (rhs.t.kind != SW_ID || sw_named_type(p, rhs.t.text) < 0) continue;
+            sw_next(&rhs);
+            if (rhs.t.kind == SW_SYM && strcmp(rhs.t.text, ";") && strcmp(rhs.t.text, "}") &&
+                strcmp(rhs.t.text, "@")) continue;
+            p->lex = look;
+            sw_parse_typealias(p, &cd->naliases, cd->alias_names, cd->alias_types, SW_MAX_TYPEALIASES);
+            cd->alias_pos[cd->naliases - 1] = look.pos;
+        }
+    }
+    p->type_scope = scope;
+    p->lex = saved;
+}
+
 void sw_collect_extensions(SwiftParser *p) {
+    sw_collect_class_aliases(p);
     SwLexer saved = p->lex;
     int outer = p->protocol_decl;
     for (int i = 0; i < p->protocol_count; i++) {
@@ -7474,7 +7517,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
         if (sw_view_observer(p, cd, 1)) continue;
         if (extension && (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "subscript") &&
-             strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static"))))
+             strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "typealias"))))
             sw_die(p->lex.line, "expected a method or computed property in class extension");
         int weak = sw_weak_property(p);
         int action = sw_objc_action(p, cd);
@@ -7510,7 +7553,10 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
         if (p->lex.t.kind == SW_EOF)
             sw_die(p->lex.line, "unterminated class '%s'", cd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
-            sw_parse_typealias(p, &cd->naliases, cd->alias_names,
+            int known = 0;
+            if (extension) for (int i = 0; i < cd->naliases; i++)
+                if (cd->alias_pos[i] == p->lex.pos) known = 1;
+            sw_parse_typealias(p, known ? NULL : &cd->naliases, cd->alias_names,
                                cd->alias_types, SW_MAX_TYPEALIASES);
             continue;
         }
