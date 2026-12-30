@@ -260,7 +260,7 @@ void sw_compile_unit(const char *source, const char *path) {
     /* Uniqueness queries need counts even for classes without deinitializers. */
     if (p.imports_notifications || p.imports_corevideo) p.has_deinit = 1;
     p.readability_used = p.imports_foundation && cf_target_darwin() && strstr(source, "readabilityHandler");
-    p.weak_captures = p.readability_used && strstr(source, "weak");
+    p.weak_captures |= p.readability_used && strstr(source, "weak");
     if (p.track_uniqueness && !sw_func(&p, "isKnownUniquelyReferenced")) p.has_deinit = 1;
     else p.track_uniqueness = 0;
     if (p.weak_captures) p.has_deinit = p.track_uniqueness = 1;

@@ -5717,6 +5717,13 @@ void sw_resolve_reference_fields(SwiftParser *p) {
             cd->objc_class_off = sw_global_alloc(p, slot, cd->url_protocol ? 16 : 8, 8, (CType){.base = TY_I64});
         }
         for (int j = 0; j < cd->nfields; j++) {
+            if (cd->fields[j].is_weak) {
+                int type = cd->fields[j].type;
+                int inner = sw_is_optional(p, type) ? p->types[type].inner : -1;
+                if (!sw_is_class(p, inner) || p->classes[p->types[inner].ref].nsobject ||
+                    p->classes[p->types[inner].ref].url_protocol)
+                    sw_die(cd->deferred_fields[j].t.line, "weak requires an optional native Swift class");
+            }
             int width = sw_type_nvals(p, cd->fields[j].type);
             if (width > SW_MAX_WIRES - cd->total_nvals)
                 sw_die(cd->deferred_fields[j].t.line, "class '%s' exceeds the flattened field limit", cd->name);
@@ -6001,6 +6008,17 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     return inferred;
 }
 
+static int sw_weak_property(SwiftParser *p) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "weak")) return 0;
+    int line = p->lex.t.line;
+    sw_next(&p->lex);
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
+        p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var"))
+        sw_die(line, "weak requires a mutable class field on macOS");
+    p->weak_captures = 1;
+    return 1;
+}
+
 static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     *isolated = cd->main_actor;
     int ignored = 0;
@@ -6150,6 +6168,7 @@ void sw_class_def(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;
         int setter = sw_class_access(p, cd, &isolated);
+        int weak = sw_weak_property(p);
         int convenience = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience");
         if (convenience) {
             sw_next(&p->lex);
@@ -6191,6 +6210,7 @@ void sw_class_def(SwiftParser *p) {
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
                 if (is_let) sw_die(fline, "computed property requires var");
+                if (weak) sw_die(fline, "weak requires a stored property");
                 if (cd->nmethods == SW_MAX_CLASS_METHODS) sw_die(fline, "too many methods in class '%s'", cd->name);
                 SwFunc *getter = &cd->methods[cd->nmethods++];
                 sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
@@ -6238,6 +6258,7 @@ void sw_class_def(SwiftParser *p) {
             snprintf(cd->fields[fi].name, sizeof(cd->fields[fi].name), "%s", fname);
             cd->fields[fi].type = ftype;
             cd->fields[fi].is_let = is_let;
+            cd->fields[fi].is_weak = weak;
             if (!is_let && sw_is_optional(p, ftype)) cd->default_mask |= UINT64_C(1) << fi;
             cd->fields[fi].private_set = setter == SW_SET_PRIVATE;
             if (setter == SW_SET_FILE) cd->fields[fi].setter_file = sw_source_file(fline);
@@ -7676,6 +7697,7 @@ void sw_class_functions(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;
         sw_class_access(p, cd, &isolated);
+        (void)sw_weak_property(p);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience")) sw_next(&p->lex);
         if (sw_class_static(p, cd, 0, isolated)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {

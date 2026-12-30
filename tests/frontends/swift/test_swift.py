@@ -4930,6 +4930,36 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
             assert output.splitlines() == ["NSFont", "true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
+        weak = r"""
+final class Source {
+    private weak var driver: Driver?
+    func attach(_ driver: Driver) { self.driver = driver }
+    func detach() { driver = nil }
+    func empty() -> Bool { driver == nil }
+}
+final class Driver {
+    let count = 42
+    deinit { print("released") }
+}
+func bind(_ source: Source) {
+    let d = Driver()
+    source.attach(d)
+    print(source.empty())
+    source.detach()
+    print(source.empty())
+    source.attach(d)
+}
+let s = Source()
+print(s.empty())
+bind(s)
+print(s.empty())
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", weak)
+        assert r.returncode == 0, r.stderr
+        output = subprocess.check_output([exe], text=True, timeout=15)
+        assert output.splitlines() == ["true", "false", "true", "released", "true"], output
+        r = compiler("-o", exe, "--lang=swift", "-e", "final class Invalid { weak var value: Int? }")
+        assert r.returncode != 0 and "weak requires an optional native Swift class" in r.stderr
         display = r"""
 import CoreVideo
 var output: CVDisplayLink?

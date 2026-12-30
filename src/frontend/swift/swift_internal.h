@@ -101,7 +101,7 @@ typedef struct {
     char name[48];
     int type;
     int is_let;
-    int private_set, setter_file;
+    int private_set, setter_file, is_weak;
 } SwField;
 
 
@@ -397,6 +397,7 @@ typedef struct {
     int some_base;
     SwVar *lv_var;          /* originating variable for mutating calls, or NULL */
     int lv_off;             /* flattened slot offset within lv_var */
+    int lv_weak;            /* non-owning optional class field */
     int lv_mem;             /* lvalue is indirect class/struct memory */
     uint16_t lv_base;       /* memory lvalue base pointer wire */
     int lv_byte_off;        /* byte offset from lv_base */

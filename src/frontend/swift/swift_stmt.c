@@ -277,7 +277,7 @@ void sw_emit_array_refs(SwiftParser *p) {
 void sw_store_binding(SwiftParser *p, SwVal lv, SwVal value, int line) {
     if (!lv.lv_mem && (lv.lv_off < 0 || lv.lv_off + lv.n > SW_MAX_WIRES))
         sw_die(line, "lvalue slot offset is out of bounds");
-    int replacing = (lv.lv_mem || lv.lv_var->owns_refs) &&
+    int replacing = !lv.lv_weak && (lv.lv_mem || lv.lv_var->owns_refs) &&
                     sw_refs(p, lv.type, value.w, SW_RETAIN, line);
     uint16_t old[SW_MAX_WIRES];
     uint8_t aux = sw_mem_aux_i64();
@@ -413,7 +413,7 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, partial);
     } else if (!cd->deinit.name[0] || p->core != &g_cf.cores[cd->deinit.core]) return;
     for (int i = 0; i < cd->nfields; i++) {
-        if (!sw_managed_type(p, cd->fields[i].type)) continue;
+        if (cd->fields[i].is_weak || !sw_managed_type(p, cd->fields[i].type)) continue;
         SwVal field = sw_class_load_field(p, cd, i, sw_read_slot(0), line);
         sw_refs(p, field.type, field.w, SW_RELEASE, line);
     }
@@ -3503,7 +3503,7 @@ assigned:
             }
             if (sw_is_class(p, v->type) && path_n > 0) {
                 uint16_t base = sw_read_slot(v->slots[0]);
-                int byte_off = 0;
+                int byte_off = 0, weak = 0;
                 int cur_type = v->type;
                 for (int i = 0; i < path_n; i++) {
                     if (sw_is_class(p, cur_type)) {
@@ -3527,6 +3527,7 @@ assigned:
                         if (!sw_class_setter_visible(p, cd, fi, path_line) &&
                             (i + 1 == path_n || !sw_is_class(p, cd->fields[fi].type)))
                             sw_die(path_line, "setter for '%s' is private", path[i]);
+                        weak = cd->fields[fi].is_weak;
                         byte_off += cd->field_off[fi] * 8;
                         cur_type = cd->fields[fi].type;
                         if (i + 1 < path_n && sw_is_class(p, cur_type)) {
@@ -3560,7 +3561,7 @@ assigned:
                 if (value.n != vn)
                     sw_die(path_line, "assigned value has the wrong shape");
                 value = sw_copy_aggregate_field(p, value, cur_type, path_line);
-                SwVal target = {.type = cur_type, .n = vn, .lv_mem = 1,
+                SwVal target = {.type = cur_type, .n = vn, .lv_mem = 1, .lv_weak = weak,
                                 .lv_base = base, .lv_byte_off = byte_off};
                 sw_lv_store_wires(p, target, value, path_line);
                 if (p->class_init_mask_slot && v == &p->vars[0] && path_n == 1)
