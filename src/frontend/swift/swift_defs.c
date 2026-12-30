@@ -8450,6 +8450,20 @@ int sw_native_decl(SwiftParser *p, int declare) {
                     item->literal = (SwToken){.kind = SW_INT, .line = saved.line, .value = responses[i].value};
                 }
                 p->lex = (SwLexer){.line = 1, .src =
+                    "struct NSEventPhase: Equatable { let rawValue: UInt }"};
+                sw_next(&p->lex);
+                sw_struct_def(p);
+                SwStruct *phase = &p->structs[p->struct_count - 1];
+                phase->option_set = 1;
+                static const char *const phases[] = {"began", "stationary", "changed", "ended", "cancelled", "mayBegin"};
+                for (int i = 0; i < 6; i++) {
+                    if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(saved.line, "too many static constants");
+                    SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
+                    item->owner = item->type = phase->type_id;
+                    strcpy(item->name, phases[i]);
+                    item->literal = (SwToken){.kind = SW_INT, .line = saved.line, .value = 1U << i};
+                }
+                p->lex = (SwLexer){.line = 1, .src =
                     "struct NSEventModifierFlags: Equatable { let rawValue: UInt }"};
                 sw_next(&p->lex);
                 sw_struct_def(p);

@@ -3181,7 +3181,7 @@ const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
     "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand", "performTextFinderAction", "selectAll", "loadView", "viewDidAppear",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
         "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
-        "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent", "acceptsFirstMouse"
+        "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent", "acceptsFirstMouse", "magnify"
 };
 
 static const char *sw_view_selector(int i) {
@@ -3189,7 +3189,7 @@ static const char *sw_view_selector(int i) {
         "keyDown:", "keyUp:", "flagsChanged:", "cursorUpdate:", "mouseDown:", "mouseUp:", "mouseEntered:",
         "mouseExited:", "mouseDragged:", "mouseMoved:", "rightMouseDown:", "rightMouseUp:", "rightMouseDragged:",
         "otherMouseDown:", "otherMouseUp:", "otherMouseDragged:", "scrollWheel:", "pressureChangeWithEvent:",
-        "quickLookWithEvent:", "performKeyEquivalent:", "acceptsFirstMouse:"
+        "quickLookWithEvent:", "performKeyEquivalent:", "acceptsFirstMouse:", "magnifyWithEvent:"
     };
     if (i >= SW_VIEW_KEY_DOWN) return events[i - SW_VIEW_KEY_DOWN];
     if (i == SW_VIEW_SELECT_ALL) return "selectAll:";
@@ -4924,9 +4924,13 @@ static SwVal sw_key_event(SwiftParser *p, int line) {
 }
 
 static SwVal sw_event_member(SwiftParser *p, SwVal v, const char *field, int line) {
-    if (!strcmp(field, "modifierFlags")) {
+    if (!strcmp(field, "magnification")) {
         uint16_t raw = sw_objc_send(p, "NSEvent", field, v.w[0], NULL, 0);
-        return sw_option_value(p, sw_named_type(p, "NSEventModifierFlags"), raw, line);
+        return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, raw, 0)}};
+    }
+    if (!strcmp(field, "modifierFlags") || !strcmp(field, "phase")) {
+        uint16_t raw = sw_objc_send(p, "NSEvent", field, v.w[0], NULL, 0);
+        return sw_option_value(p, sw_named_type(p, !strcmp(field, "phase") ? "NSEventPhase" : "NSEventModifierFlags"), raw, line);
     }
     if (!strcmp(field, "keyCode") || !strcmp(field, "isARepeat")) {
         int key = !strcmp(field, "keyCode");

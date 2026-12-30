@@ -117,8 +117,8 @@ void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
     if (p->imports_appkit && !strcmp(name, "NSEvent") && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
-        if (look.t.kind == SW_ID && !strcmp(look.t.text, "ModifierFlags")) {
-            snprintf(name, cap, "NSEventModifierFlags");
+        if (look.t.kind == SW_ID && (!strcmp(look.t.text, "ModifierFlags") || !strcmp(look.t.text, "Phase"))) {
+            snprintf(name, cap, "%s", !strcmp(look.t.text, "Phase") ? "NSEventPhase" : "NSEventModifierFlags");
             sw_next(&look);
             p->lex = look;
             return;

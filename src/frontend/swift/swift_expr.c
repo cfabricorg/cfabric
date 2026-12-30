@@ -5331,7 +5331,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&look);
             if (strcmp(look.t.text, ".")) sw_die(line, "expected NSEvent member");
             sw_next(&look);
-            if (strcmp(look.t.text, "ModifierFlags")) return sw_key_event(p, line);
+            if (strcmp(look.t.text, "ModifierFlags") && strcmp(look.t.text, "Phase")) return sw_key_event(p, line);
         }
         if (p->imports_appkit && (!strcmp(tok.text, "NSView") || !strcmp(tok.text, "NSVisualEffectView") || !strcmp(tok.text, "NSScroller") || !strcmp(tok.text, "NSTextView") || !strcmp(tok.text, "NSButton") || !strcmp(tok.text, "NSSplitView")) && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);

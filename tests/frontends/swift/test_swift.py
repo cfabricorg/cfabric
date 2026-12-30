@@ -6750,7 +6750,33 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    magnify = r"""
+import AppKit
+final class Zoom: NSView {
+    var count = 0
+    override func magnify(with event: NSEvent) {
+        count = count + 1
+        }
+    func scale(_ event: NSEvent) -> CGFloat {
+        return event.phase.contains(.began) ? event.magnification : 0
+    }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let pane = Zoom(frame: .zero)
+    let view: NSView = pane
+    let key = NSEvent.keyEvent(with: .keyDown, location: CGPoint(x: 0, y: 0),
+        modifierFlags: [], timestamp: 1.0, windowNumber: 0,
+        context: nil, characters: "A", charactersIgnoringModifiers: "a",
+        isARepeat: false, keyCode: 0)!
+    let phase: NSEvent.Phase = [.began, .changed]
+    view.magnify(with: key)
+    print(pane.count, phase.rawValue, phase.intersection([.ended, .cancelled]).isEmpty)
+} }
+Test.run()
+"""
     cases = [
+        ("magnify", magnify, "1 5 true\n"),
         ("splitpane", splitpane, "true true true\n"),
         ("margin", margin, "4 true true true\n"),
         ("didframe", didframe, "1 true true\n"),
