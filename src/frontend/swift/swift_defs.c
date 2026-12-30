@@ -1071,7 +1071,7 @@ static int sw_enum_getter(SwiftParser *p, SwEnum *en, int declare) {
     int type = sw_parse_type(p);
     int mi = sw_enum_method_index(en, name.text);
     if (declare) {
-        if (mi >= 0 || (en->string_raw && !strcmp(name.text, "rawValue")) ||
+        if (mi >= 0 || ((en->string_raw || en->double_raw) && !strcmp(name.text, "rawValue")) ||
             (en->coding_key && (!strcmp(name.text, "stringValue") || !strcmp(name.text, "intValue"))))
             sw_die(name.line, "duplicate member '%s'", name.text);
         if (en->nmethods == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
@@ -1207,7 +1207,12 @@ static void sw_parse_enum_def(SwiftParser *p, int local) {
             en->string_raw = 1;
             sw_next(&p->lex);
         }
-        if (!en->string_raw || sw_accept_sym(p, ","))
+        else if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "Double") ||
+                 (p->imports_graphics && !strcmp(p->lex.t.text, "CGFloat")))) {
+            en->double_raw = 1;
+            sw_next(&p->lex);
+        }
+        if ((!en->string_raw && !en->double_raw) || sw_accept_sym(p, ","))
             sw_parse_proto_list(p, en->protos, &en->nproto, "enum", en->name, line);
     }
     if (owner && p->types[p->type_scope].kind == SW_T_STRUCT && en->coding_key &&
@@ -1311,7 +1316,22 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             memset(ec, 0, sizeof(*ec));
             ec->value = en->ncases;
             snprintf(ec->name, sizeof(ec->name), "%s", cname);
-            if (en->string_raw) {
+            if (en->double_raw) {
+                sw_expect_sym(p, "=");
+                int negative = sw_accept_sym(p, "-");
+                sw_contextual_number(&p->lex.t, SW_TYPE_DOUBLE);
+                if (p->lex.t.kind != SW_DOUBLE) sw_die(cline, "expected a floating-point raw value");
+                if (negative) sw_negative_literal(p, SW_TYPE_DOUBLE);
+                ec->raw_bits = p->lex.t.value;
+                double value;
+                memcpy(&value, &ec->raw_bits, sizeof(value));
+                for (int i = 0; i < en->ncases; i++) {
+                    double prior;
+                    memcpy(&prior, &en->cases[i].raw_bits, sizeof(prior));
+                    if (value == prior) sw_die(cline, "duplicate enum raw value");
+                }
+                sw_next(&p->lex);
+            } else if (en->string_raw) {
                 if (sw_accept_sym(p, "=")) {
                     if (p->lex.t.kind != SW_STR || p->lex.t.interp)
                         sw_die(cline, "expected a string literal as the raw value");
@@ -1330,7 +1350,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
                         sw_die(cline, "duplicate enum raw value");
             }
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
-                if (en->string_raw) sw_die(cline, "raw enum cases cannot have payloads");
+                if (en->string_raw || en->double_raw) sw_die(cline, "raw enum cases cannot have payloads");
                 sw_next(&p->lex);
                 while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
                     if (ec->nfields == SW_MAX_FIELDS)
@@ -8065,8 +8085,10 @@ void sw_enum_functions(SwiftParser *p) {
             do {
                 if (p->lex.t.kind != SW_ID) sw_die(line, "expected enum case name");
                 sw_next(&p->lex);
-                if (sw_accept_sym(p, "=")) sw_next(&p->lex);
-                else if (sw_accept_sym(p, "(")) {
+                if (sw_accept_sym(p, "=")) {
+                    if (en->double_raw) (void)sw_accept_sym(p, "-");
+                    sw_next(&p->lex);
+                } else if (sw_accept_sym(p, "(")) {
                     int depth = 1;
                     while (depth) {
                         if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated enum payload");

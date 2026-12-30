@@ -1663,6 +1663,16 @@ print(item.status)
     assert r.returncode != 0 and "setter for 'status' is private" in r.stderr, r.stderr
 
 def check_class_enum():
+    source = """enum Alpha: Double { case full = 1, dark = 0.75, low = -0.5 }
+let a = Alpha.dark
+print(a.rawValue == 0.75, Alpha.full.rawValue == 1.0, Alpha.low.rawValue == -0.5)
+print(Alpha(rawValue: 0.75) == .dark, Alpha(rawValue: 0.1) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true true\ntrue true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "enum Invalid: Double { case a = 0, b = -0.0 }")
+    assert r.returncode != 0 and "duplicate enum raw value" in r.stderr, r.stderr
+
     source = """final class Policy {
     private var style: Style = .sound
     var current: Style { style }
