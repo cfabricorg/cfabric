@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -580,6 +581,13 @@ def test_repro_date_macros():
             assert out.stdout.strip() == expect, (env, out.stdout)
 
 
+def can_run_x64():
+    if platform.machine().lower() in ("x86_64", "amd64"):
+        return True
+    return (sys.platform == "darwin" and
+            subprocess.run(["arch", "-x86_64", "/usr/bin/true"], capture_output=True).returncode == 0)
+
+
 def test_struct_return_by_value():
     # x86-64 struct returns copy into a caller-provided buffer whose address
     # travels in r10 (the callee saves r10 in its prologue and copies the
@@ -588,6 +596,8 @@ def test_struct_return_by_value():
     # when an interrupt reused that frame.  Covers the kernel's pfn_pte shape
     # (inline helper returning a compound literal), larger records, struct
     # arguments, nested calls, indirect calls and a cross-TU callee.
+    if not can_run_x64():
+        return
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         lib = td / "sret_lib.c"
@@ -654,8 +664,13 @@ def test_struct_return_by_value():
             "    return bad != 0;\n"
             "}\n")
         exe = td / "sret_main"
-        res = subprocess.run([str(CFABRIC), "--arch=x64", "--exe", str(src),
-                              str(lib_o), "-o", str(exe)],
+        if sys.platform == "darwin" and platform.machine() == "arm64":
+            # The native object linker requires the host architecture. Use
+            # the cross-target Mach-O multi-TU linker under Apple Silicon.
+            args = ["--arch=x64", "--link", str(src), str(lib)]
+        else:
+            args = ["--arch=x64", "--exe", str(src), str(lib_o)]
+        res = subprocess.run([str(CFABRIC), *args, "-o", str(exe)],
                              capture_output=True, text=True)
         assert res.returncode == 0, res.stderr
         out = subprocess.run([str(exe)], capture_output=True, text=True)
@@ -727,11 +742,12 @@ def test_asm_metadata_not_in_rodata():
         assert b"RUNTIME_STR_MARKER" in data
         assert b"ASM_TEMPLATE_MARKER" not in data
         assert b"addl $5, %0" not in data
-        exe = td / "meta"
-        res = subprocess.run([str(CFABRIC), "--exe", str(src), "-o", str(exe)],
-                             capture_output=True, text=True)
-        assert res.returncode == 0, res.stderr
-        assert subprocess.run([str(exe)]).returncode == 0
+        if can_run_x64():
+            exe = td / "meta"
+            res = subprocess.run([str(CFABRIC), "--arch=x64", "--exe", str(src), "-o", str(exe)],
+                                 capture_output=True, text=True)
+            assert res.returncode == 0, res.stderr
+            assert subprocess.run([str(exe)]).returncode == 0
 
 
 def test_internal_ld():
@@ -770,7 +786,7 @@ def test_internal_ld():
             "\tmov $42, %eax\n"
             "\tret\n")
         for stem in ("entry", "helper"):
-            r = subprocess.run([str(CFABRIC), "--arch=x64", "-c", str(td / f"{stem}.s"),
+            r = subprocess.run([str(CFABRIC), "--os=linux", "--arch=x64", "-c", str(td / f"{stem}.s"),
                                  "-o", str(td / f"{stem}.o")],
                                 capture_output=True, text=True)
             assert r.returncode == 0, r.stderr
@@ -845,8 +861,9 @@ def test_internal_ld():
         assert r.returncode == 0, r.stderr
         assert exe2.read_bytes() == data
         # and it runs: exit code 42 comes from helper via a PC32 relocation
-        out = subprocess.run([str(exe)])
-        assert out.returncode == 42, out.returncode
+        if sys.platform == "linux" and can_run_x64():
+            out = subprocess.run([str(exe)])
+            assert out.returncode == 42, out.returncode
 
         # --- ELF32 i386: --emit-relocs keeps .rel.text with linked offsets
         # and the R_386_32 relocation is applied to the output bytes.
