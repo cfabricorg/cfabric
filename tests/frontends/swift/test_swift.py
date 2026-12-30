@@ -3281,6 +3281,21 @@ print(Configuration.timeout == 180.0, Configuration().offset == -10.0, TaskDefau
 
 
 def check_enum_set():
+    forward = """enum Color {
+    case rgb(Int)
+    var key: ColorKey {
+        switch self {
+        case .rgb(let value): return .rgb(value)
+        }
+    }
+}
+enum ColorKey: Hashable { case rgb(Int) }
+let color = Color.rgb(13)
+print(color.key == ColorKey.rgb(13))
+"""
+    r = compiler("--lang=swift", "-e", forward)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+
     source = r"""enum Section: String, CaseIterable, Hashable { case files, notes, images }
 var sections: Set<Section> = []
 sections.insert(.files)

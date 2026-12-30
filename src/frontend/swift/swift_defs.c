@@ -1145,7 +1145,14 @@ static int sw_enum_getter(SwiftParser *p, SwEnum *en, int declare) {
         sw_die(name.line, "expected an enum property name of at most 47 characters");
     sw_next(&p->lex);
     sw_expect_sym(p, ":");
-    int type = sw_parse_type(p);
+    SwLexer annotation = p->lex;
+    int type = -1;
+    if (declare && p->lex.t.kind == SW_ID && sw_named_type(p, p->lex.t.text) < 0) {
+        sw_next(&p->lex);
+        if (!strcmp(p->lex.t.text, "?")) sw_next(&p->lex);
+        if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "{")) p->lex = annotation;
+    }
+    if (p->lex.pos == annotation.pos) type = sw_parse_type(p);
     int mi = sw_enum_method_index(en, name.text);
     if (declare) {
         if (mi >= 0 || ((en->string_raw || en->double_raw) && !strcmp(name.text, "rawValue")) ||
@@ -1156,6 +1163,11 @@ static int sw_enum_getter(SwiftParser *p, SwEnum *en, int declare) {
         SwFunc *getter = &en->methods[en->nmethods++];
         sw_store_callable(getter, name.text, g_cf.core_count++, NULL, NULL, 0, type, 0);
         getter->is_getter = 1;
+        if (type < 0) {
+            getter->body_pos = annotation.pos;
+            getter->body_line = annotation.line;
+            getter->body_tok = annotation.t;
+        }
         sw_skip_block(p);
     } else {
         if (mi < 0 || !en->methods[mi].is_getter)
@@ -4747,6 +4759,21 @@ void sw_resolve_protocols(SwiftParser *p) {
         m->body_tok = body.t;
         m->default_mask = 0;
         sw_actor_check_result(p, ac, m, body.line);
+    }
+    p->lex = saved;
+    for (int i = 0; i < p->enum_count; i++) {
+        SwEnum *en = &p->enums[i];
+        int outer = p->type_scope;
+        p->type_scope = en->type_id;
+        for (int j = 0; j < en->nmethods; j++) {
+            SwFunc *getter = &en->methods[j];
+            if (!getter->is_getter || getter->ret_type >= 0) continue;
+            p->lex.pos = getter->body_pos;
+            p->lex.line = getter->body_line;
+            p->lex.t = getter->body_tok;
+            getter->ret_type = sw_parse_type(p);
+        }
+        p->type_scope = outer;
     }
     p->lex = saved;
     for (int i = 0; i < p->class_count; i++)
