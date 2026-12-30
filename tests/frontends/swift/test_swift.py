@@ -13479,6 +13479,32 @@ print(zip([1, 5], [2, 4]).allSatisfy { $0 < $1 })
 
 
 def check_observers():
+    obs = r"""
+final class Target { let number = 42 }
+final class View {
+    var changes = 0
+    var value = 0 {
+        didSet(previous) {
+            changes = changes + 1
+            print(previous, value)
+        }
+    }
+    weak var delegate: Target? {
+        didSet { print(oldValue == nil, delegate == nil) }
+    }
+    init() { self.value = 5 }
+    func update() { value = 9 }
+}
+let view = View()
+let target = Target()
+view.value = 7
+view.update()
+view.delegate = target
+view.delegate = nil
+print(view.changes)
+"""
+    r = compiler("--lang=swift", "-e", obs)
+    assert r.returncode == 0 and r.stdout == "5 7\n7 9\ntrue false\nfalse true\n2\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", """struct Tracker {
     var count: Int {
         didSet {

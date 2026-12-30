@@ -2644,10 +2644,12 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
 
 /* An observer is a hidden mutating method. Its receiver already contains
  * the assigned value and its only explicit parameter is the old field. */
-static void sw_did_set(SwiftParser *p, SwStruct *sd, int fi, int declare) {
+static void sw_did_set(SwiftParser *p, SwStruct *sd, SwClass *cd, int fi, int declare) {
     if (!sw_accept_sym(p, "{")) return;
     int line = p->lex.t.line;
-    if (sd->fields[fi].is_let) sw_die(line, "didSet requires a var property");
+    SwField *field = cd ? &cd->fields[fi] : &sd->fields[fi];
+    unsigned *observer = cd ? &cd->did_set[fi] : &sd->did_set[fi];
+    if (field->is_let) sw_die(line, "didSet requires a var property");
     sw_expect_word(p, "didSet");
     char params[16][48] = {"oldValue"};
     if (sw_accept_sym(p, "(")) {
@@ -2658,14 +2660,15 @@ static void sw_did_set(SwiftParser *p, SwStruct *sd, int fi, int declare) {
     }
     if (declare) {
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many observer functions");
-        sd->did_set[fi] = g_cf.core_count++;
-        p->has_observers = 1;
+        *observer = g_cf.core_count++;
+        if (sd) p->has_observers = 1;
         sw_skip_block(p);
     } else {
-        SwFunc method = {.core = sd->did_set[fi], .is_mutating = 1};
+        SwFunc method = {.core = *observer, .is_mutating = sd != NULL, .is_setter = cd != NULL, .ret_type = SW_TYPE_VOID};
         snprintf(method.name, sizeof(method.name), "__didSet_%d", fi);
-        int types[16] = {sd->fields[fi].type};
-        sw_emit_value_callable(p, sd->name, sd->type_id, &method, params, types, 1, line, -1);
+        int types[16] = {field->type};
+        if (cd) sw_emit_class_callable(p, cd, &method, params, types, 1, line, -1);
+        else sw_emit_value_callable(p, sd->name, sd->type_id, &method, params, types, 1, line, -1);
     }
     sw_expect_sym(p, "}");
 }
@@ -2978,7 +2981,7 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
         sd->fields[sd->nfields].is_weak = ownership == 2;
         sd->fields[sd->nfields].private_set = setter == SW_SET_PRIVATE;
         if (setter == SW_SET_FILE) sd->fields[sd->nfields].setter_file = sw_source_file(property_line);
-        sw_did_set(p, sd, sd->nfields, 1);
+        sw_did_set(p, sd, NULL, sd->nfields, 1);
         sd->nfields++;
         int first = sd->nfields - 1;
         for (int j = 0; j < count; j++) {
@@ -4891,6 +4894,7 @@ static void sw_inherit_view(SwiftParser *p, SwClass *cd) {
             sw_die(line, "duplicate inherited field '%s'", base->fields[i].name);
         int j = cd->nfields++;
         cd->fields[j] = base->fields[i];
+        cd->did_set[j] = base->did_set[i];
         cd->field_off[j] = base->field_off[i];
         cd->default_mask |= UINT64_C(1) << j;
     }
@@ -6937,7 +6941,11 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                 if (p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "=") || !strcmp(p->lex.t.text, "{")))
                     sw_die(fline, "grouped fields require a shared type without an initializer");
             } else ftype = sw_reference_field_type(p, cd, NULL, cd->nfields, fline, is_let);
-            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+            SwLexer observer = p->lex;
+            int block = observer.t.kind == SW_SYM && !strcmp(observer.t.text, "{");
+            if (block) sw_next(&observer);
+            int observed = block && observer.t.kind == SW_ID && !strcmp(observer.t.text, "didSet");
+            if (block && !observed) {
                 if (is_let) sw_die(fline, "computed property requires var");
                 if (weak) sw_die(fline, "weak requires a stored property");
                 sw_reserve_class_method(cd, fline);
@@ -6993,6 +7001,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             snprintf(cd->fields[fi].name, sizeof(cd->fields[fi].name), "%s", fname);
             cd->fields[fi].type = ftype;
             cd->fields[fi].is_let = is_let;
+            if (observed) sw_did_set(p, NULL, cd, fi, 1);
             cd->fields[fi].is_weak = weak == 1;
             cd->fields[fi].unsafe_unowned = weak == 2;
             cd->fields[fi].nonisolated = cd->main_actor && !isolated;
@@ -8647,7 +8656,8 @@ void sw_class_functions(SwiftParser *p) {
                 sw_next(&p->lex);
                 sw_skip_parameters(p);
             } else (void)sw_reference_field_type(p, NULL, NULL, 0, field.line, 0);
-            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+            if (fi >= 0 && cd->did_set[fi]) sw_did_set(p, NULL, cd, fi, 0);
+            else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 int mi = sw_class_method_index(cd, field.text);
                 if (mi < 0 || !cd->methods[mi].is_getter)
                     sw_die(field.line, "undeclared getter '%s'", field.text);
@@ -8966,7 +8976,7 @@ void sw_struct_functions(SwiftParser *p) {
             if (def->kind == SW_FIELD_INIT)
                 sw_emit_field_expression(p, (unsigned)def->value, sd->fields[field_index].type, def->line);
             else (void)sw_struct_field_type(p, sd, field_index, 0, NULL);
-            sw_did_set(p, sd, field_index, 0);
+            sw_did_set(p, sd, NULL, field_index, 0);
             field_index += count + 1;
             (void)sw_accept_sym(p, ";");
         } else if (sw_struct_callable_token(&p->lex.t)) {

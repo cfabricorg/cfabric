@@ -1438,7 +1438,10 @@ SwVal sw_read_class_storage(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, i
 
 SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line) {
     if (!cd->fields[fi].nonisolated) sw_check_class_isolation(p, cd, line);
-    return sw_read_class_storage(p, cd, fi, ptr, line);
+    SwVal value = sw_read_class_storage(p, cd, fi, ptr, line);
+    value.lv_weak = cd->fields[fi].is_weak || cd->fields[fi].unsafe_unowned;
+    value.class_observer = cd->did_set[fi];
+    return value;
 }
 
 void sw_proto_case(SwiftParser *p, uint16_t tag_wire, int tag,
@@ -6284,6 +6287,7 @@ SwVal sw_primary(SwiftParser *p) {
                 if (fi >= 0) {
                     uint16_t obj = sw_read_slot(self->slots[0]);
                     SwVal field = sw_class_load_field(p, cd, fi, obj, line);
+                    if (p->class_init_core == p->core) field.class_observer = 0;
                     field.lv_mem = !cd->fields[fi].is_let ||
                         (p->core == p->class_init_core && !(cd->default_mask & (UINT64_C(1) << fi)) &&
                          p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="));

@@ -405,6 +405,7 @@ typedef struct {
     uint16_t lv_base;       /* memory lvalue base pointer wire */
     int lv_byte_off;        /* byte offset from lv_base */
     int observer_owner, observer_field;
+    unsigned class_observer;
     int literal_range; /* Both bounds can adopt the contains argument type. */
     int try_payload; /* temporary optional produced by try? within a postfix chain */
     int integer_literal; /* 0 for expressions, +1 or -1 for literal sign */
@@ -455,6 +456,7 @@ typedef struct {
     SwField fields[SW_MAX_CLASS_FIELDS];
     uint64_t default_mask;
     unsigned field_core[SW_MAX_CLASS_FIELDS];
+    unsigned did_set[SW_MAX_CLASS_FIELDS];
     int64_t defaults[SW_MAX_CLASS_FIELDS];
     SwSave deferred_fields[SW_MAX_CLASS_FIELDS];
     int has_init;

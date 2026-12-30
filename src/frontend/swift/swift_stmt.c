@@ -279,6 +279,8 @@ void sw_emit_array_refs(SwiftParser *p) {
 void sw_store_binding(SwiftParser *p, SwVal lv, SwVal value, int line) {
     if (!lv.lv_mem && (lv.lv_off < 0 || lv.lv_off + lv.n > SW_MAX_WIRES))
         sw_die(line, "lvalue slot offset is out of bounds");
+    unsigned observer = lv.lv_mem ? lv.class_observer : 0;
+    if (observer && p->core == &g_cf.cores[observer]) observer = 0;
     int replacing = !lv.lv_weak && (lv.lv_mem || lv.lv_var->owns_refs) &&
                     sw_refs(p, lv.type, value.w, SW_RETAIN, line);
     uint16_t old[SW_MAX_WIRES];
@@ -286,7 +288,7 @@ void sw_store_binding(SwiftParser *p, SwVal lv, SwVal value, int line) {
     for (int j = 0; j < lv.n; j++) {
         if (lv.lv_mem) {
             int off = lv.lv_byte_off + j * 8;
-            if (replacing)
+            if (replacing || observer)
                 old[j] = sw_node(OP_MEM_LD, 0, aux, lv.lv_base, WIRE_NONE, WIRE_NONE, off);
             sw_node(OP_MEM_ST, 0, aux, lv.lv_base, WIRE_NONE, value.w[j], off);
         } else {
@@ -294,6 +296,16 @@ void sw_store_binding(SwiftParser *p, SwVal lv, SwVal value, int line) {
             if (replacing) old[j] = sw_read_slot(slot);
             sw_write_slot(slot, value.w[j]);
         }
+    }
+    /* Keep the previous value alive until the observer returns. */
+    if (observer) {
+        SwVal previous = {.type = lv.type, .n = lv.n};
+        memcpy(previous.w, old, lv.n * sizeof(*old));
+        if (lv.lv_weak) previous = sw_promote_weak_field(p, lv.type, old[1], line);
+        uint16_t args[MAX_CALL_ARGS] = {lv.lv_base};
+        if (sw_value_arg_count(lv.n) >= MAX_CALL_ARGS) sw_die(line, "too many arguments for didSet");
+        unsigned count = sw_value_args(p, &previous, args + 1, line);
+        sw_call_raw(p, observer, args, 1 + count, line);
     }
     if (replacing) sw_refs(p, lv.type, old, SW_RELEASE, line);
 }
@@ -3580,6 +3592,7 @@ assigned:
             if (sw_is_class(p, v->type) && path_n > 0) {
                 uint16_t base = sw_read_slot(v->slots[0]);
                 int byte_off = 0, weak = 0;
+                unsigned observer = 0;
                 int cur_type = v->type;
                 for (int i = 0; i < path_n; i++) {
                     if (sw_is_class(p, cur_type)) {
@@ -3607,6 +3620,8 @@ assigned:
                         if (!sw_class_setter_visible(p, cd, fi, path_line) &&
                             (i + 1 == path_n || !sw_is_class(p, cd->fields[fi].type)))
                             sw_die(path_line, "setter for '%s' is private", path[i]);
+                        if (i + 1 == path_n && !(p->class_init_core == p->core && v == &p->vars[0] && !i))
+                            observer = cd->did_set[fi];
                         weak = cd->fields[fi].is_weak || cd->fields[fi].unsafe_unowned;
                         byte_off += cd->field_off[fi] * 8;
                         cur_type = cd->fields[fi].type;
@@ -3643,7 +3658,7 @@ assigned:
                     sw_die(path_line, "assigned value has the wrong shape");
                 value = sw_copy_aggregate_field(p, value, cur_type, path_line);
                 SwVal target = {.type = cur_type, .n = vn, .lv_mem = 1, .lv_weak = weak,
-                                .lv_base = base, .lv_byte_off = byte_off};
+                                .lv_base = base, .lv_byte_off = byte_off, .class_observer = observer};
                 sw_lv_store_wires(p, target, value, path_line);
                 if (p->class_init_mask_slot && v == &p->vars[0] && path_n == 1)
                     sw_initialized_field(p, sw_class_field_index(&p->classes[p->types[v->type].ref], path[0]));
