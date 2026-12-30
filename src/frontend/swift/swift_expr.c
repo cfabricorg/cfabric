@@ -1060,6 +1060,8 @@ static unsigned sw_labeled_defaults(SwiftParser *p, SwFunc *f, char expected[16]
 
 static SwVal sw_invoke_class_method(SwiftParser *p, SwClass *cd, SwFunc *m,
                                     uint16_t self_wire, SwVal *args, unsigned nargs, SwCaptureUpdates *updates, int line) {
+    if (m->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "method '%s.%s' requires main actor isolation", cd->name, m->name);
     if (m->is_generic)
         m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
                                    line);

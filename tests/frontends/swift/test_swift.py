@@ -1416,13 +1416,19 @@ public final class Alerts {
     func record() { self.count = count + 1 }
 }
 func owns(_ id: String) -> Bool { Alerts.owns(id) }
+final class Delivery {
+    @MainActor private func drain(_ a: Alerts) { a.record() }
+    @MainActor func deliver(_ a: Alerts) { drain(a) }
+}
 let alerts = Alerts()
-alerts.record()
+let delivery = Delivery()
+delivery.deliver(alerts)
 print(alerts.count, owns("pmai.reminder.1"), owns("test"))
 """
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "1 true false\n", (r.stdout, r.stderr)
-    for bad in ("func read(_ a: Alerts) -> Int { a.count }", "func write(_ a: Alerts) { a.count = 2 }", "func make() { let a = Alerts() }"):
+    for bad in ("func bad(_ d: Delivery, _ a: Alerts) { d.deliver(a) }",
+                "func read(_ a: Alerts) -> Int { a.count }", "func write(_ a: Alerts) { a.count = 2 }", "func make() { let a = Alerts() }"):
         r = compiler("--lang=swift", "-e", source + bad)
         assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
 

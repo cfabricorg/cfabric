@@ -5884,7 +5884,20 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
             sw_next(&p->lex);
         }
     }
+    int explicit_actor = 0;
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@") && !(g_cf.cli_flags & CLI_VERILOG)) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "MainActor")) {
+            sw_next(&look);
+            p->lex = look;
+            explicit_actor = *isolated = 1;
+        }
+    }
     int setter = sw_member_access(p);
+    if (explicit_actor && (p->lex.t.kind != SW_ID ||
+        (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "static"))))
+        sw_die(p->lex.line, "expected a method or static member after @MainActor");
     if (ignored && (p->lex.t.kind != SW_ID ||
         (strcmp(p->lex.t.text, "let") && strcmp(p->lex.t.text, "var"))))
         sw_die(p->lex.line, "@ObservationIgnored requires a property");
@@ -6126,7 +6139,11 @@ void sw_class_def(SwiftParser *p) {
                 sw_die(mline, "duplicate method '%s'", mname);
             if (cd->nmethods == SW_MAX_CLASS_METHODS)
                 sw_die(mline, "too many methods in class '%s'", cd->name);
-            sw_defer_class_member(p, &cd->methods[cd->nmethods++], mname, mline);
+            SwFunc *method = &cd->methods[cd->nmethods++];
+            sw_defer_class_member(p, method, mname, mline);
+            if (isolated && !cd->main_actor && method->is_generic)
+                sw_die(mline, "generic @MainActor methods are unsupported");
+            method->main_actor = isolated;
         } else {
             sw_die(p->lex.t.line,
                    "expected a field, init or func in class '%s'", cd->name);
@@ -7404,7 +7421,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     for (int i = 0; i < flat + 1; i++) (void)sw_new_slot(core);
 
     int saved_main_actor = p->in_main_actor;
-    p->in_main_actor = cd->main_actor;
+    p->in_main_actor = cd->main_actor || f->main_actor;
     IPCore *saved_core = p->core;
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
