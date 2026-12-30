@@ -3178,7 +3178,7 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
     "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "hitTest", "viewDidChangeBackingProperties",
     "setFrameSize", "resizeSubviews", "layout", "draw", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
-    "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand", "performTextFinderAction", "selectAll",
+    "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand", "performTextFinderAction", "selectAll", "loadView", "viewDidAppear",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
         "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
         "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent", "acceptsFirstMouse"
@@ -3204,7 +3204,7 @@ static const char *sw_view_selector(int i) {
 
 static int sw_view_update_name(const char *field) {
     for (int i = SW_VIEW_BACKING; i < SW_VIEW_OVERRIDE_COUNT; i++)
-        if (!strcmp(field, sw_view_names[i])) return i;
+        if (i != SW_VIEW_LOAD && i != SW_VIEW_APPEAR && !strcmp(field, sw_view_names[i])) return i;
     return 0;
 }
 
@@ -3257,7 +3257,8 @@ static uint16_t sw_view_parent(SwiftParser *p, SwClass *cd) {
         SwClass *base = &p->classes[p->types[cd->view_parent].ref];
         return sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(base->objc_class_off), WIRE_NONE, WIRE_NONE, 0);
     }
-    if (cd->window_controller) return sw_objc_lookup(p, "objc_getClass", "NSWindowController");
+    if (cd->appkit_controller == SW_VIEW_CONTROLLER) return sw_objc_lookup(p, "objc_getClass", "NSViewController");
+    if (cd->appkit_controller) return sw_objc_lookup(p, "objc_getClass", "NSWindowController");
     return sw_objc_lookup(p, "objc_getClass", sw_view_type_name(p->types[cd->view_base].ref));
 }
 
@@ -4526,7 +4527,21 @@ static void sw_native_view_init(SwiftParser *p, int coder, int line) {
     sw_expect_sym(p, ".");
     sw_expect_word(p, "init");
     sw_expect_sym(p, "(");
-    int controller = p->classes[p->types[p->type_scope].ref].window_controller;
+    int controller = p->classes[p->types[p->type_scope].ref].appkit_controller;
+    if (controller == SW_VIEW_CONTROLLER) {
+        sw_foundation_label(p, "nibName");
+        sw_expect_word(p, "nil");
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "bundle");
+        sw_expect_word(p, "nil");
+        sw_expect_sym(p, ")");
+        (void)sw_accept_sym(p, ";");
+        uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(0), WIRE_NONE, WIRE_NONE, 0);
+        uint16_t args[] = {sw_const(0), sw_const(0)};
+        uint16_t actual = sw_objc_send(p, "NSViewController", "initWithNibName:bundle:", obj, args, 2);
+        sw_require_objc(sw_compare(CC_EQ, obj, actual), line);
+        return;
+    }
     sw_foundation_label(p, controller ? "window" : coder ? "coder" : "frame");
     SwVal arg = sw_expr(p, 1);
     sw_expect_sym(p, ")");
@@ -4573,7 +4588,7 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
     int resize = !strcmp(field, "setFrameSize") || !strcmp(field, "resizeSubviews");
     int draw = !strcmp(field, "draw");
     int dimensions = draw ? 4 : resize ? 2 : 0;
-    int kind = sw_view_update_name(field);
+    int kind = parent && !strcmp(field, "viewDidAppear") ? SW_VIEW_APPEAR : sw_view_update_name(field);
     int event = kind == SW_VIEW_COMMAND || sw_view_sender_method(kind) || kind >= SW_VIEW_KEY_DOWN;
     int boolean = sw_view_bool_method(kind);
     const char *selector = sw_view_selector(kind);
@@ -4621,6 +4636,13 @@ static SwVal sw_view_bool(SwiftParser *p, uint16_t obj, int hidden, int line) {
     sw_view_isolation(p, line);
     uint16_t raw = sw_objc_send(p, hidden ? "NSView" : "NSButton", hidden ? "isHidden" : "isEnabled", obj, NULL, 0);
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(raw, 1, true)}};
+}
+
+void sw_controller_set_view(SwiftParser *p, SwVar *self, int line) {
+    sw_view_isolation(p, line);
+    uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
+    SwVal view = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "NSView"), line);
+    sw_objc_send(p, "NSViewController", "setView:", obj, view.w, 1);
 }
 
 void sw_view_bool_set(SwiftParser *p, SwVal v, int hidden, int line) {

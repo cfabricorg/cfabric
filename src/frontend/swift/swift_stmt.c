@@ -3177,6 +3177,18 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             return;
         }
     }
+    if (!receiver && tok.kind == SW_ID && !strcmp(tok.text, "view") && sw_is_class(p, p->type_scope) &&
+        p->classes[p->types[p->type_scope].ref].appkit_controller == SW_VIEW_CONTROLLER) {
+        SwVar *self = sw_find_var(p, "self");
+        SwLexer saved = p->lex;
+        sw_next(&p->lex);
+        if (self && sw_accept_sym(p, "=")) {
+            sw_controller_set_view(p, self, tok.line);
+            (void)sw_accept_sym(p, ";");
+            return;
+        }
+        p->lex = saved;
+    }
     int typed_array = receiver && receiver->type >= 0 && p->types[receiver->type].kind == SW_T_VALUE_ARRAY;
     int subscript_setter = 0;
     if (receiver && (sw_is_struct(p, receiver->type) || sw_is_class(p, receiver->type))) {
@@ -3485,7 +3497,7 @@ assigned:
             SwClass *view = sw_is_class(p, v->type) ? &p->classes[p->types[v->type].ref] : NULL;
             if (path_n == 1 && v->type >= 0 && (hidden || !strcmp(path[0], "isEnabled")) &&
                 ((p->types[v->type].kind == SW_T_NS_VIEW && (hidden || p->types[v->type].ref == 4)) ||
-                 (view && view->view_dealloc && !view->window_controller && (hidden || p->types[view->view_base].ref == 4)))) {
+                 (view && view->view_dealloc && !view->appkit_controller && (hidden || p->types[view->view_base].ref == 4)))) {
                 sw_view_bool_set(p, sw_read_var(p, v), hidden, path_line);
                 (void)sw_accept_sym(p, ";");
                 return;

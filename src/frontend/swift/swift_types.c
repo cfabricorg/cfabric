@@ -998,7 +998,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
             }
         }
         if (wt->kind == SW_T_NS_VIEW && src.kind == SW_T_CLASS && p->classes[src.ref].view_dealloc &&
-            !p->classes[src.ref].window_controller && (!wt->ref || want == p->classes[src.ref].view_base)) {
+            !p->classes[src.ref].appkit_controller && (!wt->ref || want == p->classes[src.ref].view_base)) {
             uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
             return (SwVal){.type = want, .n = 1, .w = {native}};
         }
@@ -1854,7 +1854,7 @@ int sw_parse_base_type(SwiftParser *p) {
             sw_expect_sym(p, "<");
             int elem = sw_parse_type(p);
             if (p->types[elem].kind != SW_T_NS_VIEW && !(sw_is_class(p, elem) && p->classes[p->types[elem].ref].view_dealloc &&
-                !p->classes[p->types[elem].ref].window_controller))
+                !p->classes[p->types[elem].ref].appkit_controller))
                 sw_die(line, "NSHashTable requires a native view element");
             sw_expect_sym(p, ">");
             t = sw_type_intern(p, SW_T_HASH_TABLE, 0, elem);

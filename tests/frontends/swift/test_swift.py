@@ -6580,7 +6580,30 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    vcontroller = r"""
+import AppKit
+final class Editor: NSViewController {
+    var loads = 0
+    init(start: Int) {
+        loads = start
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(start:)") }
+    override func loadView() {
+        loads = loads + 1
+        view = NSView(frame: .zero)
+    }
+    override func viewDidAppear() { super.viewDidAppear() }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let editor = Editor(start: 6)
+    print(editor.loads, editor.view.isHidden, editor.loads)
+} }
+Test.run()
+"""
     cases = [
+        ("vcontroller", vcontroller, "6 false 7\n"),
         ("implicitview", implicitview, "7 1 5\n"),
         ("firstmouse", firstmouse, "false true\n"),
         ("hidden", hidden, "false true 1\ntrue false 2\n"),

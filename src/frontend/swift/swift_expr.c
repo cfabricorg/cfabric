@@ -425,7 +425,7 @@ SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *
     }
     uint16_t obj = sw_alloc_object(p, cd, line);
     sw_init_class_fields(p, cd, obj, line);
-    if (!init && cd->window_controller) sw_die(line, "expected explicit NSWindowController initializer");
+    if (!init && cd->appkit_controller) sw_die(line, "expected explicit AppKit controller initializer");
     if (!init && cd->view_dealloc) {
         uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, 0);
         SwVal frame = {.type = sw_named_type(p, "CGRect"), .n = 4};
@@ -5071,13 +5071,16 @@ SwVal sw_primary(SwiftParser *p) {
     if (tok.kind == SW_ID) {
         if (!strcmp(tok.text, "super") && sw_is_class(p, p->type_scope) &&
             p->classes[p->types[p->type_scope].ref].view_dealloc &&
-            !p->classes[p->types[p->type_scope].ref].window_controller) {
+            p->classes[p->types[p->type_scope].ref].appkit_controller != SW_WINDOW_CONTROLLER) {
             SwVar *self = sw_find_var(p, "self");
             if (!self || self->type != p->type_scope) sw_die(line, "super requires NSView instance");
             sw_view_isolation(p, line);
             sw_next(&p->lex);
             sw_expect_sym(p, ".");
             SwToken method = p->lex.t;
+            if (p->classes[p->types[p->type_scope].ref].appkit_controller == SW_VIEW_CONTROLLER) {
+                if (strcmp(method.text, "viewDidAppear")) sw_die(line, "expected super.viewDidAppear()");
+            }
             if (!strcmp(method.text, "isOpaque") || !strcmp(method.text, "isFlipped") ||
                 !strcmp(method.text, "acceptsFirstResponder")) {
                 sw_next(&p->lex);
@@ -5089,7 +5092,7 @@ SwVal sw_primary(SwiftParser *p) {
                 uint16_t flag = sw_call_import(p, cf_objc_extern("objc_msgSendSuper", 'B', "*@"), args, 2);
                 return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(flag, 1, true)}};
             }
-            if (!sw_view_update_name(method.text))
+            if (!sw_view_update_name(method.text) && p->classes[p->types[p->type_scope].ref].appkit_controller != SW_VIEW_CONTROLLER)
                 sw_die(line, "unsupported NSView superclass method '%s'", method.text);
             sw_next(&p->lex);
             uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
@@ -6293,7 +6296,7 @@ SwVal sw_primary(SwiftParser *p) {
             if (!local && self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
                 int fi = sw_class_field_index(cd, tok.text);
-                if (cd->view_dealloc && !cd->window_controller && !strcmp(tok.text, "addCursorRect") && fi < 0 && sw_class_method_index(cd, tok.text) < 0) {
+                if (cd->view_dealloc && !cd->appkit_controller && !strcmp(tok.text, "addCursorRect") && fi < 0 && sw_class_method_index(cd, tok.text) < 0) {
                     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
                     return sw_view_member(p, obj, tok.text, line);
                 }
@@ -6449,13 +6452,13 @@ SwVal sw_primary(SwiftParser *p) {
             }
             if (self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
-                if (cd->view_dealloc && (!cd->window_controller || !strcmp(tok.text, "window")) && (!strcmp(tok.text, "window") || !strcmp(tok.text, "bounds") ||
+                if (cd->view_dealloc && (!cd->appkit_controller || (cd->appkit_controller == SW_WINDOW_CONTROLLER && !strcmp(tok.text, "window"))) && (!strcmp(tok.text, "window") || !strcmp(tok.text, "bounds") ||
                     !strcmp(tok.text, "frame")) && sw_class_field_index(cd, tok.text) < 0 &&
                     sw_class_method_index(cd, tok.text) < 0) {
                     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
                     return sw_view_member(p, obj, tok.text, line);
                 }
-                if (cd->view_dealloc && !cd->window_controller && (!strcmp(tok.text, "isHidden") ||
+                if (cd->view_dealloc && !cd->appkit_controller && (!strcmp(tok.text, "isHidden") ||
                     (p->types[cd->view_base].ref == 4 && !strcmp(tok.text, "isEnabled")))) {
                     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
                     return sw_view_bool(p, obj, !strcmp(tok.text, "isHidden"), line);
@@ -9813,7 +9816,17 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 }
                 continue;
             }
-            if (mi < 0 && cd->view_dealloc && (!cd->window_controller || !strcmp(field, "window"))) {
+            if (mi < 0 && cd->appkit_controller == SW_VIEW_CONTROLLER && !strcmp(field, "view")) {
+                sw_view_isolation(p, line);
+                uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
+                uint16_t view = sw_objc_send(p, "NSViewController", "view", obj, NULL, 0);
+                sw_objc_reference(p, view, 1);
+                v = (SwVal){.type = sw_named_type(p, "NSView"), .n = 1, .w = {view}};
+                sw_owned_result(p, v, line);
+                continue;
+            }
+            if (mi < 0 && cd->view_dealloc && (!cd->appkit_controller ||
+                (cd->appkit_controller == SW_WINDOW_CONTROLLER && !strcmp(field, "window")))) {
                 uint16_t receiver = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
                 if (!strcmp(field, "isHidden") || (p->types[cd->view_base].ref == 4 && !strcmp(field, "isEnabled")))
                     v = sw_view_bool(p, receiver, !strcmp(field, "isHidden"), line);

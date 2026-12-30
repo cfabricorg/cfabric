@@ -6984,7 +6984,7 @@ static int sw_unavailable_method(SwiftParser *p) {
 /* An inherited property observer calls the native setter, then receives
  * the previous value. It has no additional Swift field storage. */
 static int sw_view_bool_observer(SwiftParser *p, SwClass *cd, int declare) {
-    if (!cd->view_dealloc || cd->window_controller ||
+    if (!cd->view_dealloc || cd->appkit_controller ||
         p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")) return 0;
     SwLexer look = p->lex;
     sw_next(&look);
@@ -7072,13 +7072,15 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         sw_next(&p->lex);
         sw_access_modifier(p);
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init")) {
-            if (cd->window_controller) sw_die(p->lex.t.line, "unsupported NSWindowController override");
+            if (cd->appkit_controller == SW_WINDOW_CONTROLLER) sw_die(p->lex.t.line, "unsupported NSWindowController override");
             SwLexer look = p->lex;
             sw_next(&look);
             int i = 0;
             if (!strcmp(p->lex.t.text, "var") && (!strcmp(look.t.text, "isHidden") ||
                 (p->types[cd->view_base].ref == 4 && !strcmp(look.t.text, "isEnabled")))) return setter;
             while (i < SW_VIEW_OVERRIDE_COUNT && strcmp(look.t.text, sw_view_names[i])) i++;
+            if ((cd->appkit_controller == SW_VIEW_CONTROLLER) != (i == SW_VIEW_LOAD || i == SW_VIEW_APPEAR))
+                sw_die(look.line, "invalid AppKit override '%s'", look.t.text);
             if (i == SW_VIEW_OVERRIDE_COUNT || strcmp(p->lex.t.text, i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS ? "var" : "func"))
                 sw_die(look.line, "unsupported NSView override '%s'", look.t.text);
             if (p->collecting_declarations) {
@@ -7235,7 +7237,7 @@ static int sw_view_root(SwiftParser *p, const char *name) {
         if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView") || !strcmp(name, "NSScroller") || !strcmp(name, "NSTextView") || !strcmp(name, "NSButton"))
             return sw_named_type(p, name);
         SwClass *known = sw_class_find(p, name);
-        if (known) return known->view_dealloc && !known->window_controller ? known->view_base : -1;
+        if (known) return known->view_dealloc && !known->appkit_controller ? known->view_base : -1;
         int i = 0;
         while (i < p->view_header_count && strcmp(p->view_headers[i].name, name)) i++;
         if (i == p->view_header_count) break;
@@ -7288,13 +7290,16 @@ void sw_class_def(SwiftParser *p) {
                 base = root;
             }
         }
-        cd->window_controller = p->imports_appkit && base < 0 && !strcmp(p->lex.t.text, "NSWindowController");
-        if (cd->window_controller || (base >= 0 && p->types[base].kind == SW_T_NS_VIEW)) {
+        if (p->imports_appkit && base < 0) {
+            if (!strcmp(p->lex.t.text, "NSWindowController")) cd->appkit_controller = SW_WINDOW_CONTROLLER;
+            if (!strcmp(p->lex.t.text, "NSViewController")) cd->appkit_controller = SW_VIEW_CONTROLLER;
+        }
+        if (cd->appkit_controller || (base >= 0 && p->types[base].kind == SW_T_NS_VIEW)) {
             if (g_cf.target_arch != ARCH_ARM64 || (g_cf.cli_flags & CLI_VERILOG))
                 sw_die(line, "NSView subclasses require Apple Silicon");
             cd->main_actor = 1;
             if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many NSView subclasses");
-            cd->view_base = cd->window_controller ? 0 : base;
+            cd->view_base = cd->appkit_controller ? 0 : base;
             cd->view_dealloc = g_cf.core_count++;
             p->has_deinit = 1;
         }
@@ -9049,9 +9054,9 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         for (int i = 0; i < words; i++)
             sw_write_slot(p->class_init_mask_slot + i, sw_const(cd->default_mask[i]));
     }
-    if (cd->window_controller && p->class_init_core) {
+    if (cd->appkit_controller && p->class_init_core) {
         if (f->is_convenience || f->is_generic || p->types[f->ret_type].kind == SW_T_EFFECT_RESULT)
-            sw_die(line, "expected designated NSWindowController initializer");
+            sw_die(line, "expected designated AppKit controller initializer");
         if (f->is_failable) {
             SwLexer look = p->lex;
             sw_next(&look);

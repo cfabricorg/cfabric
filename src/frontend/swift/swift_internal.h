@@ -436,7 +436,7 @@ struct SwVar {
 
 
 enum { SW_VIEW_LAYER, SW_VIEW_OPAQUE, SW_VIEW_FLIPPED, SW_VIEW_ACCEPTS, SW_VIEW_HIT, SW_VIEW_BACKING, SW_VIEW_SIZE, SW_VIEW_RESIZE_SUBVIEWS, SW_VIEW_LAYOUT, SW_VIEW_DRAW, SW_VIEW_CURSOR,
-       SW_VIEW_MOVE, SW_VIEW_UNHIDE, SW_VIEW_APPEARANCE, SW_VIEW_WILL_DRAW, SW_VIEW_BECOME, SW_VIEW_RESIGN, SW_VIEW_COMMAND, SW_VIEW_FINDER, SW_VIEW_SELECT_ALL,
+       SW_VIEW_MOVE, SW_VIEW_UNHIDE, SW_VIEW_APPEARANCE, SW_VIEW_WILL_DRAW, SW_VIEW_BECOME, SW_VIEW_RESIGN, SW_VIEW_COMMAND, SW_VIEW_FINDER, SW_VIEW_SELECT_ALL, SW_VIEW_LOAD, SW_VIEW_APPEAR,
         SW_VIEW_KEY_DOWN, SW_VIEW_KEY_UP, SW_VIEW_FLAGS_CHANGED, SW_VIEW_CURSOR_UPDATE, SW_VIEW_MOUSE_DOWN,
         SW_VIEW_MOUSE_UP, SW_VIEW_MOUSE_ENTERED, SW_VIEW_MOUSE_EXITED, SW_VIEW_MOUSE_DRAGGED, SW_VIEW_MOUSE_MOVED,
         SW_VIEW_RIGHT_MOUSE_DOWN, SW_VIEW_RIGHT_MOUSE_UP, SW_VIEW_RIGHT_MOUSE_DRAGGED, SW_VIEW_OTHER_MOUSE_DOWN,
@@ -459,7 +459,7 @@ typedef struct {
     unsigned url_callbacks, redirect_core, view_dealloc;
     unsigned bool_imp[2], bool_observer[2]; /* isEnabled, isHidden */
     int view_base, view_parent, inherited_fields;
-    int window_controller;
+    enum { SW_NO_CONTROLLER, SW_WINDOW_CONTROLLER, SW_VIEW_CONTROLLER } appkit_controller;
     int swift_parent, has_children, class_tag, is_final;
     unsigned char method_override[SW_MAX_CLASS_METHODS], method_final[SW_MAX_CLASS_METHODS];
     char view_parent_name[48];
@@ -1320,6 +1320,7 @@ uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line);
 void sw_objc_reference(SwiftParser *p, uint16_t object, int retain);
 SwVal sw_layer_property(SwiftParser *p, SwVal target, const char *name, int write, int line);
 void sw_texture_descriptor_set(SwiftParser *p, SwVal target, const char *name, int line);
+void sw_controller_set_view(SwiftParser *p, SwVar *self, int line);
 void sw_view_bool_set(SwiftParser *p, SwVal v, int hidden, int line);
 void sw_alert_set(SwiftParser *p, SwVal v, const char *field, int line);
 void sw_notification_set(SwiftParser *p, SwVal target, const char *name, int line);
