@@ -1533,6 +1533,65 @@ static void save_gap(void *ctx, const char *p, size_t n) {
     gap->cursor = p+n;
 }
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
+/* Intersect shifted copies to double the tested run at each step.
+ * For an odd length the two shorter runs overlap by one byte. */
+static uint64_t run_starts(uint64_t mask, unsigned len) {
+    while (len > 1) {
+        unsigned half = len >> 1;
+        mask &= mask >> half;
+        len -= half;
+    }
+    return mask;
+}
+static V count_runs(CfReDfa *d, CfReShift *plan, const char *p, const char *end,
+                    int invert, Collector *out) {
+    const char *base = p;
+    unsigned len = d->min_len, left = plan->run_len, step = 64-len;
+    uint64_t valid = UINT64_MAX >> len, first = 1, pending = 0, flip = -(uint64_t)invert;
+    uint64_t any_left = -(uint64_t)!d->anchored, any_right = -(uint64_t)!d->end;
+    V hits = 0;
+    while (end-p >= 64) {
+        uint64_t lf, a, b;
+        uint64_t matches;
+        if (left == len) {
+            a = __builtin_cf_set_mask64(p, plan->nibbles, &lf);
+            matches = len == 2 ? a & (a >> 1) : run_starts(a, len);
+        } else {
+            a = __builtin_cf_sets_mask64(p, plan->nibbles, &b, &lf);
+            matches = len == 2 ? a & (b >> 1) :
+                run_starts(a, left) & (run_starts(b, len-left) >> left);
+        }
+        /* The overlap includes the byte after the last candidate for $. */
+        matches &= ((lf << 1) | first | any_left) & ((lf >> len) | any_right);
+        lf &= valid;
+        first = lf >> (step-1);
+        uint64_t sum = (valid ^ lf) + (matches & valid) + pending;
+        uint64_t selected = (sum ^ flip) & lf;
+        hits += __builtin_popcountll(selected);
+        if (out && selected) save_selected(out, base, p, lf, selected);
+        pending = sum >> step;
+        p += step;
+    }
+    /* Only the first tail record can have an earlier match or start
+     * outside the tail. Preserve its full extent for numbered output. */
+    while (p < end) {
+        const char *nl = memchr(p, 10, end-p);
+        const char *next = nl ? nl+1 : end;
+        int hit = pending || ((first || !d->anchored) &&
+            cf_re_test_span(d, (const unsigned char *)p, (const unsigned char *)next, true));
+        if (hit != invert) {
+            hits++;
+            if (out) {
+                const char *start = first ? p : line_start(base, p);
+                out->save(out->array, start, next-start);
+            }
+        }
+        pending = 0;
+        first = 1;
+        p = next;
+    }
+    return hits;
+}
 /* For alternatives made entirely of byte pairs, the pair mask
  * is the complete match set. No candidate verification is needed. */
 static V count_choices(CfReDfa *d, CfReShift *plan, const char *p, const char *end, int invert) {
@@ -1674,6 +1733,8 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
      * per-byte mask. Other count-only plans can subtract their
      * normal result from the number of records in this block. */
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
+    if (!cache->literal && shift->run_len)
+        return count_runs(cache->d, shift, p, end, invert, out);
     if (!out && !cache->literal && shift->exact_pairs && !cache->d->end)
         return count_choices(cache->d, shift, p, end, invert);
     if (!cache->literal && (shift->interval || shift->byte_set)) {

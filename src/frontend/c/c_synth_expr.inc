@@ -3252,23 +3252,23 @@ static uint16_t synth_arm_byte_mask(uint16_t masks[4], uint16_t weights) {
     return emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, packed, WIRE_NONE, WIRE_NONE, 4);
 }
 
-static uint16_t synth_lf_output(uint32_t line) {
-    expect_tok(TOK_COMMA, "',' before LF mask");
+static uint16_t synth_mask_output(uint32_t line) {
+    expect_tok(TOK_COMMA, "',' before output mask");
     ExprVal out = synth_assign();
     if (out.type.ptr_depth != 1 || out.type.is_array || cf_deref_type(out.type).base != TY_U64)
-        cf_die((int)line, "LF mask requires a pointer to uint64_t");
+        cf_die((int)line, "output mask requires a pointer to uint64_t");
     return out.wire;
 }
 
-static void synth_store_lf(uint16_t dest, uint16_t lf[4], uint16_t weights) {
+static void synth_store_mask(uint16_t dest, uint16_t masks[4], uint16_t weights) {
     LVal lv = {LV_MEM, 0, dest, WIRE_NONE, 0, 0, make_type(TY_U64)};
-    emit_mem_store(lv, synth_arm_byte_mask(lf, weights));
+    emit_mem_store(lv, synth_arm_byte_mask(masks, weights));
 }
 
-/* Each 16-byte load supplies the unsigned interval, optional separator
- * and optional LF masks. Pack in address order before shifting so the
+/* Each 16-byte load supplies one or two class masks and an
+ * optional LF mask. Pack in address order before shifting so the
  * neighbors of a separator can lie in different NEON vectors. */
-enum ByteScan { SCAN_RANGE, SCAN_FLANKED, SCAN_SET };
+enum ByteScan { SCAN_RANGE, SCAN_FLANKED, SCAN_SET, SCAN_SETS };
 static ExprVal synth_scan_mask64(uint32_t line, enum ByteScan mode) {
     bool flanked = mode == SCAN_FLANKED;
     if (g_cf.target_arch != ARCH_ARM64 || g_cf.no_simd ||
@@ -3277,13 +3277,19 @@ static ExprVal synth_scan_mask64(uint32_t line, enum ByteScan mode) {
     ExprVal p = synth_assign();
     if (!p.type.ptr_depth) cf_die((int)line, "byte mask expects a pointer");
     uint8_t vec = FLAG_PURE | FLAG_FLOAT;
-    uint16_t keys[3], eq[4], in[4], lf[4];
-    if (mode == SCAN_SET) {
+    uint16_t keys[5], eq[4], in[4], lf[4];
+    uint16_t second = WIRE_NONE;
+    if (mode == SCAN_SET || mode == SCAN_SETS) {
         expect_tok(TOK_COMMA, "',' before byte tables");
         ExprVal table = synth_assign();
         if (!table.type.ptr_depth) cf_die((int)line, "byte tables require a pointer");
         keys[1] = emit_node(OP_VLOAD, vec, VEC_I8x16, table.wire, WIRE_NONE, WIRE_NONE, 0);
         keys[2] = emit_node(OP_VLOAD, vec, VEC_I8x16, table.wire, WIRE_NONE, WIRE_NONE, 16);
+        if (mode == SCAN_SETS) {
+            keys[3] = emit_node(OP_VLOAD, vec, VEC_I8x16, table.wire, WIRE_NONE, WIRE_NONE, 32);
+            keys[4] = emit_node(OP_VLOAD, vec, VEC_I8x16, table.wire, WIRE_NONE, WIRE_NONE, 48);
+            second = synth_mask_output(line);
+        }
     } else for (unsigned i = flanked ? 0 : 1; i < 3; i++) {
         expect_tok(TOK_COMMA, "',' before byte");
         ExprVal x = synth_assign();
@@ -3301,7 +3307,7 @@ static ExprVal synth_scan_mask64(uint32_t line, enum ByteScan mode) {
     }
     uint16_t dest = WIRE_NONE, newline = WIRE_NONE;
     if (peek_kind() == TOK_COMMA) {
-        dest = synth_lf_output(line);
+        dest = synth_mask_output(line);
         newline = emit_node(OP_VSPLAT, vec, VEC_I8x16, emit_const_int(10), WIRE_NONE, WIRE_NONE, 0);
     }
     expect_tok(TOK_RPAREN, "')' after byte mask");
@@ -3309,7 +3315,9 @@ static ExprVal synth_scan_mask64(uint32_t line, enum ByteScan mode) {
         uint16_t v = emit_node(OP_VLOAD, vec, VEC_I8x16, p.wire, WIRE_NONE, WIRE_NONE, i*16);
         if (flanked) eq[i] = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, v, keys[0], WIRE_NONE, 0);
         if (dest != WIRE_NONE) lf[i] = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, v, newline, WIRE_NONE, 0);
-        if (mode == SCAN_SET) {
+        if (mode == SCAN_SET || mode == SCAN_SETS) {
+            if (mode == SCAN_SETS)
+                eq[i] = emit_node(OP_VBYTESET, vec, VEC_I8x16, v, keys[3], keys[4], 0);
             in[i] = emit_node(OP_VBYTESET, vec, VEC_I8x16, v, keys[1], keys[2], 0);
             continue;
         }
@@ -3317,7 +3325,8 @@ static ExprVal synth_scan_mask64(uint32_t line, enum ByteScan mode) {
         in[i] = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, keys[2], diff, WIRE_NONE, 1);
     }
     uint16_t weights = synth_arm_lane_weights();
-    if (dest != WIRE_NONE) synth_store_lf(dest, lf, weights);
+    if (dest != WIRE_NONE) synth_store_mask(dest, lf, weights);
+    if (second != WIRE_NONE) synth_store_mask(second, eq, weights);
     uint16_t classes = synth_arm_byte_mask(in, weights);
     if (!flanked) return (ExprVal){classes, make_type(TY_U64)};
     uint16_t centers = synth_arm_byte_mask(eq, weights);
@@ -3347,7 +3356,7 @@ static ExprVal synth_pair_search(uint32_t line, enum PairSearch mode) {
     if (!p.type.ptr_depth || !q.type.ptr_depth)
         cf_die((int)line, "byte pair search expects two pointers");
     /* Put the output before a variable-length list of pairs. */
-    uint16_t dest = choices ? synth_lf_output(line) : WIRE_NONE;
+    uint16_t dest = choices ? synth_mask_output(line) : WIRE_NONE;
     unsigned limit = !lines || choices ? 8 : masked ? 4 : 2;
     uint16_t bytes[8];
     unsigned n = 0;
@@ -3363,7 +3372,7 @@ static ExprVal synth_pair_search(uint32_t line, enum PairSearch mode) {
     uint16_t newline = WIRE_NONE, lf[4];
     if (lines) {
         if (!arm || g_cf.no_simd) cf_die((int)line, "pair line mask requires ARM64 SIMD");
-        if (!choices) dest = synth_lf_output(line);
+        if (!choices) dest = synth_mask_output(line);
         newline = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, emit_const_int(10), WIRE_NONE, WIRE_NONE, 0);
     }
     expect_tok(TOK_RPAREN, "')' after byte pairs");
@@ -3385,7 +3394,7 @@ static ExprVal synth_pair_search(uint32_t line, enum PairSearch mode) {
 
     if (arm) {
         uint16_t weights = synth_arm_lane_weights();
-        if (lines) synth_store_lf(dest, lf, weights);
+        if (lines) synth_store_mask(dest, lf, weights);
         uint16_t bits = synth_arm_byte_mask(masks, weights);
         if (lines) return (ExprVal){bits, make_type(TY_U64)};
         uint16_t lane = emit_node(OP_CTZ, FLAG_PURE | FLAG_NONNEG, 0, bits, WIRE_NONE, WIRE_NONE, 0);
@@ -3918,6 +3927,8 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         return synth_count_byte(line, 64);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_range_mask64")))
         return synth_scan_mask64(line, SCAN_RANGE);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_sets_mask64")))
+        return synth_scan_mask64(line, SCAN_SETS);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_set_mask64")))
         return synth_scan_mask64(line, SCAN_SET);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_flanked_mask64")))

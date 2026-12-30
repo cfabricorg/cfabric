@@ -673,6 +673,31 @@ def check(tmp):
                 args = [binary, "-n", *(["-v"] if inv else []), pat, "classes"]
                 assert subprocess.check_output(args, cwd=corpus, timeout=10) == expected, args
                 count += 1
+    # Run masks overlap by the full width of the match. Vary both
+    # sides of a class change, the final LF and the DFA fallback.
+    rows = [b"!" * 8192, b"", b"AA", b"09"]
+    for i in range(129):
+        rows += [b"!" * i + b"ab12", b"A" * i + b"az", b"", b"1" * i, b"az" + b"!" * i]
+    rows += [b"ab12" * 17500 + b"01", b"\xff\x00", b"1234567890abcdef", b"az"]
+    (corpus / "runs").write_bytes(b"\n".join(rows))
+    for pat in (b"[0-9]" * 2, b"[0-9]" * 5, b"[0-9]" * 16, b"[0-9]" * 17,
+                b"[0-9]" * 10 + b"[a-f]" * 6, b"^[a-z][a-z]", b"[a-z][a-z]$",
+                b"^[a-z][a-z]$", b"[A-Z][a-z]+", b"[a-z]+[0-9]+", b"[a-z][a-z][0-9][0-9]",
+                b"[a-z][0-9]+$", b"^[A-Z]+[a-z]", b"[A-Za-z_][A-Za-z0-9_]+",
+                b"[a-z][a-z]?", b"[a-z][0-9][a-z]", b"^..$", rb"[a\n][a-z]"):
+        regex = re.compile(pat)
+        mask = [bool(regex.search(s + (b"\n" if i < len(rows) else b"")))
+                for i, s in enumerate(rows, 1)]
+        for inv in (False, True):
+            hits = [(i, s) for i, s in enumerate(rows, 1) if mask[i-1] != inv]
+            numbered = b"".join(f"runs:{i}:".encode() + s + b"\n" for i, s in hits)
+            for binary in (search, scalar_search):
+                for flag, expected in (("-c", f"runs:{len(hits)}\n".encode() if hits else b""),
+                                       ("-n", numbered)):
+                    args = [binary, flag, *(["-v"] if inv else []), pat, "runs"]
+                    got = subprocess.run(args, cwd=corpus, capture_output=True, timeout=10)
+                    assert (got.returncode, got.stdout == expected, got.stderr) == (int(not hits), True, b""), args
+                    count += 1
     # Short alternatives can select a branch by a distinguishing byte.
     # Check shared prefixes, per-branch suffix classes, overlapping
     # candidates, end anchors, LF and all alignments of the scalar tail.

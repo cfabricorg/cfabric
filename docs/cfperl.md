@@ -294,6 +294,14 @@ uses the selected newline positions to locate each matching record.
 This also works for single ranges such as `[0-9]+`, dot and frequent
 one-byte literals. Sparse literal searches keep using `memchr`.
 
+For adjacent classes such as `[A-Z][a-z]+` and `[0-9][0-9][0-9][0-9]`,
+ARM64 can build two membership masks and a newline mask from the same
+loads. For four digits it intersects the digit mask with a copy shifted by
+one position, then intersects that result with a copy shifted by two.
+This handles one or two consecutive runs spanning up to 16 required bytes.
+An unanchored outer repetition can be reduced to one occurrence. The
+scanner keeps the full match width as lookahead for a trailing `$`.
+
 For a single anchored byte or class, shifting the newline mask selects
 line starts or ends. Each window consumes 63 bytes, keeping the last
 byte as lookahead for `$` and passing the preceding newline bit to the

@@ -261,7 +261,7 @@ typedef struct {
     uint8_t word_len[4], word_id[256], selector;
     bool words, exact_pairs;
     bool skip_middle, line_pairs, local, interval, byte_set, repeat_class;
-    uint8_t nibbles[32];
+    uint8_t nibbles[64], run_len;
     uint8_t loop[128], last[256];
     unsigned char flanks, low, high;
 } CfReShift;
@@ -269,13 +269,13 @@ typedef struct {
 /* Each high nibble selects a row of 16 membership bits. Assign
  * equal nonempty rows the same bit. A low nibble selects all rows
  * accepting it. At most eight distinct nonempty rows fit in a byte. */
-static inline bool cf_re_byte_set(uint8_t table[32], const CfReParser *r) {
+static inline bool cf_re_byte_set(uint8_t table[32], const CfReParser *r, uint64_t atom) {
     unsigned rows[8], used = 0;
     memset(table, 0, 32);
     for (unsigned hi = 0; hi < 16; hi++) {
         unsigned row = 0;
         for (unsigned lo = 0; lo < 16; lo++)
-            if (r->bytes[hi*16+lo]) row |= 1u << lo;
+            if (r->bytes[hi*16+lo] & atom) row |= 1u << lo;
         if (!row) continue;
         unsigned id = 0;
         while (id < used && rows[id] != row) id++;
@@ -288,6 +288,29 @@ static inline bool cf_re_byte_set(uint8_t table[32], const CfReParser *r) {
         table[16+hi] = 1u << id;
     }
     return true;
+}
+
+/* Recognize one or two consecutive runs of identical byte classes.
+ * A repeat on an unanchored outer edge can be shortened to one byte.
+ * Other loops, optional atoms and alternatives require the full DFA. */
+static inline void cf_re_class_runs(CfReShift *out, const CfReParser *r, const CfReDfa *d) {
+    unsigned n = r->atoms;
+    if (n < 2 || n > 16 || d->min_len != n || r->bytes[10]) return;
+    for (unsigned i = 0; i < n; i++) {
+        uint64_t next = r->follow[i];
+        if ((!i && !d->anchored) || (i+1 == n && !d->end))
+            next &= ~(UINT64_C(1) << i);
+        if (next != (i+1 < n ? UINT64_C(2) << i : 0)) return;
+    }
+    /* A differing membership bit marks the start of a new run. */
+    uint64_t changes = 0;
+    for (unsigned c = 0; c < 256; c++)
+        changes |= r->bytes[c] ^ (r->bytes[c] << 1);
+    changes &= (UINT64_C(1) << n)-2;
+    if (changes & (changes-1)) return;
+    if (!cf_re_byte_set(out->nibbles, r, 1)) return;
+    if (changes && !cf_re_byte_set(out->nibbles+32, r, changes)) return;
+    out->run_len = changes ? __builtin_ctzll(changes) : n;
 }
 
 /* Find two byte pairs covering every possible start. Walk only the
@@ -555,6 +578,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     if (shift) {
         shift->skip_middle = false;
         shift->line_pairs = false;
+        shift->run_len = 0;
         shift->interval = false;
         shift->byte_set = false;
         shift->repeat_class = false;
@@ -570,6 +594,8 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
             cf_re_pack_shift(shift, &r, seq);
         if ((options & CF_RE_BYTES) && seq.required)
             cf_re_required_key(shift, &r, seq, !d->anchored && !d->end);
+        if ((options & CF_RE_BYTES) && shift->key_len < 2 && (!shift->flanks || !shift->high))
+            cf_re_class_runs(shift, &r, d);
         cf_re_probe(shift->key, shift->key_len, &shift->probe_a, &shift->probe_b);
         if ((options & CF_RE_BYTES) && !d->anchored && shift->key_len < 2 && !shift->pairs)
             cf_re_prefix_pairs(shift, &r, seq);
@@ -609,7 +635,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
             (seq.min_len == 1 || (d->anchored && d->end)) && !r.bytes[10] && starts;
         shift->repeat_class = single && d->anchored && d->end && (r.follow[0] & 1);
         shift->interval = single && first-low+1 == starts+gap;
-        shift->byte_set = single && !shift->interval && cf_re_byte_set(shift->nibbles, &r);
+        shift->byte_set = single && !shift->interval && cf_re_byte_set(shift->nibbles, &r, 1);
         if (shift->interval) {
             shift->low = low;
             shift->high = first;
