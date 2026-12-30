@@ -1960,14 +1960,16 @@ typedef struct {
 static V count_tails(Query *q, const char *base, const char *p, const char *end,
                      int final, size_t width, int invert) {
     V hits = 0;
+    /* Only the first suffix can reach into the preceding range.
+     * Every later record starts exactly where the last one ended. */
+    const char *start = line_start(base, p);
     while (p < end) {
         const char *nl = memchr(p, 10, end-p);
         if (!nl && !final) break;
         const char *next = nl ? nl+1 : end;
-        const char *left = (size_t)(next-base) > width ? next-width : base;
-        const char *start = line_start(left, nl ? nl : end);
+        if ((size_t)(next-start) > width) start = next-width;
         hits += match_span(&q->cache->re, start, next) != invert;
-        p = next;
+        start = p = next;
     }
     return hits;
 }
@@ -2136,7 +2138,7 @@ static int parallel_lines(V limit, int fd, int probe,
     if (use_map) map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     size_t span = 0;
     int suffix = 0;
-    int long_line = 0;
+    int long_line = 0, wide = 0;
     char sample[8192];
     const char *head = map == MAP_FAILED ? sample : map;
     if (probe) {
@@ -2146,14 +2148,16 @@ static int parallel_lines(V limit, int fd, int probe,
             if (map != MAP_FAILED) munmap(map, st.st_size);
             return 1;
         }
-        long_line = !memchr(head, 10, sizeof(sample));
+        const char *lf = memchr(head, 10, sizeof(sample));
+        long_line = !lf;
+        wide = !lf || lf-head >= 512;
     }
     /* Leave binary and empty input before compiling a dynamic pattern. */
 ) "#ifdef MPL_RANGE_QUERY\n" MPL_C(
     if (ctx) {
         Query *q = ctx;
         prepare_query(q);
-        if (!out && long_line) {
+        if (!out && wide) {
             Pattern *re = &q->cache->re;
             if (!re->literal) {
                 span = q->cache->shift.span_width;
@@ -2163,7 +2167,7 @@ static int parallel_lines(V limit, int fd, int probe,
                 span = re->lit.len+1;
                 suffix = re->lit.end;
             }
-            if (!suffix && (invert || serial)) span = 0;
+            if (!suffix && (!long_line || invert || serial)) span = 0;
         }
     }
 ) "#endif\n" MPL_C(
