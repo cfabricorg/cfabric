@@ -728,7 +728,8 @@ def check(tmp):
     rows += [b"X", b"abc{", b"aBc[", b"abC" * 30, b"AbC_" + b"!" * 70, b"abc\x7f",
              b"x" * 2200000, b"", b"[", b"abc"]
     (ranges / "modes").write_bytes(b"\n".join(rows))
-    for options, pat in [(["-F"], "["), (["-F"], "ab"), (["-F"], "abc."), (["-F"], "C\n"),
+    for options, pat in [(["-F"], "["), (["-F"], "ab"), (["-F"], "AbC["),
+                         (["-F"], "xxxxxxxx"), (["-F"], "abc."), (["-F"], "C\n"),
                          (["-F"], ""), (["-i"], "AbC"), (["-i"], "^abc$"),
                          (["-i"], "x"), (["-i"], r"abc\["), (["-i"], "ABC_"), (["-i"], "abc" * 30),
                          (["-i"], "a[bB]c"), ([], "[0-9]+"), ([], "x"), ([], ".")]:

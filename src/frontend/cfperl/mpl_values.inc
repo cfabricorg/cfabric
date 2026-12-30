@@ -1522,14 +1522,14 @@ static void save_gap(void *ctx, const char *p, size_t n) {
 }
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
 /* Probe at candidate starts so the same loads give
- * the LF mask. Only verified words can suppress a line. Keep the
+ * the LF mask. Only verified words can select a line. Keep the
  * last seven bytes readable for unaligned eight-byte comparisons. */
-static V count_nonmatching(const char *p, const char *end, CfReLiteral *lit) {
+static V count_short(const char *p, const char *end, CfReLiteral *lit, int invert) {
     size_t len = lit->len, right = lit->probe_b;
     unsigned a = (unsigned char)lit->text[0], b = (unsigned char)lit->text[right];
     uint64_t expected = 0, mask = UINT64_MAX >> (64-8*len);
     memcpy(&expected, lit->text, len);
-    uint64_t valid = UINT64_MAX >> 1, pending = 0;
+    uint64_t valid = UINT64_MAX >> 1, pending = 0, flip = -(uint64_t)invert;
     V hits = 0;
     while (end-p >= 71) {
         uint64_t lf;
@@ -1544,13 +1544,17 @@ static V count_nonmatching(const char *p, const char *end, CfReLiteral *lit) {
             candidates &= candidates-1;
         }
         uint64_t sum = (valid ^ lf) + matches + pending;
-        hits += __builtin_popcountll(lf & ~sum);
+        hits += __builtin_popcountll(lf & (sum ^ flip));
         pending = sum >> 63;
         p += 63;
     }
-    if (pending) p = finish_match(0, p, p, end);
-    return hits + count_lf(p, end) + (p < end && end[-1] != 10)
-        - count_literal(p, end, lit->text, len, lit->probe_a, right, 0);
+    if (pending) {
+        hits += !invert;
+        p = finish_match(0, p, p, end);
+    }
+    V tail = count_literal(p, end, lit->text, len, lit->probe_a, right, 0);
+    if (invert) tail = count_lf(p, end) + (p < end && end[-1] != 10) - tail;
+    return hits + tail;
 }
 ) "#endif\n" MPL_C(
 static void prepare_query(Query *q) {
@@ -1574,9 +1578,9 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
     if (!cache->literal && shift->interval)
         return count_interval(p, end, shift->low, shift->high-shift->low, invert, out);
-    if (invert && cache->literal && cache->mode != MATCH_FOLD && !lit->anchored && !lit->end) {
-        if (lit->len == 1) return count_interval(p, end, (unsigned char)*lit->text, 0, 1, out);
-        if (!out && lit->len >= 2 && lit->len <= 8) return count_nonmatching(p, end, lit);
+    if (cache->literal && cache->mode != MATCH_FOLD && !lit->anchored && !lit->end) {
+        if (invert && lit->len == 1) return count_interval(p, end, (unsigned char)*lit->text, 0, 1, out);
+        if (!out && lit->len >= 2 && lit->len <= 8) return count_short(p, end, lit, invert);
     }
 ) "#endif\n" MPL_C(
     if (invert && !out)
