@@ -407,8 +407,9 @@ static void print_usage(void) {
         "  --gpu-inline-args       Pass void CUDA kernel arguments as a by-value slot array\n"
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
 #if CF_FRONTEND_CHAPEL
-        "  --gpu-row-lanes=4|8|16  Select a Chapel CUDA reduction subgroup\n"
-        "  --gpu-schedule=auto|thread|warp  Select a Chapel CUDA row reduction schedule\n"
+        "  --gpu-token-tile=1|2|4|8  Reuse HIP weights across tokens\n"
+        "  --gpu-row-lanes=4|8|16  Select a Chapel CUDA or HIP reduction subgroup\n"
+        "  --gpu-schedule=auto|thread|warp  Select a Chapel CUDA or HIP row schedule\n"
         "  --gpu-tune              Benchmark a Chapel CUDA projection (off by default)\n"
         "  --gpu-rows=N --gpu-cols=N  Set the projection shape for --gpu-tune\n"
         "  --gpu-batch=N           Tune a six-argument batched Chapel projection\n"
@@ -659,6 +660,13 @@ static int chapel_option(int argc, char **argv, int i, ChapelOptions *options) {
             options->argc = argc;
             options->argv = argv;
         }
+        return 1;
+    }
+    if (!strncmp(arg, "--gpu-token-tile=", 17)) {
+        const char *value = arg + 17;
+        if (strcmp(value, "1") && strcmp(value, "2") && strcmp(value, "4") && strcmp(value, "8"))
+            cf_die(0, "--gpu-token-tile expects 1, 2, 4 or 8");
+        if (options) options->token_tile = (unsigned)atoi(value);
         return 1;
     }
     if (!strncmp(arg, "--gpu-row-lanes=", 16)) {
@@ -6429,10 +6437,13 @@ static int run_cli(int argc, char **argv) {
 #endif
 #if CF_FRONTEND_CHAPEL
     ChapelProfile profile = {0};
-    if (chapel_options.row_lanes && (lang != CF_LANG_CHAPEL || g_cf.target_arch != ARCH_CUDA ||
+    bool hip_grid = g_cf.target_arch == ARCH_HIP && !g_cf.gpu_gfx1030;
+    if (chapel_options.token_tile && (!hip_grid || lang != CF_LANG_CHAPEL || !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)))
+        cf_die(0, "--gpu-token-tile requires Chapel --gpu=hip --gpu-auto-loop");
+    if (chapel_options.row_lanes && (lang != CF_LANG_CHAPEL || (!hip_grid && g_cf.target_arch != ARCH_CUDA) ||
         !(g_cf.cli_flags & CLI_GPU_AUTOLOOP) || ch_tune.requested || chapel_options.profile_path ||
         chapel_options.schedule || g_cf.gpu_tensor_cores || (g_cf.cli_flags & CLI_GPU_PERSIST)))
-        cf_die(0, "--gpu-row-lanes requires a standalone Chapel CUDA grid without other schedules");
+        cf_die(0, "--gpu-row-lanes requires a standalone Chapel CUDA or HIP grid without other schedules");
     if (ch_tune.requested) {
         if (!ch_tune.enabled) cf_die(0, "GPU tuning options require --gpu-tune");
         if (cf_safe_enabled()) cf_die(0, "--safe: --gpu-tune executes GPU code and is unavailable");
@@ -6459,9 +6470,9 @@ static int run_cli(int argc, char **argv) {
     if (chapel_options.cache_dir && (lang != CF_LANG_CHAPEL || !gpu_mode ||
         !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)))
         cf_die(0, "--gpu-cache requires a Chapel GPU target with --gpu-auto-loop");
-    if (chapel_options.schedule && (lang != CF_LANG_CHAPEL || g_cf.target_arch != ARCH_CUDA ||
+    if (chapel_options.schedule && (lang != CF_LANG_CHAPEL || (!hip_grid && g_cf.target_arch != ARCH_CUDA) ||
         !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)))
-        cf_die(0, "--gpu-schedule requires Chapel --gpu=cuda --gpu-auto-loop");
+        cf_die(0, "--gpu-schedule requires Chapel CUDA or HIP with --gpu-auto-loop");
     if (chapel_options.schedule == CH_SCHEDULE_THREAD && g_cf.gpu_tensor_cores)
         cf_die(0, "--gpu-schedule=thread is incompatible with --gpu-tensor-cores");
 #endif

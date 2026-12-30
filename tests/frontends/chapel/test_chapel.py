@@ -293,6 +293,46 @@ class Chapel(unittest.TestCase):
             self.assertEqual("__uint_as_float" in src, fmt == "BF16")
             self.assertNotIn("switch (pc)", src)
 
+    def test_hip_tiles(self):
+        opts = ["--gpu=hip", "--gpu-auto-loop"]
+        for n in (4, 8, 16):
+            src = run(*opts, f"--gpu-row-lanes={n}", "-sweightFormat=FP16",
+                      EXAMPLES/"project_batch.chpl")
+            self.assertEqual(src.returncode, 0, src.stderr)
+            self.assertIn(f"__shfl_down(acc[j], d, {n})", src.stdout)
+            self.assertIn("__builtin_bit_cast(_Float16", src.stdout)
+        for tile in (1, 2, 4, 8):
+            src = run(*opts, "--gpu-schedule=auto", f"--gpu-token-tile={tile}",
+                      "-sactivation=RELU", EXAMPLES/"project_residual.chpl")
+            self.assertEqual(src.returncode, 0, src.stderr)
+            self.assertIn(f"float acc[{tile}]", src.stdout)
+            self.assertEqual(src.stdout.count("__shfl_down"), 3)
+            self.assertIn("ch_max", src.stdout)
+        # Execute the generated single-thread path as ordinary C++.
+        src = run(*opts, "--gpu-schedule=thread", "--gpu-token-tile=2",
+                  "-sweightFormat=FP32", "-sactivation=RELU", EXAMPLES/"project_stages.chpl")
+        self.assertEqual(src.returncode, 0, src.stderr)
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d)/"hip"
+            probe = """
+                #define __device__
+                #define __global__
+                struct Dim { unsigned x; } blockIdx{}, threadIdx{}, blockDim{1}, gridDim{1};
+            """ + src.stdout + """
+                int main() {
+                    float x[]={1,2,-1,-2,3,4}, w[]={1,1,1,-1}, scale[]={2,3,1};
+                    float skip[]={1,2,3,4,5,6}, out[6]={};
+                    unsigned long long args[]={(unsigned long long)x,(unsigned long long)w,
+                        (unsigned long long)scale,(unsigned long long)skip,(unsigned long long)out,2,2,3};
+                    cf_chapel_grid(args);
+                    float expected[]={7,2,3,7,12,6};
+                    for(int i=0;i<6;i++) if(out[i]!=expected[i]) return 1;
+                }
+            """
+            subprocess.run(["c++", "-std=c++14", "-x", "c++", "-", "-o", exe],
+                           input=probe, text=True, check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
     def test_param_gpu(self):
         src = """use CTypes;
             config param add = false;

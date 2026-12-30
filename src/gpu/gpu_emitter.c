@@ -1032,6 +1032,10 @@ static void emit_node(uint32_t idx, const Node *n, const char *core, const uint8
             emit_ptx_printf_call(idx, n->aux);
             return;
         }
+        if (s_hip && !strcmp(ef->name, "cf_hip_from_f16")) {
+            gpu_printf("  r%u = (float)__builtin_bit_cast(_Float16, (unsigned short)cf_call_args[8]);\n", idx);
+            return;
+        }
         if (s_msl && !strcmp(ef->name, "cf_metal_from_f16")) {
             gpu_printf("  r%u = float(as_type<half>(ushort(cf_call_args[8])));\n", idx);
             return;

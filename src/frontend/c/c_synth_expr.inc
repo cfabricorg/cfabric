@@ -3703,8 +3703,10 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
             CType fp = make_type(TY_F32);
             if (g_cf.target_arch == ARCH_METAL)
                 return (ExprVal){typed_libcall("cf_metal_from_f16", fp, &a, 1), fp};
+            if (g_cf.target_arch == ARCH_HIP)
+                return (ExprVal){typed_libcall("cf_hip_from_f16", fp, &a, 1), fp};
             if (g_cf.target_arch != ARCH_ARM64)
-                cf_die((int)line, "FP16 conversion requires ARM64, Metal or CUDA");
+                cf_die((int)line, "FP16 conversion requires ARM64, HIP, Metal or CUDA");
             return (ExprVal){emit_node(OP_F16_F32, FLAG_PURE | FLAG_FLOAT | FLAG_F32, 0,
                                        a.wire, WIRE_NONE, WIRE_NONE, 0), fp};
         }

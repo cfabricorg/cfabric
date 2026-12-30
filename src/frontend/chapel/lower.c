@@ -1392,7 +1392,7 @@ static Stmt *grid_function(Parser *p) {
     if (loop && loop->kind == DECL && loop->domain && !loop->symbol->type && loop->next &&
         loop->next->kind == FOR_STMT && loop->next->domain == loop->domain) loop = loop->next;
     fuse_grid_stages(p, loop);
-    if (p->options->row_lanes && (!loop || loop->kind != FOR_STMT || loop->domain ||
+    if (g_cf.target_arch == ARCH_CUDA && p->options->row_lanes && (!loop || loop->kind != FOR_STMT || loop->domain ||
         loop->iterations || !loop->body || !simd_store(loop)))
         ch_error(p, entry->token, "--gpu-row-lanes requires a row reduction");
     if (loop && (loop->block_size || loop->iterations)) {
@@ -1668,7 +1668,7 @@ void ch_lower(Parser *p) {
                 "extern void cf_cuda_barrier(void); "
                 "extern unsigned cf_cuda_block_size(void); extern unsigned cf_cuda_lane(void); "
                 "extern float cf_cuda_warp_sum(float);\n");
-    if (grid && p->options->row_lanes)
+    if (grid && g_cf.target_arch == ARCH_CUDA && p->options->row_lanes)
         emit(p, "extern float %s(float);\n", group_sum(p));
     if (grid && g_cf.gpu_tensor_cores)
         emit(p, "extern void cf_cuda_mma_zero(void); extern float cf_cuda_mma_read(unsigned);\n"
@@ -1930,6 +1930,9 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
             else hip_matrix(&structured, grid);
         }
     }
+    if (g_cf.target_arch == ARCH_HIP && !structured.code &&
+        (options->row_lanes || options->token_tile || options->schedule))
+        cf_die(0, "HIP scheduling requires a dense batched projection");
     g_cf.structured_grid_body = structured.code;
     cf_compile_pipeline(p.code);
     g_cf.gpu_required_threads = 0;
