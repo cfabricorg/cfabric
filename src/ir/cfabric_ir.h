@@ -751,6 +751,7 @@ enum NetOp {
     OP_F16_F32, OP_VF16_F32, /* ARM64 IEEE half widening, scalar or low/high four lanes */
     OP_BITS_F32,      /* move low 32 integer bits into an FP32 register unchanged */
     OP_DOT_F32,       /* FP32 pointers in0/in1 and a positive element count in2 */
+    OP_VBYTESET,      /* ARM64: mask lanes where in1[in0 & 15] intersects in2[in0 >> 4] */
     OP_COUNT
 };
 
@@ -1190,7 +1191,7 @@ static inline bool cf_wire_is_vec(const IPCore *core, const Node *n) {
     if (op == OP_FFLOP_RD) return core->slots[n->imm].is_vec;
     return op == OP_VLOAD || op == OP_VSPLAT || op == OP_VADD || op == OP_VSUB ||
            op == OP_VMUL || op == OP_VFMA || op == OP_VBIT || op == OP_VMIN ||
-           op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VPADAL ||
+           op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VBYTESET || op == OP_VPADAL ||
            op == OP_VPACK2 || op == OP_VFCMP_LE || op == OP_VBF16_F32 || op == OP_VF16_F32;
 }
 

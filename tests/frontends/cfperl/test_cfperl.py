@@ -656,6 +656,20 @@ def check(tmp):
                 got = subprocess.check_output([binary, flag, pat, "windows"], cwd=corpus, timeout=10)
                 assert got == expected, (binary, flag, pat)
                 count += 1
+    # Exercise all 256 byte values beyond the binary probe, including
+    # eight distinct nonempty rows and a ninth that requires the DFA.
+    rows = [b"!" * 8192] + [bytes([v]) * n for n in (1, 63, 64, 65)
+                            for v in range(256) if v != 10] + [b"", b"Z"]
+    (corpus / "classes").write_bytes(b"\n".join(rows))
+    for pat in (rb"\w+", rb"\S+", b"[a-fA-F0-9]+", b"[A-Za-z_]", b"[\x80-\xaf\xc0-\xf9]",
+                b"[\x81\x92\xa3\xb4\xc5\xd6\xe7\xf8]", b"[\x7f\x81\x92\xa3\xb4\xc5\xd6\xe7\xf8]"):
+        for inv in (False, True):
+            hits = [(i, s) for i, s in enumerate(rows, 1) if bool(re.search(pat, s)) != inv]
+            expected = b"".join(f"classes:{i}:".encode() + s + b"\n" for i, s in hits)
+            for binary in (search, scalar_search):
+                args = [binary, "-n", *(["-v"] if inv else []), pat, "classes"]
+                assert subprocess.check_output(args, cwd=corpus, timeout=10) == expected, args
+                count += 1
     # Short alternatives can select a branch by a distinguishing byte.
     # Check shared prefixes, per-branch suffix classes, overlapping
     # candidates, end anchors, LF and all alignments of the scalar tail.

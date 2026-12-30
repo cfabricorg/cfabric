@@ -294,6 +294,13 @@ uses the selected newline positions to locate each matching record.
 This also works for single ranges such as `[0-9]+`, dot and frequent
 one-byte literals. Sparse literal searches keep using `memchr`.
 
+ARM64 also handles noncontiguous byte classes such as `[0-9a-fA-F]+`
+and `\w+` with two 16-byte tables. Each high nibble selects a row of
+accepted low nibbles. Identical rows share a bit. Two NEON table lookups
+and a bit test classify each byte while the same loads supply newline
+positions. Classes with more than eight distinct nonempty rows keep
+the DFA path.
+
 Dense keys can trigger record-by-record matching. Alternatives
 such as `(if|while)` can use two pairs when every branch requires one of
 them. The SIMD path can check up to four mandatory prefixes such as

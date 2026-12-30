@@ -260,10 +260,35 @@ typedef struct {
     uint64_t word[4], word_mask[4];
     uint8_t word_len[4], word_id[256], selector;
     bool words;
-    bool skip_middle, line_pairs, local, interval;
+    bool skip_middle, line_pairs, local, interval, byte_set;
+    uint8_t nibbles[32];
     uint8_t loop[128], last[256];
     unsigned char flanks, low, high;
 } CfReShift;
+
+/* Each high nibble selects a row of 16 membership bits. Assign
+ * equal nonempty rows the same bit. A low nibble selects all rows
+ * accepting it. At most eight distinct nonempty rows fit in a byte. */
+static inline bool cf_re_byte_set(uint8_t table[32], const CfReParser *r) {
+    unsigned rows[8], used = 0;
+    memset(table, 0, 32);
+    for (unsigned hi = 0; hi < 16; hi++) {
+        unsigned row = 0;
+        for (unsigned lo = 0; lo < 16; lo++)
+            if (r->bytes[hi*16+lo]) row |= 1u << lo;
+        if (!row) continue;
+        unsigned id = 0;
+        while (id < used && rows[id] != row) id++;
+        if (id == 8) return false;
+        if (id == used) {
+            rows[used++] = row;
+            for (unsigned lo = 0; lo < 16; lo++)
+                if (row & (1u << lo)) table[lo] |= 1u << id;
+        }
+        table[16+hi] = 1u << id;
+    }
+    return true;
+}
 
 /* Find two byte pairs covering every possible start. Walk only the
  * deterministic prefix of each branch, stopping at an optional tail.
@@ -527,6 +552,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->skip_middle = false;
         shift->line_pairs = false;
         shift->interval = false;
+        shift->byte_set = false;
         shift->local = false;
         shift->flanks = 0;
         shift->starts = 0;
@@ -572,9 +598,10 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
      * gap consisting only of LF (as in dot) is harmless. */
     if (shift) {
         unsigned gap = low < 10 && first > 10;
-        shift->interval = (options & CF_RE_BYTES) && !d->anchored && !d->end &&
-            r.atoms == 1 && seq.min_len == 1 && !r.bytes[10] && starts &&
-            first-low+1 == starts+gap;
+        bool single = (options & CF_RE_BYTES) && !d->anchored && !d->end &&
+            r.atoms == 1 && seq.min_len == 1 && !r.bytes[10] && starts;
+        shift->interval = single && first-low+1 == starts+gap;
+        shift->byte_set = single && !shift->interval && cf_re_byte_set(shift->nibbles, &r);
         if (shift->interval) {
             shift->low = low;
             shift->high = first;

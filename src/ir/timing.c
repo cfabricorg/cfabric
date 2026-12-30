@@ -77,7 +77,7 @@ static uint32_t timing_family(uint8_t op) {
     case OP_MUL: case OP_FMUL: case OP_FADD: case OP_FSUB:
     case OP_DSP_MADD: case OP_DSP_MSUB: case OP_DSP_FMADD: case OP_DSP_FMSUB:
     case OP_VMUL: case OP_VFMA: case OP_VPADAL:
-    case OP_VPACK2: case OP_VFCMP_LE: case OP_VANY: case OP_VBF16_F32: case OP_VF16_F32: case OP_F16_F32: case OP_BITS_F32:
+    case OP_VBYTESET: case OP_VPACK2: case OP_VFCMP_LE: case OP_VANY: case OP_VBF16_F32: case OP_VF16_F32: case OP_F16_F32: case OP_BITS_F32:
         return TF_MUL;
     default:
         return TF_ALU;

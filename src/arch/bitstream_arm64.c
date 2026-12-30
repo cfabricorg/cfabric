@@ -4558,6 +4558,22 @@ static void emit_one_core_arm64(IPCore *core) {
             store_fp_dst(n, vd);
             break;
         }
+        case OP_VBYTESET: {
+            /* Split 16 bytes into low and high nibbles in v0 and v1.
+             * Load one table at a time so v2 suffices for both spills. */
+            uint32_t src = load_fp_op(n->in0, 0);
+            emit32(0x6F0C0401u | (src << 5)); /* ushr v1.16b, src.16b, #4 */
+            emit32(0x4F0C5400u | (src << 5)); /* shl v0.16b, src.16b, #4 */
+            emit32(0x6F0C0400u);              /* ushr v0.16b, v0.16b, #4 */
+            uint32_t lo = load_fp_op(n->in1, 2);
+            emit32(0x4E000000u | (lo << 5));  /* tbl v0.16b, {lo.16b}, v0.16b */
+            uint32_t hi = load_fp_op(n->in2, 2);
+            emit32(0x4E010001u | (hi << 5));  /* tbl v1.16b, {hi.16b}, v1.16b */
+            uint32_t vd = dst_fp_reg(n, 0);
+            emit32(0x4E218C00u | vd);         /* cmtst vd.16b, v0.16b, v1.16b */
+            store_fp_dst(n, vd);
+            break;
+        }
         case OP_VPADAL: {
             /* acc.4s += pairwise-widen(u8 src) twice: uaddlp to u16, then
              * uadalp to u32.  All 16 source bytes land in the accumulator.

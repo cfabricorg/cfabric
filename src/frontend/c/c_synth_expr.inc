@@ -3268,7 +3268,9 @@ static void synth_store_lf(uint16_t dest, uint16_t lf[4], uint16_t weights) {
 /* Each 16-byte load supplies the unsigned interval, optional separator
  * and optional LF masks. Pack in address order before shifting so the
  * neighbors of a separator can lie in different NEON vectors. */
-static ExprVal synth_scan_mask64(uint32_t line, bool flanked) {
+enum ByteScan { SCAN_RANGE, SCAN_FLANKED, SCAN_SET };
+static ExprVal synth_scan_mask64(uint32_t line, enum ByteScan mode) {
+    bool flanked = mode == SCAN_FLANKED;
     if (g_cf.target_arch != ARCH_ARM64 || g_cf.no_simd ||
         (g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP)))
         cf_die((int)line, "byte mask requires ARM64 SIMD");
@@ -3276,7 +3278,13 @@ static ExprVal synth_scan_mask64(uint32_t line, bool flanked) {
     if (!p.type.ptr_depth) cf_die((int)line, "byte mask expects a pointer");
     uint8_t vec = FLAG_PURE | FLAG_FLOAT;
     uint16_t keys[3], eq[4], in[4], lf[4];
-    for (unsigned i = flanked ? 0 : 1; i < 3; i++) {
+    if (mode == SCAN_SET) {
+        expect_tok(TOK_COMMA, "',' before byte tables");
+        ExprVal table = synth_assign();
+        if (!table.type.ptr_depth) cf_die((int)line, "byte tables require a pointer");
+        keys[1] = emit_node(OP_VLOAD, vec, VEC_I8x16, table.wire, WIRE_NONE, WIRE_NONE, 0);
+        keys[2] = emit_node(OP_VLOAD, vec, VEC_I8x16, table.wire, WIRE_NONE, WIRE_NONE, 16);
+    } else for (unsigned i = flanked ? 0 : 1; i < 3; i++) {
         expect_tok(TOK_COMMA, "',' before byte");
         ExprVal x = synth_assign();
         uint16_t byte = ty_is_float(x.type) ? coerce_wire(x.wire, x.type, make_type(TY_U8)) : x.wire;
@@ -3301,6 +3309,10 @@ static ExprVal synth_scan_mask64(uint32_t line, bool flanked) {
         uint16_t v = emit_node(OP_VLOAD, vec, VEC_I8x16, p.wire, WIRE_NONE, WIRE_NONE, i*16);
         if (flanked) eq[i] = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, v, keys[0], WIRE_NONE, 0);
         if (dest != WIRE_NONE) lf[i] = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, v, newline, WIRE_NONE, 0);
+        if (mode == SCAN_SET) {
+            in[i] = emit_node(OP_VBYTESET, vec, VEC_I8x16, v, keys[1], keys[2], 0);
+            continue;
+        }
         uint16_t diff = emit_node(OP_VSUB, vec, VEC_I8x16, v, keys[1], WIRE_NONE, 0);
         in[i] = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, keys[2], diff, WIRE_NONE, 1);
     }
@@ -3900,9 +3912,11 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_count_byte64")))
         return synth_count_byte(line, 64);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_range_mask64")))
-        return synth_scan_mask64(line, false);
+        return synth_scan_mask64(line, SCAN_RANGE);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_set_mask64")))
+        return synth_scan_mask64(line, SCAN_SET);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_flanked_mask64")))
-        return synth_scan_mask64(line, true);
+        return synth_scan_mask64(line, SCAN_FLANKED);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_first_pair16")))
         return synth_pair_search(line, PAIR_FIRST16);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_first_pair64")))

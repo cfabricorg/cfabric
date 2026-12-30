@@ -602,8 +602,12 @@ static const char *compile_pattern(Pattern *cache, V pattern, int fold, CfReShif
     if (fold && cache->literal) {
         CfReLiteral *lit = &cache->lit;
         const unsigned char *text = (const unsigned char *)lit->text;
+        /* ARM64 represents a folded singleton as a byte set. */
+) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
+        if (lit->len == 1) cache->literal = 0;
+) "#endif\n" MPL_C(
         if (!lit->len || lit->anchored || lit->end) cache->literal = 0;
-        else {
+        if (cache->literal) {
             /* Only ASCII letters have a case bit. Never fold punctuation
              * (e.g. '[' and '{') or high bytes by clearing bit 5. */
             if (lit->len > 64) lit->probe_b = lit->len-1;
@@ -1018,13 +1022,15 @@ static void save_selected(Collector *out, const char *base, const char *p, uint6
 /* Add matches to a bit vector with zeroes at record separators.
  * A match starts a carry, more matches keep it set, and the next
  * LF captures and clears it. Bit 63 carries into the next window. */
-static V count_interval(const char *p, const char *end, unsigned low, unsigned span, int invert, Collector *out) {
+static V count_class(const char *p, const char *end, unsigned low, unsigned span,
+                     const unsigned char *table, int invert, Collector *out) {
     const char *base = p;
     uint64_t valid = 0x7fffffffffffffffULL, pending = 0, flip = -(uint64_t)invert;
     V hits = 0;
     while (end-p >= 64) {
         uint64_t lf;
-        uint64_t match = __builtin_cf_range_mask64(p, low, span, &lf);
+        uint64_t match = table ? __builtin_cf_set_mask64(p, table, &lf)
+                               : __builtin_cf_range_mask64(p, low, span, &lf);
         lf &= valid;
         uint64_t data = valid ^ lf;
         uint64_t sum = data + (match & data) + pending;
@@ -1034,33 +1040,21 @@ static V count_interval(const char *p, const char *end, unsigned low, unsigned s
         pending = sum >> 63;
         p += 63;
     }
-    if (invert) {
-        while (p < end) {
-            unsigned c = (unsigned char)*p++;
-            if (c != 10 && c-low <= span) pending = 1;
-            if (c == 10 || p == end) {
-                if (!pending) {
-                    hits++;
-                    if (out) {
-                        const char *start = line_start(base, p-1);
-                        out->save(out->array, start, p-start);
-                    }
-                }
-                pending = 0;
-            }
-        }
-        return hits;
-    }
-    if (pending) {
-        hits++;
-        p = finish_match(out, base, p, end);
-    }
+    /* The window always leaves at least one byte to close any
+     * pending record, even when the file has no final LF. */
     while (p < end) {
         unsigned c = (unsigned char)*p++;
-        if (c != 10 && c-low <= span) {
+        if (c != 10 && (table ? (table[c & 15] & table[16+(c >> 4)]) : c-low <= span))
+            pending = 1;
+        if (c != 10 && p < end) continue;
+        if (pending != (uint64_t)invert) {
             hits++;
-            p = finish_match(out, base, p, end);
+            if (out) {
+                const char *start = line_start(base, p-1);
+                out->save(out->array, start, p-start);
+            }
         }
+        pending = 0;
     }
     return hits;
 }
@@ -1069,7 +1063,7 @@ static V count_literal(const char *p, const char *end, const char *text, size_t 
                        unsigned left, unsigned right, Collector *out) {
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
     if (len == 1 && dense_separator(p, end, (unsigned char)*text, 4096))
-        return count_interval(p, end, (unsigned char)*text, 0, 0, out);
+        return count_class(p, end, (unsigned char)*text, 0, 0, 0, out);
 ) "#endif\n" MPL_C(
     const char *base = p;
     V hits = 0;
@@ -1577,9 +1571,11 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
      * normal result from the number of records in this block. */
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
     if (!cache->literal && shift->interval)
-        return count_interval(p, end, shift->low, shift->high-shift->low, invert, out);
+        return count_class(p, end, shift->low, shift->high-shift->low, 0, invert, out);
+    if (!cache->literal && shift->byte_set)
+        return count_class(p, end, 0, 0, shift->nibbles, invert, out);
     if (cache->literal && cache->mode != MATCH_FOLD && !lit->anchored && !lit->end) {
-        if (invert && lit->len == 1) return count_interval(p, end, (unsigned char)*lit->text, 0, 1, out);
+        if (invert && lit->len == 1) return count_class(p, end, (unsigned char)*lit->text, 0, 0, 1, out);
         if (!out && lit->len >= 2 && lit->len <= 8) return count_short(p, end, lit, invert);
     }
 ) "#endif\n" MPL_C(
