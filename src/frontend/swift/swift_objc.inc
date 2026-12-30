@@ -3145,13 +3145,13 @@ static uint16_t sw_view_state(SwiftParser *p, SwClass *cd, uint16_t obj) {
 }
 
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
-    "makeBackingLayer", "isOpaque", "viewDidChangeBackingProperties", "setFrameSize"
+    "makeBackingLayer", "isOpaque", "hitTest", "viewDidChangeBackingProperties", "setFrameSize", "layout"
 };
 
 static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     unsigned id = cd->view_overrides[kind];
     SwFunc *method = &cd->methods[sw_class_method_index(cd, sw_view_names[kind])];
-    int size = kind == SW_VIEW_SIZE;
+    int size = kind == SW_VIEW_SIZE || kind == SW_VIEW_HIT;
     IPCore *core = sw_url_entry(p, id, size ? 4 : 2, kind >= SW_VIEW_BACKING ? TY_VOID : TY_I64);
     snprintf(core->name, sizeof(core->name), "__swift_view_%u", id);
     uint16_t args[] = {sw_view_state(p, cd, sw_read_slot(0)), 0, 0};
@@ -3164,7 +3164,12 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
         }
     }
     uint16_t result = sw_call_raw(p, method->core, args, size ? 3 : 1, method->body_line);
-    if (kind == SW_VIEW_LAYER) result = sw_objc_send(p, NULL, "autorelease", result, NULL, 0);
+    if (kind == SW_VIEW_HIT) {
+        SwVal hit = sw_take_call_result(p, result, method->ret_type, NULL, 0);
+        result = sw_node(OP_MUX, FLAG_PURE, 0, hit.w[1], sw_const(0), hit.w[0], 0);
+    }
+    if (kind == SW_VIEW_LAYER || kind == SW_VIEW_HIT)
+        result = sw_objc_send(p, NULL, "autorelease", result, NULL, 0);
     sw_node(OP_RET, 0, 0, kind >= SW_VIEW_BACKING ? WIRE_NONE : result, WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
     sw_batch_boundary();
@@ -4297,11 +4302,11 @@ uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
                        sw_const(3), sw_url_cstring(encoding)};
     sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
     uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->view_dealloc);
-    const char *encodings[] = {"@@:", "B@:", "v@:", "v@:{CGSize=dd}"};
+    const char *encodings[] = {"@@:", "B@:", "@@:{CGPoint=dd}", "v@:", "v@:{CGSize=dd}", "v@:"};
     for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
         unsigned id = cd->view_overrides[i];
         if (!id) continue;
-        uint16_t selector = sw_objc_lookup(p, "sel_registerName", i == SW_VIEW_SIZE ? "setFrameSize:" : sw_view_names[i]);
+        uint16_t selector = sw_objc_lookup(p, "sel_registerName", i == SW_VIEW_SIZE ? "setFrameSize:" : i == SW_VIEW_HIT ? "hitTest:" : sw_view_names[i]);
         uint16_t fn = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
         uint16_t override[] = {cls, selector, fn, sw_url_cstring(encodings[i])};
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), override, 4), line);
@@ -4367,7 +4372,7 @@ static SwVal sw_view_init(SwiftParser *p, int line) {
 
 static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int parent, int line) {
     int resize = !strcmp(field, "setFrameSize");
-    const char *selector = resize ? "setFrameSize:" : "viewDidChangeBackingProperties";
+    const char *selector = resize ? "setFrameSize:" : field;
     sw_expect_sym(p, "(");
     uint16_t args[4];
     if (resize) {
@@ -4389,7 +4394,7 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
 
 static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int line) {
     sw_view_isolation(p, line);
-    if (!strcmp(field, "setFrameSize") || !strcmp(field, "viewDidChangeBackingProperties"))
+    if (!strcmp(field, "setFrameSize") || !strcmp(field, "viewDidChangeBackingProperties") || !strcmp(field, "layout"))
         return sw_view_update(p, obj, field, 0, line);
     if (!strcmp(field, "makeBackingLayer") && p->imports_quartzcore) {
         sw_expect_sym(p, "(");

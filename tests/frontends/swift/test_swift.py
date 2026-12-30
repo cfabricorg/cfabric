@@ -5509,6 +5509,33 @@ Test.run()
             assert subprocess.check_output([exe], text=True, timeout=15) == "true false true\n"
             r = compiler("--lang=swift", "-e", progress + "func invalid(_ p: Progress) -> Double { p.duration }")
             assert r.returncode != 0 and "main actor isolation" in r.stderr, r.stderr
+            overlay = r"""
+import AppKit
+final class Overlay: NSView {
+    var layouts = 0
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if point.x < 5 { return nil }
+        let base: NSView = self
+        return base
+    }
+    override func layout() {
+        super.layout()
+        layouts = layouts + 1
+    }
+}
+enum Test { @MainActor static func run() {
+    let view = Overlay(frame: CGRect.zero)
+    let native: NSView = view
+    native.layout()
+    print(view.layouts, native.hitTest(CGPoint(x: 2, y: 1)) == nil, native.hitTest(CGPoint(x: 7, y: 1)) != nil)
+} }
+Test.run()
+"""
+            r = compiler("-o", exe, "--lang=swift", "-e", overlay)
+            assert r.returncode == 0, r.stderr
+            assert subprocess.check_output([exe], text=True, timeout=15) == "1 true true\n"
         archive = r"""
 import Foundation
 let output = NSKeyedArchiver(requiringSecureCoding: true)
