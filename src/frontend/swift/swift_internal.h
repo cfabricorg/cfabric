@@ -360,7 +360,7 @@ typedef struct {
     int payload_nvals, pending_layout, laying_out;
     unsigned equality_core;
     int string_raw, double_raw, integer_raw, raw_integer_type, case_iterable, coding_key, codable, decodable, equatable, hashable, decl_line;
-    int emitting_print;
+    int emitting_print, main_actor;
     SwFunc *encoder;
     SwInitializer *initializers;
     SwEnumCase cases[SW_MAX_ENUM_CASES];
@@ -785,7 +785,7 @@ typedef struct {
     int imports_dispatch, imports_foundation, imports_darwin;
     int dynamic_lookup;
     int internal_enum_line;
-    int main_actor_class, main_actor_protocol, in_main_actor, observable_class;
+    int main_actor_class, main_actor_enum, main_actor_protocol, in_main_actor, observable_class;
     int imports_security;
     int imports_notifications, imports_observation, imports_power;
     int in_top_level;

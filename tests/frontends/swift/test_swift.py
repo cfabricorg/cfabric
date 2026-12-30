@@ -1444,6 +1444,24 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    enumactor = r"""
+final class Window {
+    @MainActor private enum Cursors {
+        static let count = 8
+        @MainActor @available(macOS 12, *)
+        private enum Extra {
+            static let value = 2
+        }
+        static func total() -> Int { return count + Extra.value }
+    }
+    @MainActor static func run() { print(Cursors.total()) }
+}
+Window.run()
+"""
+    r = compiler("--lang=swift", "-e", enumactor)
+    assert r.returncode == 0 and r.stdout == "10\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", enumactor.replace("@MainActor static", "static"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
     registry = r"""
 final class Window { let width = 8 }
 final class View {
