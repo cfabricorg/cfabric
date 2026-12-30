@@ -612,6 +612,8 @@ static SwVal sw_static_init_value(SwiftParser *p, SwStaticLet *item, int line) {
 static SwVal sw_format_uuid(SwiftParser *p, SwVal uuid, int lower, int persistent, int line);
 
 static SwVal sw_construct_struct(SwiftParser *p, SwStruct *sd, int line) {
+    if (sd->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "constructing '%s' requires main actor isolation", sd->name);
     if (sd->from_generic && !sd->initializers && p->gen_types[sd->gen_tpl].has_init)
         sw_specialize_initializer(p, sd, &p->gen_types[sd->gen_tpl], line);
     sw_expect_sym(p, "(");
@@ -1435,6 +1437,8 @@ static SwVal sw_invoke_value_method(SwiftParser *p, const char *type_name, SwFun
 SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
                                    SwFunc *m, SwVal self, int line) {
     int self_n = sw_type_nvals(p, type_id);
+    if (sw_is_struct(p, type_id) && p->structs[p->types[type_id].ref].main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "method '%s.%s' requires main actor isolation", type_name, m->name);
     if (self.n != self_n)
         sw_die(line, "malformed %s self value", type_name);
     SwCaptureUpdates updates = {0};

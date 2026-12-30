@@ -334,6 +334,7 @@ typedef struct {
     char alias_names[SW_MAX_TYPEALIASES][48];
     SwDeferredType deferred_aliases[SW_MAX_TYPEALIASES];
     int alias_types[SW_MAX_TYPEALIASES];
+    int main_actor;
 } SwStruct;
 
 
@@ -806,7 +807,7 @@ typedef struct {
     int imports_dispatch, imports_foundation, imports_darwin;
     int dynamic_lookup;
     int internal_enum_line;
-    int final_class, main_actor_class, main_actor_enum, main_actor_protocol, in_main_actor, observable_class;
+    int final_class, main_actor_class, main_actor_struct, main_actor_enum, main_actor_protocol, in_main_actor, observable_class;
     int imports_security;
     int imports_notifications, imports_observation, imports_power;
     int in_top_level;

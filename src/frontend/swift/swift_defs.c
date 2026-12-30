@@ -1484,6 +1484,8 @@ static int sw_main_actor_init(SwiftParser *p) {
 static void sw_declare_initializer(SwiftParser *p, SwInitializer **tail, int line) {
     SwInitializer *init = sw_append_initializer(p, tail);
     init->main_actor = sw_main_actor_init(p);
+    if (sw_is_struct(p, p->type_scope) && p->structs[p->types[p->type_scope].ref].main_actor)
+        init->main_actor = 1;
     if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many initializers");
     init->core = g_cf.core_count++;
     sw_next(&p->lex);
@@ -1612,14 +1614,14 @@ static int sw_enum_access(SwiftParser *p, int declare) {
     return 0;
 }
 
-static int sw_enum_static(SwiftParser *p, SwEnum *en, int declare) {
+static int sw_value_static(SwiftParser *p, int type, const char *name, int isolated, int declare) {
     int saved = p->in_main_actor;
     unsigned first = p->func_count;
     int constants = p->nstatic_lets;
-    if (en->main_actor) p->in_main_actor = 1;
-    int found = sw_static_member(p, en->type_id, en->name, declare);
+    if (isolated) p->in_main_actor = 1;
+    int found = sw_static_member(p, type, name, declare);
     p->in_main_actor = saved;
-    if (declare && en->main_actor && found) {
+    if (declare && isolated && found) {
         if (p->func_count > first) p->funcs[first].main_actor = 1;
         if (p->nstatic_lets > constants) p->static_lets[constants].main_actor = 1;
     }
@@ -1644,7 +1646,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
         }
         if (sw_nested_class(p, 1)) continue;
         int before = p->nstatic_lets;
-        if (sw_enum_static(p, en, 1)) {
+        if (sw_value_static(p, en->type_id, en->name, en->main_actor, 1)) {
             if (private_set) {
                 if (before == p->nstatic_lets || !p->static_lets[before].mutable_storage)
                     sw_die(line, "private(set) requires a stored static variable");
@@ -3144,6 +3146,8 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
     int idx = p->struct_count;
     SwStruct *sd = &p->structs[idx];
     memset(sd, 0, sizeof(*sd));
+    sd->main_actor = p->main_actor_struct;
+    p->main_actor_struct = 0;
     snprintf(sd->name, sizeof(sd->name), "%s", sname);
     sd->type_id = sw_type_intern(p, SW_T_STRUCT, idx, 0);
     p->struct_count++;
@@ -3170,7 +3174,7 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
             continue;
         }
         if (sw_nested_class(p, 1)) continue;
-        if (sw_static_member(p, sd->type_id, sd->name, 1)) continue;
+        if (sw_value_static(p, sd->type_id, sd->name, sd->main_actor, 1)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             sw_enum_def(p);
             continue;
@@ -6141,7 +6145,7 @@ static void sw_declare_extension(SwiftParser *p, int index) {
         while (!sw_accept_sym(p, "}")) {
             sw_access_modifier(p);
             if (sw_nested_class(p, 1)) continue;
-            if (sw_static_member(p, sd->type_id, sd->name, 1)) continue;
+            if (sw_value_static(p, sd->type_id, sd->name, sd->main_actor, 1)) continue;
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var")) {
                 sw_next(&p->lex);
                 SwToken name = p->lex.t;
@@ -7227,6 +7231,8 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     if (explicit_actor) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
             if (p->collecting_declarations) p->main_actor_class = 1;
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct") && !sw_current_def_is_generic_type(p)) {
+            if (p->collecting_declarations) p->main_actor_struct = 1;
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             if (p->collecting_declarations) p->main_actor_enum = 1;
         } else if (p->lex.t.kind != SW_ID ||
@@ -8390,6 +8396,11 @@ int sw_native_decl(SwiftParser *p, int declare) {
             sw_die(p->lex.line, "@dynamicMemberLookup requires a non-generic struct");
         if (declare) p->dynamic_lookup = 1;
     }
+    if (isolated && !observable && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct") &&
+        !sw_current_def_is_generic_type(p) && !(g_cf.cli_flags & CLI_VERILOG)) {
+        if (declare) p->main_actor_struct = 1;
+        return 0;
+    }
     if (isolated && !observable && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum") &&
         !sw_current_def_is_generic_type(p) && !(g_cf.cli_flags & CLI_VERILOG)) {
         if (declare) p->main_actor_enum = 1;
@@ -9541,6 +9552,8 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     if (f->is_consuming) sw_copy_value_param(p, selfv, type_id, line);
     p->in_mutating_method = f->is_mutating || f->is_consuming;
     p->mut_self_n = f->is_consuming ? -1 : f->is_mutating ? self_n : 0;
+    int saved_actor = p->in_main_actor;
+    if (sw_is_struct(p, type_id) && p->structs[p->types[type_id].ref].main_actor) p->in_main_actor = 1;
     if (f->is_getter) {
         SwLexer look = p->lex;
         sw_next(&look);
@@ -9555,6 +9568,7 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     } else {
         sw_function_block(p, f->has_result);
     }
+    p->in_main_actor = saved_actor;
     p->in_value_method = saved_val;
     sw_emit_return(p, 0, (SwVal){0}, line);
     p->ninout_count = 0;
@@ -9658,7 +9672,7 @@ void sw_struct_functions(SwiftParser *p) {
             continue;
         }
         if (sw_nested_class(p, 0)) continue;
-        if (sw_static_member(p, sd->type_id, sd->name, 0)) continue;
+        if (sw_value_static(p, sd->type_id, sd->name, sd->main_actor, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             sw_enum_functions(p);
             continue;
@@ -9792,7 +9806,7 @@ void sw_enum_functions(SwiftParser *p) {
             continue;
         }
         if (sw_nested_class(p, 0)) continue;
-        if (sw_enum_static(p, en, 0)) continue;
+        if (sw_value_static(p, en->type_id, en->name, en->main_actor, 0)) continue;
         if (sw_enum_getter(p, en, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             init = sw_emit_initializer(p, init, en->name, en->type_id);

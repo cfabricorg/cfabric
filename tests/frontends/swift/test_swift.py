@@ -1455,6 +1455,24 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    actorstruct = r"""
+final class Window {
+    @MainActor struct Focus {
+        let n: Int
+        init(_ value: Int) { n = value }
+        func restore() -> Int { return Access.read(n) }
+    }
+}
+enum Access {
+@MainActor static func read(_ value: Int) -> Int { return value }
+@MainActor static func check(_ focus: Window.Focus) -> Int { return focus.restore() }
+}
+print(Access.check(Window.Focus(42)))
+"""
+    r = compiler("--lang=swift", "-e", actorstruct)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", actorstruct.replace("@MainActor static func check", "static func check"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
     nestedpromise = r"""
 enum Drops {
     @MainActor private final class Promise {
