@@ -1214,8 +1214,8 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
 );
 #undef MPL_COUNT_RECORDS
 
-/* A scan shares only a read-only matcher and an open descriptor. Each
- * worker visits every Nth range, with no lock on the counting path. */
+/* Printing uses cyclic ranges for ordered handoffs. Count workers claim
+ * the next available range after scanning their initial assignments. */
 static const char mpl_parallel_lines[] =
     "#include <pthread.h>\n#include <sys/stat.h>\n#define CF_RECORD_INTERRUPTED MPL_INTERRUPTED\n"
 #include "mpl_record_ranges.inc"
@@ -1227,6 +1227,7 @@ typedef struct {
     V (*scan)(void *,const char *,const char *,int,Collector *);
     void *ctx;
     Collector *out;
+    uint64_t next;
 } RangeScan;
 typedef struct {
     RangeScan *job;
@@ -1290,8 +1291,15 @@ static void *scan_ranges(void *arg) {
         else
 ) "#endif\n" MPL_C(
         if (p < end) hits += job->scan(job->ctx, p, end, job->invert, 0);
-        if (job->size - pos <= step) break;
-        pos += step;
+        if (job->out) {
+            if (job->size - pos <= step) break;
+            pos += step;
+        } else {
+            /* Only uniqueness matters. The job is published by pthread_create. */
+            uint64_t next = __atomic_fetch_add(&job->next, job->width, 0);
+            if (next >= (uint64_t)job->size) break;
+            pos = next;
+        }
     }
     w->hits = hits;
     if (!MPL_NO_FREE) free(buf.data);
@@ -1318,8 +1326,8 @@ static int parallel_lines(V limit, int fd, int probe,
     if (n > st.st_size / 1048576) n = st.st_size / 1048576;
     /* Larger output ranges amortize ordered handoffs. Counting needs
      * only an input block and benefits from a smaller working set. */
-    size_t width = out ? 1048576 : 262144;
-    RangeScan job = {fd, invert, n, st.st_size, width, scan, ctx, out};
+    size_t width = out ? 1048576 : 524288;
+    RangeScan job = {fd, invert, n, st.st_size, width, scan, ctx, out, n * width};
     RangeWorker *workers = calloc(n, sizeof(RangeWorker));
     if (!workers) exit(1);
     for (int i = 0; i < n; i++) {

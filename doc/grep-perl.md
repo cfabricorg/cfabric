@@ -388,7 +388,7 @@ work on a single file. We needed two different ways to divide the input.
 |---|---:|---|
 | Several files, counts | 12 | Take the next file from a shared queue |
 | Several files, plain or numbered text | 8 | Take a file and its reply queue together |
-| One eligible large file | 8 | Read every Nth range with `pread` |
+| One eligible large file | 8 | Read independent ranges with `pread` |
 | `-l`, `-q`, `-v`, `-i` or `-F` | 1 | Use the general serial loop |
 
 `-j 0` selects defaults. An explicit limit is 1 through 32. The script caps
@@ -449,10 +449,12 @@ For a private regular file of at least 2 MiB on 64-bit Linux or macOS,
 the native loop can use up to one worker per whole MiB, including the
 calling thread. The binary probe runs once. Each worker shares the open
 descriptor and immutable pattern and uses `pread` with its own offset and
-buffer. With three workers the assignments are `0,3,6…`, `1,4,7…` and
+buffer. For printing with three workers the assignments are `0,3,6…`, `1,4,7…` and
 `2,5,8…`. The file needs to remain stable during the scan.
 
-Counting uses 256 KiB ranges. Workers keep local counts and combine them
+Counting uses 512 KiB ranges. After its first range, each worker takes
+the next unclaimed range with one relaxed atomic addition. This balances
+uneven match costs and different core speeds. Workers keep local counts and combine them
 at join, avoiding an atomic update per match. Printing uses 1 MiB ranges
 to amortize the coordination cost and a reusable 2 MiB output block per
 worker.

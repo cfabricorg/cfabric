@@ -300,8 +300,9 @@ Limits below two, files smaller than 2 MiB and nonregular inputs keep
 the serial reader. The binary probe runs once before workers share a
 compiled pattern. Use this on files that remain stable during the scan.
 
-With N workers, each worker independently reads every Nth range with
-`pread`. Ranges cover 256 KiB for counts and 1 MiB for printing.
+Workers read independent ranges with `pread`. For counts, each worker
+claims another 512 KiB range as soon as it finishes. For ordered printing,
+each of N workers reads every Nth 1 MiB range.
 Boundaries advance through the next newline, so even a record spanning
 several ranges belongs to one worker. For numbered matches, each worker
 counts its line breaks and passes the next starting number to its

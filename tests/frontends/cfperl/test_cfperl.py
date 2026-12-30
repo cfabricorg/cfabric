@@ -622,8 +622,12 @@ def check(tmp):
     (ranges / "parts").write_bytes(data)
     (ranges / "binary").write_bytes(b"\0" + data)
     (ranges / "unbroken").write_bytes(b"x" * (block * 10) + b"hit")
+    # Uneven work with a distinct hit count per range and a partial tail.
+    skew = b"".join(b"hit\n" * i + b"---\n" * (131072-i) for i in range(19))
+    (ranges / "skew").write_bytes(skew + b"hit")
     for binary in (search, scalar_search, retained):
         for args, expected in [
+            (["-j", "5", "hi[t]", "skew"], b"skew:172\n"),
             (["-j", "1", "hit", "parts"], b"parts:187\n"),
             (["-j", "3", "hit", "parts"], b"parts:187\n"),
             (["^hit$", "parts"], b"parts:182\n"),
