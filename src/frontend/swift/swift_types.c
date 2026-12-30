@@ -283,6 +283,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_appkit && !strcmp(name, "NSPasteboard")) return sw_type_intern(p, SW_T_NS_PASTEBOARD, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSAlert")) return sw_type_intern(p, SW_T_NS_ALERT, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSMenuItem")) return sw_type_intern(p, SW_T_NS_MENU_ITEM, 0, 0);
+    if (p->imports_appkit && !strcmp(name, "NSScreen")) return sw_type_intern(p, SW_T_NS_SCREEN, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSWindow")) return sw_type_intern(p, SW_T_NS_WINDOW, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSEvent")) return sw_type_intern(p, SW_T_NS_EVENT, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSApplication"))
@@ -2084,6 +2085,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_NS_CURSOR) snprintf(out, cap, "NSCursor");
     else if (ty->kind == SW_T_NS_ALERT) snprintf(out, cap, "NSAlert");
     else if (ty->kind == SW_T_NS_MENU_ITEM) snprintf(out, cap, "NSMenuItem");
+    else if (ty->kind == SW_T_NS_SCREEN) snprintf(out, cap, "NSScreen");
     else if (ty->kind == SW_T_NS_WINDOW) snprintf(out, cap, "NSWindow");
     else if (ty->kind == SW_T_NS_EVENT) snprintf(out, cap, "NSEvent");
     else if (ty->kind == SW_T_NS_APPLICATION) snprintf(out, cap, "NSApplication");

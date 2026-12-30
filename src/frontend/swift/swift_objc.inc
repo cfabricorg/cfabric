@@ -3176,7 +3176,7 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 }
 
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
-    "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "canBecomeKey", "canBecomeMain", "dividerThickness", "dividerColor", "hitTest", "viewDidChangeBackingProperties",
+    "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "canBecomeKey", "canBecomeMain", "dividerThickness", "dividerColor", "constrainFrameRect", "hitTest", "viewDidChangeBackingProperties",
     "setFrameSize", "resizeSubviews", "layout", "draw", "drawDivider", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
     "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand", "performTextFinderAction", "selectAll", "loadView", "viewDidAppear",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
@@ -3194,6 +3194,7 @@ static const char *sw_view_selector(int i) {
         "draggingEntered:", "draggingUpdated:", "prepareForDragOperation:", "performDragOperation:"
     };
     if (i >= SW_VIEW_KEY_DOWN) return events[i - SW_VIEW_KEY_DOWN];
+    if (i == SW_WINDOW_CONSTRAIN) return "constrainFrameRect:toScreen:";
     if (i == SW_WINDOW_KEY) return "canBecomeKeyWindow";
     if (i == SW_WINDOW_MAIN) return "canBecomeMainWindow";
     if (i == SW_VIEW_SELECT_ALL) return "selectAll:";
@@ -3294,12 +3295,12 @@ static SwVal sw_pasteboard_member(SwiftParser *p, uint16_t obj, const char *fiel
 static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     unsigned id = cd->view_overrides[kind];
     SwFunc *method = &cd->methods[sw_class_method_index(cd, sw_view_names[kind])];
-    int dimensions = (kind == SW_VIEW_DRAW || kind == SW_VIEW_DRAW_DIVIDER) ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_RESIZE_SUBVIEWS || kind == SW_VIEW_HIT) ? 2 : 0;
-    int event = kind == SW_VIEW_COMMAND || sw_view_sender_method(kind) || kind >= SW_VIEW_KEY_DOWN;
+    int dimensions = (kind == SW_WINDOW_CONSTRAIN || kind == SW_VIEW_DRAW || kind == SW_VIEW_DRAW_DIVIDER) ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_RESIZE_SUBVIEWS || kind == SW_VIEW_HIT) ? 2 : 0;
+    int event = kind == SW_WINDOW_CONSTRAIN || kind == SW_VIEW_COMMAND || sw_view_sender_method(kind) || kind >= SW_VIEW_KEY_DOWN;
     int unit = kind >= SW_VIEW_BACKING && !sw_view_bool_method(kind) && !sw_view_drag_result(kind);
     IPCore *core = sw_url_entry(p, id, dimensions + event + 2, unit ? TY_VOID : kind == SW_VIEW_THICKNESS ? TY_F64 : TY_I64);
     snprintf(core->name, sizeof(core->name), "__swift_view_%u", id);
-    uint16_t args[5] = {sw_view_state(p, cd, sw_read_slot(0))};
+    uint16_t args[7] = {sw_view_state(p, cd, sw_read_slot(0))};
     if (dimensions) {
         for (int i = 0; i < dimensions; i++) {
             core->slots[2 + i].is_fp = 1;
@@ -3309,7 +3310,11 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
         }
     }
     int width = dimensions + event;
-    if (sw_view_sender_method(kind)) {
+    if (kind == SW_WINDOW_CONSTRAIN) {
+        args[6] = sw_read_slot(6);
+        args[5] = sw_compare(CC_NE, args[6], sw_const(0));
+        width = 6;
+    } else if (sw_view_sender_method(kind)) {
         uint16_t sender = sw_read_slot(2);
         uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSMenuItem");
         uint16_t menu = sw_objc_send(p, NULL, "isKindOfClass:", sender, &cls, 1);
@@ -3331,7 +3336,7 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     if (kind == SW_VIEW_LAYER || kind == SW_VIEW_HIT || kind == SW_VIEW_DIVIDER_COLOR)
         result = sw_objc_send(p, NULL, "autorelease", result, NULL, 0);
     if (kind == SW_VIEW_THICKNESS) result = sw_double_bits(p, result, 1);
-    sw_node(OP_RET, kind == SW_VIEW_THICKNESS ? FLAG_FLOAT : 0, 0, unit ? WIRE_NONE : result, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_RET, kind == SW_VIEW_THICKNESS ? FLAG_FLOAT : 0, kind == SW_WINDOW_CONSTRAIN ? ARM64_HFA4D : 0, unit ? WIRE_NONE : result, WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
     sw_batch_boundary();
 }
@@ -4556,6 +4561,37 @@ static void sw_view_isolation(SwiftParser *p, int line) {
     if (!p->in_top_level && !p->in_main_actor) sw_die(line, "NSView requires main actor isolation");
 }
 
+static SwVal sw_window_constrain(SwiftParser *p, uint16_t obj, int parent, int line) {
+    sw_view_isolation(p, line);
+    sw_expect_sym(p, "(");
+    int rect = sw_named_type(p, "CGRect");
+    SwVal input = sw_convert(p, sw_typed_expr(p, rect), rect, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "to");
+    int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSScreen"));
+    SwVal screen = sw_convert(p, sw_expr(p, 1), type, line);
+    sw_expect_sym(p, ")");
+    uint16_t receiver = obj;
+    if (parent) {
+        uint16_t base = sw_view_parent(p, &p->classes[p->types[p->type_scope].ref]);
+        receiver = sw_stack_buffer(p, 16);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), receiver, WIRE_NONE, obj, 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), receiver, WIRE_NONE, base, 8);
+    }
+    uint16_t args[7] = {receiver, sw_objc_lookup(p, "sel_registerName", "constrainFrameRect:toScreen:")};
+    for (int i = 0; i < 4; i++) args[2 + i] = sw_double_bits(p, input.w[i], 1);
+    args[6] = sw_node(OP_MUX, FLAG_PURE, 0, screen.w[1], sw_const(0), screen.w[0], 0);
+    uint16_t slot = sw_stack_buffer(p, 32);
+    g_cf.nodes[slot].aux = ARM64_HFA4D;
+    int eid = cf_objc_extern(parent ? "objc_msgSendSuper" : "objc_msgSend", 'v', parent ? "*@dddd@" : "@@dddd@");
+    uint16_t call = sw_call_import(p, eid, args, 7);
+    g_cf.nodes[call].in2 = slot;
+    SwVal result = {.type = rect, .n = 4};
+    for (int i = 0; i < 4; i++)
+        result.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, i * 8);
+    return result;
+}
+
 static SwVal sw_window_flag(SwiftParser *p, uint16_t obj, const char *field, int line) {
     sw_view_isolation(p, line);
     const char *selector = !strcmp(field, "canBecomeKey") ? "canBecomeKeyWindow" :
@@ -4651,6 +4687,7 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
         [SW_VIEW_HIT] = "@@:{CGPoint=dd}", [SW_VIEW_SIZE] = "v@:{CGSize=dd}",
         [SW_VIEW_FINDER] = "v@:@", [SW_VIEW_SELECT_ALL] = "v@:@", [SW_VIEW_COMMAND] = "v@::", [SW_VIEW_BECOME] = "B@:", [SW_VIEW_RESIGN] = "B@:",
         [SW_VIEW_RESIZE_SUBVIEWS] = "v@:{CGSize=dd}",
+        [SW_WINDOW_CONSTRAIN] = "{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}@",
         [SW_WINDOW_KEY] = "B@:", [SW_WINDOW_MAIN] = "B@:",
         [SW_VIEW_THICKNESS] = "d@:", [SW_VIEW_DIVIDER_COLOR] = "@@:",
         [SW_VIEW_DRAW_DIVIDER] = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}",

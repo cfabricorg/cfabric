@@ -1539,7 +1539,13 @@ static bool arm64_find_sincos_pair(const IPCore *core, uint32_t i,
 static void a_store_call_result(const Node *call) {
     if (call->in2 != WIRE_NONE) {
         const Node *slot = &g_cf.nodes[call->in2];
-        if (slot->op != OP_STACK_ADDR) cf_die(0, "invalid long double result slot");
+        if (slot->op != OP_STACK_ADDR) cf_die(0, "invalid aggregate result slot");
+        if (slot->aux == ARM64_HFA4D) {
+            for (unsigned i = 0; i < 4; i++)
+                a_stack_mem(A_STR_D, i, a_frame_base(),
+                            a_frame_offset(s_local_mem_base + (uint32_t)slot->imm + 8 * i, 0));
+            return;
+        }
         a_vmem_op(true, 0, a_frame_base(), WIRE_NONE,
                   a_frame_offset(s_local_mem_base + (uint32_t)slot->imm, 0));
     } else if (call->flags & FLAG_FLOAT) {
@@ -4442,7 +4448,11 @@ static void emit_one_core_arm64(IPCore *core) {
                     ((g_cf.nodes[n->in0].flags & FLAG_FLOAT) != 0);
                 bool op_is_f32 = is_f32 ||
                     ((g_cf.nodes[n->in0].flags & FLAG_F32) != 0);
-                if (n->aux & ARG_QUAD) {
+                if (n->aux == ARM64_HFA4D) {
+                    uint32_t base = load_int_op(n->in0, 8);
+                    for (unsigned j = 0; j < 4; j++)
+                        emit_arm_mem_op(false, MEM_F64, j, base, WIRE_NONE, 0, 8 * j);
+                } else if (n->aux & ARG_QUAD) {
                     a_vmem_op(false, 0, load_int_op(n->in0, 8), WIRE_NONE, 0);
                 } else if (op_is_fp) {
                     uint32_t dn = load_fp_op(n->in0, 0);

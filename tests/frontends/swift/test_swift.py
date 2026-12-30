@@ -6811,7 +6811,33 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    winrect = r"""
+import AppKit
+final class Shell: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        if frameRect.size.width == 321 {
+            return NSRect(x: 8, y: 7, width: 6, height: 5)
+        }
+        return super.constrainFrameRect(frameRect, to: screen)
+    }
+    override var canBecomeMain: Bool { true }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let shell = Shell(contentRect: NSRect(x: 0, y: 0, width: 240, height: 128),
+                      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                      backing: .buffered, defer: false)
+    let window: NSWindow = shell
+    let r = window.constrainFrameRect(NSRect(x: 1, y: 2, width: 321, height: 4), to: nil)
+    print(r.origin.x == 8, r.origin.y == 7, r.size.width == 6, r.size.height == 5)
+    let s = window.constrainFrameRect(NSRect(x: 20, y: 40, width: 120, height: 80), to: nil)
+    print(s.size.width == 120, s.size.height == 80)
+} }
+Test.run()
+"""
     cases = [
+        ("winrect", winrect, "true true true true\ntrue true\n"),
         ("winbase", winbase, "true true false\n"),
         ("drag", drag, "false 21 true 4\n"),
         ("magnify", magnify, "1 5 true\n"),

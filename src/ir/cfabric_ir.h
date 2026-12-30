@@ -113,6 +113,9 @@
 #define TOKEN_FLOAT128 2
 #define TOKEN_FLOAT_LONG_DOUBLE 3
 #define ARG_QUAD 0x80u
+/* ARM64 four-double aggregate: OP_RET.in0 points at the payload.
+ * On external calls the in2 OP_STACK_ADDR carries this marker. */
+#define ARM64_HFA4D 0x40u
 /* OP_ARG.next: a named argument that goes in the integer registers even if
  * it is floating point (a variadic callee on Windows arm64).  Variadic
  * arguments carry their position among the variadic ones instead. */

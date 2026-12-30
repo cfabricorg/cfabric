@@ -1262,6 +1262,7 @@ static SwVal sw_class_call_impl(SwiftParser *p, SwClass *cd, SwFunc *m,
             for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
                 if (!base->view_overrides[i] || strcmp(m->name, sw_view_names[i])) continue;
                 uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), self_wire, WIRE_NONE, WIRE_NONE, 0);
+                if (i == SW_WINDOW_CONSTRAIN) return sw_window_constrain(p, obj, 0, line);
                 if (i == SW_WINDOW_KEY || i == SW_WINDOW_MAIN) return sw_window_flag(p, obj, m->name, line);
                 return sw_view_member(p, obj, cd->view_base, m->name, line);
             }
@@ -5131,6 +5132,12 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             sw_expect_sym(p, ".");
             SwToken method = p->lex.t;
+            if (p->classes[p->types[p->type_scope].ref].appkit_controller == SW_NATIVE_WINDOW &&
+                !strcmp(method.text, "constrainFrameRect")) {
+                sw_next(&p->lex);
+                uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
+                return sw_window_constrain(p, obj, 1, line);
+            }
             int parent = p->classes[p->types[p->type_scope].ref].view_parent;
             if (parent && !sw_view_update_name(method.text)) {
                 SwClass *base = &p->classes[p->types[parent].ref];
@@ -8349,6 +8356,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_WINDOW) {
             sw_view_isolation(p, line);
+            if (!strcmp(field, "constrainFrameRect")) {
+                v = sw_window_constrain(p, v.w[0], 0, line);
+                continue;
+            }
             if (!strcmp(field, "canBecomeKey") || !strcmp(field, "canBecomeMain") || !strcmp(field, "isKeyWindow")) {
                 v = sw_window_flag(p, v.w[0], field, line);
                 continue;

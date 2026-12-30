@@ -5041,8 +5041,12 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         const char *name = sw_view_names[i];
         int index = sw_class_method_index(cd, name);
         SwFunc *m = index < 0 ? NULL : &cd->methods[index];
-        if (!m || m->is_generic || m->overloaded || m->nparams != (i == SW_VIEW_SIZE || i == SW_VIEW_RESIZE_SUBVIEWS || i == SW_VIEW_HIT || i == SW_VIEW_DRAW || i == SW_VIEW_DRAW_DIVIDER || i == SW_VIEW_COMMAND || sw_view_sender_method(i) || i >= SW_VIEW_KEY_DOWN) ||
+        if (!m || m->is_generic || m->overloaded || m->nparams != (i == SW_WINDOW_CONSTRAIN ? 2 : i == SW_VIEW_SIZE || i == SW_VIEW_RESIZE_SUBVIEWS || i == SW_VIEW_HIT || i == SW_VIEW_DRAW || i == SW_VIEW_DRAW_DIVIDER || i == SW_VIEW_COMMAND || sw_view_sender_method(i) || i >= SW_VIEW_KEY_DOWN) ||
             m->is_getter != (i >= SW_VIEW_OPAQUE && i <= SW_VIEW_DIVIDER_COLOR) || m->setter_core ||
+            (i == SW_WINDOW_CONSTRAIN && (m->ptypes[0] != sw_named_type(p, "CGRect") ||
+             m->ret_type != m->ptypes[0] || !sw_is_optional(p, m->ptypes[1]) ||
+             p->types[m->ptypes[1]].inner != sw_named_type(p, "NSScreen") ||
+             strcmp(cd->method_labels[index][0], "_") || strcmp(cd->method_labels[index][1], "to"))) ||
             (i == SW_VIEW_HIT && (m->ptypes[0] != sw_named_type(p, "CGPoint") ||
              !sw_is_optional(p, m->ret_type) || p->types[m->ret_type].inner != sw_named_type(p, "NSView"))) ||
             (i == SW_VIEW_RESIZE_SUBVIEWS && strcmp(cd->method_labels[index][0], "withOldSize")) ||
@@ -7166,7 +7170,7 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
                     cd->method_override[cd->nmethods] = 1;
                 return setter;
             }
-            if (i == SW_WINDOW_KEY || i == SW_WINDOW_MAIN) {
+            if (i == SW_WINDOW_KEY || i == SW_WINDOW_MAIN || i == SW_WINDOW_CONSTRAIN) {
                 if (cd->appkit_controller != SW_NATIVE_WINDOW) sw_die(look.line, "window override requires NSWindow");
             } else if (cd->appkit_controller == SW_NATIVE_WINDOW && i != SW_VIEW_PERFORM_KEY_EQUIVALENT) {
                 sw_die(look.line, "unsupported NSWindow override '%s'", look.t.text);
