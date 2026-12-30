@@ -630,10 +630,10 @@ static void sw_negative_literal(SwiftParser *p, int type) {
 static int sw_static_numeric_tuple(SwiftParser *p, int line) {
     SwLexer start = p->lex;
     if (!sw_accept_sym(p, "(")) return -1;
-    char labels[SW_MAX_FIELDS][48];
-    int types[SW_MAX_FIELDS], count = 0;
+    char labels[SW_MAX_STRUCT_FIELDS][48];
+    int types[SW_MAX_STRUCT_FIELDS], count = 0;
     do {
-        if (count == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
+        if (count == SW_MAX_STRUCT_FIELDS) sw_die(line, "tuple has too many elements");
         sw_tuple_label(p, labels, count);
         if (!labels[count][0]) break;
         (void)sw_accept_sym(p, "-");

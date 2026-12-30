@@ -1341,7 +1341,7 @@ static int sw_tuple_layout(SwiftParser *p, const int *types, char labels[][48], 
 
 
 int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, int line) {
-    if (n < 1 || n > SW_MAX_FIELDS)
+    if (n < 1 || n > SW_MAX_STRUCT_FIELDS)
         sw_die(line, "tuple arity out of range");
     for (int i = 0; i < n; i++) {
         if (sw_is_array(p, types[i]))
@@ -1487,15 +1487,15 @@ int sw_parse_base_type(SwiftParser *p) {
         }
     } else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
         sw_next(&p->lex);
-        int parts[SW_MAX_FIELDS];
-        char labels[SW_MAX_FIELDS][48];
+        int parts[SW_MAX_STRUCT_FIELDS];
+        char labels[SW_MAX_STRUCT_FIELDS][48];
         int byref = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "inout");
         if (byref) sw_next(&p->lex);
         int requires_function = 0;
         int n = 0;
         if (!sw_accept_sym(p, ")")) {
             do {
-                if (n == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
+                if (n == SW_MAX_STRUCT_FIELDS) sw_die(line, "tuple has too many elements");
                 /* Function types may document local parameter names, but
                  * those names do not participate in calls or type identity. */
                 if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "_")) {

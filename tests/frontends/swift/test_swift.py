@@ -11673,6 +11673,16 @@ print(Prefix.marker == "💡")
 
 
 def check_tuple_labels():
+    wide = r"""
+struct Storage {
+    var values: (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)
+    init() { self.values = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23) }
+}
+let item = Storage()
+print(item.values.0, item.values.16, item.values.23)
+"""
+    r = compiler("--lang=swift", "-e", wide)
+    assert r.returncode == 0 and r.stdout == "0 16 23\n", (r.stdout, r.stderr)
     source = """struct Tint {
     let n: Int
     var rgb: (red: Int, green: Int, blue: Int) { (n, n + 1, n + 2) }

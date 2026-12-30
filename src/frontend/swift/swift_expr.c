@@ -3847,7 +3847,7 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         sw_next(&p->lex);
         SwStruct *tuple = &p->structs[p->types[target].ref];
         SwVal value = {.type = target, .n = tuple->total_nvals};
-        char labels[SW_MAX_FIELDS][48];
+        char labels[SW_MAX_STRUCT_FIELDS][48];
         for (int i = 0; i < tuple->nfields; i++) {
             if (i) sw_expect_sym(p, ",");
             sw_tuple_label(p, labels, i);
@@ -4810,41 +4810,31 @@ SwVal sw_primary(SwiftParser *p) {
     }
     if (tok.kind == SW_SYM && strcmp(tok.text, "(") == 0) {
         sw_next(&p->lex);
-        char labels[SW_MAX_FIELDS][48];
+        char labels[SW_MAX_STRUCT_FIELDS][48];
         sw_tuple_label(p, labels, 0);
         SwVal first = sw_expr(p, 1);
         if (sw_accept_sym(p, ",")) {
-            SwVal parts[SW_MAX_FIELDS];
+            /* Flatten in evaluation order so tuple width does not multiply
+             * the stack cost of every recursive expression by sizeof(SwVal). */
+            int tps[SW_MAX_STRUCT_FIELDS];
             int n = 0;
-            parts[n++] = first;
+            SwVal out = {0}, part = first;
             for (;;) {
-                if (n == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
+                if (part.type < 0) sw_die(line, "cannot infer a tuple element type from 'nil'");
+                int width = sw_type_nvals(p, part.type);
+                if (part.n != width) sw_die(line, "tuple element has the wrong shape");
+                if (width > SW_MAX_WIRES - out.n) sw_die(line, "tuple exceeds the flattened wire limit");
+                tps[n++] = part.type;
+                part = sw_copy_aggregate_field(p, part, part.type, line);
+                for (int j = 0; j < width; j++) out.w[out.n++] = part.w[j];
+                if (n > 1 && !sw_accept_sym(p, ",")) break;
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")) break;
+                if (n == SW_MAX_STRUCT_FIELDS) sw_die(line, "tuple has too many elements");
                 sw_tuple_label(p, labels, n);
-                parts[n++] = sw_expr(p, 1);
-                if (!sw_accept_sym(p, ",")) break;
+                part = sw_expr(p, 1);
             }
             sw_expect_sym(p, ")");
-            int tps[SW_MAX_FIELDS];
-            for (int i = 0; i < n; i++) {
-                if (parts[i].type < 0)
-                    sw_die(line, "cannot infer a tuple element type from 'nil'");
-                tps[i] = parts[i].type;
-            }
-            int tt = sw_tuple_type(p, tps, labels, n, line);
-            SwStruct *sd = &p->structs[p->types[tt].ref];
-            SwVal out;
-            memset(&out, 0, sizeof(out));
-            out.type = tt;
-            out.n = sd->total_nvals;
-            for (int i = 0; i < n; i++) {
-                SwVal cv = sw_convert(p, parts[i], sd->fields[i].type, line);
-                int fn = sw_type_nvals(p, sd->fields[i].type);
-                if (cv.n != fn) sw_die(line, "tuple element has the wrong shape");
-                cv = sw_copy_aggregate_field(p, cv, sd->fields[i].type, line);
-                for (int j = 0; j < fn; j++)
-                    out.w[sd->field_off[i] + j] = cv.w[j];
-            }
+            out.type = sw_tuple_type(p, tps, labels, n, line);
             return out;
         }
         if (labels[0][0] != '0') sw_die(line, "a labeled tuple needs multiple elements");
