@@ -1115,6 +1115,7 @@ SwVal sw_class_subscript(SwiftParser *p, SwVal base, int write, int line);
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m, uint16_t self_wire, int line);
 SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name, SwFunc *m, SwVal self, int line);
 void sw_check_class_isolation(SwiftParser *p, SwClass *cd, int line);
+SwVal sw_promote_weak_field(SwiftParser *p, int ft, uint16_t obj, int line);
 SwVal sw_read_class_storage(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line);
 SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line);
 void sw_proto_case(SwiftParser *p, uint16_t tag_wire, int tag, SwFunc *impl, int ret_type, uint16_t ptr, int boxed_words, const uint16_t *argflat, unsigned narg, unsigned *result_slots, int nret, uint32_t end, int line);

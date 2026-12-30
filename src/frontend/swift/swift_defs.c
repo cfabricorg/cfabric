@@ -1844,6 +1844,12 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
             if (type != inferred) sw_die(def->line, "field initializer type mismatch");
         } else if (type < 0) type = sw_resolve_stored_type(p, &sd->deferred[i]);
         sd->fields[i].type = type;
+        if (sd->fields[i].is_weak) {
+            int inner = sw_is_optional(p, type) ? p->types[type].inner : -1;
+            if (!sw_is_class(p, inner) || p->classes[p->types[inner].ref].nsobject ||
+                p->classes[p->types[inner].ref].view_dealloc || p->classes[p->types[inner].ref].url_protocol)
+                sw_die(sd->decl_line, "weak requires an optional native Swift class");
+        }
         if (sd->fields[i].unsafe_unowned && !sw_is_class(p, type))
             sw_die(sd->decl_line, "unowned(unsafe) struct field requires a class");
         if (def->kind == SW_ENUM_DEFAULT) sw_resolve_enum_default(p, type, def);
@@ -2839,6 +2845,14 @@ static int sw_unsafe_unowned(SwiftParser *p) {
 }
 
 static int sw_struct_ownership(SwiftParser *p) {
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "weak")) {
+        sw_next(&p->lex);
+        if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
+            p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var"))
+            sw_die(p->lex.line, "weak requires a mutable struct field on macOS");
+        p->weak_captures = 1;
+        return 2;
+    }
     if (!sw_unsafe_unowned(p)) return 0;
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
         p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "let"))
@@ -2886,7 +2900,7 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int setter = sw_member_access(p);
-        int unsafe = sw_struct_ownership(p);
+        int ownership = sw_struct_ownership(p);
         if (dynamic && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "subscript")) {
             if (sd->dynamic_base[0]) sw_die(line, "duplicate dynamic subscript");
             sw_dynamic_subscript(p, sd);
@@ -2944,6 +2958,7 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
             SwLexer look = p->lex;
             sw_next(&look);
+            if (ownership) sw_die(property_line, "non-owning fields require plain storage");
             if (look.t.kind != SW_ID || strcmp(look.t.text, "didSet")) {
                 if (setter != SW_SET_DEFAULT) sw_die(property_line, "read-only property has no setter");
                 if (is_let || sd->defaults[sd->nfields].kind != SW_EOF)
@@ -2959,7 +2974,8 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
         snprintf(sd->fields[sd->nfields].name, sizeof(sd->fields[0].name), "%s", fname);
         sd->fields[sd->nfields].type = ftype;
         sd->fields[sd->nfields].is_let = is_let;
-        sd->fields[sd->nfields].unsafe_unowned = unsafe;
+        sd->fields[sd->nfields].unsafe_unowned = ownership == 1;
+        sd->fields[sd->nfields].is_weak = ownership == 2;
         sd->fields[sd->nfields].private_set = setter == SW_SET_PRIVATE;
         if (setter == SW_SET_FILE) sd->fields[sd->nfields].setter_file = sw_source_file(property_line);
         sw_did_set(p, sd, sd->nfields, 1);

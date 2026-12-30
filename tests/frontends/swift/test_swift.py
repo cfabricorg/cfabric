@@ -5977,6 +5977,29 @@ print(result == -1, size)
 """
         r = compiler("--lang=swift", "-e", shm)
         assert r.returncode == 0 and r.stdout == "true 5\n", (r.stdout, r.stderr)
+        weakstruct = r"""
+struct Reference {
+    weak var value: Process?
+}
+final class Process {
+    let code = 42
+    deinit { print("released") }
+}
+func make() -> Reference {
+    var ref = Reference()
+    print(ref.value == nil)
+    let owner = Process()
+    ref.value = owner
+    let copy = ref
+    ref.value = nil
+    print(copy.value!.code, ref.value == nil)
+    return copy
+}
+let result = make()
+print(result.value == nil)
+"""
+        r = compiler("--lang=swift", "-e", weakstruct)
+        assert r.returncode == 0 and r.stdout == "true\n42 true\nreleased\ntrue\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

@@ -2132,6 +2132,7 @@ SwVal sw_struct_field(SwiftParser *p, SwVal v, int fi) {
         out.observer_field = fi;
     }
     for (int j = 0; j < out.n; j++) out.w[j] = v.w[offset + j];
+    if (sd->fields[fi].is_weak) out = sw_promote_weak_field(p, type, out.w[1], p->lex.t.line);
     if (!sw_struct_setter_visible(p, sd, fi, p->lex.t.line)) return out;
     if (v.lv_var) {
         out.lv_var = v.lv_var;

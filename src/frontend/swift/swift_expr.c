@@ -1359,6 +1359,21 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
 
 
 
+SwVal sw_promote_weak_field(SwiftParser *p, int ft, uint16_t obj, int line) {
+    unsigned slot = sw_new_slot(p->core);
+    uint32_t done = cf_new_label(line);
+    sw_write_slot(slot, sw_const(0));
+    sw_node(OP_BRZ, 0, 0, obj, WIRE_NONE, WIRE_NONE, done);
+    SwVal promoted = sw_load_weak(p, p->types[ft].inner, obj, line);
+    sw_write_slot(slot, promoted.w[1]);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    uint16_t value = sw_read_slot(slot);
+    uint16_t live = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, value, sw_const(0), WIRE_NONE, 0);
+    SwVal result = {.type = ft, .n = 2, .lv_weak = 1, .w = {live, value}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
 SwVal sw_read_class_storage(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line) {
     int ft = cd->fields[fi].type;
     if (cd->fields[fi].is_weak) {
@@ -1366,18 +1381,7 @@ SwVal sw_read_class_storage(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, i
          * under the reference lock and own the result through this statement. */
         uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), ptr, WIRE_NONE,
                                WIRE_NONE, (cd->field_off[fi] + 1) * 8);
-        unsigned slot = sw_new_slot(p->core);
-        uint32_t done = cf_new_label(line);
-        sw_write_slot(slot, sw_const(0));
-        sw_node(OP_BRZ, 0, 0, obj, WIRE_NONE, WIRE_NONE, done);
-        SwVal promoted = sw_load_weak(p, p->types[ft].inner, obj, line);
-        sw_write_slot(slot, promoted.w[1]);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-        uint16_t value = sw_read_slot(slot);
-        uint16_t live = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, value, sw_const(0), WIRE_NONE, 0);
-        SwVal result = {.type = ft, .n = 2, .lv_weak = 1, .w = {live, value}};
-        sw_owned_result(p, result, line);
-        return result;
+        return sw_promote_weak_field(p, ft, obj, line);
     }
     int fn = sw_type_nvals(p, ft);
     if (fn > SW_MAX_WIRES) sw_die(line, "class field exceeds the wire limit");

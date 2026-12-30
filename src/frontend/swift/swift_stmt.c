@@ -103,7 +103,7 @@ int sw_managed_type(SwiftParser *p, int type) {
     if (t.kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t.ref];
         for (int i = 0; i < sd->nfields; i++)
-            if (!sd->fields[i].unsafe_unowned && sw_managed_type(p, sd->fields[i].type)) return 1;
+            if (!sd->fields[i].is_weak && !sd->fields[i].unsafe_unowned && sw_managed_type(p, sd->fields[i].type)) return 1;
     }
     return 0;
 }
@@ -183,7 +183,7 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
         SwStruct *sd = &p->structs[t.ref];
         int managed = 0;
         for (int i = 0; i < sd->nfields; i++)
-            if (!sd->fields[i].unsafe_unowned)
+            if (!sd->fields[i].is_weak && !sd->fields[i].unsafe_unowned)
                 managed |= sw_refs(p, sd->fields[i].type, words + sd->field_off[i], op, line);
         return managed;
     }
@@ -3533,7 +3533,7 @@ assigned:
                 if (!p->in_actor_method || v != &p->vars[0])
                     sw_die(path_line, "actor fields are isolated; mutate them only inside actor methods");
                 SwActor *ac = &p->actors[p->types[v->type].ref];
-                int off = 0;
+                int off = 0, weak = 0;
                 int cur_type = v->type;
                 for (int i = 0; i < path_n; i++) {
                     if (i == 0) {
@@ -3561,6 +3561,7 @@ assigned:
                                    sd->name, path[i]);
                         if (!sw_struct_setter_visible(p, sd, fi, path_line))
                             sw_die(path_line, "setter for '%s' is private", sd->fields[fi].name);
+                        weak = sd->fields[fi].is_weak;
                         off += sd->field_off[fi];
                         cur_type = sd->fields[fi].type;
                     } else {
@@ -3572,7 +3573,7 @@ assigned:
                 if (value.n != vn)
                     sw_die(path_line, "assigned value has the wrong shape");
                 value = sw_copy_aggregate_field(p, value, cur_type, path_line);
-                SwVal target = {.type = cur_type, .n = vn, .lv_var = v, .lv_off = off};
+                SwVal target = {.type = cur_type, .n = vn, .lv_var = v, .lv_off = off, .lv_weak = weak};
                 sw_store_binding(p, target, value, path_line);
                 return;
             }
@@ -3623,6 +3624,7 @@ assigned:
                                    sd->name, path[i]);
                         if (!sw_struct_setter_visible(p, sd, fi, path_line))
                             sw_die(path_line, "setter for '%s' is private", sd->fields[fi].name);
+                        weak = sd->fields[fi].is_weak;
                         byte_off += sd->field_off[fi] * 8;
                         cur_type = sd->fields[fi].type;
                         if (i + 1 < path_n && sw_is_class(p, cur_type)) {
@@ -3647,7 +3649,7 @@ assigned:
                     sw_initialized_field(p, sw_class_field_index(&p->classes[p->types[v->type].ref], path[0]));
                 return;
             }
-            int off = 0;
+            int off = 0, weak = 0;
             int cur_type = v->type;
             for (int i = 0; i < path_n; i++) {
                 if (!sw_is_struct(p, cur_type))
@@ -3658,6 +3660,7 @@ assigned:
                     sw_die(path_line, "struct '%s' has no field '%s'", sd->name, path[i]);
                 if (!sw_struct_setter_visible(p, sd, fi, path_line))
                     sw_die(path_line, "setter for '%s' is private", sd->fields[fi].name);
+                weak = sd->fields[fi].is_weak;
                 off += sd->field_off[fi];
                 cur_type = sd->fields[fi].type;
             }
@@ -3666,7 +3669,7 @@ assigned:
             if (value.n != vn)
                 sw_die(path_line, "assigned value has the wrong shape");
             value = sw_copy_aggregate_field(p, value, cur_type, path_line);
-            SwVal target = {.type = cur_type, .n = vn, .lv_var = v, .lv_off = off};
+            SwVal target = {.type = cur_type, .n = vn, .lv_var = v, .lv_off = off, .lv_weak = weak};
             sw_lv_store_wires(p, target, value, path_line);
             return;
         }
