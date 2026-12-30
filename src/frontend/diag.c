@@ -274,6 +274,18 @@ static size_t diag_append_excerpt(char *buf, size_t cap, size_t used,
     return used;
 }
 
+static int diag_source_indent_column(const char *src, int line) {
+    if (!src || line <= 0) return 0;
+    const char *p = src;
+    for (int cur = 1; cur < line && *p; p++)
+        if (*p == '\n') cur++;
+    if (!*p) return 0;
+    int col = 1;
+    while (*p == ' ' || *p == '\t') { p++; col++; }
+    if (!*p || *p == '\n' || *p == '\r') return 0;
+    return col;
+}
+
 static bool diag_source_lines_equal(const char *a, int aline,
                                     const char *b, int bline) {
     if (!a || !b || aline <= 0 || bline <= 0) return false;
@@ -305,7 +317,8 @@ void cf_micro_diag_v_error_at(int line, int column, const char *fmt,
                                      s_diag_original_source, mapped_line))
             remapped = true;
     }
-    if (remapped) column = 0;
+    if (remapped)
+        column = diag_source_indent_column(s_diag_original_source, mapped_line);
     s_pending_diag_note = remapped ? "in macro expansion" : NULL;
     va_list recover_ap;
     va_copy(recover_ap, ap);

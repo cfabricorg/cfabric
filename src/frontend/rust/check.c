@@ -23743,7 +23743,16 @@ static void rs_unit_name_for_module(int module_id, char *buf, size_t cap) {
     snprintf(buf, cap, "%.*s", (int)(cl < cap - 1 ? cl : cap - 1), cn);
 }
 static void check_fn_once(RsModule *mod, RsFn *fn) {
-    if (fn->checked) return;
+    if (fn->template_fidx >= 0 && !fn->mono_instantiated &&
+        (size_t)fn->template_fidx < mod->fn_count &&
+        mod->fns[fn->template_fidx].check_failed) {
+        s_cascade_suppress = true;
+        return;
+    }
+    if (fn->checked) {
+        if (fn->check_failed) s_cascade_suppress = true;
+        return;
+    }
     fn->checked = true;
     if (fn->module_id >= 0 && !rs_module_crate_active(fn->module_id) &&
         !rs_module_crate_consumes_lower(fn->module_id))
@@ -23939,6 +23948,7 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
                           trace_path, fn->name);
     if (diag_json)
         cf_diag_context_restore(&saved_diag_ctx);
+    if (s_cascade_suppress) fn->check_failed = true;
     cf_diag_source_restore(&saved_source);
     s_cascade_suppress = saved_cascade;
     s_check_recursion_depth--;
@@ -24335,7 +24345,12 @@ static void check_trait_impls(RsModule *mod) {
 }
 
 static void check_const_once(RsModule *mod, RsConstDef *cd) {
-    if (!cd || cd->checked || !cd->value) return;
+    if (!cd || !cd->value) return;
+    if (cd->check_failed) {
+        s_cascade_suppress = true;
+        return;
+    }
+    if (cd->checked) return;
     cd->checked = true;
     bool saved_cascade = s_cascade_suppress;
     s_cascade_suppress = false;
@@ -24407,6 +24422,7 @@ static void check_const_once(RsModule *mod, RsConstDef *cd) {
                           trace_path, cd->name);
     if (diag_json)
         cf_diag_context_restore(&saved_diag_ctx);
+    if (s_cascade_suppress) cd->check_failed = true;
     cf_diag_source_restore(&saved_source);
     s_cascade_suppress = saved_cascade;
 }

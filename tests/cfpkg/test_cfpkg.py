@@ -2495,6 +2495,7 @@ def test_frontend_helper_recovery_filtering_source_trace():
                          if line.startswith("{")]
         assert len(macro_records) == 1, macro_records
         assert macro_records[0]["line"] == 12, macro_records
+        assert macro_records[0]["column"] == 5, macro_records
         assert macro_records[0]["note"] == "in macro expansion", macro_records
 
         # Symbol filters include lazy dependencies such as closures reachable
@@ -2520,6 +2521,24 @@ def test_frontend_helper_recovery_filtering_source_trace():
                            if line.startswith("{")]
         assert any("_rs_closure_" in (rec.get("symbol") or "")
                    for rec in closure_records), closure_records
+
+        # Transitive failures suppress dependent cascade errors while keeping
+        # independent errors in other top-level items.
+        cascade_file = root / "cascade_recover.rs"
+        cascade_file.write_text(
+            "fn bad() -> i32 { let z: i32 = true; 0 }\n"
+            "fn mid() -> i32 { bad() }\n"
+            "fn top() -> i32 { mid() }\n"
+            "fn independent() { let q: bool = 1; }\n"
+            "fn main() -> i32 { top() }\n")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--recover-check", "--max-errors=5",
+             "--diag-format=jsonl", str(cascade_file)],
+            capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+        cascade_records = [json.loads(line) for line in res.stderr.splitlines()
+                           if line.startswith("{")]
+        assert {rec.get("symbol") for rec in cascade_records} == {"bad", "independent"}, cascade_records
 
         # Trait-impl validation participates in recovery at item boundaries.
         trait_file = root / "trait_recover.rs"

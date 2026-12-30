@@ -217,9 +217,9 @@ as before.
   core-prelude temporaries use the originating argument expression span instead
   of a synthetic prelude span. Rust macro expansion registers expanded-to-
   original line maps for each module; diagnostics remap to original source
-  lines/excerpts and add the `"in macro expansion"` note. Macro-definition
-  origin chains (which macro definition arm produced a token) are still
-  incomplete.
+  lines/excerpts, place the column at the first non-whitespace token of the
+  mapped line, and add the `"in macro expansion"` note. Macro-definition origin
+  chains (which macro definition arm produced a token) are still incomplete.
 - **C:** check-only calls the existing C analysis pipeline, which lexes,
   preprocesses, and synthesizes/validates without backend codegen. With
   `--filter-file` or `--filter-unit`, nonmatching C translation units are
@@ -270,8 +270,8 @@ across Rust, C++, and C#:
      statements to the originating call expression or macro argument token.
 
 2. **Recovery hardening**
-   - Generalize cascade suppression beyond direct failed-item references to
-     transitive dependency/signature failures.
+   - Extend cascade suppression through field types, trait resolution, and
+     inferred signatures beyond the current call/constant dependency paths.
    - Extend item-boundary recovery beyond trait-impl validation to trait
      supertraits/type and associated-item validation where independent.
    - Add tests ensuring failed items are never rechecked and state restoration
