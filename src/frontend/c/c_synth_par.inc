@@ -2452,6 +2452,51 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         write_flop(iv_loc->slot, emit_node(shift, FLAG_PURE, a_arr.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0));
                     }
                     flush_and_invalidate_flops();
+                    /* A shorter vector tree changes rounding. Only use it
+                     * when explicitly requested, and never widen a packed
+                     * load beyond the last eight accessible weights. */
+                    const char *tails = cf_safe_getenv("CF_SIMD_DOT_TAIL");
+                    if (is_dot && a_arr.base_ty == TY_F32 && !square &&
+                        (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64) &&
+                        tails && !strcmp(tails, "1")) {
+                        /* Bypass all tail checks on exact multiples. */
+                        uint16_t pos = read_flop(iv_loc->slot);
+                        uint16_t stop = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
+                        emit_cond_branch(OP_BRZ, emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
+                                         iv_cmp_cc(iv_loc), pos, stop, WIRE_NONE, 0), lbl_end);
+                        for (int n = step_e / 2; n >= (packed_weights ? 8 : 4); n /= 2) {
+                            emit_label(lbl_rem_check);
+                            lbl_rem_check = alloc_label();
+                            uint16_t iv = read_flop(iv_loc->slot);
+                            uint16_t end = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
+                            uint16_t limit = chunk_bound_limit(end, emit_const_int(n - 1), iv_loc, bound_loc);
+                            uint16_t fits = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc),
+                                                      iv, limit, WIRE_NONE, 0);
+                            emit_cond_branch(OP_BRZ, fits, lbl_rem_check);
+                            uint16_t px = emit_node(OP_ADD, FLAG_PURE, 0, emit_simd_row_base(&x),
+                                                    emit_simd_scaled_iv(iv, 2), WIRE_NONE, 0);
+                            uint16_t py = emit_node(OP_ADD, FLAG_PURE, 0, emit_simd_row_base(&y),
+                                                    emit_simd_scaled_iv(iv, y.arr.elem_sh), WIRE_NONE, 0);
+                            uint8_t vf = FLAG_PURE | FLAG_FLOAT, sf = vf | FLAG_F32;
+                            uint16_t sum = WIRE_NONE, bits = WIRE_NONE;
+                            for (int j = 0; j < n; j += 4) {
+                                uint16_t a = emit_node(OP_VLOAD, vf, VEC_F32x4, px, WIRE_NONE, WIRE_NONE, j*4);
+                                uint16_t b;
+                                if (packed_weights) {
+                                    if (!(j & 4)) bits = emit_node(OP_VLOAD, vf, VEC_I8x16, py, WIRE_NONE, WIRE_NONE, j*2);
+                                    b = emit_node(y.fp16 ? OP_VF16_F32 : OP_VBF16_F32, vf, VEC_F32x4,
+                                                  bits, WIRE_NONE, WIRE_NONE, (j >> 2) & 1);
+                                } else {
+                                    b = emit_node(OP_VLOAD, vf, VEC_F32x4, py, WIRE_NONE, WIRE_NONE, j*4);
+                                }
+                                sum = emit_node(j ? OP_VFMA : OP_VMUL, vf, VEC_F32x4, a, b, sum, 0);
+                            }
+                            uint16_t part = emit_node(OP_VHSUM, sf, VEC_F32x4, sum, WIRE_NONE, WIRE_NONE, 0);
+                            write_flop(acc_loc->slot, emit_node(OP_FADD, sf, 0, read_flop(acc_loc->slot), part, WIRE_NONE, 0));
+                            write_flop(iv_loc->slot, emit_node(OP_ADD, FLAG_PURE, 0, iv, emit_const_int(n), WIRE_NONE, 0));
+                            flush_and_invalidate_flops();
+                        }
+                    }
                     emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
                     return true;
                 }

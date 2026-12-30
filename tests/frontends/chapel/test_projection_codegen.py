@@ -1,5 +1,6 @@
 """Cross-target code generation checks for Chapel projections."""
 import os
+import platform
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,6 +12,17 @@ PROJECT = ROOT / "examples/chapel/project.chpl"
 
 
 class ProjectionCodegen(unittest.TestCase):
+    @unittest.skipUnless(platform.machine() in ("arm64", "aarch64", "x86_64"), "native SIMD")
+    def test_tails(self):
+        with tempfile.TemporaryDirectory() as d:
+            obj, exe = Path(d)/"p.o", Path(d)/"probe"
+            for fmt in ("FP32", "FP16", "BF16"):
+                subprocess.run([CF, "-sweightFormat="+fmt, "-c", PROJECT, "-o", obj],
+                               env=dict(os.environ, CF_SIMD_DOT_TAIL="1"), check=True)
+                subprocess.run(["cc", "-O2", "-DPROJECT_TAILS", "-DPROJECT_"+fmt,
+                                ROOT/"bench/chapel_project.c", obj, "-o", exe], check=True)
+                subprocess.run([exe], check=True, stdout=subprocess.DEVNULL, timeout=30)
+
     def test_explicit_v3(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("CF_X64_")}
         with tempfile.TemporaryDirectory() as d:

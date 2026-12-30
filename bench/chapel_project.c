@@ -176,6 +176,10 @@ int main(int argc, char **argv) {
                  measure(64, 64, 32, 64, 256) || measure(257, 513, 129, 64, 64) ||
                  measure(1024, 1024, 512, 64, 24);
 #endif
+#if defined(PROJECT_TAILS) && !defined(PROJECT_FIXED_COLS)
+    for (int n = 0; n <= 65 && !failed; n++)
+        failed = measure(1024, n, 512, 64, 128);
+#endif
 #if defined(PROJECT_CUDA) || defined(PROJECT_HIP)
     CHECK(release(dx));
     CHECK(release(dw));
