@@ -200,7 +200,8 @@ as before.
   `CfRecoveryFrame` plus `cf_recovery_begin()` / `cf_recovery_end()` /
   `cf_recovery_try_error()`, and `cf_micro_diag_v_error_at()` automatically
   routes through an active frame. Rust installs these frames at top-level
-  function, constant, and trait-impl validation boundaries. Recoverable semantic errors are emitted
+  function, constant, trait-definition supertrait, and trait-impl validation
+  boundaries. Recoverable semantic errors are emitted
   immediately through `cf_diag_emit()` (human or JSONL), the failed item is
   skipped and marked `check_failed`, diagnostic/source/suppression state is
   restored, and checking continues with the next independent item.
@@ -272,8 +273,8 @@ across Rust, C++, and C#:
 2. **Recovery hardening**
    - Extend cascade suppression through field types, trait resolution, and
      inferred signatures beyond the current call/constant dependency paths.
-   - Extend item-boundary recovery beyond trait-impl validation to trait
-     supertraits/type and associated-item validation where independent.
+   - Extend item-boundary recovery beyond trait supertraits/impl validation to
+     type and associated-item validation where independent.
    - Add tests ensuring failed items are never rechecked and state restoration
      is complete across nested/recursive checks and non-Rust frontends using
      the shared recovery frame.

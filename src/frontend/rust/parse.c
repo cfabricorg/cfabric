@@ -16809,6 +16809,13 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                                  const char *prefix, size_t prefix_len);
 static void push_trait(RsModule *mod, RsTraitDef td) {
+    if (!td.source_path && s_parse_module_id >= 0 &&
+        s_parse_module_id < s_mg.module_count) {
+        const RsMgModule *m = &s_mg.modules[s_parse_module_id];
+        td.source_path = m->path;
+        td.source = m->source;
+        td.module_id = s_parse_module_id;
+    }
     if (mod->trait_count == mod->trait_cap) {
         size_t ncap = mod->trait_cap ? mod->trait_cap * 2 : 4;
         mod->traits = (RsTraitDef *)realloc(mod->traits, ncap * sizeof(RsTraitDef));

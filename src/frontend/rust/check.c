@@ -24273,50 +24273,123 @@ static void check_trait_impl_recoverable(RsModule *mod, size_t i) {
     s_cascade_suppress = saved_cascade;
 }
 
+static void check_trait_supertraits_one(RsModule *mod, size_t ti2) {
+    const RsTraitDef *td2 = &mod->traits[ti2];
+    if (td2->generic) return;
+    for (size_t si = 0; si < td2->supertrait_count; si++) {
+        const char *sn = td2->supertraits[si];
+        size_t sl = td2->supertrait_lens[si];
+        const char *suf = sn;
+        size_t suflen = sl;
+        for (size_t u = 0; u + 1 < sl; u++) {
+            if (sn[u] == '_' && sn[u + 1] == '_') {
+                suf = sn + u + 2;
+                suflen = sl - u - 2;
+            }
+        }
+        if (rs_find_trait(mod, sn, sl) >= 0) continue;
+        if (rs_find_trait(mod, suf, suflen) >= 0) continue;
+        if (is_known_builtin_trait(sn, sl)) continue;
+        if (is_known_builtin_trait(suf, suflen)) continue;
+        {
+            static const char *const ops[] = {
+                "Add", "Sub", "Mul", "Div", "Rem", "Neg", "Not",
+                "BitAnd", "BitOr", "BitXor", "Shl", "Shr",
+                "AddAssign", "SubAssign", "MulAssign", "DivAssign",
+                "RemAssign", "BitAndAssign", "BitOrAssign",
+                "BitXorAssign", "ShlAssign", "ShrAssign"
+            };
+            bool is_ops = false;
+            for (size_t oi = 0; oi < sizeof(ops) / sizeof(ops[0]); oi++)
+                if (strlen(ops[oi]) == suflen &&
+                    !memcmp(ops[oi], suf, suflen))
+                    is_ops = true;
+            if (is_ops) continue;
+        }
+        if (is_builtin_any_trait_name(sn, sl)) continue;
+        if (is_builtin_any_trait_name(suf, suflen)) continue;
+        if (getenv("CF_TRACE_TYPE"))
+            fprintf(stderr, "TRACE supertrait-fail trait=%.*s super=%.*s line=%d\n",
+                    (int)td2->name_len, td2->name, (int)sl, sn,
+                    td2->span.line);
+        rs_check_error_at(td2->span.line, td2->span.col,
+                          "unknown supertrait '%.*s'", (int)sl, sn);
+    }
+}
+
+static void check_trait_supertraits_recoverable(RsModule *mod, size_t ti2) {
+    const RsTraitDef *td2 = &mod->traits[ti2];
+    if (!cf_driver_recover_check()) {
+        CfDiagSourceContext saved_source;
+        cf_diag_source_get(&saved_source);
+        if (td2->source_path && td2->source)
+            cf_micro_diag_set_source("rust", td2->source_path, td2->source);
+        check_trait_supertraits_one(mod, ti2);
+        cf_diag_source_restore(&saved_source);
+        return;
+    }
+    if (cf_recovery_budget_exhausted()) return;
+    CfDiagSourceContext saved_source;
+    CfDiagContext saved_dctx;
+    cf_diag_source_get(&saved_source);
+    cf_diag_context_get(&saved_dctx);
+    bool saved_suppress = s_suppress_errors;
+    bool saved_cascade = s_cascade_suppress;
+    char unit[128];
+    unit[0] = '\0';
+    int ci = td2->module_id >= 0 ? rs_module_crate_index(td2->module_id) : -1;
+    if (ci >= 0) {
+        size_t cl = 0;
+        const char *cn = rs_module_crate_name(ci, &cl);
+        if (cn) snprintf(unit, sizeof(unit), "%.*s",
+                         (int)(cl < 127 ? cl : 127), cn);
+    }
+    char symbol[512];
+    snprintf(symbol, sizeof(symbol), "%.*s",
+             (int)(td2->name_len < sizeof(symbol) - 1 ? td2->name_len : sizeof(symbol) - 1),
+             td2->name);
+    if (td2->source_path && td2->source)
+        cf_micro_diag_set_source("rust", td2->source_path, td2->source);
+    cf_diag_set_context("check", unit, symbol);
+    s_suppress_errors = false;
+    s_cascade_suppress = false;
+    CfRecoveryFrame frame;
+    if (!cf_recovery_begin(&frame)) {
+        check_trait_supertraits_one(mod, ti2);
+    } else if (setjmp(frame.env) == 0) {
+        check_trait_supertraits_one(mod, ti2);
+    } else {
+        /* Recovered at this trait-definition boundary. */
+    }
+    cf_recovery_end(&frame);
+    cf_diag_source_restore(&saved_source);
+    cf_diag_context_restore(&saved_dctx);
+    s_suppress_errors = saved_suppress;
+    s_cascade_suppress = saved_cascade;
+}
+
 static void check_trait_impls(RsModule *mod) {
-    /* Supertraits must name a known trait (or a builtin). */
     for (size_t ti2 = 0; ti2 < mod->trait_count; ti2++) {
         const RsTraitDef *td2 = &mod->traits[ti2];
         if (td2->generic) continue;
-        for (size_t si = 0; si < td2->supertrait_count; si++) {
-            const char *sn = td2->supertraits[si];
-            size_t sl = td2->supertrait_lens[si];
-            const char *suf = sn;
-            size_t suflen = sl;
-            for (size_t u = 0; u + 1 < sl; u++) {
-                if (sn[u] == '_' && sn[u + 1] == '_') {
-                    suf = sn + u + 2;
-                    suflen = sl - u - 2;
-                }
+        if (cf_driver_filter_active() && td2->source_path) {
+            char unit[128];
+            unit[0] = '\0';
+            int ci = td2->module_id >= 0 ? rs_module_crate_index(td2->module_id) : -1;
+            if (ci >= 0) {
+                size_t cl = 0;
+                const char *cn = rs_module_crate_name(ci, &cl);
+                if (cn) snprintf(unit, sizeof(unit), "%.*s",
+                                 (int)(cl < 127 ? cl : 127), cn);
             }
-            if (rs_find_trait(mod, sn, sl) >= 0) continue;
-            if (rs_find_trait(mod, suf, suflen) >= 0) continue;
-            if (is_known_builtin_trait(sn, sl)) continue;
-            if (is_known_builtin_trait(suf, suflen)) continue;
-            {
-                static const char *const ops[] = {
-                    "Add", "Sub", "Mul", "Div", "Rem", "Neg", "Not",
-                    "BitAnd", "BitOr", "BitXor", "Shl", "Shr",
-                    "AddAssign", "SubAssign", "MulAssign", "DivAssign",
-                    "RemAssign", "BitAndAssign", "BitOrAssign",
-                    "BitXorAssign", "ShlAssign", "ShrAssign"
-                };
-                bool is_ops = false;
-                for (size_t oi = 0; oi < sizeof(ops) / sizeof(ops[0]); oi++)
-                    if (strlen(ops[oi]) == suflen &&
-                        !memcmp(ops[oi], suf, suflen))
-                        is_ops = true;
-                if (is_ops) continue;
-            }
-            if (is_builtin_any_trait_name(sn, sl)) continue;
-            if (is_builtin_any_trait_name(suf, suflen)) continue;
-            if (getenv("CF_TRACE_TYPE"))
-                fprintf(stderr, "TRACE supertrait-fail trait=%.*s super=%.*s line=%d\n",
-                        (int)td2->name_len, td2->name, (int)sl, sn,
-                        td2->span.line);
-            rs_check_error_at(td2->span.line, td2->span.col,
-                                   "unknown supertrait '%.*s'", (int)sl, sn);
+            char symbol[512];
+            snprintf(symbol, sizeof(symbol), "%.*s",
+                     (int)(td2->name_len < sizeof(symbol) - 1 ? td2->name_len : sizeof(symbol) - 1),
+                     td2->name);
+            if (!cf_driver_match(unit, td2->source_path, symbol))
+                continue;
         }
+        check_trait_supertraits_recoverable(mod, ti2);
     }
     /* Verify every `impl Trait for Type` covers all required trait methods. */
     for (size_t i = 0; i < mod->trait_impl_count; i++) {

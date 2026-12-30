@@ -2560,6 +2560,21 @@ def test_frontend_helper_recovery_filtering_source_trace():
         assert {rec.get("symbol") for rec in trait_records} == {"S", "T"}, trait_records
         assert all("missing method" in rec.get("message", "") for rec in trait_records), trait_records
 
+        # Trait-definition supertrait validation also recovers per definition.
+        super_file = root / "trait_super_recover.rs"
+        super_file.write_text(
+            "trait A: MissingOne { }\n"
+            "trait B: MissingTwo { }\n"
+            "fn main() -> i32 { 0 }\n")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--recover-check", "--max-errors=2",
+             "--diag-format=jsonl", str(super_file)],
+            capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+        super_records = [json.loads(line) for line in res.stderr.splitlines()
+                         if line.startswith("{")]
+        assert {rec.get("symbol") for rec in super_records} == {"A", "B"}, super_records
+
         # Generic trace/probe hooks are opt-in and stage-scoped.
         trace_file = root / "probe_demo.rs"
         trace_file.write_text("fn main() -> i32 { 0 }\n")

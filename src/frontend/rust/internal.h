@@ -1119,6 +1119,9 @@ typedef struct {
     bool is_unsafe;
     bool is_auto;
     bool generic;
+    const char *source_path;
+    const char *source;
+    int module_id;
     RsSpan span;
 } RsTraitDef;
 
