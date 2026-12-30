@@ -4560,6 +4560,14 @@ static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int
     sw_view_isolation(p, line);
     if (sw_view_update_name(field))
         return sw_view_update(p, obj, field, 0, line);
+    if (!strcmp(field, "window")) {
+        uint16_t window = sw_objc_send(p, "NSView", field, obj, NULL, 0);
+        sw_objc_reference(p, window, 1);
+        int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSWindow"));
+        SwVal result = {.type = type, .n = 2, .w = {sw_compare(CC_NE, window, sw_const(0)), window}};
+        sw_owned_result(p, result, line);
+        return result;
+    }
     if (!strcmp(field, "makeBackingLayer") && p->imports_quartzcore) {
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");

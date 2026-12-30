@@ -8105,6 +8105,13 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             } else sw_die(line, "unsupported NSObjectProtocol member '%s'", field);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_WINDOW) {
+            sw_view_isolation(p, line);
+            if (strcmp(field, "windowNumber")) sw_die(line, "unsupported NSWindow member '%s'", field);
+            uint16_t number = sw_objc_send(p, "NSWindow", field, v.w[0], NULL, 0);
+            v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {number}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_EVENT) {
             v = sw_event_member(p, v, field, line);
             continue;

@@ -3199,6 +3199,7 @@ static unsigned sw_queue_closure(SwiftParser *p, int type, int line, int shared)
     p->default_closures[i].body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     p->default_closures[i].type = type;
     p->default_closures[i].owner = p->type_scope;
+    p->default_closures[i].main_actor = p->in_main_actor;
     p->default_closures[i].generic = p->gen_active_generic;
     p->default_closures[i].outer = p->type_gen_active;
     memcpy(p->default_closures[i].bindings, p->gen_active_types, sizeof(p->gen_active_types));
@@ -3415,6 +3416,7 @@ int sw_emit_default_closures(SwiftParser *p) {
         memcpy(p->gen_active_types, p->default_closures[i].bindings, sizeof(bindings));
         memcpy(p->type_gen_active_types, p->default_closures[i].outer_bindings, sizeof(outer_bindings));
         SwStaticLet item = {.owner = p->type_scope, .type = p->default_closures[i].type,
+                            .main_actor = p->default_closures[i].main_actor,
                             .literal = body.t, .init_core = p->default_closures[i].core};
         sw_emit_static_closure(p, &item);
     }
@@ -8879,7 +8881,10 @@ next_class_initializer:
             (void)sw_field_group(p, NULL, SW_MAX_CLASS_FIELDS, field.line);
             int fi = sw_class_field_index(cd, field.text);
             if (fi >= 0 && cd->field_core[fi]) {
+                int saved_isolation = p->in_main_actor;
+                p->in_main_actor = cd->main_actor;
                 sw_emit_field_expression(p, cd->field_core[fi], cd->fields[fi].type, field.line);
+                p->in_main_actor = saved_isolation;
             } else if (fi >= 0 && sw_is_actor(p, cd->fields[fi].type) && sw_field_has_default(cd, fi)) {
                 if (sw_accept_sym(p, ":")) (void)sw_parse_type(p);
                 sw_expect_sym(p, "=");

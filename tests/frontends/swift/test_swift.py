@@ -5972,7 +5972,30 @@ enum Test {
 }
 Test.run()
 """
+    win = r"""
+import AppKit
+@MainActor final class Pointer {
+    var position: (NSWindow) -> NSPoint? = { window in
+        if window.windowNumber == 0 { return nil }
+        return NSPoint(x: 1.0, y: 2.0)
+    }
+}
+enum Test {
+    @MainActor static func run() {
+        let view = NSView(frame: CGRect.zero)
+        let window: NSWindow? = view.window
+        let pointer = Pointer()
+        if let window = window {
+            print(pointer.position(window) == nil)
+        } else {
+            print("detached")
+        }
+    }
+}
+Test.run()
+"""
     cases = [
+        ("win", win, "detached\n"),
         ("flags", flags, "true false 1179648\n1048576 true\n43 true\n"),
         ("cursor", cursor, "true true true\n"),
         ("optcolor", optcolor, "true 0\ntrue 1\n"),
