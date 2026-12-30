@@ -3534,6 +3534,33 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    lazyfield = r"""
+final class Host {
+    var count = 0
+    lazy var router = Router(host: self)
+    func hit() { print(router.value) }
+}
+final class Router {
+    var value = 0
+    init(host: Host) {
+        host.count = host.count + 1
+        value = host.count
+    }
+    deinit { print("released", value) }
+}
+func run() {
+    let a = Host()
+    let b = Host()
+    print(a.count, b.count)
+    a.hit()
+    a.hit()
+    b.router = Router(host: a)
+    print(a.count, b.count, b.router.value)
+}
+run()
+"""
+    r = compiler("--lang=swift", "-e", lazyfield)
+    assert r.returncode == 0 and r.stdout == "0 0\n1\n1\n2 0 2\nreleased 2\nreleased 1\n", (r.stdout, r.stderr)
     forwarddefault = r"""
 final class Window {
     var options: Options = Options.standard

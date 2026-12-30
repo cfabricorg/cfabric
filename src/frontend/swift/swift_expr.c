@@ -329,7 +329,7 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
 
 static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int line) {
     for (int i = 0; i < cd->nfields - cd->inherited_fields; i++) {
-        if (!sw_field_has_default(cd, i)) continue;
+        if (!sw_field_has_default(cd, i) || cd->lazy_field[i]) continue;
         /* The zero-filled object already contains the empty (base, count) pair. */
         if (!cd->field_core[i] && p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
         SwTKind kind = p->types[cd->fields[i].type].kind;
@@ -1455,6 +1455,19 @@ SwVal sw_read_class_storage(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, i
 
 SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line) {
     if (!cd->fields[fi].nonisolated) sw_check_class_isolation(p, cd, line);
+    /* Nonoptional class fields use the zero-filled reference as the
+     * uninitialized state. A direct assignment bypasses the factory. */
+    if (cd->lazy_field[fi] && strcmp(p->lex.t.text, "=")) {
+        uint32_t ready = cf_new_label(line);
+        int type = cd->fields[fi].type;
+        int offset = cd->field_off[fi] * 8;
+        uint16_t old = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), ptr, WIRE_NONE, WIRE_NONE, offset);
+        sw_node(OP_BRNZ, 0, 0, old, WIRE_NONE, WIRE_NONE, ready);
+        SwVal field = sw_call_flat(p, cd->field_core[fi], &ptr, 1, type, NULL, 0, line);
+        SwVal target = {.type = type, .n = 1, .lv_mem = 1, .lv_base = ptr, .lv_byte_off = offset};
+        sw_store_binding(p, target, field, line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+    }
     SwVal value = sw_read_class_storage(p, cd, fi, ptr, line);
     value.lv_weak = cd->fields[fi].is_weak || cd->fields[fi].unsafe_unowned;
     value.class_observer = cd->did_set[fi];

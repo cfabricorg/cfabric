@@ -5003,6 +5003,8 @@ static void sw_inherit_view(SwiftParser *p, SwClass *cd) {
             sw_die(line, "duplicate inherited field '%s'", base->fields[i].name);
         int j = cd->nfields++;
         cd->fields[j] = base->fields[i];
+        cd->lazy_field[j] = base->lazy_field[i];
+        cd->field_core[j] = base->field_core[i];
         cd->did_set[j] = base->did_set[i];
         cd->field_off[j] = base->field_off[i];
         sw_default_field(cd, j);
@@ -6325,6 +6327,8 @@ void sw_resolve_reference_fields(SwiftParser *p) {
             cd->objc_class_off = sw_global_alloc(p, slot, cd->url_protocol || cd->view_dealloc ? 16 : 8, 8, (CType){.base = TY_I64});
         }
         for (int j = 0; j < cd->nfields; j++) {
+            if (cd->lazy_field[j] && (!sw_is_class(p, cd->fields[j].type) || !cd->field_core[j]))
+                sw_die(cd->deferred_fields[j].t.line, "lazy field requires a nonoptional class initializer");
             if (cd->fields[j].nonisolated) {
                 SwProtocol *sendable = sw_protocol_find(p, "Sendable");
                 if (!sendable || !sw_type_conforms(p, cd->fields[j].type, (int)(sendable - p->protocols)))
@@ -7124,6 +7128,11 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
             sw_die(p->lex.t.line, "'mutating' is not allowed on class methods");
+        int lazy = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "lazy");
+        if (lazy) {
+            sw_next(&p->lex);
+            if (weak || strcmp(p->lex.t.text, "var")) sw_die(p->lex.t.line, "lazy requires a stored var");
+        }
         if (p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
             int fline = p->lex.t.line;
@@ -7146,6 +7155,9 @@ next_class_binding:
                 if (p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "=") || !strcmp(p->lex.t.text, "{")))
                     sw_die(fline, "grouped fields require a shared type without an initializer");
             } else ftype = sw_reference_field_type(p, cd, NULL, cd->nfields, fline, is_let);
+            if (lazy && (count || !sw_field_has_default(cd, cd->nfields) ||
+                         !strcmp(p->lex.t.text, "{") || !strcmp(p->lex.t.text, ",")))
+                sw_die(fline, "lazy requires one stored class initializer");
             SwLexer observer = p->lex;
             int block = observer.t.kind == SW_SYM && !strcmp(observer.t.text, "{");
             if (block) sw_next(&observer);
@@ -7207,6 +7219,7 @@ next_class_binding:
             cd->fields[fi].type = ftype;
             cd->fields[fi].is_let = is_let;
             if (observed) sw_did_set(p, NULL, cd, fi, 1);
+            cd->lazy_field[fi] = lazy;
             cd->fields[fi].is_weak = weak == 1;
             cd->fields[fi].unsafe_unowned = weak == 2;
             cd->fields[fi].nonisolated = cd->main_actor && !isolated;
@@ -8432,12 +8445,13 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
 
 /* Emit one initializer function per expression and call it on each
  * construction. Unlike static lets, stored fields have no shared cache. */
-static void sw_emit_field_expression(SwiftParser *p, unsigned core, int type, int line) {
+static void sw_emit_field_expression(SwiftParser *p, unsigned core, int type, int line, int owner) {
     if (sw_accept_sym(p, ":")) (void)sw_parse_type(p);
     sw_expect_sym(p, "=");
     char name[64];
     snprintf(name, sizeof(name), "__swift_field_%u", core);
-    sw_emit_function_body(p, name, name, core, NULL, NULL, 0, type, 0, 0, 1, line, NULL, 1, 0);
+    char params[1][48] = {"self"};
+    sw_emit_function_body(p, name, name, core, params, &owner, !!owner, type, !!owner, 0, 1, line, NULL, 1, 0);
 }
 
 void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
@@ -8854,6 +8868,7 @@ void sw_class_functions(SwiftParser *p) {
         (void)sw_unavailable_method(p);
         sw_class_access(p, cd, &isolated);
         (void)sw_weak_property(p);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "lazy")) sw_next(&p->lex);
         (void)sw_objc_action(p, cd);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience")) sw_next(&p->lex);
         if (sw_class_static(p, cd, 0, isolated)) continue;
@@ -8898,7 +8913,8 @@ next_class_initializer:
             if (fi >= 0 && cd->field_core[fi]) {
                 int saved_isolation = p->in_main_actor;
                 p->in_main_actor = cd->main_actor;
-                sw_emit_field_expression(p, cd->field_core[fi], cd->fields[fi].type, field.line);
+                sw_emit_field_expression(p, cd->field_core[fi], cd->fields[fi].type, field.line,
+                                         cd->lazy_field[fi] ? cd->type_id : 0);
                 p->in_main_actor = saved_isolation;
             } else if (fi >= 0 && sw_is_actor(p, cd->fields[fi].type) && sw_field_has_default(cd, fi)) {
                 if (sw_accept_sym(p, ":")) (void)sw_parse_type(p);
@@ -9225,7 +9241,7 @@ void sw_struct_functions(SwiftParser *p) {
             int count = sw_field_group(p, NULL, sd->nfields - field_index, line);
             SwToken *def = &sd->defaults[field_index];
             if (def->kind == SW_FIELD_INIT)
-                sw_emit_field_expression(p, (unsigned)def->value, sd->fields[field_index].type, def->line);
+                sw_emit_field_expression(p, (unsigned)def->value, sd->fields[field_index].type, def->line, 0);
             else (void)sw_struct_field_type(p, sd, field_index, 0, NULL);
             sw_did_set(p, sd, NULL, field_index, 0);
             field_index += count + 1;

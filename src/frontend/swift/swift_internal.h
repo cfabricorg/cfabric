@@ -470,6 +470,7 @@ typedef struct {
     SwField fields[SW_MAX_CLASS_FIELDS];
     uint64_t default_mask[(SW_MAX_CLASS_FIELDS + 63) / 64];
     unsigned field_core[SW_MAX_CLASS_FIELDS];
+    unsigned char lazy_field[SW_MAX_CLASS_FIELDS];
     unsigned did_set[SW_MAX_CLASS_FIELDS];
     int64_t defaults[SW_MAX_CLASS_FIELDS];
     SwSave deferred_fields[SW_MAX_CLASS_FIELDS];
