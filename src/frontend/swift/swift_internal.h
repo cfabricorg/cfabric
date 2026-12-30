@@ -297,7 +297,7 @@ typedef struct {
     SwInitializer *raw_init;
     SwFunc *description_getter;
     int description_field; /* one-based index of stored description */
-    unsigned equality_core, less_core;
+    unsigned equality_core, less_core, array_equality_core, array_pattern_core;
     SwInitializer *integer_literal_init;
     int pending_layout, laying_out;
     SwDeferredType deferred[SW_MAX_STRUCT_FIELDS];
@@ -840,7 +840,7 @@ typedef enum {
     SW_SK_CAST,
     SW_SK_INT,
     SW_SK_STRING,
-    SW_SK_INTEGER_EXPR,
+    SW_SK_INTEGER_EXPR, SW_SK_ARRAY_EXPR,
     SW_SK_ENUM,
     SW_SK_NIL,
     SW_SK_SOME,

@@ -1244,6 +1244,15 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
         sw_next(&p->lex);
         return id;
     }
+    if (sw_is_struct(p, type) && p->structs[p->types[type].ref].array_pattern_core &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+        int id = sw_spat_add(sp, SW_SK_ARRAY_EXPR, line);
+        int array = sw_array_type(p, SW_TYPE_INT, line);
+        SwVal literal = sw_convert(p, sw_primary(p), array, line);
+        sp->nodes[id].operand[0] = literal.w[0];
+        sp->nodes[id].operand[1] = literal.w[1];
+        return id;
+    }
     if (sw_is_string(p, type) && p->lex.t.kind == SW_STR) {
         int id = sw_spat_add(sp, SW_SK_STRING, line);
         SwVal literal = sw_primary(p);
@@ -1303,6 +1312,18 @@ static uint16_t sw_match_active(SwiftParser *p, const SwSPat *sp, int idx,
         b->val = value;
         b->is_var = n->is_var;
         return match;
+    }
+    case SW_SK_ARRAY_EXPR: {
+        SwVal pattern = {.type = sw_array_type(p, SW_TYPE_INT, n->line), .n = 2,
+                         .w = {n->operand[0], n->operand[1]}};
+        if (active == WIRE_NONE) return sw_binary(p, pattern, "~=", value, n->line).w[0];
+        unsigned slot = sw_new_slot(p->core);
+        uint32_t done = cf_new_label(n->line);
+        sw_write_slot(slot, sw_const(0));
+        sw_node(OP_BRZ, 0, 0, active, WIRE_NONE, WIRE_NONE, done);
+        sw_write_slot(slot, sw_binary(p, pattern, "~=", value, n->line).w[0]);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        return sw_read_slot(slot);
     }
     case SW_SK_INTEGER_EXPR:
         return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
@@ -1483,7 +1504,8 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
         p->types[scrut.type].kind == SW_T_SUBSTRING)) scrut.type = SW_TYPE_STRING;
     if (scrut.type < 0)
         sw_die(line, "switch value has no type");
-    if (scrut.n < 1 || (sw_is_struct(p, scrut.type) && !p->structs[p->types[scrut.type].ref].is_tuple))
+    if (scrut.n < 1 || (sw_is_struct(p, scrut.type) && !p->structs[p->types[scrut.type].ref].is_tuple &&
+        !p->structs[p->types[scrut.type].ref].array_pattern_core))
         sw_die(line, "switch requires a scalar, enum, tuple or optional value");
     if (sw_is_array(p, scrut.type))
         sw_die(line, "switch on an array is not in the S6a subset");

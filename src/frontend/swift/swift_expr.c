@@ -9863,6 +9863,19 @@ static uint16_t sw_identity_reference(SwiftParser *p, SwVal value, int line) {
 
 SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                        int line) {
+    unsigned custom = 0;
+    if (!strcmp(op, "~=") && sw_is_array(p, left.type) && sw_is_struct(p, right.type))
+        custom = p->structs[p->types[right.type].ref].array_pattern_core;
+    if (!strcmp(op, "==") && sw_is_struct(p, left.type) && sw_is_array(p, right.type))
+        custom = p->structs[p->types[left.type].ref].array_equality_core;
+    if (custom) {
+        uint16_t args[MAX_CALL_ARGS];
+        if (sw_value_arg_count(left.n) + sw_value_arg_count(right.n) > MAX_CALL_ARGS)
+            sw_die(line, "too many flattened comparison operands");
+        unsigned count = sw_value_args(p, &left, args, line);
+        count += sw_value_args(p, &right, args + count, line);
+        return sw_call_flat(p, custom, args, count, SW_TYPE_BOOL, NULL, 0, line);
+    }
     if (!strcmp(op, "~=")) {
         if (!sw_is_range(p, left.type)) return sw_binary(p, left, "==", right, line);
         SwVal v = left, key = right;

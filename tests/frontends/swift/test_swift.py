@@ -12665,6 +12665,29 @@ print(Event.idle == Event.idle)
 
 
 def check_custom_equality():
+    pattern = r"""
+struct Parameters {
+    let count: Int
+    static func == (lhs: Parameters, rhs: [Int]) -> Bool {
+        lhs.count == rhs.count
+    }
+    static func ~= (pattern: [Int], value: Parameters) -> Bool {
+        value == pattern
+    }
+}
+func match(_ input: Parameters) -> Int {
+    switch input {
+    case [1, 2]: return 2
+    case [1]: return 1
+    default: return 0
+    }
+}
+let params = Parameters(count: 2)
+print(params == [4, 5], [1] ~= params)
+print(match(params), match(Parameters(count: 1)), match(Parameters(count: 0)))
+"""
+    r = compiler("--lang=swift", "-e", pattern)
+    assert r.returncode == 0 and r.stdout == "true false\n2 1 0\n", (r.stdout, r.stderr)
     source = """struct Workspace: Equatable {
     let version: Int
     let chats: [String]

@@ -4442,6 +4442,17 @@ static void sw_resolve_functions(SwiftParser *p, unsigned first) {
         SwClass *cd = scope.kind == SW_T_CLASS ? &p->classes[scope.ref] : NULL;
         SwEnum *en = scope.kind == SW_T_ENUM ? &p->enums[scope.ref] : NULL;
         int less = owner && owner->less_core == f->core;
+        const char *member = strrchr(f->name, '.');
+        if (owner && member && !strcmp(member, ".==")) {
+            if (nparams == 2 && f->ptypes[0] == p->type_scope && sw_is_array(p, f->ptypes[1]) &&
+                f->ret_type == SW_TYPE_BOOL && !f->default_mask && !f->inout_mask)
+                owner->array_equality_core = f->core;
+            else owner->equality_core = f->core;
+        }
+        if (owner && owner->array_pattern_core == f->core &&
+            (nparams != 2 || !sw_is_array(p, f->ptypes[0]) || f->ptypes[1] != p->type_scope ||
+             f->ret_type != SW_TYPE_BOOL || f->default_mask || f->inout_mask))
+            sw_die(sig.line, "static ~= requires an [Int] pattern, a matching value and a Bool result");
         if (less || (en && en->equality_core == f->core) || (owner && owner->equality_core == f->core) || (cd && cd->equality_core == f->core)) {
             if (nparams != 2 || f->ptypes[0] != p->type_scope || f->ptypes[1] != p->type_scope ||
                 f->ret_type != SW_TYPE_BOOL || f->default_mask || f->inout_mask)
@@ -7732,7 +7743,7 @@ static SwToken sw_function_name(SwiftParser *p, const char *owner) {
     int record = sw_is_struct(p, p->type_scope);
     if (name.kind != SW_ID && !(owner && (record || sw_is_enum(p, p->type_scope) || sw_is_class(p, p->type_scope)) &&
         !strcmp(owner, sw_scope_name(p)) && name.kind == SW_SYM &&
-        (!strcmp(name.text, "==") || (record && !strcmp(name.text, "<")))))
+        (!strcmp(name.text, "==") || (record && (!strcmp(name.text, "<") || !strcmp(name.text, "~="))))))
         sw_die(name.line, "expected a function name");
     if (owner) sw_static_name(name.text, sizeof(name.text), owner, &p->lex.t);
     return name;
@@ -7769,7 +7780,8 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     } else if (name.kind == SW_SYM) {
         SwStruct *sd = &p->structs[p->types[p->type_scope].ref];
         if (!strcmp(strrchr(name.text, '.') + 1, "<")) sd->less_core = f->core;
-        else sd->equality_core = f->core;
+        else if (!strcmp(strrchr(name.text, '.') + 1, "~=")) sd->array_pattern_core = f->core;
+        /* Resolve == after parsing the right operand's type. */
     }
     p->function_signatures[p->func_count] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     p->function_param_pos[p->func_count] = p->lex.pos;
