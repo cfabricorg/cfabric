@@ -3408,6 +3408,11 @@ try await read()
     assert r.returncode != 0 and "requires await" in r.stderr, r.stderr
 
 def check_class_capacity():
+    methods = "".join(f"func op{i}() -> Int {{ return {i} }}\n" for i in range(500))
+    large = "final class Interpreter {\n" + methods + "}\nlet instance = Interpreter()\n"
+    r = compiler("--lang=swift", "-e", large + "print(instance.op0(), instance.op256(), instance.op499())")
+    assert r.returncode == 0 and r.stdout == "0 256 499\n", (r.stdout, r.stderr)
+
     source = "".join(f"class C{i} {{ var n = {i} }}\n" for i in range(128))
     r = compiler("--lang=swift", "-e", source + "print(C0().n, C127().n)")
     assert r.returncode == 0 and r.stdout == "0 127\n", (r.stdout, r.stderr)
