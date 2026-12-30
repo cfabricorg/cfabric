@@ -767,6 +767,17 @@ print(value.save(7), await runtime.record(23))
 
 
 def check_set_mutations():
+    scalarset = r"""
+final class Search {
+    let boundaries: Set<Unicode.Scalar> = Set("x!😀!é😀".unicodeScalars)
+}
+let tokens = Search().boundaries
+print(tokens.count)
+for item in "x😀é?".unicodeScalars { print(tokens.contains(item)) }
+print(Set("".unicodeScalars).count)
+"""
+    r = compiler("--lang=swift", "-e", scalarset)
+    assert r.returncode == 0 and r.stdout == "4\ntrue\ntrue\ntrue\nfalse\n0\n", (r.stdout, r.stderr)
     cache = """final class Cache {
     var values: Set<Int> = []
     var pinned: Set<Int> = [2, 4]

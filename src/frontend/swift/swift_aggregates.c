@@ -2969,9 +2969,11 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     if (array.type < 0) sw_die(line, "Set requires an array of supported elements");
     if (p->types[array.type].kind == SW_T_VALUE_SLICE) array = sw_rebase_slice(p, array, line);
     SwType input = p->types[array.type];
-    if (input.kind != SW_T_ARRAY && input.kind != SW_T_VALUE_ARRAY && input.kind != SW_T_KEYS && input.kind != SW_T_SET)
+    int scalars = input.kind == SW_T_SCALAR_VIEW || input.kind == SW_T_SCALAR_ARRAY;
+    if (!scalars && input.kind != SW_T_ARRAY && input.kind != SW_T_VALUE_ARRAY && input.kind != SW_T_KEYS && input.kind != SW_T_SET)
         sw_die(line, "Set requires an array of supported elements");
     int elem = input.kind == SW_T_KEYS || input.kind == SW_T_ARRAY ? input.ref : input.inner;
+    if (scalars) elem = sw_type_intern(p, SW_T_SCALAR, 0, 0);
     if (type < 0) type = sw_set_type(p, elem, line);
     if (p->types[type].inner != elem) sw_die(line, "Set element type mismatch");
     int stride = sw_type_nvals(p, elem);
@@ -2994,10 +2996,19 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     uint16_t i = sw_read_slot(index);
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, array.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-    uint16_t src = sw_array_elem_addr(p, array.w[0], sw_element_offset(i, source_stride), line);
     SwVal key = {.type = elem, .n = stride};
-    for (int j = 0; j < stride; j++)
-        key.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
+    uint16_t after;
+    if (scalars) {
+        key.w[0] = sw_array_elem_addr(p, array.w[0], i, line);
+        uint16_t lead = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), key.w[0], WIRE_NONE, WIRE_NONE, 0);
+        after = sw_utf8_next(i, lead);
+        key.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, after, i, WIRE_NONE, 0);
+    } else {
+        uint16_t src = sw_array_elem_addr(p, array.w[0], sw_element_offset(i, source_stride), line);
+        for (int j = 0; j < stride; j++)
+            key.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
+        after = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
+    }
     uint16_t n = sw_read_slot(count);
     SwVal set = {.type = type, .n = 2, .w = {base, n}};
     uint16_t found = sw_dict_access(p, op == SW_UNION ? set : *prefix, key, NULL, line).w[0];
@@ -3011,7 +3022,7 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
         sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
     }
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
-    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_write_slot(index, after);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     if (test) {

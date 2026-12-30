@@ -1426,7 +1426,7 @@ int sw_set_insert_type(SwiftParser *p, int elem, int line) {
 
 int sw_set_type(SwiftParser *p, int elem, int line) {
     if (elem < 0 || (elem != SW_TYPE_INT && !sw_fixed_integer(p, elem) && elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_CHARACTER &&
-                     p->types[elem].kind != SW_T_SUBSTRING && p->types[elem].kind != SW_T_STRING_INDEX &&
+                     p->types[elem].kind != SW_T_SCALAR && p->types[elem].kind != SW_T_SUBSTRING && p->types[elem].kind != SW_T_STRING_INDEX &&
                      p->types[elem].kind != SW_T_UUID &&
                      p->types[elem].kind != SW_T_URL &&
                      !(sw_is_enum(p, elem) && sw_hashable_field(p, elem)) &&

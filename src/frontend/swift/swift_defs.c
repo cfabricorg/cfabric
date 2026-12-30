@@ -6516,6 +6516,15 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_skip_parameters(p);
         return type;
     }
+    if (cd && type >= 0 && p->types[type].kind == SW_T_SET && p->lex.t.kind == SW_ID &&
+        !strcmp(p->lex.t.text, "Set")) {
+        sw_next(&p->lex);
+        sw_skip_parameters(p);
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+        cd->field_core[fi] = g_cf.core_count++;
+        sw_default_field(cd, fi);
+        return type;
+    }
     if (cd && type >= 0 && (p->types[type].kind == SW_T_CALLBACK || p->types[type].kind == SW_T_MAIN_CALLBACK) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
