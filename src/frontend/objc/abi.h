@@ -129,6 +129,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"fileExistsAtPath:", NULL, 'B', "@", false},
         {"currentDirectoryPath", NULL, '@', "", false},
         {"processInfo", "NSProcessInfo", '@', "", false},
+        {"arguments", NULL, '@', "", false},
         {"environment", NULL, '@', "", false},
         {"allKeys", NULL, '@', "", false},
         {"objectForKey:", NULL, '@', "@", false},

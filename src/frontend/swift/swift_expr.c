@@ -4745,6 +4745,13 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_word(p, "Scalar");
             return sw_scalar_init(p, tok.line);
         }
+        if (!strcmp(tok.text, "CommandLine") && !sw_find_var(p, tok.text) &&
+            cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "arguments");
+            return sw_command_line_arguments(p, line);
+        }
         if (!sw_find_var(p, tok.text) && sw_environment_expr(p))
             return sw_process_environment(p, line);
         if (sw_locale_identifier_expr(p)) {

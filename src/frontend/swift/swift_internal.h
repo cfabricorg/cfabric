@@ -1067,6 +1067,7 @@ void sw_emit_method_thunks(SwiftParser *p);
 void sw_emit_pending_noops(SwiftParser *p);
 SwVal sw_noop_value(SwiftParser *p, int type, int line);
 int sw_environment_expr(SwiftParser *p);
+SwVal sw_command_line_arguments(SwiftParser *p, int line);
 SwVal sw_process_environment(SwiftParser *p, int line);
 SwVal sw_default_struct(SwiftParser *p, int type, int pos, int line);
 SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line);

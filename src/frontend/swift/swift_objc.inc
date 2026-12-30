@@ -2014,15 +2014,24 @@ static SwVal sw_copy_foundation_entries(SwiftParser *p, uint16_t keys, uint16_t 
     return (SwVal){.type = type, .n = 2, .w = {base, count}};
 }
 
-SwVal sw_process_environment(SwiftParser *p, int line) {
+static SwVal sw_process_snapshot(SwiftParser *p, int line, int arguments) {
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSProcessInfo");
     uint16_t info = sw_objc_send(p, "NSProcessInfo", "processInfo", cls, NULL, 0);
-    uint16_t env = sw_objc_send(p, NULL, "environment", info, NULL, 0);
-    uint16_t keys = sw_objc_send(p, NULL, "allKeys", env, NULL, 0);
+    uint16_t env = arguments ? WIRE_NONE : sw_objc_send(p, NULL, "environment", info, NULL, 0);
+    uint16_t keys = arguments ? sw_objc_send(p, NULL, "arguments", info, NULL, 0)
+                              : sw_objc_send(p, NULL, "allKeys", env, NULL, 0);
     SwVal result = sw_copy_foundation_entries(p, keys, env, 0, line);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     return result;
+}
+
+SwVal sw_process_environment(SwiftParser *p, int line) {
+    return sw_process_snapshot(p, line, 0);
+}
+
+SwVal sw_command_line_arguments(SwiftParser *p, int line) {
+    return sw_process_snapshot(p, line, 1);
 }
 
 /* Adapt the one-shot Foundation redirect block to Swift (URLRequest?) -> Void.

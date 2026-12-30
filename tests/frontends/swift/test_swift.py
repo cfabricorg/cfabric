@@ -4732,6 +4732,21 @@ inspect(NSRegularExpression.escapedPattern(for: "a.b"))
 """, '(a)(b) 2\ninvalid\na\\.b 0\n'),
     )
 
+def check_command_line_arguments():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+let args = CommandLine.arguments
+print(args.count, args[1], args[2] == "", args[3])
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "arguments"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        output = subprocess.check_output([exe, "-e", "", "café au lait"], text=True, timeout=10)
+        assert output == "4 -e true café au lait\n", output
+
+
 def check_process_environment():
     if sys.platform != "darwin":
         return
@@ -12354,6 +12369,7 @@ def run_fast_tier(s2_cases):
     check_wide_pair()
     check_custom_decoder()
     check_collection_defaults_examples()
+    check_command_line_arguments()
     check_process_environment()
     check_enum_collection()
     check_context_init_examples()

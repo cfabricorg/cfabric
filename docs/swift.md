@@ -277,6 +277,10 @@ The compiler evaluates the payload when the caller omits the argument. On native
 generic constraints. These checks do not expand the JSON decoder's set
 of supported values.
 
+On macOS, `CommandLine.arguments` snapshots the host process arguments as
+`[String]`, including the executable at index zero. It uses NSProcessInfo and
+the bounded field arena. In JIT mode the host process is CFabric itself.
+
 On macOS, `ProcessInfo.processInfo.environment` produces a snapshot of
 the process environment as a Swift dictionary. Each snapshot consumes
 space in the bounded field arena. Class-bound protocol values retain
