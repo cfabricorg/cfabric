@@ -5117,6 +5117,8 @@ static void sw_inherit_class(SwiftParser *p, SwClass *cd) {
         base = sw_class_find(p, cd->view_parent_name);
         if (!base || !base->view_dealloc || base->view_base != cd->view_base)
             sw_die(line, "invalid view superclass '%s'", cd->view_parent_name);
+        if (base->has_init && !cd->has_init)
+            sw_die(line, "Swift view subclass requires an explicit initializer");
         sw_inherit_class(p, base);
         cd->view_parent = base->type_id;
         prefix = base->total_nvals - 1;
@@ -7318,7 +7320,6 @@ void sw_class_def(SwiftParser *p) {
     }
     sw_class_members(p, cd, 0);
     if (cd->swift_parent && !cd->has_init) sw_die(line, "subclass requires an explicit initializer");
-    if (cd->view_parent_name[0] && !cd->has_init) sw_die(line, "Swift view subclass requires an explicit initializer");
     if (!cd->has_init) {
         for (int i = 0; i < cd->nfields; i++)
             if (!sw_field_has_default(cd, i)) sw_die(line, "class '%s' requires an explicit init", cd->name);

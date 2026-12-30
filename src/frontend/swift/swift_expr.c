@@ -328,6 +328,8 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
                                     SwVal *args, unsigned nargs, int line);
 
 static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int line) {
+    if (!cd->has_init && cd->view_parent)
+        sw_init_class_fields(p, &p->classes[p->types[cd->view_parent].ref], obj, line);
     for (int i = 0; i < cd->nfields - cd->inherited_fields; i++) {
         if (!sw_field_has_default(cd, i) || cd->lazy_field[i]) continue;
         /* The zero-filled object already contains the empty (base, count) pair. */

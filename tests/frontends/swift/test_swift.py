@@ -6549,7 +6549,28 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    implicitview = r"""
+import AppKit
+class Clickable: NSButton {
+    var count = 7
+    override var isEnabled: Bool {
+        didSet { count = count + 1 }
+    }
+}
+final class Tab: Clickable {
+    var index = 5
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let button = Tab(frame: .zero)
+    let before = button.count
+    button.isEnabled = false
+    print(before, button.count - before, button.index)
+} }
+Test.run()
+"""
     cases = [
+        ("implicitview", implicitview, "7 1 5\n"),
         ("firstmouse", firstmouse, "false true\n"),
         ("hidden", hidden, "false true 1\ntrue false 2\n"),
         ("staticbool", staticbool, "true false\nfalse\n"),
