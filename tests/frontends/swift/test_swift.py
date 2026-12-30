@@ -5162,6 +5162,23 @@ if let gpu = MTLCreateSystemDefaultDevice() {
         assert output in ("unavailable\n", "true\n16 8\ntrue\n"), output
         r = compiler("--lang=swift", "-e", cache.replace("forKey: descriptor", "forKey: 3"))
         assert r.returncode != 0 and "Objective-C key" in r.stderr, r.stderr
+        buffers = r"""
+import Metal
+func allocate(_ device: MTLDevice) -> [MTLBuffer] {
+    if let buffer = device.makeBuffer(length: 256, options: .storageModeShared) {
+        return [buffer]
+    }
+    return []
+}
+if let gpu = MTLCreateSystemDefaultDevice() {
+    let buffers = allocate(gpu)
+    print(buffers[0].length, UInt(bitPattern: buffers[0].contents()) != 0)
+} else { print("unavailable") }
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", buffers)
+        assert r.returncode == 0, r.stderr
+        output = subprocess.check_output([exe], text=True, timeout=15)
+        assert output in ("unavailable\n", "256 true\n"), output
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

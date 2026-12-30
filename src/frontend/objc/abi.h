@@ -27,6 +27,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"texture2DDescriptorWithPixelFormat:width:height:mipmapped:", "MTLTextureDescriptor", '@', "QQQB", false},
         {"initWithDevice:", "MTKTextureLoader", '@', "@", false},
         {"newTextureWithData:options:error:", "MTKTextureLoader", '@', "@@*", false},
+        {"newBufferWithLength:options:", "MTLDevice", '@', "QQ", false},
+        {"contents", "MTLBuffer", '*', "", false},
         {"supportsFamily:", "MTLDevice", 'B', "q", false},
         {"newTextureWithDescriptor:", "MTLDevice", '@', "@", false},
         {"setUsage:", "MTLTextureDescriptor", 'v', "Q", false},

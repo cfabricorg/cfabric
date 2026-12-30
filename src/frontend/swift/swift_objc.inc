@@ -4009,6 +4009,15 @@ static SwVal sw_mtk_loader(SwiftParser *p, int line) {
 }
 
 static SwVal sw_metal_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (p->types[v.type].kind == SW_T_MTL_BUFFER) {
+        if (!strcmp(field, "length"))
+            return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_objc_send(p, NULL, "length", v.w[0], NULL, 0)}};
+        if (strcmp(field, "contents")) sw_die(line, "unsupported MTLBuffer member '%s'", field);
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        int type = sw_type_intern(p, SW_T_RAW_POINTER, 1, 0);
+        return (SwVal){.type = type, .n = 1, .w = {sw_objc_send(p, "MTLBuffer", "contents", v.w[0], NULL, 0)}};
+    }
     if (p->types[v.type].kind == SW_T_MTK_LOADER) {
         if (strcmp(field, "newTexture")) sw_die(line, "unsupported MTKTextureLoader member '%s'", field);
         sw_expect_sym(p, "(");
@@ -4039,6 +4048,22 @@ static SwVal sw_metal_member(SwiftParser *p, SwVal v, const char *field, int lin
             uint16_t arg = sw_const(family);
             uint16_t ok = sw_objc_send(p, "MTLDevice", "supportsFamily:", v.w[0], &arg, 1);
             return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(ok, 1, true)}};
+        }
+        if (!strcmp(field, "makeBuffer")) {
+            sw_foundation_label(p, "length");
+            SwVal length = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+            if (sw_accept_sym(p, ",")) {
+                sw_foundation_label(p, "options");
+                if (sw_accept_sym(p, "[")) sw_expect_sym(p, "]");
+                else {
+                    sw_expect_sym(p, ".");
+                    sw_expect_word(p, "storageModeShared");
+                }
+            }
+            sw_expect_sym(p, ")");
+            uint16_t args[] = {length.w[0], sw_const(0)};
+            uint16_t obj = sw_objc_send(p, "MTLDevice", "newBufferWithLength:options:", v.w[0], args, 2);
+            return sw_metal_result(p, obj, "MTLBuffer", line);
         }
         if (strcmp(field, "makeTexture")) sw_die(line, "unsupported MTLDevice member '%s'", field);
         sw_foundation_label(p, "descriptor");

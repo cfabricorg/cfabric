@@ -7786,7 +7786,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_logger_method(p, v, field, line);
             continue;
         }
-        if (v.type >= 0 && (p->types[v.type].kind == SW_T_MTK_LOADER || p->types[v.type].kind == SW_T_MTL_DEVICE || p->types[v.type].kind == SW_T_MTL_TEXTURE)) {
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_MTL_BUFFER ||
+                            p->types[v.type].kind == SW_T_MTK_LOADER || p->types[v.type].kind == SW_T_MTL_DEVICE || p->types[v.type].kind == SW_T_MTL_TEXTURE)) {
             v = sw_metal_member(p, v, field, line);
             continue;
         }
