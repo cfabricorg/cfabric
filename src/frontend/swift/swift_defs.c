@@ -5528,6 +5528,10 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
             fields[i].type = type;
             if (sw_is_actor(p, type)) {
                 if (!fields[i].is_let) sw_die(sites[i].line, "child actor handles require let");
+                /* Child actor handles are allocated separately, without replay. */
+                sw_next(&p->lex);
+                sw_expect_sym(p, "(");
+                sw_expect_sym(p, ")");
             } else {
                 if (g_cf.core_count >= MAX_CORES) sw_die(sites[i].line, "too many field initializers");
                 cd->field_core[i] = g_cf.core_count++;
@@ -5851,8 +5855,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     } else if (cd && p->lex.t.kind == SW_ID) {
         cd->deferred_fields[fi] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
         sw_next(&p->lex);
-        sw_expect_sym(p, "(");
-        sw_expect_sym(p, ")");
+        sw_skip_parameters(p);
         cd->default_mask |= UINT64_C(1) << fi;
         return type;
     } else {

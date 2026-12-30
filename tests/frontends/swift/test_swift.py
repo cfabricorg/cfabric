@@ -1601,6 +1601,7 @@ print(settings.enabled(), UserDefaults.standard.bool(forKey: "cfabric.missing.te
 def check_forward_class_field():
     source = """final class Holder {
     let store: Store
+    let fallback = Store(a: 5, b: 6, c: 7)
     var marker = 9
     init(store: Store) { self.store = store }
 }
@@ -1610,10 +1611,10 @@ struct Store {
     let c: Int
 }
 let h = Holder(store: Store(a: 2, b: 3, c: 4))
-print(h.store.a, h.store.c, h.marker)
+print(h.store.a, h.store.c, h.marker, h.fallback.b)
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 4 9\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "2 4 9 6\n", (r.stdout, r.stderr)
 
 
 def check_class_status():
