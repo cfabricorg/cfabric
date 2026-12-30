@@ -1860,6 +1860,23 @@ print(settings.enabled(), UserDefaults.standard.bool(forKey: "cfabric.missing.te
 
 
 def check_forward_class_field():
+    latearray = r"""
+final class Window {
+    var highlights: [Terminal.Link.Range]?
+    var lookup: [Int: Terminal.Link.Range]?
+}
+struct Terminal {
+    struct Link {
+        struct Range { let row: Int }
+    }
+}
+let window = Window()
+print(window.highlights == nil, window.lookup == nil)
+window.highlights = [Terminal.Link.Range(row: 42)]
+print(window.highlights![0].row)
+"""
+    r = compiler("--lang=swift", "-e", latearray)
+    assert r.returncode == 0 and r.stdout == "true true\n42\n", (r.stdout, r.stderr)
     source = """final class Cache {
     var item: Item?
     var pair: (value: Item, index: Int)?

@@ -6079,8 +6079,8 @@ void sw_collect_extensions(SwiftParser *p) {
     p->lex = saved;
 }
 
-/* Collection defaults have a known two-word layout. Actor fields live
- * independently and can also defer optional tuple and array layouts. */
+/* Return 2 for optional storage so a mutable class field gets its
+ * implicit nil default even before the element type is available. */
 static int sw_defer_reference_field(SwiftParser *p, SwSave *site, const SwSave *class_annotation) {
     int actor = !class_annotation;
     SwLexer look = p->lex;
@@ -6094,12 +6094,12 @@ static int sw_defer_reference_field(SwiftParser *p, SwSave *site, const SwSave *
         if (look.t.kind == SW_SYM && !strcmp(look.t.text, tuple ? ")" : "]")) depth--;
         sw_next(&look);
     }
-    if ((actor || tuple) && look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
+    if (look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
         sw_next(&look);
         if (look.t.kind == SW_SYM && strcmp(look.t.text, ";") && strcmp(look.t.text, "}")) return 0;
         *site = actor ? (SwSave){p->lex.pos, p->lex.line, p->lex.t} : *class_annotation;
         p->lex = look;
-        return 1;
+        return 2;
     }
     if (tuple) return 0;
     if (class_annotation && (look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
@@ -6431,11 +6431,12 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
                 }
             }
         }
-        int tuple = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
-        if ((ac || (cd && fi < SW_MAX_CLASS_FIELDS)) && p->lex.t.kind == SW_SYM &&
-            sw_defer_reference_field(p, ac ? &ac->deferred_fields[fi] : &cd->deferred_fields[fi], ac ? NULL : &annotation)) {
+        int deferred = 0;
+        if ((ac || (cd && fi < SW_MAX_CLASS_FIELDS)) && p->lex.t.kind == SW_SYM)
+            deferred = sw_defer_reference_field(p, ac ? &ac->deferred_fields[fi] : &cd->deferred_fields[fi], ac ? NULL : &annotation);
+        if (deferred) {
             if (ac) ac->has_default[fi] = 1;
-            else if (strcmp(cd->deferred_fields[fi].t.text, ":") || (tuple && !is_let))
+            else if (strcmp(cd->deferred_fields[fi].t.text, ":") || (deferred == 2 && !is_let))
                 sw_default_field(cd, fi);
             return SW_TYPE_INVALID;
         }
