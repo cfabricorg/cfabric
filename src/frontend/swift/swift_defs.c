@@ -5,8 +5,13 @@
 
 int sw_dispatch_uptime_expr(SwiftParser *p) {
     if ((!p->imports_foundation && !p->imports_dispatch) || !cf_target_darwin() ||
-        (g_cf.cli_flags & CLI_VERILOG) || p->lex.t.kind != SW_ID ||
-        strcmp(p->lex.t.text, "DispatchTime")) return 0;
+        (g_cf.cli_flags & CLI_VERILOG) || p->lex.t.kind != SW_ID) return 0;
+    if (strcmp(p->lex.t.text, "DispatchTime")) {
+        int i = 0;
+        while (i < p->module_alias_count && strcmp(p->module_alias_names[i], p->lex.t.text)) i++;
+        if (i == p->module_alias_count || p->module_alias_types[i] < 0 ||
+            p->types[p->module_alias_types[i]].kind != SW_T_DISPATCH_TIME) return 0;
+    }
     sw_next(&p->lex);
     sw_expect_sym(p, ".");
     sw_expect_word(p, "now");
@@ -972,7 +977,12 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         /* A bare sibling reference uses the same deferred type lookup as
          * Owner.member, including forward references and cycle detection. */
         SwStaticLet *number = sw_static_let(p, owner, literal.text);
-        if (number && !number->init_core && number->type >= 0 &&
+        if (sw_dispatch_uptime_expr(p)) {
+            int nanos = sw_type_intern(p, SW_T_UINT64, 0, 0);
+            if (annotation >= 0 && annotation != nanos) sw_die(literal.line, "uptimeNanoseconds requires UInt64");
+            annotation = nanos;
+            bare = 1;
+        } else if (number && !number->init_core && number->type >= 0 &&
             (number->type == SW_TYPE_INT || p->types[number->type].kind == SW_T_UINT64) &&
             look.t.kind == SW_SYM && !look.t.text[1] &&
             (strchr("+-*/%&|^", look.t.text[0]) ||

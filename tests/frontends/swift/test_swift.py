@@ -6231,7 +6231,19 @@ enum Test {
 }
 Test.run()
 """
+    timealias = r"""
+import Foundation
+import Dispatch
+typealias EventTime = DispatchTime
+enum Trace {
+    static let start = EventTime.now().uptimeNanoseconds
+}
+let base = Trace.start
+let end = DispatchTime.now().uptimeNanoseconds
+print(base > 0, end >= base, Trace.start == base)
+"""
     cases = [
+        ("timealias", timealias, "true true true\n"),
         ("alert", alert, "Open link? Check the destination\n1001 false true\n"),
         ("textview", textview, "true\n"),
         ("finder", finder, "0\ntrue\ntrue\n-3\n-2\n"),
