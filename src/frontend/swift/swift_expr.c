@@ -10719,6 +10719,11 @@ static SwVal sw_expr_tail(SwiftParser *p, SwVal left, int minprec, int expected,
             right = sw_typed_expr(p, comparison_type);
         else if (duration) right = sw_duration(p, op.line);
         else right = sw_expr(p, prec + 1);
+        if (left.type == SW_TYPE_INT && left.integer_literal > 0 && expected >= 0 &&
+            (!strcmp(op.text, "<<") || !strcmp(op.text, ">>")) &&
+            (p->types[expected].kind == SW_T_UINT8 || p->types[expected].kind == SW_T_UINT16 ||
+             p->types[expected].kind == SW_T_UINT32 || p->types[expected].kind == SW_T_UINT64))
+            left = sw_convert(p, left, expected, op.line);
         left = sw_binary(p, left, op.text, right, op.line);
     }
     if (minprec == 1 && sw_accept_sym(p, "?"))

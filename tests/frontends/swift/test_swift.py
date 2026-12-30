@@ -3820,7 +3820,7 @@ print(try await item.change("saved"))
 def check_static_enum():
     events = """enum Event: Int, CaseIterable, Sendable {
     case start = 0, bell = 2, next, other = -5
-    fileprivate var mask: UInt32 { UInt32(1) << UInt32(rawValue) }
+    fileprivate var mask: UInt32 { 1 << UInt32(rawValue) }
 }
 print(Event.bell.rawValue, Event.next.rawValue, Event.other.rawValue, Event.allCases.count)
 print(Event(rawValue: 1) == nil, Event(rawValue: -5) == .other, Event.bell.mask == 4)
@@ -11600,6 +11600,12 @@ print(Flags() == [])
 
 
 def check_integer_shifts():
+    masks = """func mask(_ bit: Int) -> UInt8 { 1 << bit }
+print(mask(7), mask(8), mask(-1))
+"""
+    r = compiler("--lang=swift", "-e", masks)
+    assert r.returncode == 0 and r.stdout == "128 0 0\n", (r.stdout, r.stderr)
+
     source = """let max: UInt = UInt.max
 let mask: UInt = 1 << 63
 print(mask, mask >> 63, max >> 1)
