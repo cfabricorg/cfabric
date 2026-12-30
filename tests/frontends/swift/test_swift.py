@@ -3559,6 +3559,22 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    palette = r"""
+final class Image {
+    var palette = [Int: UInt32]()
+    var pixels = [UInt8]()
+    func fill() {
+        palette[3] = 42
+        pixels.append(7)
+    }
+}
+let a = Image()
+let b = Image()
+a.fill()
+print(a.palette[3]!, a.pixels[0], b.palette.count, b.pixels.count)
+"""
+    r = compiler("--lang=swift", "-e", palette)
+    assert r.returncode == 0 and r.stdout == "42 7 0 0\n", (r.stdout, r.stderr)
     sixel = r"""
 class ImageLimits {
     static let maximumPixelBytes = 64 * 1024 * 1024
