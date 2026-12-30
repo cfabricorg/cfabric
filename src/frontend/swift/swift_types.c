@@ -315,6 +315,10 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "Float")) return SW_TYPE_FLOAT;
     if (p->imports_foundation && !strcmp(name, "CFTimeInterval")) return SW_TYPE_DOUBLE;
     if (!strcmp(name, "Double") || (p->imports_graphics && !strcmp(name, "CGFloat"))) return SW_TYPE_DOUBLE;
+    if (cf_target_darwin() && (p->imports_foundation || p->imports_darwin)) {
+        if (!strcmp(name, "pid_t")) return sw_type_intern(p, SW_T_INT32, 0, 0);
+        if (!strcmp(name, "mode_t")) return sw_type_intern(p, SW_T_UINT16, 0, 0);
+    }
     if (!strcmp(name, "UInt16")) return sw_type_intern(p, SW_T_UINT16, 0, 0);
     if (!strcmp(name, "UInt8")) return sw_type_intern(p, SW_T_UINT8, 0, 0);
     if (!strcmp(name, "Duration")) return sw_type_intern(p, SW_T_DURATION, 0, 0);

@@ -169,13 +169,14 @@ SwVal sw_pointer_member(SwiftParser *p, SwVal value, const char *name, int line)
 }
 
 int sw_posix_primary(SwiftParser *p, const char *name, SwVal *out, int line) {
-#if defined(__APPLE__)
+    /* Darwin ABI values. The host may have different open flags and
+     * errno numbers, or no POSIX headers at all. */
     static const struct { const char *name; int value; } constants[] = {
-        {"O_CREAT", O_CREAT}, {"O_RDWR", O_RDWR}, {"O_RDONLY", O_RDONLY}, {"O_WRONLY", O_WRONLY},
-        {"O_CLOEXEC", O_CLOEXEC}, {"O_NOFOLLOW", O_NOFOLLOW}, {"O_EXCL", O_EXCL},
-        {"LOCK_EX", LOCK_EX}, {"LOCK_SH", LOCK_SH}, {"LOCK_NB", LOCK_NB}, {"LOCK_UN", LOCK_UN},
-        {"EINVAL", EINVAL}, {"ELOOP", ELOOP}, {"EINTR", EINTR}, {"EAGAIN", EAGAIN},
-        {"EWOULDBLOCK", EWOULDBLOCK}, {"IFF_UP", IFF_UP}, {"IFF_LOOPBACK", IFF_LOOPBACK}, {"AF_INET", AF_INET}
+        {"O_CREAT", 0x0200}, {"O_RDWR", 2}, {"O_RDONLY", 0}, {"O_WRONLY", 1},
+        {"O_CLOEXEC", 0x01000000}, {"O_NOFOLLOW", 0x0100}, {"O_EXCL", 0x0800},
+        {"LOCK_EX", 2}, {"LOCK_SH", 1}, {"LOCK_NB", 4}, {"LOCK_UN", 8},
+        {"EINVAL", 22}, {"ELOOP", 62}, {"EINTR", 4}, {"EAGAIN", 35},
+        {"EWOULDBLOCK", 35}, {"IFF_UP", 1}, {"IFF_LOOPBACK", 8}, {"AF_INET", 2}
     };
     if (!(p->imports_foundation || p->imports_darwin) || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG)) return 0;
     int create = !strcmp(name, "open"), close_fd = !strcmp(name, "close"), lock = !strcmp(name, "flock");
@@ -263,10 +264,6 @@ int sw_posix_primary(SwiftParser *p, const char *name, SwVal *out, int line) {
     sw_expect_sym(p, ")");
     *out = (SwVal){.type = type, .n = 1, .w = {sw_actor_norm(result, 32, false)}};
     return 1;
-#else
-    (void)p; (void)name; (void)out; (void)line;
-    return 0;
-#endif
 }
 
 SwVal sw_lstat(SwiftParser *p, int line) {
