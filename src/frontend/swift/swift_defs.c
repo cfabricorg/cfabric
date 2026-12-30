@@ -6602,6 +6602,29 @@ static int sw_weak_property(SwiftParser *p) {
 
 static int sw_declaration_metadata(SwiftParser *p);
 
+static int sw_unavailable_method(SwiftParser *p) {
+    if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "@")) return 0;
+    SwLexer look = p->lex;
+    const char *prefix[] = {"available", "(", "*", ",", "unavailable"};
+    for (unsigned i = 0; i < sizeof(prefix) / sizeof(prefix[0]); i++) {
+        sw_next(&look);
+        if (look.t.kind != (i == 0 || i == 4 ? SW_ID : SW_SYM) || strcmp(look.t.text, prefix[i])) return 0;
+    }
+    p->lex = look;
+    sw_next(&p->lex);
+    if (sw_accept_sym(p, ",")) {
+        sw_expect_word(p, "message");
+        sw_expect_sym(p, ":");
+        if (p->lex.t.kind != SW_STR || p->lex.t.interp) sw_die(look.line, "expected availability message");
+        sw_next(&p->lex);
+    }
+    sw_expect_sym(p, ")");
+    sw_access_modifier(p);
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
+        sw_die(look.line, "expected an unavailable instance method");
+    return 1;
+}
+
 static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     *isolated = cd->main_actor;
     int ignored = 0;
@@ -6876,6 +6899,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;
+        int unavailable = sw_unavailable_method(p);
         int setter = sw_class_access(p, cd, &isolated);
         if (extension && (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "subscript") &&
@@ -7061,6 +7085,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             sw_reserve_class_method(cd, mline);
             SwFunc *method = &cd->methods[cd->nmethods++];
             sw_defer_class_member(p, method, mname, mline);
+            method->unavailable = unavailable;
             if (action) {
                 if (method->is_generic || g_cf.core_count >= MAX_CORES)
                     sw_die(mline, "cannot register @objc method '%s'", mname);
@@ -8607,6 +8632,7 @@ void sw_class_functions(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;
+        (void)sw_unavailable_method(p);
         sw_class_access(p, cd, &isolated);
         (void)sw_weak_property(p);
         (void)sw_objc_action(p, cd);

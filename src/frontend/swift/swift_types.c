@@ -2298,7 +2298,7 @@ int sw_class_field_index(SwClass *cd, const char *name) {
 
 int sw_class_method_index(SwClass *cd, const char *name) {
     for (int i = 0; i < cd->nmethods; i++)
-        if (!strcmp(cd->methods[i].name, name)) return i;
+        if (!cd->methods[i].unavailable && !strcmp(cd->methods[i].name, name)) return i;
     return -1;
 }
 

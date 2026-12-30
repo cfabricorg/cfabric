@@ -966,7 +966,7 @@ static SwFunc *sw_select_method(SwiftParser *p, SwFunc *methods, char (*names)[1
     int score = 0, tied = 0, candidates = 0;
     for (int i = 0; i < count; i++) {
         SwFunc *m = &methods[i];
-        if (m->is_getter || strcmp(first->name, m->name)) continue;
+        if (m->unavailable || m->is_getter || strcmp(first->name, m->name)) continue;
         if (methods == p->builtin_methods &&
             !sw_builtin_visible(p, i, p->builtin_method_owner[first - methods], line)) continue;
         char (*expected)[48] = names[i];

@@ -11716,6 +11716,18 @@ def check_enum_capacity():
 
 
 def check_package_access():
+    unavail = r"""
+open class Receiver {
+    @available(*, unavailable, message: "Use receive instead")
+    open func old(_ code: Int) -> Int { return code + 1 }
+    open func receive(_ code: Int) -> Int { return code }
+}
+print(Receiver().receive(42))
+"""
+    r = compiler("--lang=swift", "-e", unavail)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", unavail.replace("receive(42)", "old(42)"))
+    assert r.returncode != 0 and "no member 'old'" in r.stderr, r.stderr
     source = """package struct Tool {
     package static let limit = 64
     package var count: Int

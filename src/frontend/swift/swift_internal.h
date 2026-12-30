@@ -147,7 +147,7 @@ typedef struct {
     char name[SW_FUNCTION_NAME_SIZE];
     unsigned core;
     int is_extern;
-    int is_getter, is_setter, main_actor, nonisolated, variadic;
+    int is_getter, is_setter, main_actor, nonisolated, variadic, unavailable;
     unsigned setter_core;
     int private_set, setter_file;
     int isolated_owner;
