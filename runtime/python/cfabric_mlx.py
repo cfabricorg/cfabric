@@ -3,6 +3,8 @@ from hashlib import sha256
 from pathlib import Path
 import re
 import subprocess
+from statistics import median
+from time import perf_counter_ns
 
 import mlx.core as mx
 
@@ -12,7 +14,11 @@ _TYPES = {"f32": mx.float32, "f16": mx.float16, "bf16": mx.bfloat16,
 
 def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True,
                    simdgroup_matrix=False, config=None, module_dirs=(), cache_dir=None):
-    """Compile with Chapel settings and an optional shared Metal source cache."""
+    """Compile a grid. cooperative="tune" times schedules once per dense shape.
+
+    simdgroup_matrix=True permits matrix candidates on compatible devices.
+    Tuning synchronizes MLX and allows different FP32 reduction orders.
+    """
     flags = []
     if cache_dir is not None:
         flags.append("--gpu-cache=" + str(cache_dir))
@@ -42,6 +48,7 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
     matrix = re.search(r"^// cf_matrix (\w+) (\w+) (\w+) (\w+)$", metal, re.M)
     if bool(matrix_grid) != bool(matrix):
         raise ValueError("incomplete matrix grid metadata")
+    vector_source = metal
     if simdgroup_matrix:
         if not (cooperative and matrix and "// cf_simdgroup_matrix 8 8 8\n" in metal):
             raise ValueError("simdgroup_matrix requires a cooperative dense matrix grid")
@@ -89,18 +96,29 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
                 slots.append("0")
                 slots.extend(f"{key}_strides[{i}]" for i in range(len(axes)))
     packed = ", ".join(f"(uint64_t){slot}" for slot in slots)
-    width = "threads_per_simdgroup" if lanes > 1 else "1"
-    body = f"""
-        uint64_t args[] = {{ {packed} }};
-        {helper[1]}(args, thread_position_in_grid.x, threads_per_grid.x,
-                   threads_per_threadgroup.x, {width});
-    """
-    digest = sha256((metal + body).encode()).hexdigest()[:16]
-    kernel = mx.fast.metal_kernel(
-        name="chapel_" + digest, input_names=[key for key, _, _ in inputs],
-        output_names=["result"], ensure_row_contiguous=dense,
-        header="#define CFABRIC_MLX 1\n" + metal + "\n#undef CFABRIC_MLX\n",
-        source=body)
+    def register(width, header):
+        body = f"""
+            uint64_t args[] = {{ {packed} }};
+            {helper[1]}(args, thread_position_in_grid.x, threads_per_grid.x,
+                       threads_per_threadgroup.x, {width});
+        """
+        digest = sha256((header + body).encode()).hexdigest()[:16]
+        return mx.fast.metal_kernel(
+            name="chapel_" + digest, input_names=[key for key, _, _ in inputs],
+            output_names=["result"], ensure_row_contiguous=dense,
+            header="#define CFABRIC_MLX 1\n" + header + "\n#undef CFABRIC_MLX\n",
+            source=body)
+
+    tuning = cooperative == "tune"
+    if tuning and (not dense or not tile or lanes != 32):
+        raise ValueError("Metal tuning requires a dense tiled projection")
+    default = "matrix" if simdgroup_matrix else "vector" if lanes > 1 else "thread"
+    kernels = {default: register("threads_per_simdgroup" if lanes > 1 else "1", metal)}
+    if tuning:
+        kernels["thread"] = register("1", vector_source)
+        if simdgroup_matrix:
+            kernels["vector"] = register("threads_per_simdgroup", vector_source)
+    schedules, timings = {}, {}
 
     def launch(*tensors):
         if len(tensors) != len(inputs):
@@ -121,24 +139,60 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
         # A zero-length dot can still have a bias or residual to add.
         if 0 in shape or (matrix and not sizes[cols] and len(inputs) == 2):
             return mx.zeros(shape, dtype=outputs[0])
-        groups = rows
-        if simdgroup_matrix and sizes[batch] >= 8 and rows % 8 == 0 and sizes[cols] % 8 == 0:
-            tiles16 = (rows // 16) * (sizes[batch] // 16)
-            if rows % 16 == 0 and sizes[batch] % 16 == 0 and tiles16 >= 64:
-                groups = tiles16
-            elif (rows % 16 == 0 and sizes[batch] % 16 == 0 and
-                  (rows // 16) * (sizes[batch] // 8) >= 64):
-                groups = (rows // 16) * (sizes[batch] // 8)
-            else:
-                groups = (rows // 8) * (sizes[batch] // 8)
-        elif tile and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0:
-            groups //= int(tile[1])
-            if matrix:
-                # Supply more independent blocks for narrow projections.
-                groups *= min((sizes[batch] + 3) // 4, max(1, 1024 // groups))
-        threads = min(groups, (2**32 - 1) // lanes) * lanes
-        return kernel(inputs=list(tensors), grid=(threads, 1, 1),
-                      threadgroup=(min(threads, 128), 1, 1),
-                      output_shapes=[shape], output_dtypes=outputs)[0]
+        eligible = (simdgroup_matrix and sizes[batch] >= 8 and rows % 8 == 0
+                    and sizes[cols] > 0 and sizes[cols] % 8 == 0)
 
+        def run(mode):
+            groups = rows
+            if mode == "matrix" and eligible:
+                tiles16 = (rows // 16) * (sizes[batch] // 16)
+                if rows % 16 == 0 and sizes[batch] % 16 == 0 and tiles16 >= 64:
+                    groups = tiles16
+                elif (rows % 16 == 0 and sizes[batch] % 16 == 0 and
+                      (rows // 16) * (sizes[batch] // 8) >= 64):
+                    groups = (rows // 16) * (sizes[batch] // 8)
+                else:
+                    groups = (rows // 8) * (sizes[batch] // 8)
+            elif mode != "thread" and tile and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0:
+                groups //= int(tile[1])
+                if matrix:
+                    # Supply more independent blocks for narrow projections.
+                    groups *= min((sizes[batch] + 3) // 4, max(1, 1024 // groups))
+            width = 1 if mode == "thread" else lanes
+            threads = min(groups, (2**32 - 1) // width) * width
+            return kernels[mode](inputs=list(tensors), grid=(threads, 1, 1),
+                          threadgroup=(min(threads, 128), 1, 1),
+                          output_shapes=[shape], output_dtypes=outputs)[0]
+
+        if not tuning:
+            return run(default)
+        key = tuple(x.shape for x in tensors)
+        if key not in schedules:
+            # Warm the kernels and reject candidates that disagree with
+            # the ordinary vector path before timing alternating batches.
+            base = "vector"
+            ref = run(base)
+            mx.eval(ref)
+            samples = {base: []}
+            for mode in kernels:
+                if mode == base or (mode == "matrix" and not eligible):
+                    continue
+                if mx.allclose(run(mode), ref, atol=1e-3, rtol=1e-4).item():
+                    samples[mode] = []
+            modes = list(samples)
+            for trial in range(7):
+                for mode in modes:
+                    start = perf_counter_ns()
+                    mx.eval(*(run(mode) for _ in range(8)))
+                    samples[mode].append(perf_counter_ns() - start)
+                modes = modes[1:] + modes[:1]
+            timings[key] = {mode: median(values) / 8000 for mode, values in samples.items()}
+            winner = min(samples, key=timings[key].get)
+            # Avoid changing schedule for a noisy or marginal win.
+            wins = sum(a < b for a, b in zip(samples[winner], samples[base]))
+            schedules[key] = winner if wins >= 6 else base
+        return run(schedules[key])
+
+    launch.timings_us = timings
+    launch.schedules = schedules
     return launch
