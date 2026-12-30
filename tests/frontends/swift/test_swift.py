@@ -3389,6 +3389,16 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    step = r"""
+final class Line {
+    static let step: UInt64 = 1 << 40
+    static let high: UInt64 = 1 << 63
+    static let low: UInt64 = 9223372036854775808 >> 62
+}
+print(Line.step == 1099511627776, Line.high == 9223372036854775808, Line.low == 2)
+"""
+    r = compiler("--lang=swift", "-e", step)
+    assert r.returncode == 0 and r.stdout == "true true true\n", (r.stdout, r.stderr)
     marks = r"""
 final class Line {
     private var values: [Mark] = []

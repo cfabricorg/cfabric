@@ -1062,6 +1062,22 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             if (depth) sw_next(&p->lex);
         }
     }
+    if ((literal.kind == SW_INT || literal.kind == SW_UINT) && type >= 0 &&
+        p->types[type].kind == SW_T_UINT64 && !minus) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && (!strcmp(look.t.text, "<") || !strcmp(look.t.text, ">")) &&
+            look.src[look.pos] == look.t.text[0]) {
+            int left = look.t.text[0] == '<';
+            look.pos++;
+            sw_next(&look);
+            if (look.t.kind != SW_INT) sw_die(look.line, "expected literal shift count");
+            uint64_t bits = literal.value;
+            uint64_t count = look.t.value;
+            literal.value = count >= 64 ? 0 : left ? bits << count : bits >> count;
+            p->lex = look;
+        }
+    }
     if (array && literal.kind == SW_STATIC_INIT && (annotation >= 0 || deferred_array) && !bare) {
         SwLexer end = p->lex;
         sw_next(&p->lex);
