@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 os.environ.setdefault("CFPKG_OFFLINE", "1")
@@ -6894,6 +6895,17 @@ def test_frameworks():
 
 
 def main():
+    args = sys.argv[1:]
+    keep_going = False
+    for arg in args:
+        if arg == "--keep-going":
+            keep_going = True
+        elif arg in ("-h", "--help"):
+            print("usage: test_cfpkg.py [--keep-going]")
+            return 0
+        else:
+            print(f"unknown argument: {arg}", file=sys.stderr)
+            return 2
     if not CFPKG.is_file():
         print(f"missing cfpkg binary: {CFPKG} (run: make cfpkg)", file=sys.stderr)
         return 1
@@ -7013,10 +7025,26 @@ def main():
         test_polyglot_native_package,
         test_cfabric_override_and_run_args,
     ]
+    passed = []
+    failed = []
     for test in tests:
-        test()
+        try:
+            test()
+        except Exception as exc:
+            if not keep_going:
+                raise
+            traceback.print_exc()
+            print(f"FAIL - {test.__name__}: {exc}")
+            failed.append(test.__name__)
+            continue
         print(f"ok - {test.__name__}")
-    print(f"cfpkg tests: {len(tests)} passed")
+        passed.append(test.__name__)
+    if failed:
+        print(f"cfpkg tests: {len(passed)} passed, {len(failed)} failed")
+        for name in failed:
+            print(f"  FAIL {name}")
+        return 1
+    print(f"cfpkg tests: {len(passed)} passed")
     return 0
 
 
