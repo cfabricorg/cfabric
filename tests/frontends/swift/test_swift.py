@@ -3381,6 +3381,19 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    style = r"""
+struct Style {
+    let flag: Bool
+    static let empty = Style(flag: false)
+}
+final class View {
+    var style: Style = .empty
+}
+let view = View()
+print(view.style.flag)
+"""
+    r = compiler("--lang=swift", "-e", style)
+    assert r.returncode == 0 and r.stdout == "false\n", (r.stdout, r.stderr)
     retry = r"""
 final class Search {
     static let interval: UInt64 = 500_000_000
