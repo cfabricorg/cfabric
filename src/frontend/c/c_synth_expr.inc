@@ -1,6 +1,15 @@
 /* ============================================================================
  * Expression & LValue Synthesis
  * ============================================================================ */
+/* x86-64-v3 includes F16C. Avoid assuming it from AVX alone, including
+ * when emitting JIT code for a native CPU with unknown half support. */
+static bool x64_target_f16c(void) {
+    if (g_cf.target_arch != ARCH_X64 || !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_HOSTED_EXE)))
+        return false;
+    const char *cpu = cf_safe_getenv("CF_X64_CPU");
+    return cpu && !strcmp(cpu, "v3") && !cf_safe_getenv("CF_X64_NO_AVX");
+}
+
 static ExprVal synth_expr(void);
 static ExprVal synth_assign(void);
 static ExprVal synth_unary(LVal *assignment);
@@ -3705,8 +3714,8 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
                 return (ExprVal){typed_libcall("cf_metal_from_f16", fp, &a, 1), fp};
             if (g_cf.target_arch == ARCH_HIP)
                 return (ExprVal){typed_libcall("cf_hip_from_f16", fp, &a, 1), fp};
-            if (g_cf.target_arch != ARCH_ARM64)
-                cf_die((int)line, "FP16 conversion requires ARM64, HIP, Metal or CUDA");
+            if (g_cf.target_arch != ARCH_ARM64 && !x64_target_f16c())
+                cf_die((int)line, "FP16 conversion requires ARM64, x64 v3, HIP, Metal or CUDA");
             return (ExprVal){emit_node(OP_F16_F32, FLAG_PURE | FLAG_FLOAT | FLAG_F32, 0,
                                        a.wire, WIRE_NONE, WIRE_NONE, 0), fp};
         }

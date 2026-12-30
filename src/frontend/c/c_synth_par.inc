@@ -3317,7 +3317,7 @@ static bool match_packed_input(TokRange r, CfStr iv, LocalVar *iv_loc, SimdRow *
     if (r.e - r.s < 7 || t[0].kind != TOK_IDENT || t[1].kind != TOK_LPAREN ||
         g_cf.tokens[r.e - 1].kind != TOK_RPAREN) return false;
     row->fp16 = cf_str_eq(tok_name(t), CF_STR_LIT("__builtin_cfabric_fp16"));
-    if (row->fp16 ? g_cf.target_arch != ARCH_ARM64 :
+    if (row->fp16 ? (g_cf.target_arch != ARCH_ARM64 && !x64_target_f16c()) :
         !cf_str_eq(tok_name(t), CF_STR_LIT("__builtin_cfabric_bf16"))) return false;
     if (t[2].kind != TOK_IDENT ||
         !match_row_index((TokRange){r.s + 2, r.e - 1}, iv, iv_loc, row)) return false;

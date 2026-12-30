@@ -3869,6 +3869,27 @@ static void emit_one_core_x64(IPCore *core) {
             store_xvec(n, xd);
             break;
         }
+        case OP_F16_F32:
+        case OP_VF16_F32: {
+            /* F16C widens the low four words. For the upper half,
+             * preserve the original source for any other consumers. */
+            int xd = dst_xfp(n, 0), xs;
+            if (n->op == OP_F16_F32) {
+                int bits = load_xint(n->in0, X_RAX);
+                vex128(1, 1, xd, -1, bits, false); eb(0x6E); modrm_rr(xd, bits); /* vmovd */
+                xs = xd;
+            } else {
+                xs = load_xvec(n->in0, 0);
+                if (n->imm) {
+                    vex128(1, 0, xd, xs, xs, false); eb(0x12); modrm_rr(xd, xs); /* vmovhlps */
+                    xs = xd;
+                }
+            }
+            vex128(2, 1, xd, -1, xs, false); eb(0x13); modrm_rr(xd, xs); /* vcvtph2ps */
+            if (n->op == OP_F16_F32) store_xfp(n, xd);
+            else store_xvec(n, xd);
+            break;
+        }
         case OP_VBF16_F32: {
             /* Interleave zero low words with the BF16 high words (SSE2). */
             int xs = load_xvec(n->in0, 0);
