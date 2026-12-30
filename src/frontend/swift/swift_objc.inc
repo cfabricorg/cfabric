@@ -3136,12 +3136,38 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
     sw_batch_boundary();
 }
 
+/* An NSView has private ivars before our Swift fields. Use the runtime's
+ * offset, and keep the native receiver in the first word of the Swift state. */
+static uint16_t sw_view_state(SwiftParser *p, SwClass *cd, uint16_t obj) {
+    uint16_t offset = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(cd->objc_class_off),
+                              WIRE_NONE, WIRE_NONE, 8);
+    return sw_node(OP_ADD, FLAG_PURE, 0, obj, offset, WIRE_NONE, 0);
+}
+
+static void sw_emit_view_dealloc(SwiftParser *p, SwClass *cd) {
+    IPCore *core = sw_url_entry(p, cd->view_dealloc, 2, TY_VOID);
+    snprintf(core->name, sizeof(core->name), "__swift_view_dealloc_%u", cd->view_dealloc);
+    uint16_t obj = sw_read_slot(0);
+    uint16_t state = sw_view_state(p, cd, obj);
+    sw_call_raw(p, cd->deinit.core, &state, 1, cd->init.body_line);
+    uint16_t parent = sw_objc_lookup(p, "objc_getClass", "NSView");
+    uint16_t super = sw_stack_buffer(p, 16);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), super, WIRE_NONE, obj, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), super, WIRE_NONE, parent, 8);
+    uint16_t args[] = {super, sw_read_slot(1)};
+    sw_call_import(p, cf_objc_extern("objc_msgSendSuper", 'v', "*@"), args, 2);
+    sw_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    sw_batch_boundary();
+}
+
 void sw_emit_url_callbacks(SwiftParser *p) {
     IPCore *saved = p->core;
     if (p->redirect_completion) sw_emit_redirect(p, NULL);
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
         sw_emit_actions(p, cd);
+        if (cd->view_dealloc) sw_emit_view_dealloc(p, cd);
         if (cd->redirect_core) sw_emit_redirect(p, cd);
         if (!cd->url_callbacks) continue;
         for (int j = 0; j < 5; j++) sw_url_callback(p, cd, j);
@@ -4157,6 +4183,55 @@ static uint16_t sw_view_frame(SwiftParser *p, uint16_t obj, SwVal frame, int lin
     return sw_objc_send(p, "NSView", "initWithFrame:", obj, args, 4);
 }
 
+uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
+    sw_view_isolation(p, line);
+    uint16_t slot = sw_glob_addr(cd->objc_class_off);
+    uint16_t cls = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+    uint32_t ready = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, cls, WIRE_NONE, WIRE_NONE, ready);
+    sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+    char name[96], encoding[32];
+    snprintf(name, sizeof(name), "CFabricView_%d_%s", cd->type_id, cd->name);
+    snprintf(encoding, sizeof(encoding), "[%dQ]", cd->total_nvals);
+    uint16_t parent = sw_objc_lookup(p, "objc_getClass", "NSView");
+    uint16_t args[] = {parent, sw_url_cstring(name), sw_const(0)};
+    cls = sw_call_import(p, cf_objc_extern("objc_allocateClassPair", '@', "@*Q"), args, 3);
+    sw_require_objc(cls, line);
+    uint16_t ivar[] = {cls, sw_url_cstring("_cfSwiftState"), sw_const(cd->total_nvals * 8),
+                       sw_const(3), sw_url_cstring(encoding)};
+    sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
+    uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->view_dealloc);
+    uint16_t method[] = {cls, sw_objc_lookup(p, "sel_registerName", "dealloc"), imp, sw_url_cstring("v@:")};
+    sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
+    sw_call_import(p, cf_objc_extern("objc_registerClassPair", 'v', "@"), &cls, 1);
+    uint16_t field = sw_call_import(p, cf_objc_extern("class_getInstanceVariable", '@', "@*"), ivar, 2);
+    sw_require_objc(field, line);
+    uint16_t offset = sw_call_import(p, cf_objc_extern("ivar_getOffset", 'q', "@"), &field, 1);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, offset, 8);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, cls, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+    cls = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    sw_require_objc(obj, line);
+    uint16_t state = sw_view_state(p, cd, obj);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), state, WIRE_NONE, obj, 0);
+    return state;
+}
+
+void sw_view_super_init(SwiftParser *p, int line) {
+    sw_expect_word(p, "super");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "init");
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "frame");
+    SwVal frame = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    (void)sw_accept_sym(p, ";");
+    uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(0), WIRE_NONE, WIRE_NONE, 0);
+    uint16_t result = sw_view_frame(p, obj, frame, line);
+    sw_require_objc(sw_compare(CC_EQ, obj, result), line);
+}
+
 static SwVal sw_view_init(SwiftParser *p, int line) {
     sw_view_isolation(p, line);
     sw_expect_sym(p, "(");
@@ -4186,8 +4261,10 @@ static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int
     SwVal point = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "CGPoint"), line);
     sw_expect_sym(p, ")");
     uint16_t args[] = {sw_double_bits(p, point.w[0], 1), sw_double_bits(p, point.w[1], 1)};
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t hit = sw_objc_send(p, "NSView", "hitTest:", obj, args, 2);
     sw_objc_reference(p, hit, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSView"));
     SwVal result = {.type = type, .n = 2, .w = {sw_compare(CC_NE, hit, sw_const(0)), hit}};
     sw_owned_result(p, result, line);

@@ -436,7 +436,7 @@ typedef struct {
     char name[48];
     int main_actor, observable, url_protocol, nsobject, nonisolated_deinit;
     uint32_t objc_class_off;
-    unsigned url_callbacks, redirect_core;
+    unsigned url_callbacks, redirect_core, view_dealloc;
     unsigned objc_actions[SW_MAX_CLASS_METHODS];
     int redirect_method;
     int url_line;
@@ -1260,6 +1260,8 @@ SwVal sw_parse_double(SwiftParser *p, SwVal text, int line);
 uint16_t sw_c_string_argument(SwiftParser *p, SwVal value, int line);
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line);
 uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams);
+uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line);
+void sw_view_super_init(SwiftParser *p, int line);
 uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line);
 void sw_objc_reference(SwiftParser *p, uint16_t object, int retain);
 void sw_texture_descriptor_set(SwiftParser *p, SwVal target, const char *name, int line);

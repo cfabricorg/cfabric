@@ -5240,6 +5240,31 @@ print(view.isHidden, view.hitTest(CGPoint(x: 4, y: 5)) != nil, view.hitTest(CGPo
 """
             r = compiler("--lang=swift", "-e", view)
             assert r.returncode == 0 and r.stdout == "false true true\n", (r.stdout, r.stderr)
+            subclass = r"""
+import AppKit
+typealias ViewBase = NSView
+@MainActor final class Surface: ViewBase {
+    var count = 3
+    override init(frame rect: CGRect) {
+        super.init(frame: rect)
+        count = count + 1
+    }
+    deinit { print("released") }
+}
+enum Test { @MainActor static func runView() {
+    let frame = CGRect(origin: CGPoint(x: 2, y: 3), size: CGSize(width: 16, height: 8))
+    let view = Surface(frame: frame)
+    print(view.count, view.isHidden, view.hitTest(CGPoint(x: 4, y: 5)) != nil)
+} }
+Test.runView()
+Test.runView()
+"""
+            r = compiler("-o", exe, "--lang=swift", "-e", subclass)
+            assert r.returncode == 0, r.stderr
+            output = subprocess.check_output([exe], text=True, timeout=15)
+            assert output == "4 false true\nreleased\n" * 2, output
+            r = compiler("--lang=swift", "-e", subclass.replace("super.init(frame: rect)", ""))
+            assert r.returncode != 0 and "super" in r.stderr, r.stderr
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

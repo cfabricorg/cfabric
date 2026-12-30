@@ -13,6 +13,7 @@ static void sw_ref_lock(SwiftParser *p, uint16_t obj, int off, int lock, int lin
 
 SwVal sw_load_weak(SwiftParser *p, int type, uint16_t obj, int line) {
     SwClass *cd = &p->classes[p->types[type].ref];
+    if (cd->view_dealloc) sw_die(line, "weak NSView captures require native weak storage");
     if (cd->url_protocol) {
         CType ptr = {.base = TY_VOID, .ptr_depth = 1};
         uint16_t native = sw_extern_call(p, "objc_loadWeakRetained", ptr, &obj, 1, &ptr, line);
@@ -43,7 +44,7 @@ static void sw_ref_change(SwiftParser *p, SwClass *cd, uint16_t obj, int retain,
     }
     uint32_t done = cf_new_label(line);
     sw_node(OP_BRZ, 0, 0, obj, WIRE_NONE, WIRE_NONE, done);
-    if (cd->url_protocol) {
+    if (cd->url_protocol || cd->view_dealloc) {
         uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, 0);
         sw_objc_reference(p, native, retain);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);

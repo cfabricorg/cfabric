@@ -5765,11 +5765,11 @@ void sw_resolve_reference_fields(SwiftParser *p) {
         SwClass *cd = &p->classes[i];
         sw_resolve_saved_fields(p, cd->type_id, cd->fields, cd->deferred_fields, cd->nfields);
         /* Reserve the NSObject header or URLProtocol native receiver. */
-        cd->total_nvals = cd->nsobject || cd->url_protocol;
-        if (cd->nsobject || cd->url_protocol) {
+        cd->total_nvals = cd->nsobject || cd->url_protocol || cd->view_dealloc;
+        if (cd->nsobject || cd->url_protocol || cd->view_dealloc) {
             char slot[48];
             snprintf(slot, sizeof(slot), "__cf_sw_objc_class_%d", cd->type_id);
-            cd->objc_class_off = sw_global_alloc(p, slot, cd->url_protocol ? 16 : 8, 8, (CType){.base = TY_I64});
+            cd->objc_class_off = sw_global_alloc(p, slot, cd->url_protocol || cd->view_dealloc ? 16 : 8, 8, (CType){.base = TY_I64});
         }
         for (int j = 0; j < cd->nfields; j++) {
             if (cd->fields[j].nonisolated) {
@@ -5780,7 +5780,7 @@ void sw_resolve_reference_fields(SwiftParser *p) {
             if (cd->fields[j].is_weak) {
                 int type = cd->fields[j].type;
                 int inner = sw_is_optional(p, type) ? p->types[type].inner : -1;
-                if (!sw_is_class(p, inner) || p->classes[p->types[inner].ref].nsobject ||
+                if (!sw_is_class(p, inner) || p->classes[p->types[inner].ref].nsobject || p->classes[p->types[inner].ref].view_dealloc ||
                     p->classes[p->types[inner].ref].url_protocol)
                     sw_die(cd->deferred_fields[j].t.line, "weak requires an optional native Swift class");
             }
@@ -5798,7 +5798,7 @@ void sw_resolve_reference_fields(SwiftParser *p) {
         for (int i = 0; i < p->class_count; i++) {
             SwClass *cd = &p->classes[i];
             if (cd->deinit.name[0]) continue;
-            int managed = cd->nsobject || cd->url_protocol || p->track_uniqueness;
+            int managed = cd->nsobject || cd->url_protocol || cd->view_dealloc || p->track_uniqueness;
             for (int j = 0; !managed && j < cd->nfields; j++)
                 managed = sw_managed_type(p, cd->fields[j].type);
             if (!managed) continue;
@@ -6127,6 +6127,11 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         }
     }
     int setter = sw_member_access(p);
+    if (cd->view_dealloc && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "override")) {
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init"))
+            sw_die(p->lex.line, "unsupported NSView override '%s'", p->lex.t.text);
+    }
     if (explicit_actor && (p->lex.t.kind != SW_ID ||
         (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "init"))))
         sw_die(p->lex.line, "expected a method, initializer or static member after @MainActor");
@@ -6256,6 +6261,14 @@ void sw_class_def(SwiftParser *p) {
     cd->type_id = sw_type_intern(p, SW_T_CLASS, idx, 0);
     p->class_count++;
     if (sw_accept_sym(p, ":")) {
+        int base = p->imports_appkit && p->lex.t.kind == SW_ID ? sw_named_type(p, p->lex.t.text) : -1;
+        if (base >= 0 && p->types[base].kind == SW_T_NS_VIEW) {
+            if (g_cf.target_arch != ARCH_ARM64 || !cd->main_actor || (g_cf.cli_flags & CLI_VERILOG))
+                sw_die(line, "NSView subclasses require @MainActor on Apple Silicon");
+            if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many NSView subclasses");
+            cd->view_dealloc = g_cf.core_count++;
+            p->has_deinit = 1;
+        }
         cd->url_protocol = p->imports_foundation && p->lex.t.kind == SW_ID &&
                            !strcmp(p->lex.t.text, "URLProtocol") && !sw_class_find(p, "URLProtocol");
         cd->nsobject = p->imports_foundation && p->lex.t.kind == SW_ID &&
@@ -6266,12 +6279,13 @@ void sw_class_def(SwiftParser *p) {
             p->has_deinit = 1;
         }
         if (cd->url_protocol) p->has_deinit = 1;
-        int superclass = cd->url_protocol || cd->nsobject;
+        int superclass = cd->url_protocol || cd->nsobject || cd->view_dealloc;
         if (superclass) sw_next(&p->lex);
         if (!superclass || sw_accept_sym(p, ","))
             sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
     }
     sw_class_members(p, cd, 0);
+    if (cd->view_dealloc && !cd->has_init) sw_die(line, "NSView subclass requires init(frame:)");
     if (!cd->has_init && cd->default_mask != (cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1))
         sw_die(line, "class '%s' requires an explicit init", cd->name);
 }
@@ -7793,7 +7807,14 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         p->class_init_mask_slot = sw_new_slot(core);
         sw_write_slot(p->class_init_mask_slot, sw_const(cd->default_mask));
     }
-    if (f->is_convenience) {
+    if (cd->view_dealloc && p->class_init_core) {
+        if (f->is_failable || f->is_convenience || f->is_generic || nparams != 1 ||
+            ptypes[0] != sw_named_type(p, "CGRect") || p->types[f->ret_type].kind == SW_T_EFFECT_RESULT)
+            sw_die(line, "expected NSView frame initializer");
+        sw_expect_sym(p, "{");
+        sw_view_super_init(p, line);
+        sw_block_contents(p, 0, line);
+    } else if (f->is_convenience) {
         sw_convenience_block(p, cd, line);
     } else if (f->is_getter && !f->setter_core && p->types[f->ret_type].kind != SW_T_EFFECT_RESULT) {
         SwLexer look = p->lex;

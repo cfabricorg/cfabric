@@ -5038,7 +5038,7 @@ SwVal sw_primary(SwiftParser *p) {
             int type = optional ? p->types[ref.type].inner : ref.type;
             if (!sw_is_class(p, type)) sw_die(line, "uniqueness requires a class reference");
             SwClass *cd = &p->classes[p->types[type].ref];
-            if (cd->nsobject || !cd->deinit.name[0])
+            if (cd->nsobject || cd->view_dealloc || cd->url_protocol || !cd->deinit.name[0])
                 return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(0)}};
             uint16_t object = ref.w[optional];
             unsigned slot = sw_new_slot(p->core);
@@ -9331,6 +9331,11 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 continue;
             }
             int mi = sw_class_method_index(cd, field);
+            if (mi < 0 && cd->view_dealloc) {
+                uint16_t receiver = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
+                v = sw_view_member(p, receiver, field, line);
+                continue;
+            }
             if (mi < 0 && cd->nsobject && (!strcmp(field, "responds") || !strcmp(field, "performSelector"))) {
                 int responds = !strcmp(field, "responds");
                 sw_expect_sym(p, "(");
