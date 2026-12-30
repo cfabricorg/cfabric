@@ -4938,6 +4938,9 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_display_link(p, tok.text, line);
         if (p->imports_quartzcore && !strcmp(tok.text, "CATransaction") && !sw_find_var(p, tok.text))
             return sw_ca_transaction(p, line);
+        if (p->imports_foundation && cf_target_darwin() && (!strcmp(tok.text, "NSKeyedArchiver") ||
+            !strcmp(tok.text, "NSKeyedUnarchiver")) && !sw_find_var(p, tok.text))
+            return sw_coder_init(p, tok.text, line);
         if (p->imports_appkit && !strcmp(tok.text, "NSView") && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             return sw_view_init(p, line);
@@ -7831,6 +7834,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 uint16_t string = sw_objc_send(p, NULL, "string", v.w[0], NULL, 0);
                 v = sw_nsstring_copy(p, string, SW_TYPE_STRING, line);
             } else sw_die(line, "unknown NSAttributedString member '%s'", field);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_CODER) {
+            v = sw_coder_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_VIEW) {

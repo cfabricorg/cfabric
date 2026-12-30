@@ -285,6 +285,11 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_DATE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "TimeInterval")) return SW_TYPE_DOUBLE;
     if (p->imports_appkit && !strcmp(name, "NSView")) return sw_type_intern(p, SW_T_NS_VIEW, 0, 0);
+    if (p->imports_foundation && cf_target_darwin()) {
+        if (!strcmp(name, "NSCoder")) return sw_type_intern(p, SW_T_NS_CODER, 0, 0);
+        if (!strcmp(name, "NSKeyedArchiver")) return sw_type_intern(p, SW_T_NS_CODER, 1, 0);
+        if (!strcmp(name, "NSKeyedUnarchiver")) return sw_type_intern(p, SW_T_NS_CODER, 2, 0);
+    }
     if (p->imports_foundation && !strcmp(name, "NSAttributedString")) return sw_type_intern(p, SW_T_ATTRIBUTED_STRING, 0, 0);
     if (p->imports_foundation && !strcmp(name, "CodingUserInfoKey"))
         return sw_type_intern(p, SW_T_USER_INFO_KEY, 0, 0);
@@ -893,6 +898,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         return sw_convert(p, sw_collect_view(p, v, line), want, line);
     if (v.type >= 0) {
         SwType src = p->types[v.type];
+        if (wt->kind == SW_T_NS_CODER && !wt->ref && src.kind == SW_T_NS_CODER) {
+            v.type = want;
+            return v;
+        }
         int dict = src.kind == SW_T_DICT && src.ref == SW_TYPE_STRING;
         int array = src.kind == SW_T_VALUE_ARRAY || src.kind == SW_T_ARRAY;
         if (wt->kind == SW_T_ANY && (dict || array) && !sw_any_payload(p, v.type)) {
@@ -1927,6 +1936,8 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_RANGE) snprintf(out, cap, "%sRange<%s>", ty->inner ? "Closed" : "",
                                              ty->ref == SW_TYPE_DOUBLE ? "Double" : ty->ref == SW_TYPE_FLOAT ? "Float" :
                                              ty->ref == SW_TYPE_INT ? "Int" : p->types[ty->ref].kind == SW_T_UINT32 ? "UInt32" : "String.Index");
+    else if (ty->kind == SW_T_NS_CODER)
+        snprintf(out, cap, "%s", ty->ref == 1 ? "NSKeyedArchiver" : ty->ref == 2 ? "NSKeyedUnarchiver" : "NSCoder");
     else if (ty->kind == SW_T_NS_VIEW) snprintf(out, cap, "NSView");
     else if (ty->kind == SW_T_ATTRIBUTED_STRING) snprintf(out, cap, "NSAttributedString");
     else if (ty->kind == SW_T_ATTRIBUTE_KEY) snprintf(out, cap, "NSAttributedString.Key");

@@ -5265,6 +5265,17 @@ Test.runView()
             assert output == "4 false true\nreleased\n" * 2, output
             r = compiler("--lang=swift", "-e", subclass.replace("super.init(frame: rect)", ""))
             assert r.returncode != 0 and "super" in r.stderr, r.stderr
+        archive = r"""
+import Foundation
+let output = NSKeyedArchiver(requiringSecureCoding: true)
+output.finishEncoding()
+let input = try! NSKeyedUnarchiver(forReadingFrom: output.encodedData)
+input.finishDecoding()
+let invalid = try? NSKeyedUnarchiver(forReadingFrom: Data("broken".utf8))
+print(invalid == nil)
+"""
+        r = compiler("--lang=swift", "-e", archive)
+        assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

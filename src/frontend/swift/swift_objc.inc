@@ -4171,6 +4171,48 @@ static SwVal sw_ca_transaction(SwiftParser *p, int line) {
     return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, raw, 0)}};
 }
 
+static SwVal sw_coder_init(SwiftParser *p, const char *name, int line) {
+    int type = sw_named_type(p, name);
+    int reading = p->types[type].ref == 2;
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, reading ? "forReadingFrom" : "requiringSecureCoding");
+    int input = reading ? sw_type_intern(p, SW_T_DATA, 0, 0) : SW_TYPE_BOOL;
+    SwVal value = sw_convert(p, sw_expr(p, 1), input, line);
+    sw_expect_sym(p, ")");
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    if (!reading) {
+        obj = sw_objc_send(p, name, "initRequiringSecureCoding:", obj, value.w, 1);
+        SwVal result = {.type = type, .n = 1, .w = {obj}};
+        sw_owned_result(p, result, line);
+        return result;
+    }
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t args[] = {sw_nsdata_object(p, value, line), sw_file_error_out(p)};
+    obj = sw_objc_send(p, name, "initForReadingFromData:error:", obj, args, 2);
+    uint16_t status = sw_file_status(p, sw_compare(CC_NE, obj, sw_const(0)), args[1], line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type), .n = 2, .w = {status, obj}};
+    sw_owned_result(p, result, line);
+    return sw_effect_result(p, result, p->try_mode, line);
+}
+
+static SwVal sw_coder_member(SwiftParser *p, SwVal value, const char *field, int line) {
+    int kind = p->types[value.type].ref;
+    if (kind == 1 && !strcmp(field, "encodedData")) {
+        uint16_t obj = sw_objc_send(p, "NSKeyedArchiver", field, value.w[0], NULL, 0);
+        SwVal bytes = sw_native_bytes_optional(p, obj, 0, line);
+        return (SwVal){.type = p->types[bytes.type].inner, .n = 2, .w = {bytes.w[1], bytes.w[2]}};
+    }
+    if (!kind || strcmp(field, kind == 1 ? "finishEncoding" : "finishDecoding"))
+        sw_die(line, "unsupported coder member '%s'", field);
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    sw_objc_send(p, kind == 1 ? "NSKeyedArchiver" : "NSKeyedUnarchiver", field, value.w[0], NULL, 0);
+    return sw_void_value();
+}
+
 static void sw_view_isolation(SwiftParser *p, int line) {
     if (g_cf.target_arch != ARCH_ARM64) sw_die(line, "NSView geometry requires Apple Silicon");
     if (!p->in_top_level && !p->in_main_actor) sw_die(line, "NSView requires main actor isolation");
