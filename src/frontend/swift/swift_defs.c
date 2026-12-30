@@ -6346,7 +6346,24 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
             explicit_actor = *isolated = 1;
         }
     }
+    /* Class storage uses direct loads and stores without dynamic
+     * exclusivity checks. Keep the static assignment checks in place. */
+    int unchecked = 0;
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "exclusivity")) {
+            p->lex = look;
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            sw_expect_word(p, "unchecked");
+            sw_expect_sym(p, ")");
+            unchecked = 1;
+        }
+    }
     int setter = sw_member_access(p);
+    if (unchecked && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")))
+        sw_die(p->lex.line, "@exclusivity(unchecked) requires a variable");
     if (cd->view_dealloc && p->lex.t.kind == SW_ID &&
         (!strcmp(p->lex.t.text, "override") || !strcmp(p->lex.t.text, "required"))) {
         sw_next(&p->lex);
@@ -6632,8 +6649,8 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                 } else sw_skip_block(p);
                 if (setter != SW_SET_DEFAULT && !getter->setter_core)
                     sw_die(fline, "read-only property has no setter");
-                if (setter == SW_SET_PRIVATE || setter == SW_SET_FILE)
-                    sw_die(fline, "restricted computed setters are unsupported");
+                getter->private_set = setter == SW_SET_PRIVATE;
+                if (setter == SW_SET_FILE) getter->setter_file = sw_source_file(fline);
                 (void)sw_accept_sym(p, ";");
                 continue;
             }

@@ -3557,6 +3557,10 @@ assigned:
                             int mi = sw_class_method_index(cd, path[i]);
                             if (mi >= 0 && cd->methods[mi].setter_core) {
                                 SwFunc *getter = &cd->methods[mi];
+                                SwVar *receiver = sw_find_var(p, "self");
+                                if ((getter->private_set && (!receiver || receiver->type != cd->type_id)) ||
+                                    (getter->setter_file && getter->setter_file != sw_source_file(path_line)))
+                                    sw_die(path_line, "setter for '%s' is private", path[i]);
                                 SwVal arg = sw_convert(p, value, getter->ret_type, path_line);
                                 uint16_t args[MAX_CALL_ARGS] = {base};
                                 unsigned n = sw_value_args(p, &arg, args + 1, path_line);

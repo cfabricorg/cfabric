@@ -149,6 +149,7 @@ typedef struct {
     int is_extern;
     int is_getter, is_setter, main_actor, nonisolated, variadic;
     unsigned setter_core;
+    int private_set, setter_file;
     int isolated_owner;
     int isolated_param, isolated_message; /* one-based receiver and dispatcher IDs */
     unsigned default_mask, escaping_mask;

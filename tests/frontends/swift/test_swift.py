@@ -3389,6 +3389,23 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    restricted = r"""
+final class Line {
+    @exclusivity(unchecked) private var value = false
+    private(set) var wrapped: Bool {
+        get { value }
+        set { value = newValue }
+    }
+    func mark() { self.wrapped = true }
+}
+let line = Line()
+line.mark()
+print(line.wrapped)
+"""
+    r = compiler("--lang=swift", "-e", restricted)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", restricted + "line.wrapped = false")
+    assert r.returncode != 0 and "setter for 'wrapped' is private" in r.stderr, r.stderr
     wrapped = r"""
 public final class Line {
     private var value = false
