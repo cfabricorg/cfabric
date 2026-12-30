@@ -2896,6 +2896,22 @@ print(Manifest().format, Manifest().version)
 
 
 def check_class_array_defaults():
+    dcs = r"""
+struct Payload {
+    let limit: Int
+    private(set) var bytes: [UInt8]? = []
+    var lookup: [Int: Int]? = [:]
+    var absent: [UInt8]? = nil
+    init(limit: Int) { self.limit = limit }
+    mutating func clear() { bytes = nil }
+}
+var data = Payload(limit: 10)
+print(data.bytes!.count, data.lookup!.count, data.absent == nil)
+data.clear()
+print(data.bytes == nil)
+"""
+    r = compiler("--lang=swift", "-e", dcs)
+    assert r.returncode == 0 and r.stdout == "0 0 true\ntrue\n", (r.stdout, r.stderr)
     source = r"""final class Writer {
     var chunks: [Chunk] = []
     let previous: [Chunk]

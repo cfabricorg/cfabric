@@ -2300,16 +2300,17 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
             return type;
         }
         sw_next(&p->lex);
+        int collection = sw_is_optional(p, type) ? p->types[type].inner : type;
         if (sw_accept_sym(p, ":")) {
-            if (!annotated || !(type < 0 ? sd->deferred[i].dict_key >= 0 : p->types[type].kind == SW_T_DICT))
+            if (!annotated || !(type < 0 ? sd->deferred[i].dict_key >= 0 : p->types[collection].kind == SW_T_DICT))
                 sw_die(token.line, "empty dictionary default requires a dictionary field type");
             sw_expect_sym(p, "]");
             if (declare) *dest = token;
             return type;
         }
         if (!annotated || !(type < 0 ? sd->deferred[i].array :
-              (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY ||
-               p->types[type].kind == SW_T_SET || sw_is_option_set(p, type))))
+              (sw_is_array(p, collection) || p->types[collection].kind == SW_T_VALUE_ARRAY ||
+               p->types[collection].kind == SW_T_SET || sw_is_option_set(p, collection))))
             sw_die(token.line, "empty array default requires an array field type");
         sw_expect_sym(p, "]");
         if (declare) *dest = token;

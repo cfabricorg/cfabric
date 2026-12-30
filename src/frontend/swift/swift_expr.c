@@ -740,7 +740,15 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
     if (p->types[type].kind == SW_T_JSON_ENCODER) return sw_new_json_encoder(p, line);
     if (p->types[type].kind == SW_T_DATE) return sw_date_now(p, line);
     if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
-    if (sw_is_optional(p, type)) return sw_optional_none(p, type, line);
+    if (sw_is_optional(p, type)) {
+        if (token->kind == SW_SYM && !strcmp(token->text, "[")) {
+            int dict = p->types[p->types[type].inner].kind == SW_T_DICT;
+            SwVal empty = {.type = dict ? SW_TYPE_EMPTY_DICT : SW_TYPE_EMPTY_ARRAY, .n = 2,
+                           .w = {sw_const(0), sw_const(0)}};
+            return sw_convert(p, empty, type, line);
+        }
+        return sw_optional_none(p, type, line);
+    }
     if (p->types[type].kind == SW_T_DATA && token->kind == SW_STR) {
         SwVal bytes = sw_literal_value(p, token, line);
         bytes.type = sw_type_intern(p, SW_T_UTF8, 0, 0);
