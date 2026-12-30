@@ -1336,6 +1336,18 @@ print(n ?? 0)
 
 
 def check_static_array_map():
+    reduce = r"""
+struct Flags: OptionSet {
+    let rawValue: Int
+    init(rawValue: Int) { self.rawValue = rawValue }
+    static let first = Flags(rawValue: 1)
+    static let last = Flags(rawValue: 8)
+    static let mask: Int = [Flags.first, Flags.last].reduce(0) { $0 | $1.rawValue }
+}
+print(Flags.mask)
+"""
+    r = compiler("--lang=swift", "-e", reduce)
+    assert r.returncode == 0 and r.stdout == "9\n", (r.stdout, r.stderr)
     paths = """enum Renderer {
     enum Segment { case move(x: Double) }
     static let lower: [Segment] = [.move(x: 2.5), .move(x: 3.5)]
