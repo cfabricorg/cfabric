@@ -3987,6 +3987,26 @@ print(Priority.allCases.map(\.rawValue)[1], Priority.allCases.count)
 
 
 def check_enum_methods():
+    custom_eq = r"""
+struct Attribute {
+    enum Color: Equatable {
+        case ansi(code: UInt8)
+        case normal
+        static func ==(lhs: Color, rhs: Color) -> Bool {
+            switch (lhs, rhs) {
+            case (.ansi(let a), .ansi(let b)): return a % 2 == b % 2
+            case (.normal, .normal): return true
+            default: return false
+            }
+        }
+    }
+}
+let a = Attribute.Color.ansi(code: 1)
+let b = Attribute.Color.ansi(code: 3)
+print(a == b, a != .normal)
+"""
+    r = compiler("--lang=swift", "-e", custom_eq)
+    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
     source = r"""enum Effort: String {
     case high
     func fields(model: String, provider: String = "") -> String {

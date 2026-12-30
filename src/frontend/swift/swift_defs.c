@@ -4384,13 +4384,15 @@ static void sw_resolve_functions(SwiftParser *p, unsigned first) {
         SwType scope = p->types[p->type_scope];
         SwStruct *owner = scope.kind == SW_T_STRUCT ? &p->structs[scope.ref] : NULL;
         SwClass *cd = scope.kind == SW_T_CLASS ? &p->classes[scope.ref] : NULL;
+        SwEnum *en = scope.kind == SW_T_ENUM ? &p->enums[scope.ref] : NULL;
         int less = owner && owner->less_core == f->core;
-        if (less || (owner && owner->equality_core == f->core) || (cd && cd->equality_core == f->core)) {
+        if (less || (en && en->equality_core == f->core) || (owner && owner->equality_core == f->core) || (cd && cd->equality_core == f->core)) {
             if (nparams != 2 || f->ptypes[0] != p->type_scope || f->ptypes[1] != p->type_scope ||
                 f->ret_type != SW_TYPE_BOOL || f->default_mask || f->inout_mask)
                 sw_die(sig.line, "static %s requires two operands of type '%s' and a Bool result",
                        less ? "<" : "==", sw_scope_name(p));
             if (owner && !less) owner->equatable = 1;
+            if (en) en->equatable = 1;
         }
         /* Reuse the resolved signature and resume at the body in pass 2. */
         p->function_signatures[i] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
@@ -4940,7 +4942,7 @@ void sw_resolve_protocols(SwiftParser *p) {
                         sw_die(en->decl_line, "cannot synthesize Decodable for case '%s'", ec->name);
             }
         }
-        if (!en->equatable) continue;
+        if (!en->equatable || (en->equality_core && !en->hashable)) continue;
         for (int j = 0; j < en->ncases; j++) {
             SwEnumCase *ec = &en->cases[j];
             for (int k = 0; k < ec->nfields; k++)
@@ -7683,7 +7685,7 @@ int sw_native_decl(SwiftParser *p, int declare) {
 static SwToken sw_function_name(SwiftParser *p, const char *owner) {
     SwToken name = p->lex.t;
     int record = sw_is_struct(p, p->type_scope);
-    if (name.kind != SW_ID && !(owner && (record || sw_is_class(p, p->type_scope)) &&
+    if (name.kind != SW_ID && !(owner && (record || sw_is_enum(p, p->type_scope) || sw_is_class(p, p->type_scope)) &&
         !strcmp(owner, sw_scope_name(p)) && name.kind == SW_SYM &&
         (!strcmp(name.text, "==") || (record && !strcmp(name.text, "<")))))
         sw_die(name.line, "expected a function name");
@@ -7715,6 +7717,10 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
         SwClass *cd = &p->classes[p->types[p->type_scope].ref];
         if (cd->equality_core) sw_die(line, "duplicate equality operator in class '%s'", cd->name);
         cd->equality_core = f->core;
+    } else if (name.kind == SW_SYM && sw_is_enum(p, p->type_scope)) {
+        SwEnum *en = &p->enums[p->types[p->type_scope].ref];
+        if (en->equality_core) sw_die(line, "duplicate equality operator in enum '%s'", en->name);
+        en->equality_core = f->core;
     } else if (name.kind == SW_SYM) {
         SwStruct *sd = &p->structs[p->types[p->type_scope].ref];
         if (!strcmp(strrchr(name.text, '.') + 1, "<")) sd->less_core = f->core;

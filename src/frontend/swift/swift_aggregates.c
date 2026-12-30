@@ -1633,6 +1633,16 @@ static uint16_t sw_equal_body(SwiftParser *p, int type, SwVal a, SwVal b,
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         return sw_read_slot(result);
     }
+    unsigned custom = sw_is_enum(p, type) ? p->enums[p->types[type].ref].equality_core :
+                      sw_is_struct(p, type) ? p->structs[p->types[type].ref].equality_core : 0;
+    if (custom) {
+        uint16_t args[MAX_CALL_ARGS];
+        if (a.n != sw_type_nvals(p, type) || b.n != a.n || 2 * sw_value_arg_count(a.n) > MAX_CALL_ARGS)
+            sw_die(line, "invalid operands for static ==");
+        unsigned count = sw_value_args(p, &a, args, line);
+        count += sw_value_args(p, &b, args + count, line);
+        return sw_call_flat(p, custom, args, count, SW_TYPE_BOOL, NULL, 0, line).w[0];
+    }
     if (sw_is_enum(p, type) && p->enums[p->types[type].ref].has_payload) {
         SwEnum *en = &p->enums[p->types[type].ref];
         if (!en->equatable) sw_die(line, "enum payload comparison requires Equatable");
@@ -1668,14 +1678,6 @@ static uint16_t sw_equal_body(SwiftParser *p, int type, SwVal a, SwVal b,
     }
     if (sw_is_struct(p, type) && p->structs[p->types[type].ref].equatable) {
         SwStruct *sd = &p->structs[p->types[type].ref];
-        if (sd->equality_core) {
-            uint16_t args[MAX_CALL_ARGS];
-            if (a.n != sd->total_nvals || b.n != a.n || 2 * sw_value_arg_count(a.n) > MAX_CALL_ARGS)
-                sw_die(line, "invalid operands for static ==");
-            unsigned count = sw_value_args(p, &a, args, line);
-            count += sw_value_args(p, &b, args + count, line);
-            return sw_call_flat(p, sd->equality_core, args, count, SW_TYPE_BOOL, NULL, 0, line).w[0];
-        }
         uint16_t eq = sw_const(1);
         for (int i = 0; i < sd->nfields; i++) {
             int ft = sd->fields[i].type, n = sw_type_nvals(p, ft);
