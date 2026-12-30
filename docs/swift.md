@@ -329,19 +329,26 @@ runs the object. The broader framework tests live in
 `check_macos_terminal_features` in the same file.
 
 * AppKit support includes NSApplication, NSColor and NSFont, including
-  failable named font lookup. Swift classes can directly subclass NSView
-  or NSVisualEffectView. Supported callbacks include hit testing, layout,
-  resizing, drawing, cursor resets, backing layers and backing property
-  changes. Subclasses inherit main actor isolation. Native callbacks and
+  failable named font lookup. Swift classes can directly subclass NSView,
+  NSVisualEffectView, NSScroller and NSTextView. Supported callbacks include
+  hit testing, layout, resizing, drawing, cursor resets, backing layers,
+  first responder changes, editing commands and selected keyboard and mouse
+  events. Subclasses inherit main actor isolation. Native callbacks and
   `@objc` actions use Objective-C dispatch. Direct calls to a Swift coder
   initializer do not establish that AppKit can instantiate the subclass
   from a nib. Swift view subclasses can inherit fields and methods from a
   Swift-defined view, forward frame and coder initializers, and override
   supported AppKit callbacks. General Swift virtual methods are unsupported.
 * NSEvent supports key codes, repeat state and optional character strings.
-  The key event factory accepts key-down and key-up events with empty
-  modifier flags and a nil graphics context. Importing Carbon.HIToolbox
-  provides selected virtual keys for arrows, editing and the numeric keypad.
+  The key event factory accepts key-down and key-up events with
+  `NSEvent.ModifierFlags` and a nil graphics context. The same option set
+  represents the current modifiers and those recorded on an event.
+  Importing Carbon.HIToolbox provides selected virtual keys for arrows,
+  editing and the numeric keypad.
+* Views expose their optional window and its window number. Native find
+  and select-all callbacks accept an optional sender. A menu item sender
+  supports a conditional cast to NSMenuItem and reading its tag. NSAlert
+  supports message text, informative text and synchronous modal responses.
 * CoreGraphics includes CGPoint, CGSize and CGRect. CoreText includes font
   registration, font sizes, color glyph traits and font table queries.
   Foundation includes Bundle and selected attributed string operations.
@@ -836,8 +843,11 @@ S2 additions:
   UTF-8 bytes and append data or a byte literal. A class with defaults
   for every field can omit its initializer. Read-only computed properties
   accept a single expression or return statement, optionally inside `get`.
-  Unqualified field references resolve to the instance after local lookup. Inheritance and class methods
-  remain unsupported.
+  Unqualified field references resolve to the instance after local lookup.
+  A nonoptional lazy class reference can call a constructor with `self`.
+  Each instance caches the result on first read. An earlier assignment
+  bypasses the initializer. Inheritance is limited to the AppKit views
+  described above. General Swift virtual dispatch remains unsupported.
 - protocols (S4b/S4c/S4d, class/struct/enum conformers): `protocol P { func f(...) -> T
   ... }` declarations with method requirements; `class C: P, Q { ... }`,
   `struct S: P { ... }` and `enum E: P { ... }` conformance validation (all
@@ -1308,7 +1318,9 @@ S2 additions:
   spelling without Swift's module-qualified reflection prefix.
 
 Flattened values including optional tags are limited to 768 words. Concrete
-structs allow 64 fields and enums allow 128 cases. Native struct and enum
+structs allow 64 fields and enums allow 128 cases. Classes allow up to
+256 fields and 1,024 methods, subject to the overall compiler limits.
+Native struct and enum
 methods pass individual receivers or arguments wider than 127 words by
 address and copy them into private callee slots. This also applies to
 calls through value witnesses. The combined argument count after this
