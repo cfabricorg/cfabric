@@ -330,7 +330,10 @@ runs the object. The broader framework tests live in
 
 * AppKit support includes NSApplication, NSColor and NSFont, including
   failable named font lookup. Swift classes can directly subclass NSView,
-  NSVisualEffectView, NSScroller and NSTextView. Supported callbacks include
+  NSVisualEffectView, NSScroller, NSTextView and NSButton. Buttons support
+  a Swift `didSet` observer on `isEnabled`. Views expose `bounds` and `frame`
+  and can register cursor rectangles with `addCursorRect`. Windows can
+  invalidate these rectangles. Supported callbacks include
   hit testing, layout, resizing, drawing, cursor resets, backing layers,
   first responder changes, editing commands and selected keyboard and mouse
   events. Subclasses inherit main actor isolation. Native callbacks and
@@ -846,8 +849,11 @@ S2 additions:
   Unqualified field references resolve to the instance after local lookup.
   A nonoptional lazy class reference can call a constructor with `self`.
   Each instance caches the result on first read. An earlier assignment
-  bypasses the initializer. Inheritance is limited to the AppKit views
-  described above. General Swift virtual dispatch remains unsupported.
+  bypasses the initializer. A Swift class can inherit from a previously
+  declared non-final Swift class with an explicit initializer. This supports
+  one level of inheritance, `super.init`, overrides of ordinary non-generic
+  instance methods called through base references, and subclass then base
+  destruction. AppKit view inheritance is described above.
 - protocols (S4b/S4c/S4d, class/struct/enum conformers): `protocol P { func f(...) -> T
   ... }` declarations with method requirements; `class C: P, Q { ... }`,
   `struct S: P { ... }` and `enum E: P { ... }` conformance validation (all
