@@ -25,6 +25,37 @@ class ProjectionCodegen(unittest.TestCase):
                                 ROOT/"bench/chapel_project.c", obj, "-o", exe], check=True)
                 subprocess.run([exe], check=True, stdout=subprocess.DEVNULL, timeout=30)
 
+    @unittest.skipUnless(platform.machine() in ("arm64", "aarch64", "x86_64"), "native SIMD")
+    def test_four_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            obj, exe = Path(d)/"p.o", Path(d)/"probe"
+            result = subprocess.run([CF, "-c", PROJECT, "--netlist", "-o", obj],
+                                    env=dict(os.environ, CF_SIMD_DOT_ROWS="4"),
+                                    text=True, capture_output=True, check=True)
+            self.assertGreaterEqual(result.stderr.count("VHSUM"), 5)
+            probe = """
+                void project(const float*, const float*, float*, int, int);
+                int main(void) {
+                    float data[1024], ref[1024];
+                    for(int n=0;n<66;n++) for(int m=0;m<12;m++)
+                    for(int alias=0;alias<3;alias++) {
+                        int out=alias==0 ? 900 : alias==1 ? 1 : 80+n;
+                        for(int i=0;i<1024;i++) data[i]=ref[i]=i%5-2;
+                        project(data+1,data+80,data+out,m,n);
+                        for(int r=0;r<m;r++) {
+                            float sum=0;
+                            for(int i=0;i<n;i++) sum+=ref[1+i]*ref[80+r*n+i];
+                            ref[out+r]=sum;
+                        }
+                        for(int i=0;i<1024;i++) if(data[i]!=ref[i]) return 1;
+                    }
+                    return 0;
+                }
+            """
+            subprocess.run(["cc", obj, "-x", "c", "-", "-o", exe], input=probe,
+                           text=True, check=True)
+            subprocess.run([exe], check=True, timeout=10)
+
     def test_v3_half(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("CF_X64_")}
         with tempfile.TemporaryDirectory() as d:

@@ -3,6 +3,7 @@
 #include "internal.h"
 #include "cfabric_ir.h"
 #include "util.h"
+#include "policy.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -737,7 +738,56 @@ static bool duplicable_body(Stmt *s) {
     return true;
 }
 
+/* Strip-mine a dense projection only when writing four rows together
+ * cannot clobber future input. Distances avoid end-address overflow. */
+static bool host_projection(Parser *p, Stmt *loop) {
+    if (g_cf.no_simd || g_cf.no_sse || g_cf.par_threads || (g_cf.cli_flags & CLI_OVERFLOW) ||
+        (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
+        loop->domain || loop->chars || !loop->value || !loop->high || !loop->token.text ||
+        strcmp(loop->token.text, "forall") || loop->inclusive || loop->step || loop->count ||
+        loop->value->kind != LITERAL || strcmp(loop->value->token.text, "0") ||
+        loop->high->kind != VARIABLE || loop->high->type != I32 || !loop->high->symbol->immutable)
+        return false;
+    const char *setting = cf_safe_getenv("CF_SIMD_DOT_ROWS");
+    if (!setting || strcmp(setting, "4")) return false;
+    Stmt *base = loop->body, *out = base ? base->next : NULL;
+    if (!out || out->next || base->kind != DECL || !base->symbol->immutable ||
+        !base->value || base->value->kind != BINARY || strcmp(base->value->token.text, "*") ||
+        base->value->left->kind != VARIABLE || base->value->left->symbol != loop->symbol ||
+        base->value->right->kind != VARIABLE || out->kind != ASSIGN || strcmp(out->token.text, "=") ||
+        !out->symbol->pointer || out->symbol->view || out->symbol->type != F32 ||
+        !out->target || out->target->kind != INDEX || out->target->left->kind != VARIABLE ||
+        out->target->left->symbol != loop->symbol) return false;
+    Expr *sum = out->value;
+    if (sum->kind != REDUCE || strcmp(sum->token.text, "+") || !row_dot_shape(sum) ||
+        sum->right->kind != VARIABLE || sum->right->type != I32 || !sum->right->symbol->immutable ||
+        sum->right->symbol != base->value->right->symbol) return false;
+    Expr *x = sum->left->left, *w = sum->left->right;
+    if (x->kind != INDEX || w->kind != INDEX || w->left->left->symbol != base->symbol ||
+        !x->symbol->pointer || !w->symbol->pointer) return false;
+    int m = loop->high->symbol->id, n = sum->right->symbol->id, y = out->symbol->id;
+    emit(p, "{ long long row = 0, m = v%d, n = v%d;\n"
+            "unsigned long long a = (unsigned long long)v%d, b = (unsigned long long)v%d, "
+            "c = (unsigned long long)v%d;\n"
+            "if (m >= 4 && n >= 4 && (c < a ? a-c >= m*4 : c-a >= n*4) && "
+            "(c < b ? b-c >= m*4 : c-b >= (unsigned long long)m*n*4)) {\n"
+            "for (; row+3 < m; row += 4) {\n", m, n, x->symbol->id, w->symbol->id, y);
+    for (int j = 0; j < 4; j++)
+        emit(p, "const float *b%d = v%d + (row+%d)*n; float s%d = 0;\n", j, w->symbol->id, j, j);
+    emit(p, "for (long long k = 0; k < v%d; k++) {\n", n);
+    for (int j = 0; j < 4; j++)
+        emit(p, "s%d += v%d[k]*b%d[k];\n", j, x->symbol->id, j);
+    emit(p, "}\n");
+    for (int j = 0; j < 4; j++) emit(p, "v%d[row+%d] = s%d;\n", y, j, j);
+    emit(p, "}}\nfor (long long v%d = row; v%d < m; v%d++) ", loop->symbol->id,
+         loop->symbol->id, loop->symbol->id);
+    block(p, loop->body);
+    emit(p, "}\n");
+    return true;
+}
+
 static void range_loop(Parser *p, Stmt *s) {
+    if (host_projection(p, s)) return;
     if (s->chars) {
         int id = s->symbol->id;
         emit(p, "{ const char *ch_s%d = ", id);
