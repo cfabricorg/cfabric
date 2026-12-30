@@ -6015,7 +6015,34 @@ final class Item: NSView {
 }
 Item.run()
 """
+    subresize = r"""
+import AppKit
+@MainActor final class Surface: NSView {
+    var changes = 0
+    var width = 0.0
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        changes = changes + 1
+    }
+    override func resizeSubviews(withOldSize newSize: NSSize) {
+        super.resizeSubviews(withOldSize: newSize)
+        width = newSize.width
+    }
+}
+enum Test { @MainActor static func run() {
+    let frame = CGRect(origin: CGPoint(x: 0, y: 0), size: CGSize(width: 16, height: 8))
+    let view = Surface(frame: frame)
+    let native: NSView = view
+    native.viewDidChangeBackingProperties()
+    native.resizeSubviews(withOldSize: CGSize(width: 80, height: 20))
+    print(view.changes, view.width == 80)
+} }
+Test.run()
+"""
     cases = [
+        ("subresize", subresize, "1 true\n"),
         ("statichash", statichash, "1 42\ntrue 42\ntrue\n"),
         ("win", win, "detached\n"),
         ("flags", flags, "true false 1179648\n1048576 true\n43 true\n"),

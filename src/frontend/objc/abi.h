@@ -100,6 +100,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"modifierFlags", "NSEvent", 'Q', "", false},
         {"window", "NSView", '@', "", false},
         {"windowNumber", "NSWindow", 'q', "", false},
+        {"resizeSubviewsWithOldSize:", "NSView", 'v', "dd", false},
         {"viewDidChangeBackingProperties", "NSView", 'v', "", false},
         {"setFrameSize:", "NSView", 'v', "dd", false},
         {"drawRect:", "NSView", 'v', "dddd", false},

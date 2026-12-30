@@ -4881,11 +4881,12 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         const char *name = sw_view_names[i];
         int index = sw_class_method_index(cd, name);
         SwFunc *m = index < 0 ? NULL : &cd->methods[index];
-        if (!m || m->is_generic || m->overloaded || m->nparams != (i == SW_VIEW_SIZE || i == SW_VIEW_HIT || i == SW_VIEW_DRAW || i >= SW_VIEW_KEY_DOWN) ||
+        if (!m || m->is_generic || m->overloaded || m->nparams != (i == SW_VIEW_SIZE || i == SW_VIEW_RESIZE_SUBVIEWS || i == SW_VIEW_HIT || i == SW_VIEW_DRAW || i >= SW_VIEW_KEY_DOWN) ||
             m->is_getter != (i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS) || m->setter_core ||
             (i == SW_VIEW_HIT && (m->ptypes[0] != sw_named_type(p, "CGPoint") ||
              !sw_is_optional(p, m->ret_type) || p->types[m->ret_type].inner != sw_named_type(p, "NSView"))) ||
-            (i == SW_VIEW_SIZE && m->ptypes[0] != sw_named_type(p, "CGSize")) ||
+            (i == SW_VIEW_RESIZE_SUBVIEWS && strcmp(cd->method_labels[index][0], "withOldSize")) ||
+            ((i == SW_VIEW_SIZE || i == SW_VIEW_RESIZE_SUBVIEWS) && m->ptypes[0] != sw_named_type(p, "CGSize")) ||
             (i == SW_VIEW_DRAW && m->ptypes[0] != sw_named_type(p, "CGRect")) ||
             (i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS && m->ret_type != SW_TYPE_BOOL) ||
             (i == SW_VIEW_LAYER && m->ret_type != sw_named_type(p, "CALayer")) ||

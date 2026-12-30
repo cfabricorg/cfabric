@@ -3177,7 +3177,7 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
     "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "hitTest", "viewDidChangeBackingProperties",
-    "setFrameSize", "layout", "draw", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
+    "setFrameSize", "resizeSubviews", "layout", "draw", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
     "viewDidChangeEffectiveAppearance", "viewWillDraw",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
         "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
@@ -3192,6 +3192,7 @@ static const char *sw_view_selector(int i) {
         "quickLookWithEvent:", "performKeyEquivalent:"
     };
     if (i >= SW_VIEW_KEY_DOWN) return events[i - SW_VIEW_KEY_DOWN];
+    if (i == SW_VIEW_RESIZE_SUBVIEWS) return "resizeSubviewsWithOldSize:";
     if (i == SW_VIEW_SIZE) return "setFrameSize:";
     if (i == SW_VIEW_HIT) return "hitTest:";
     if (i == SW_VIEW_DRAW) return "drawRect:";
@@ -3207,7 +3208,7 @@ static int sw_view_update_name(const char *field) {
 static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     unsigned id = cd->view_overrides[kind];
     SwFunc *method = &cd->methods[sw_class_method_index(cd, sw_view_names[kind])];
-    int dimensions = kind == SW_VIEW_DRAW ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_HIT) ? 2 : 0;
+    int dimensions = kind == SW_VIEW_DRAW ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_RESIZE_SUBVIEWS || kind == SW_VIEW_HIT) ? 2 : 0;
     int event = kind >= SW_VIEW_KEY_DOWN;
     int unit = kind >= SW_VIEW_BACKING && kind != SW_VIEW_PERFORM_KEY_EQUIVALENT;
     IPCore *core = sw_url_entry(p, id, dimensions + event + 2, unit ? TY_VOID : TY_I64);
@@ -4433,6 +4434,7 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
     static const char *const encodings[SW_VIEW_OVERRIDE_COUNT] = {
         [SW_VIEW_LAYER] = "@@:", [SW_VIEW_OPAQUE] = "B@:", [SW_VIEW_FLIPPED] = "B@:", [SW_VIEW_ACCEPTS] = "B@:",
         [SW_VIEW_HIT] = "@@:{CGPoint=dd}", [SW_VIEW_SIZE] = "v@:{CGSize=dd}",
+        [SW_VIEW_RESIZE_SUBVIEWS] = "v@:{CGSize=dd}",
         [SW_VIEW_DRAW] = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
     };
     for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
@@ -4518,7 +4520,7 @@ static SwVal sw_view_init(SwiftParser *p, const char *name, int line) {
 }
 
 static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int parent, int line) {
-    int resize = !strcmp(field, "setFrameSize");
+    int resize = !strcmp(field, "setFrameSize") || !strcmp(field, "resizeSubviews");
     int draw = !strcmp(field, "draw");
     int dimensions = draw ? 4 : resize ? 2 : 0;
     int kind = sw_view_update_name(field);
@@ -4532,6 +4534,7 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
         args[2] = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "NSEvent"), line).w[0];
     }
     if (dimensions) {
+        if (kind == SW_VIEW_RESIZE_SUBVIEWS) sw_foundation_label(p, "withOldSize");
         int type = sw_named_type(p, draw ? "CGRect" : "CGSize");
         SwVal geometry = sw_convert(p, sw_typed_expr(p, type), type, line);
         for (int i = 0; i < dimensions; i++) args[2 + i] = sw_double_bits(p, geometry.w[i], 1);
