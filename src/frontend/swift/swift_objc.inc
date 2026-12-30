@@ -3178,7 +3178,7 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
     "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "hitTest", "viewDidChangeBackingProperties",
     "setFrameSize", "resizeSubviews", "layout", "draw", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
-    "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand",
+    "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand", "performTextFinderAction", "selectAll",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
         "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
         "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent"
@@ -3192,6 +3192,8 @@ static const char *sw_view_selector(int i) {
         "quickLookWithEvent:", "performKeyEquivalent:"
     };
     if (i >= SW_VIEW_KEY_DOWN) return events[i - SW_VIEW_KEY_DOWN];
+    if (i == SW_VIEW_SELECT_ALL) return "selectAll:";
+    if (i == SW_VIEW_FINDER) return "performTextFinderAction:";
     if (i == SW_VIEW_COMMAND) return "doCommandBySelector:";
     if (i == SW_VIEW_RESIZE_SUBVIEWS) return "resizeSubviewsWithOldSize:";
     if (i == SW_VIEW_SIZE) return "setFrameSize:";
@@ -3210,7 +3212,7 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     unsigned id = cd->view_overrides[kind];
     SwFunc *method = &cd->methods[sw_class_method_index(cd, sw_view_names[kind])];
     int dimensions = kind == SW_VIEW_DRAW ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_RESIZE_SUBVIEWS || kind == SW_VIEW_HIT) ? 2 : 0;
-    int event = kind == SW_VIEW_COMMAND || kind >= SW_VIEW_KEY_DOWN;
+    int event = kind == SW_VIEW_COMMAND || sw_view_sender_method(kind) || kind >= SW_VIEW_KEY_DOWN;
     int unit = kind >= SW_VIEW_BACKING && !sw_view_bool_method(kind);
     IPCore *core = sw_url_entry(p, id, dimensions + event + 2, unit ? TY_VOID : TY_I64);
     snprintf(core->name, sizeof(core->name), "__swift_view_%u", id);
@@ -3223,8 +3225,18 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
             args[1 + i] = sw_double_bits(p, value, 0);
         }
     }
-    if (event) args[1] = sw_read_slot(2);
-    uint16_t result = sw_call_raw(p, method->core, args, dimensions + event + 1, method->body_line);
+    int width = dimensions + event;
+    if (sw_view_sender_method(kind)) {
+        uint16_t sender = sw_read_slot(2);
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSMenuItem");
+        uint16_t menu = sw_objc_send(p, NULL, "isKindOfClass:", sender, &cls, 1);
+        uint16_t tag = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(sw_named_type(p, "NSMenuItem")),
+                               sw_const(sw_named_type(p, "NSObjectProtocol")), sw_actor_norm(menu, 1, true), 0);
+        SwVal value = {.type = method->ptypes[0], .n = 4,
+                       .w = {sw_compare(CC_NE, sender, sw_const(0)), tag, sender, sw_const(0)}};
+        width = sw_value_args(p, &value, args + 1, method->body_line);
+    } else if (event) args[1] = sw_read_slot(2);
+    uint16_t result = sw_call_raw(p, method->core, args, width + 1, method->body_line);
     if (kind == SW_VIEW_HIT) {
         SwVal hit = sw_take_call_result(p, result, method->ret_type, NULL, 0);
         result = sw_node(OP_MUX, FLAG_PURE, 0, hit.w[1], sw_const(0), hit.w[0], 0);
@@ -4435,7 +4447,7 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
     static const char *const encodings[SW_VIEW_OVERRIDE_COUNT] = {
         [SW_VIEW_LAYER] = "@@:", [SW_VIEW_OPAQUE] = "B@:", [SW_VIEW_FLIPPED] = "B@:", [SW_VIEW_ACCEPTS] = "B@:",
         [SW_VIEW_HIT] = "@@:{CGPoint=dd}", [SW_VIEW_SIZE] = "v@:{CGSize=dd}",
-        [SW_VIEW_COMMAND] = "v@::", [SW_VIEW_BECOME] = "B@:", [SW_VIEW_RESIGN] = "B@:",
+        [SW_VIEW_FINDER] = "v@:@", [SW_VIEW_SELECT_ALL] = "v@:@", [SW_VIEW_COMMAND] = "v@::", [SW_VIEW_BECOME] = "B@:", [SW_VIEW_RESIGN] = "B@:",
         [SW_VIEW_RESIZE_SUBVIEWS] = "v@:{CGSize=dd}",
         [SW_VIEW_DRAW] = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
     };
@@ -4526,12 +4538,20 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
     int draw = !strcmp(field, "draw");
     int dimensions = draw ? 4 : resize ? 2 : 0;
     int kind = sw_view_update_name(field);
-    int event = kind == SW_VIEW_COMMAND || kind >= SW_VIEW_KEY_DOWN;
+    int event = kind == SW_VIEW_COMMAND || sw_view_sender_method(kind) || kind >= SW_VIEW_KEY_DOWN;
     int boolean = sw_view_bool_method(kind);
     const char *selector = sw_view_selector(kind);
     sw_expect_sym(p, "(");
     uint16_t args[6], result;
-    if (event) {
+    if (sw_view_sender_method(kind)) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
+            sw_next(&p->lex);
+            args[2] = sw_const(0);
+        } else {
+            SwVal sender = sw_expr(p, 1);
+            args[2] = sw_convert(p, sender, sw_named_type(p, "NSObjectProtocol"), line).w[0];
+        }
+    } else if (event) {
         sw_foundation_label(p, kind == SW_VIEW_COMMAND ? "by" : "with");
         int type = sw_named_type(p, kind == SW_VIEW_COMMAND ? "Selector" : "NSEvent");
         args[2] = sw_convert(p, sw_expr(p, 1), type, line).w[0];

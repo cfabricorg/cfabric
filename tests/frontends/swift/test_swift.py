@@ -6080,7 +6080,41 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    finder = r"""
+import AppKit
+final class FindView: NSView {
+    var last: Any?
+    override func selectAll(_ sender: Any?) { last = sender }
+    var tagValue = -1
+    override func performTextFinderAction(_ sender: Any?) {
+        if let item = sender as? NSMenuItem {
+            tagValue = item.tag
+        } else if sender == nil {
+            tagValue = -2
+        } else {
+            tagValue = -3
+        }
+    }
+}
+enum Test { @MainActor static func run() {
+    let input = FindView(frame: .zero)
+    let view: NSView = input
+    view.selectAll(NSMenuItem())
+    if let saved = input.last as? NSMenuItem { print(saved.tag) }
+    view.selectAll(nil)
+    print(input.last == nil)
+    let item = NSMenuItem()
+    view.performTextFinderAction(item)
+    print(input.tagValue == item.tag)
+    view.performTextFinderAction(view)
+    print(input.tagValue)
+    view.performTextFinderAction(nil)
+    print(input.tagValue)
+} }
+Test.run()
+"""
     cases = [
+        ("finder", finder, "0\ntrue\ntrue\n-3\n-2\n"),
         ("command", command, "true\nfalse\n"),
         ("focus", focus, "true true true 3\n"),
         ("subresize", subresize, "1 true\n"),

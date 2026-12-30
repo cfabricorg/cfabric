@@ -5157,6 +5157,19 @@ SwVal sw_primary(SwiftParser *p) {
             sw_objc_reference(p, text, 0);
             return (SwVal){.type = sw_named_type(p, "Selector"), .n = 1, .w = {sel}};
         }
+        if (p->imports_appkit && !strcmp(tok.text, "NSMenuItem") && !sw_find_var(p, tok.text)) {
+            sw_view_isolation(p, line);
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSMenuItem");
+            uint16_t obj = sw_objc_send(p, "NSMenuItem", "new", cls, NULL, 0);
+            sw_require_objc(obj, line);
+            SwVal result = {.type = sw_named_type(p, "NSMenuItem"), .n = 1, .w = {obj}};
+            sw_owned_result(p, result, line);
+            return result;
+        }
         if (p->imports_appkit && !strcmp(tok.text, "NSCursor") && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             return sw_cursor_factory(p, line);
@@ -8114,6 +8127,13 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 uint16_t flag = sw_objc_send(p, NULL, "isEqual:", v.w[0], other.w, 1);
                 v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(flag, 1, true)}};
             } else sw_die(line, "unsupported NSObjectProtocol member '%s'", field);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_MENU_ITEM) {
+            sw_view_isolation(p, line);
+            if (strcmp(field, "tag")) sw_die(line, "unsupported NSMenuItem member '%s'", field);
+            uint16_t tag = sw_objc_send(p, "NSMenuItem", field, v.w[0], NULL, 0);
+            v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {tag}};
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_WINDOW) {

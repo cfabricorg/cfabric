@@ -74,6 +74,7 @@ int sw_managed_type(SwiftParser *p, int type) {
     if (!p->has_deinit || type < 0) return 0;
     SwType t = p->types[type];
     if (t.kind == SW_T_ENUMERATED || t.kind == SW_T_LAZY_COMPACT || t.kind == SW_T_REVERSED_ARRAY) return sw_managed_type(p, t.ref);
+    if (p->imports_appkit && t.kind == SW_T_ANY) return 1;
     if (sw_objc_kind(t.kind) || t.kind == SW_T_SESSION_BYTES) return 1;
     if (t.kind == SW_T_VALUE_ARRAY || t.kind == SW_T_DICT) {
         if (p->checking_refs[type]) return 0;
@@ -128,6 +129,16 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
     if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT) {
         /* Absent optionals carry a zero-filled payload. */
         return sw_refs(p, t.inner, words + 1, op, line);
+    }
+    if (p->imports_appkit && t.kind == SW_T_ANY) {
+        /* Only native sender tags carry an Objective-C reference. */
+        int menu = sw_named_type(p, "NSMenuItem");
+        int object = sw_named_type(p, "NSObjectProtocol");
+        uint16_t a = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, words[0], sw_const(menu), WIRE_NONE, 0);
+        uint16_t b = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, words[0], sw_const(object), WIRE_NONE, 0);
+        uint16_t native = sw_node(OP_OR, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+        uint16_t ref = sw_node(OP_MUX, FLAG_PURE, 0, words[1], sw_const(0), native, 0);
+        return sw_refs(p, object, &ref, op, line);
     }
     if (t.kind == SW_T_SESSION_BYTES) {
         int object = sw_type_intern(p, SW_T_NATIVE_DELEGATE, 0, 0);
