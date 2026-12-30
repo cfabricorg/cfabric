@@ -201,6 +201,23 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (alias >= 0) return alias;
     char scoped[SW_QUALIFIED_NAME_SIZE];
     if (sw_nested_name(p, name, scoped)) name = scoped;
+    if (!strcmp(name, "FloatingPointRoundingRule") && !sw_enum_find(p, name)) {
+        static const char *const rules[] = {"toNearestOrAwayFromZero", "toNearestOrEven", "up", "down",
+                                            "towardZero", "awayFromZero"};
+        if (p->enum_count == SW_MAX_ENUMS) sw_die(p->lex.t.line, "too many enums");
+        int idx = p->enum_count++;
+        SwEnum *en = &p->enums[idx];
+        memset(en, 0, sizeof(*en));
+        strcpy(en->name, name);
+        en->type_id = sw_type_intern(p, SW_T_ENUM, idx, 0);
+        en->equatable = 1;
+        en->ncases = sizeof(rules) / sizeof(*rules);
+        for (int i = 0; i < en->ncases; i++) {
+            strcpy(en->cases[i].name, rules[i]);
+            en->cases[i].value = i;
+        }
+        return en->type_id;
+    }
     if (p->imports_foundation && !strcmp(name, "ComparisonResult") && !sw_enum_find(p, name)) {
         if (p->enum_count == SW_MAX_ENUMS) sw_die(p->lex.t.line, "too many enums");
         int idx = p->enum_count++;

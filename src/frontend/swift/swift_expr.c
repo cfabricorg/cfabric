@@ -3148,25 +3148,46 @@ static SwVal sw_round_fp(SwiftParser *p, SwVal value, const char *function, int 
     return (SwVal){.type = value.type, .n = 1, .w = {result}};
 }
 
+static SwVal sw_round_rule(SwiftParser *p, SwVal value, const char *rule, int line) {
+    if (!strcmp(rule, "up")) return sw_round_fp(p, value, "ceil", 0, line);
+    if (!strcmp(rule, "down")) return sw_round_fp(p, value, "floor", 0, line);
+    if (!strcmp(rule, "towardZero")) return sw_round_fp(p, value, "trunc", 0, line);
+    if (!strcmp(rule, "toNearestOrEven")) return sw_round_fp(p, value, "nearbyint", 0, line);
+    if (!strcmp(rule, "awayFromZero")) return sw_round_fp(p, value, "ceil", 1, line);
+    if (strcmp(rule, "toNearestOrAwayFromZero")) sw_die(line, "unknown floating-point rounding rule");
+    return sw_round_fp(p, value, "round", 0, line);
+}
+
 static SwVal sw_rounded(SwiftParser *p, SwVal value, int line) {
     sw_expect_sym(p, "(");
-    const char *function = "round";
-    int away = 0;
-    if (!sw_accept_sym(p, ")")) {
-        sw_expect_sym(p, ".");
-        const char *rule = p->lex.t.text;
-        if (!strcmp(rule, "up")) function = "ceil";
-        else if (!strcmp(rule, "down")) function = "floor";
-        else if (!strcmp(rule, "towardZero")) function = "trunc";
-        else if (!strcmp(rule, "toNearestOrEven")) function = "nearbyint";
-        else if (!strcmp(rule, "awayFromZero")) {
-            away = 1;
-            function = "ceil";
-        } else if (strcmp(rule, "toNearestOrAwayFromZero")) sw_die(line, "unknown floating-point rounding rule");
+    if (sw_accept_sym(p, ")")) return sw_round_fp(p, value, "round", 0, line);
+    if (sw_accept_sym(p, ".")) {
+        SwToken rule = p->lex.t;
         sw_next(&p->lex);
         sw_expect_sym(p, ")");
+        return sw_round_rule(p, value, rule.text, line);
     }
-    return sw_round_fp(p, value, function, away, line);
+    int type = sw_named_type(p, "FloatingPointRoundingRule");
+    SwVal rule = sw_convert(p, sw_expr(p, 1), type, line);
+    sw_expect_sym(p, ")");
+    if (!sw_is_enum(p, type)) sw_die(line, "expected FloatingPointRoundingRule");
+    SwEnum *en = &p->enums[p->types[type].ref];
+    unsigned slot = sw_new_slot(p->core);
+    uint32_t done = cf_new_label(line);
+    for (int i = 0; i < en->ncases; i++) {
+        uint32_t next = cf_new_label(line);
+        if (i + 1 < en->ncases) {
+            uint16_t match = sw_compare(CC_EQ, rule.w[0], sw_const(en->cases[i].value));
+            sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
+        }
+        sw_write_slot(slot, sw_round_rule(p, value, en->cases[i].name, line).w[0]);
+        if (i + 1 < en->ncases) {
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+        }
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = value.type, .n = 1, .w = {sw_read_slot(slot)}};
 }
 
 SwVal sw_float_convert(SwiftParser *p, SwVal value, int type, int line) {

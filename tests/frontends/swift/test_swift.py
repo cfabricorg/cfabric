@@ -5198,6 +5198,15 @@ print(tools.count, tools[0].run(), tools[1].run(), tools[2].run())
 
 
 def check_float_examples():
+    roundrule = r"""
+func align(_ value: Double, _ rule: FloatingPointRoundingRule) -> Int {
+    return Int(value.rounded(rule))
+}
+print(align(-2.2, .up), align(-2.2, .down), align(-2.2, .towardZero))
+print(align(-2.2, .awayFromZero), align(2.5, .toNearestOrEven), align(2.5, .toNearestOrAwayFromZero))
+"""
+    r = compiler("--lang=swift", "-e", roundrule)
+    assert r.returncode == 0 and r.stdout == "-2 -3 -2\n-3 2 3\n", (r.stdout, r.stderr)
     vertex = """struct GlyphVertex {
     var position: SIMD2<Float>
     var texCoord: SIMD2<Float>
