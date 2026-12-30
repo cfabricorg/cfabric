@@ -146,7 +146,7 @@ typedef struct {
     char name[SW_FUNCTION_NAME_SIZE];
     unsigned core;
     int is_extern;
-    int is_getter, is_setter, main_actor, variadic;
+    int is_getter, is_setter, main_actor, nonisolated, variadic;
     unsigned setter_core;
     int isolated_owner;
     int isolated_param, isolated_message; /* one-based receiver and dispatcher IDs */

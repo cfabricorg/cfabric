@@ -142,7 +142,7 @@ static int sw_bound_argument(SwiftParser *p, SwFunc *req, unsigned index, SwVal 
         m = candidate;
     }
     if (!m) return 0;
-    sw_check_class_isolation(p, cd, line);
+    if (!m->nonisolated) sw_check_class_isolation(p, cd, line);
     if (m->main_actor && p->types[type].kind != SW_T_MAIN_CALLBACK &&
         !p->in_top_level && !p->in_main_actor)
         sw_die(line, "method '%s.%s' requires main actor isolation", cd->name, m->name);
@@ -1063,6 +1063,7 @@ static unsigned sw_labeled_defaults(SwiftParser *p, SwFunc *f, char expected[16]
 
 static SwVal sw_invoke_class_method(SwiftParser *p, SwClass *cd, SwFunc *m,
                                     uint16_t self_wire, SwVal *args, unsigned nargs, SwCaptureUpdates *updates, int line) {
+    if (!m->nonisolated) sw_check_class_isolation(p, cd, line);
     if (m->main_actor && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "method '%s.%s' requires main actor isolation", cd->name, m->name);
     if (m->is_generic)
@@ -1096,7 +1097,6 @@ static SwVal sw_invoke_class_method(SwiftParser *p, SwClass *cd, SwFunc *m,
 
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
                                   uint16_t self_wire, int line) {
-    sw_check_class_isolation(p, cd, line);
     SwCaptureUpdates updates = {0};
     SwVal args[64];
     unsigned nargs = 0;
@@ -6465,7 +6465,6 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
                 match = m;
             }
             if (match) {
-                sw_check_class_isolation(p, cd, line);
                 p->lex = look;
                 SwVal args[16] = {item};
                 return sw_invoke_class_method(p, cd, match, sw_read_var(p, self).w[0], args, 1, NULL, line);

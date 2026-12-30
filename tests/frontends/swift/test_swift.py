@@ -1441,6 +1441,13 @@ print(value(d))
     r = compiler("--lang=swift", "-e", signal.replace("driver.signal.value", "driver.count"))
     assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
 
+    method = signal.replace("driver.signal.value", "driver.read()").replace(
+        "var count = 0", "var count = 0\n    nonisolated func read() -> Int { signal.value }")
+    r = compiler("--lang=swift", "-e", method)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", method.replace("{ signal.value }", "{ count }"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
+
     callback = """final class Driver {
     @MainActor func fire(_ value: Int) -> Int { value + 1 }
 }

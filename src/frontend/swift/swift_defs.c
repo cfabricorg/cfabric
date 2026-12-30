@@ -6083,8 +6083,8 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         sw_next(&p->lex);
         sw_access_modifier(p);
         if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "let") &&
-                                      strcmp(p->lex.t.text, "deinit")))
-            sw_die(p->lex.line, "nonisolated requires deinit, a static member or an immutable Sendable field");
+                                      strcmp(p->lex.t.text, "deinit") && strcmp(p->lex.t.text, "func")))
+            sw_die(p->lex.line, "nonisolated requires func, deinit, a static member or an immutable Sendable field");
         if (!strcmp(p->lex.t.text, "let") && !sw_protocol_find(p, "Sendable"))
             sw_new_protocol(p, "Sendable", p->lex.line);
         *isolated = 0;
@@ -6338,6 +6338,9 @@ void sw_class_def(SwiftParser *p) {
             if (isolated && !cd->main_actor && method->is_generic)
                 sw_die(mline, "generic @MainActor methods are unsupported");
             method->main_actor = isolated;
+            method->nonisolated = cd->main_actor && !isolated;
+            if (method->nonisolated && method->is_generic)
+                sw_die(mline, "generic nonisolated methods are unsupported");
         } else {
             sw_die(p->lex.t.line,
                    "expected a field, init or func in class '%s'", cd->name);
@@ -7618,7 +7621,8 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     for (int i = 0; i < flat + 1; i++) (void)sw_new_slot(core);
 
     int saved_main_actor = p->in_main_actor;
-    p->in_main_actor = (cd->main_actor || f->main_actor) && !(f == &cd->deinit && cd->nonisolated_deinit);
+    p->in_main_actor = (cd->main_actor || f->main_actor) && !f->nonisolated &&
+                       !(f == &cd->deinit && cd->nonisolated_deinit);
     IPCore *saved_core = p->core;
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
