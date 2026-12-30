@@ -5378,6 +5378,16 @@ print(layer.needsDisplayOnBoundsChange, layer.isOpaque, layer.contentsScale == 2
 """
         r = compiler("--lang=swift", "-e", layer)
         assert r.returncode == 0 and r.stdout == "false true\ntrue false true\n", (r.stdout, r.stderr)
+        bounds = r"""
+import CoreGraphics
+enum Shape {
+    static let bounds = (minX: -200.971 as CGFloat, minY: -496.67 as CGFloat,
+                         maxX: 2722.16 as CGFloat, maxY: 1845.66 as CGFloat)
+}
+print(Shape.bounds.minX == -200.971, Shape.bounds.maxY == 1845.66)
+"""
+        r = compiler("--lang=swift", "-e", bounds)
+        assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

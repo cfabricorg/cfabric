@@ -10476,7 +10476,7 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
                        .w = {ok, sw_node(OP_MUX, FLAG_PURE, 0, value.w[0], sw_const(0), ok, 0)}};
     }
     if (!test && !conditional && !forced && value.type == type && type >= 0 &&
-        (p->types[type].kind == SW_T_URL || p->types[type].kind == SW_T_NS_FONT)) return value;
+        (type == SW_TYPE_DOUBLE || type == SW_TYPE_INT || p->types[type].kind == SW_T_URL || p->types[type].kind == SW_T_NS_FONT)) return value;
     if (!test && !conditional && type == SW_TYPE_STRING && value.type >= 0 &&
         p->types[value.type].kind == SW_T_MUTABLE_STRING)
         return sw_foundation_text(p, value.w[0], line);

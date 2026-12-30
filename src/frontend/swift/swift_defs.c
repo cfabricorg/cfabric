@@ -625,6 +625,33 @@ static void sw_negative_literal(SwiftParser *p, int type) {
 
 /* Keep literal arithmetic in the static table so use sites need neither
  * a cache nor an initializer call. Leave the lexer on the last operand. */
+/* Infer labeled numeric tuples without emitting code during collection.
+ * The initializer core replays the expression and checks conversions. */
+static int sw_static_numeric_tuple(SwiftParser *p, int line) {
+    SwLexer start = p->lex;
+    if (!sw_accept_sym(p, "(")) return -1;
+    char labels[SW_MAX_FIELDS][48];
+    int types[SW_MAX_FIELDS], count = 0;
+    do {
+        if (count == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
+        sw_tuple_label(p, labels, count);
+        if (!labels[count][0]) break;
+        (void)sw_accept_sym(p, "-");
+        if (p->lex.t.kind != SW_INT && p->lex.t.kind != SW_DOUBLE)
+            sw_die(line, "expected numeric literal in static tuple");
+        types[count] = p->lex.t.kind == SW_INT ? SW_TYPE_INT : SW_TYPE_DOUBLE;
+        sw_next(&p->lex);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "as")) {
+            sw_next(&p->lex);
+            types[count] = sw_parse_type(p);
+        }
+        count++;
+        if (count > 1 && sw_accept_sym(p, ")")) return sw_tuple_type(p, types, labels, count, line);
+    } while (sw_accept_sym(p, ","));
+    p->lex = start;
+    return -1;
+}
+
 static int64_t sw_static_integer(SwiftParser *p, int min_prec) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
@@ -901,7 +928,14 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             } while (look.t.kind == SW_SYM && !strcmp(look.t.text, "+"));
         }
     }
-    if (environment_flag) {
+    int tuple = !minus && !bare && annotation < 0 && literal.kind == SW_SYM && !strcmp(literal.text, "(")
+        ? sw_static_numeric_tuple(p, literal.line) : -1;
+    if (tuple >= 0) {
+        literal.kind = SW_STATIC_INIT;
+        literal.value = p->nstatic_lets;
+        type = tuple;
+        bare = 1;
+    } else if (environment_flag) {
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
         type = SW_TYPE_BOOL;
