@@ -4936,6 +4936,18 @@ SwVal sw_primary(SwiftParser *p) {
             (!strncmp(tok.text, "CVDisplayLink", 13) || !strcmp(tok.text, "kCVReturnSuccess") ||
              !strcmp(tok.text, "kCVReturnError")) && !sw_func(p, tok.text) && !sw_find_var(p, tok.text))
             return sw_display_link(p, tok.text, line);
+        if (p->imports_quartzcore && (!strcmp(tok.text, "CALayer") || !strcmp(tok.text, "CAMetalLayer")) &&
+            !sw_find_var(p, tok.text)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            sw_load_framework(p, "/System/Library/Frameworks/QuartzCore.framework", line);
+            uint16_t obj = sw_objc_new(p, tok.text);
+            sw_require_objc(obj, line);
+            SwVal layer = {.type = sw_named_type(p, tok.text), .n = 1, .w = {obj}};
+            sw_owned_result(p, layer, line);
+            return layer;
+        }
         if (p->imports_quartzcore && !strcmp(tok.text, "CATransaction") && !sw_find_var(p, tok.text))
             return sw_ca_transaction(p, line);
         if (p->imports_foundation && cf_target_darwin() && (!strcmp(tok.text, "NSKeyedArchiver") ||
@@ -7834,6 +7846,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 uint16_t string = sw_objc_send(p, NULL, "string", v.w[0], NULL, 0);
                 v = sw_nsstring_copy(p, string, SW_TYPE_STRING, line);
             } else sw_die(line, "unknown NSAttributedString member '%s'", field);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CA_LAYER) {
+            v = sw_layer_property(p, v, field, 0, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_CODER) {

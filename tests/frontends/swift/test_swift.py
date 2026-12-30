@@ -5304,6 +5304,24 @@ print(invalid == nil)
 """
         r = compiler("--lang=swift", "-e", archive)
         assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+        layer = r"""
+import QuartzCore
+import Metal
+func backing() -> CALayer {
+    let metal = CAMetalLayer()
+    metal.needsDisplayOnBoundsChange = true
+    metal.isOpaque = false
+    metal.presentsWithTransaction = false
+    metal.framebufferOnly = true
+    metal.contentsScale = 2
+    print(metal.presentsWithTransaction, metal.framebufferOnly)
+    return metal
+}
+let layer = backing()
+print(layer.needsDisplayOnBoundsChange, layer.isOpaque, layer.contentsScale == 2)
+"""
+        r = compiler("--lang=swift", "-e", layer)
+        assert r.returncode == 0 and r.stdout == "false true\ntrue false true\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

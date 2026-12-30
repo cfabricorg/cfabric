@@ -284,6 +284,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && !strcmp(name, "Date"))
         return sw_type_intern(p, SW_T_DATE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "TimeInterval")) return SW_TYPE_DOUBLE;
+    if (p->imports_quartzcore && !strcmp(name, "CALayer")) return sw_type_intern(p, SW_T_CA_LAYER, 0, 0);
+    if (p->imports_quartzcore && !strcmp(name, "CAMetalLayer")) return sw_type_intern(p, SW_T_CA_LAYER, 1, 0);
     if (p->imports_appkit && !strcmp(name, "NSView")) return sw_type_intern(p, SW_T_NS_VIEW, 0, 0);
     if (p->imports_foundation && cf_target_darwin()) {
         if (!strcmp(name, "NSCoder")) return sw_type_intern(p, SW_T_NS_CODER, 0, 0);
@@ -898,7 +900,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         return sw_convert(p, sw_collect_view(p, v, line), want, line);
     if (v.type >= 0) {
         SwType src = p->types[v.type];
-        if (wt->kind == SW_T_NS_CODER && !wt->ref && src.kind == SW_T_NS_CODER) {
+        if ((wt->kind == SW_T_NS_CODER || wt->kind == SW_T_CA_LAYER) && !wt->ref && src.kind == wt->kind) {
             v.type = want;
             return v;
         }
@@ -1938,6 +1940,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
                                              ty->ref == SW_TYPE_INT ? "Int" : p->types[ty->ref].kind == SW_T_UINT32 ? "UInt32" : "String.Index");
     else if (ty->kind == SW_T_NS_CODER)
         snprintf(out, cap, "%s", ty->ref == 1 ? "NSKeyedArchiver" : ty->ref == 2 ? "NSKeyedUnarchiver" : "NSCoder");
+    else if (ty->kind == SW_T_CA_LAYER) snprintf(out, cap, "%s", ty->ref ? "CAMetalLayer" : "CALayer");
     else if (ty->kind == SW_T_NS_VIEW) snprintf(out, cap, "NSView");
     else if (ty->kind == SW_T_ATTRIBUTED_STRING) snprintf(out, cap, "NSAttributedString");
     else if (ty->kind == SW_T_ATTRIBUTE_KEY) snprintf(out, cap, "NSAttributedString.Key");

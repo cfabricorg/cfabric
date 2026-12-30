@@ -4145,6 +4145,32 @@ static SwVal sw_metal_member(SwiftParser *p, SwVal v, const char *field, int lin
     return (SwVal){.type = type, .n = 1, .w = {sw_objc_send(p, "MTLTexture", field, v.w[0], NULL, 0)}};
 }
 
+SwVal sw_layer_property(SwiftParser *p, SwVal target, const char *field, int write, int line) {
+    static const struct { const char *name, *setter; int metal, type; } props[] = {
+        {"needsDisplayOnBoundsChange", "setNeedsDisplayOnBoundsChange:", 0, SW_TYPE_BOOL},
+        {"isOpaque", "setOpaque:", 0, SW_TYPE_BOOL},
+        {"contentsScale", "setContentsScale:", 0, SW_TYPE_DOUBLE},
+        {"presentsWithTransaction", "setPresentsWithTransaction:", 1, SW_TYPE_BOOL},
+        {"framebufferOnly", "setFramebufferOnly:", 1, SW_TYPE_BOOL}
+    };
+    for (size_t i = 0; i < sizeof(props) / sizeof(props[0]); i++) {
+        if (strcmp(field, props[i].name) || (props[i].metal && !p->types[target.type].ref)) continue;
+        const char *cls = props[i].metal ? "CAMetalLayer" : "CALayer";
+        int type = props[i].type;
+        if (write) {
+            SwVal value = sw_convert(p, sw_typed_expr(p, type), type, line);
+            uint16_t arg = type == SW_TYPE_DOUBLE ? sw_double_bits(p, value.w[0], 1) : value.w[0];
+            sw_objc_send(p, cls, props[i].setter, target.w[0], &arg, 1);
+            return sw_void_value();
+        }
+        uint16_t raw = sw_objc_send(p, cls, field, target.w[0], NULL, 0);
+        uint16_t result = type == SW_TYPE_DOUBLE ? sw_double_bits(p, raw, 0) : sw_actor_norm(raw, 1, true);
+        return (SwVal){.type = type, .n = 1, .w = {result}};
+    }
+    sw_die(line, "unsupported layer property '%s'", field);
+    return sw_void_value();
+}
+
 static SwVal sw_ca_transaction(SwiftParser *p, int line) {
     sw_next(&p->lex);
     sw_expect_sym(p, ".");
