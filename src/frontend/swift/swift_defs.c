@@ -6708,9 +6708,6 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
             }
         }
     }
-    if (explicit_actor && (p->lex.t.kind != SW_ID ||
-        (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "init"))))
-        sw_die(p->lex.line, "expected a method, initializer or static member after @MainActor");
     if (ignored && (p->lex.t.kind != SW_ID ||
         (strcmp(p->lex.t.text, "let") && strcmp(p->lex.t.text, "var"))))
         sw_die(p->lex.line, "@ObservationIgnored requires a property");
@@ -6718,6 +6715,13 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "class"))
             sw_die(p->lex.line, "expected a nested class after final");
+    }
+    if (explicit_actor) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
+            if (p->collecting_declarations) p->main_actor_class = 1;
+        } else if (p->lex.t.kind != SW_ID ||
+                   (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "init")))
+            sw_die(p->lex.line, "expected a method, initializer, nested class or static member after @MainActor");
     }
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "isolated")) {
         /* Main-actor classes already emit isolated teardown by default. */

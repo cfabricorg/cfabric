@@ -1444,6 +1444,22 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    nestedactor = r"""
+final class Window {
+    @MainActor private final class State {
+        var enabled = true
+    }
+    @MainActor static func run() {
+        let state = State()
+        print(state.enabled)
+    }
+}
+Window.run()
+"""
+    r = compiler("--lang=swift", "-e", nestedactor)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", nestedactor.replace("@MainActor static", "static"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
     nonactor = r"""
 final class Handler: Sendable { let value = 42 }
 final class Holder {
