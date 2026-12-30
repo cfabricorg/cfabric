@@ -1956,7 +1956,7 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
     int dotted = look.t.kind == SW_SYM && !strcmp(look.t.text, ".") &&
         (sw_enum_find(p, token.text) || sw_struct_find(p, token.text) || sw_class_find(p, token.text));
     int array = bracketed && dict_key < 0;
-    if (!strcmp(token.text, "Unicode") || !strcmp(token.text, "ArraySlice") ||
+    if (!strcmp(token.text, "Unicode") || !strcmp(token.text, "ArraySlice") || !strcmp(token.text, "Span") ||
         !strcmp(token.text, "UnsafePointer") || !strcmp(token.text, "UnsafeMutablePointer") ||
         !strcmp(token.text, "any") || !strcmp(token.text, "Range") || !strcmp(token.text, "ClosedRange") ||
         (!dotted && sw_named_type(p, token.text) >= 0) ||

@@ -8501,6 +8501,16 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_task_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && !strcmp(field, "span") &&
+            (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_VALUE_SLICE)) {
+            int elem = p->types[v.type].inner;
+            if (sw_managed_type(p, elem)) sw_die(line, "Span requires immutable value array storage");
+            if (p->types[v.type].kind == SW_T_VALUE_SLICE) v = sw_rebase_slice(p, v, line);
+            /* Span indices always start at zero, even on a subsequence. */
+            v = (SwVal){.type = sw_type_intern(p, SW_T_VALUE_SLICE, 1, elem), .n = 3,
+                        .w = {v.w[0], v.w[1], sw_const(0)}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_SLICE &&
             (!strcmp(field, "first") || !strcmp(field, "last")))
             v = sw_rebase_slice(p, v, line);

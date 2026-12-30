@@ -1821,17 +1821,18 @@ int sw_parse_base_type(SwiftParser *p) {
             sw_expect_sym(p, ">");
             resolved = 1;
         }
-        if (!resolved && !strcmp(name, "ArraySlice")) {
+        if (!resolved && (!strcmp(name, "ArraySlice") || !strcmp(name, "Span"))) {
+            int span = !strcmp(name, "Span");
             sw_expect_sym(p, "<");
             int elem = sw_parse_type(p);
             sw_expect_sym(p, ">");
-            if (p->types[elem].kind == SW_T_SCALAR)
+            if (!span && p->types[elem].kind == SW_T_SCALAR)
                 t = sw_type_intern(p, SW_T_SCALAR_SLICE, 0, 0);
             else {
                 int array = sw_array_type(p, elem, line);
                 if (p->types[array].kind != SW_T_VALUE_ARRAY || sw_managed_type(p, elem))
-                    sw_die(line, "ArraySlice requires immutable value array storage");
-                t = sw_type_intern(p, SW_T_VALUE_SLICE, 0, elem);
+                    sw_die(line, "%s requires immutable value array storage", name);
+                t = sw_type_intern(p, SW_T_VALUE_SLICE, span, elem);
             }
             resolved = 1;
         }
@@ -2070,7 +2071,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_VALUE_SLICE) {
         char elem[64];
         sw_type_display(p, ty->inner, elem, sizeof(elem));
-        snprintf(out, cap, "ArraySlice<%s>", elem);
+        snprintf(out, cap, "%s<%s>", ty->ref ? "Span" : "ArraySlice", elem);
     }
     else if (ty->kind == SW_T_SCALAR_SLICE) snprintf(out, cap, "ArraySlice<Unicode.Scalar>");
     else if (ty->kind == SW_T_CHARACTER_SET) snprintf(out, cap, "CharacterSet");

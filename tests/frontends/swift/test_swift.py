@@ -10233,6 +10233,16 @@ print(choose(1), choose(2), choose(3))
         assert bad.returncode != 0 and message in bad.stderr, bad.stderr
 
 def check_rebase_slice_examples():
+    bytespan = r"""
+func inspect(_ bytes: Span<UInt8>) {
+    print(bytes.count, bytes[0], bytes[bytes.count - 1])
+}
+let bytes: [UInt8] = [9, 65, 66, 255]
+inspect(bytes.span)
+inspect(bytes[1..<3].span)
+"""
+    r = compiler("--lang=swift", "-e", bytespan)
+    assert r.returncode == 0 and r.stdout == "4 9 255\n2 65 66\n", (r.stdout, r.stderr)
     check_programs(
         ("rebase_slice", r"""let s = ["a","b","c"]
 let t = Array(s.dropFirst())
