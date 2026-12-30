@@ -13209,6 +13209,16 @@ print(a.active)
 
 
 def check_field_defaults():
+    multifield = r"""
+final class Flags {
+    var fg = false, bg = true, count: Int = 42
+    let name = "ink", pair: (Int, Int) = (1, 2)
+}
+let flags = Flags()
+print(flags.fg, flags.bg, flags.count, flags.name, flags.pair.1)
+"""
+    r = compiler("--lang=swift", "-e", multifield)
+    assert r.returncode == 0 and r.stdout == "false true 42 ink 2\n", (r.stdout, r.stderr)
     finalfield = r"""
 final class Driver { let value = 42 }
 class Window {

@@ -7067,6 +7067,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             int fline = p->lex.t.line;
             int is_let = !strcmp(p->lex.t.text, "let");
             sw_next(&p->lex);
+next_class_binding:
             if (p->lex.t.kind != SW_ID)
                 sw_die(fline, "expected a field name");
             char fname[48];
@@ -7159,6 +7160,11 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                 strcpy(cd->fields[next].name, more[j]);
                 cd->deferred_fields[next].t.line = fline;
                 if (sw_field_has_default(cd, fi)) sw_default_field(cd, next);
+            }
+            if (sw_accept_sym(p, ",")) {
+                if (observed) sw_die(fline, "observed properties require a separate declaration");
+                fline = p->lex.t.line;
+                goto next_class_binding;
             }
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
@@ -8798,6 +8804,7 @@ void sw_class_functions(SwiftParser *p) {
         if (p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
             sw_next(&p->lex);
+next_class_initializer:
             if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
             SwToken field = p->lex.t;
             sw_next(&p->lex);
@@ -8837,6 +8844,7 @@ void sw_class_functions(SwiftParser *p) {
                     sw_expect_sym(p, "}");
                 }
             }
+            if (sw_accept_sym(p, ",")) goto next_class_initializer;
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
             int dline = p->lex.t.line;
