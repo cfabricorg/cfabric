@@ -5146,6 +5146,17 @@ SwVal sw_primary(SwiftParser *p) {
                 }
             }
         }
+        if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "NSSelectorFromString") &&
+            !sw_func(p, tok.text) && !sw_find_var(p, tok.text)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            SwVal name = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+            sw_expect_sym(p, ")");
+            uint16_t text = sw_nsstring_object(p, name, line);
+            uint16_t sel = sw_call_import(p, cf_objc_extern("NSSelectorFromString", '*', "@"), &text, 1);
+            sw_objc_reference(p, text, 0);
+            return (SwVal){.type = sw_named_type(p, "Selector"), .n = 1, .w = {sel}};
+        }
         if (p->imports_appkit && !strcmp(tok.text, "NSCursor") && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             return sw_cursor_factory(p, line);
@@ -10049,7 +10060,8 @@ static uint16_t sw_identity_reference(SwiftParser *p, SwVal value, int line) {
 
 SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                        int line) {
-    if (left.type >= 0 && left.type == right.type && p->types[left.type].kind == SW_T_OBJECT_ID &&
+    if (left.type >= 0 && left.type == right.type &&
+        (p->types[left.type].kind == SW_T_OBJECT_ID || p->types[left.type].kind == SW_T_SELECTOR) &&
         (!strcmp(op, "==") || !strcmp(op, "!=")))
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1,
                        .w = {sw_compare(*op == '=' ? CC_EQ : CC_NE, left.w[0], right.w[0])}};

@@ -3178,7 +3178,7 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
     "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "hitTest", "viewDidChangeBackingProperties",
     "setFrameSize", "resizeSubviews", "layout", "draw", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
-    "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder",
+    "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder", "doCommand",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
         "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
         "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent"
@@ -3192,6 +3192,7 @@ static const char *sw_view_selector(int i) {
         "quickLookWithEvent:", "performKeyEquivalent:"
     };
     if (i >= SW_VIEW_KEY_DOWN) return events[i - SW_VIEW_KEY_DOWN];
+    if (i == SW_VIEW_COMMAND) return "doCommandBySelector:";
     if (i == SW_VIEW_RESIZE_SUBVIEWS) return "resizeSubviewsWithOldSize:";
     if (i == SW_VIEW_SIZE) return "setFrameSize:";
     if (i == SW_VIEW_HIT) return "hitTest:";
@@ -3209,7 +3210,7 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     unsigned id = cd->view_overrides[kind];
     SwFunc *method = &cd->methods[sw_class_method_index(cd, sw_view_names[kind])];
     int dimensions = kind == SW_VIEW_DRAW ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_RESIZE_SUBVIEWS || kind == SW_VIEW_HIT) ? 2 : 0;
-    int event = kind >= SW_VIEW_KEY_DOWN;
+    int event = kind == SW_VIEW_COMMAND || kind >= SW_VIEW_KEY_DOWN;
     int unit = kind >= SW_VIEW_BACKING && !sw_view_bool_method(kind);
     IPCore *core = sw_url_entry(p, id, dimensions + event + 2, unit ? TY_VOID : TY_I64);
     snprintf(core->name, sizeof(core->name), "__swift_view_%u", id);
@@ -4434,7 +4435,7 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
     static const char *const encodings[SW_VIEW_OVERRIDE_COUNT] = {
         [SW_VIEW_LAYER] = "@@:", [SW_VIEW_OPAQUE] = "B@:", [SW_VIEW_FLIPPED] = "B@:", [SW_VIEW_ACCEPTS] = "B@:",
         [SW_VIEW_HIT] = "@@:{CGPoint=dd}", [SW_VIEW_SIZE] = "v@:{CGSize=dd}",
-        [SW_VIEW_BECOME] = "B@:", [SW_VIEW_RESIGN] = "B@:",
+        [SW_VIEW_COMMAND] = "v@::", [SW_VIEW_BECOME] = "B@:", [SW_VIEW_RESIGN] = "B@:",
         [SW_VIEW_RESIZE_SUBVIEWS] = "v@:{CGSize=dd}",
         [SW_VIEW_DRAW] = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
     };
@@ -4525,14 +4526,15 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
     int draw = !strcmp(field, "draw");
     int dimensions = draw ? 4 : resize ? 2 : 0;
     int kind = sw_view_update_name(field);
-    int event = kind >= SW_VIEW_KEY_DOWN;
+    int event = kind == SW_VIEW_COMMAND || kind >= SW_VIEW_KEY_DOWN;
     int boolean = sw_view_bool_method(kind);
     const char *selector = sw_view_selector(kind);
     sw_expect_sym(p, "(");
     uint16_t args[6], result;
     if (event) {
-        sw_foundation_label(p, "with");
-        args[2] = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "NSEvent"), line).w[0];
+        sw_foundation_label(p, kind == SW_VIEW_COMMAND ? "by" : "with");
+        int type = sw_named_type(p, kind == SW_VIEW_COMMAND ? "Selector" : "NSEvent");
+        args[2] = sw_convert(p, sw_expr(p, 1), type, line).w[0];
     }
     if (dimensions) {
         if (kind == SW_VIEW_RESIZE_SUBVIEWS) sw_foundation_label(p, "withOldSize");
@@ -4547,7 +4549,7 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, obj, 0);
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, cls, 8);
         args[1] = sw_objc_lookup(p, "sel_registerName", selector);
-        const char *abi = event ? "*@@" : draw ? "*@dddd" : resize ? "*@dd" : "*@";
+        const char *abi = kind == SW_VIEW_COMMAND ? "*@*" : event ? "*@@" : draw ? "*@dddd" : resize ? "*@dd" : "*@";
         result = sw_call_import(p, cf_objc_extern("objc_msgSendSuper", boolean ? 'B' : 'v', abi), args, dimensions + event + 2);
     } else result = sw_objc_send(p, "NSView", selector, obj, args + 2, dimensions + event);
     if (boolean) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result, 1, true)}};

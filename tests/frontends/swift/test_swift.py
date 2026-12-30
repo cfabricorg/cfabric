@@ -6062,7 +6062,26 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    command = r"""
+import AppKit
+final class Input: NSView {
+    var handled = false
+    override func doCommand(by selector: Selector) {
+        handled = selector == NSSelectorFromString("insertNewline:")
+    }
+}
+enum Test { @MainActor static func run() {
+    let input = Input(frame: .zero)
+    let view: NSView = input
+    view.doCommand(by: NSSelectorFromString("insertNewline:"))
+    print(input.handled)
+    view.doCommand(by: NSSelectorFromString("deleteBackward:"))
+    print(input.handled)
+} }
+Test.run()
+"""
     cases = [
+        ("command", command, "true\nfalse\n"),
         ("focus", focus, "true true true 3\n"),
         ("subresize", subresize, "1 true\n"),
         ("statichash", statichash, "1 42\ntrue 42\ntrue\n"),

@@ -103,6 +103,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"resizeSubviewsWithOldSize:", "NSView", 'v', "dd", false},
         {"becomeFirstResponder", "NSView", 'B', "", false},
         {"resignFirstResponder", "NSView", 'B', "", false},
+        {"doCommandBySelector:", "NSView", 'v', "*", false},
         {"viewDidChangeBackingProperties", "NSView", 'v', "", false},
         {"setFrameSize:", "NSView", 'v', "dd", false},
         {"drawRect:", "NSView", 'v', "dddd", false},
