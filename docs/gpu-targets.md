@@ -119,6 +119,7 @@ and the matrix operations below.
 | Atomics | `cf_cuda_atomic_add` returns the previous float. Integer `__atomic_*` operations support naturally aligned 32- and 64-bit objects at device scope. |
 | Streaming reads | `cf_cuda_load_stream_u32(p)` loads one four-byte-aligned global word with `ld.global.cs.u32`. Use the cache hint for data consumed once, such as packed weights. Measure reuse on the target device. The hint supplies no synchronization. |
 | FP16 and BF16 | `cf_cuda_to_f16` and `cf_cuda_to_bf16` round FP32 to raw unsigned shorts. The corresponding `from` functions expand to FP32. The `pack` functions combine two floats into a 32-bit pair, first input in the low half. |
+| Packed FP16 | `cf_cuda_sub_f16x2(a, b)` and `cf_cuda_mul_f16x2(a, b)` subtract or multiply corresponding halves of two unsigned words. Each result rounds independently to binary16 using nearest-even. |
 | Tensor Cores | `cf_cuda_mma_f16` and `cf_cuda_mma_bf16` perform a warp-wide m16n8k16 row/column product with FP32 accumulation. |
 
 With `--gpu=cuda --gpu-sm=110a` on Thor, CFabric emits architecture-specific

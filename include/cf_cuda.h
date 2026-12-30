@@ -53,6 +53,11 @@ extern float cf_cuda_from_f16(unsigned short x);
 extern float cf_cuda_from_bf16(unsigned short x);
 extern unsigned cf_cuda_pack_f16(float lo, float hi);
 extern unsigned cf_cuda_pack_bf16(float lo, float hi);
+/* Lane-wise binary16 arithmetic on packed pairs. Each operation rounds
+ * independently to nearest-even, with subnormals preserved. */
+#define CF_CUDA_HAS_F16X2 1
+extern unsigned cf_cuda_sub_f16x2(unsigned a, unsigned b);
+extern unsigned cf_cuda_mul_f16x2(unsigned a, unsigned b);
 
 /* Warp-wide m16n8k16 row.col. Each lane owns four 16-byte-aligned
  * accumulator elements and supplies A and B pairs in PTX fragment order. */

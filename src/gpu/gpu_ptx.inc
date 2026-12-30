@@ -351,6 +351,12 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
                    args[0], name + 3, idx);
         return true;
     }
+    if (count == 2 && (!strcmp(name, "sub_f16x2") || !strcmp(name, "mul_f16x2"))) {
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  cvt.u32.u64 %%t1, %%r%u;\n"
+                   "  %s.rn.f16x2 %%t0, %%t0, %%t1;\n  cvt.u64.u32 %%r%u, %%t0;\n",
+                   args[0], args[1], name[0] == 's' ? "sub" : "mul", idx);
+        return true;
+    }
     bool scaled = count == 2 && !strcmp(name, "scaled_e2m1x4");
     if (scaled && !g_cf.gpu_sm)
         cf_die(0, "GPU/CUDA: cf_cuda_scaled_e2m1x4 requires --gpu-sm=100a, 110a or 120a");

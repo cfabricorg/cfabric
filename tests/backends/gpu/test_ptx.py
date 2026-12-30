@@ -130,6 +130,14 @@ int f(void) {
             for (int i = 0; i < n; ++i) sum += x[i] * __builtin_cfabric_bf16(w[i]);
             y[0] = sum;
         }""", ["ld.global.u16", "shl.b32", "fma.rn.f32", "st.global.u32"]),
+    "half_pairs": ("""#include "cf_cuda.h"
+        int f(void) {
+            unsigned x = cf_cuda_pack_f16(1025, 1039);
+            unsigned a = cf_cuda_sub_f16x2(x, 0x64086408u);
+            unsigned b = cf_cuda_mul_f16x2(a, cf_cuda_pack_f16(2, -0.5f));
+            unsigned c = cf_cuda_mul_f16x2(0x00030001u, 0x38003800u);
+            return b == cf_cuda_pack_f16(-14, -3.5f) && c == 0x00020000u;
+        }""", ["sub.rn.f16x2", "mul.rn.f16x2"]),
     "e2m1": ("""#include "cf_cuda.h"
         void f(unsigned long long *out, float *lanes) {
             unsigned i = __cf_tid();
@@ -302,6 +310,10 @@ def test_ptx():
                                     "--gpu-run", "--gpu-blocks=1", "--gpu-threads=32",
                                     "-e", cases["mma_slots"][0]], capture_output=True, text=True, timeout=60)
             assert slots.returncode == 0 and slots.stdout.strip() == "result=1", (slots.stdout, slots.stderr)
+            pairs = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
+                                    "--gpu-run", "--gpu-blocks=1", "--gpu-threads=32",
+                                    "-e", cases["half_pairs"][0]], capture_output=True, text=True, timeout=60)
+            assert pairs.returncode == 0 and pairs.stdout.strip() == "result=1", (pairs.stdout, pairs.stderr)
             wide = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
                                    "--gpu-run", "--gpu-blocks=1", "--gpu-threads=32",
                                    "-e", cases["wide_stride"][0]], capture_output=True,
