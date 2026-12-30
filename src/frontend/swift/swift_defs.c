@@ -906,6 +906,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         }
     }
     char inferred_member[48] = {0};
+    int factory = 0;
     int environment_flag = !minus && !deferred.line && sw_environment_expr(p);
     if (environment_flag) {
         sw_expect_sym(p, "[");
@@ -936,6 +937,13 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
                 if (after.t.kind != SW_SYM || strcmp(after.t.text, "(")) {
                     cf_str_copy(inferred_member, sizeof(inferred_member), look.t.text);
                     p->lex = look;
+                } else if (!strcmp(literal.text, name) || !strcmp(literal.text, "Self")) {
+                    sw_next(&after);
+                    if (after.t.kind == SW_SYM && !strcmp(after.t.text, ")")) {
+                        cf_str_copy(inferred_member, sizeof(inferred_member), look.t.text);
+                        p->lex = after;
+                        factory = 1;
+                    }
                 }
             }
         }
@@ -1175,6 +1183,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         if (literal.kind == SW_STATIC_INIT) {
             if (g_cf.core_count >= MAX_CORES) sw_die(member.line, "too many initializer cores");
             item->stored_closure = stored_closure;
+            item->factory = factory;
             item->deferred_array = deferred_array;
             strcpy(item->inferred_member, inferred_member);
             strcpy(item->map_source, map_source);
@@ -4757,7 +4766,26 @@ static int sw_static_type(SwiftParser *p, SwStaticLet *item) {
     int outer = p->type_scope;
     p->type_scope = item->owner;
     int type;
-    if (item->inferred_member[0]) {
+    if (item->factory) {
+        /* Field layout precedes signature resolution. Read the declared
+         * result without emitting the call or consuming its body. */
+        SwLexer saved = p->lex;
+        type = -1;
+        for (unsigned i = 0; i < p->func_count; i++) {
+            if (p->function_scopes[i] != item->owner) continue;
+            const char *member = strrchr(p->funcs[i].name, '.');
+            if (!member || strcmp(member + 1, item->inferred_member)) continue;
+            SwSave sig = p->function_signatures[i];
+            p->lex.pos = sig.pos;
+            p->lex.line = sig.line;
+            p->lex.t = sig.t;
+            if (!sw_accept_sym(p, "(") || !sw_accept_sym(p, ")") || !sw_accept_sym(p, "->")) continue;
+            type = sw_parse_type(p);
+            break;
+        }
+        p->lex = saved;
+        if (type < 0) sw_die(line, "cannot infer result of static call '%s'", item->inferred_member);
+    } else if (item->inferred_member[0]) {
         int owner = item->deferred_array || item->map_source[0] ? item->owner : sw_type_lookup(p, item->literal.text, line);
         SwStaticLet *ref = sw_static_let(p, owner, item->inferred_member);
         if (!ref || ref->task_local) sw_die(line, "unknown static constant '%s'", item->inferred_member);

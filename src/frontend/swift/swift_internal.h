@@ -37,7 +37,7 @@ typedef struct {
     int deferred_array;
     char inferred_member[48];
     char map_source[48];
-    int task_local, main_actor, stored_closure;
+    int task_local, main_actor, stored_closure, factory;
     uint32_t offset;
 } SwStaticLet;
 

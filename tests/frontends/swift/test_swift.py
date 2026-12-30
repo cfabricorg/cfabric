@@ -3389,6 +3389,16 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    factory = r"""
+final class Parser {
+    static let shared = Parser.make()
+    static func make() -> Table { return Table(count: 42) }
+}
+struct Table { let count: Int }
+print(Parser.shared.count)
+"""
+    r = compiler("--lang=swift", "-e", factory)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     noniso = r"""
 struct DataSet {
     nonisolated(unsafe) private static let maximum = 42
