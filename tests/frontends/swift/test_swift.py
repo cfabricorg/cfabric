@@ -1605,6 +1605,19 @@ print(settings.enabled(), UserDefaults.standard.bool(forKey: "cfabric.missing.te
 
 
 def check_forward_class_field():
+    source = """final class Cache {
+    var item: Item?
+    var pair: (value: Item, index: Int)?
+}
+struct Item { let value: Int }
+let cache = Cache()
+print(cache.item == nil, cache.pair == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("var pair", "let pair"))
+    assert r.returncode != 0 and "requires an explicit init" in r.stderr, r.stderr
+
     source = """struct Wheel<Route> {
     private(set) var remainder: Double = 0
     private var route: Route?

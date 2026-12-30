@@ -5548,7 +5548,7 @@ static int sw_defer_reference_field(SwiftParser *p, SwSave *site, const SwSave *
     int actor = !class_annotation;
     SwLexer look = p->lex;
     int tuple = !strcmp(look.t.text, "(");
-    if (tuple ? !actor : strcmp(look.t.text, "[")) return 0;
+    if (!tuple && strcmp(look.t.text, "[")) return 0;
     int depth = 1;
     sw_next(&look);
     while (depth) {
@@ -5557,20 +5557,20 @@ static int sw_defer_reference_field(SwiftParser *p, SwSave *site, const SwSave *
         if (look.t.kind == SW_SYM && !strcmp(look.t.text, tuple ? ")" : "]")) depth--;
         sw_next(&look);
     }
-    if (actor && look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
+    if ((actor || tuple) && look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
         sw_next(&look);
         if (look.t.kind == SW_SYM && strcmp(look.t.text, ";") && strcmp(look.t.text, "}")) return 0;
-        *site = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        *site = actor ? (SwSave){p->lex.pos, p->lex.line, p->lex.t} : *class_annotation;
         p->lex = look;
         return 1;
     }
+    if (tuple) return 0;
     if (class_annotation && (look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
         (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "}"))))) {
         *site = *class_annotation;
         p->lex = look;
         return 1;
     }
-    if (tuple) return 0;
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "=")) return 0;
     sw_next(&look);
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "[")) return 0;
@@ -5774,7 +5774,7 @@ int sw_native_singleton_type(SwiftParser *p) {
 
 /* Parse the same restricted initializers in declaration and body scans.
  * NSLock is constructed for each allocation, never shared by the class. */
-static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int fi, int line) {
+static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int fi, int line, int is_let) {
     int type = -1;
     SwSave annotation = {p->lex.pos, p->lex.line, p->lex.t};
     if (sw_accept_sym(p, ":")) {
@@ -5782,7 +5782,11 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             sw_named_type(p, p->lex.t.text) < 0 && strcmp(p->lex.t.text, "any")) {
             SwLexer look = p->lex;
             sw_next(&look);
-            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
+                sw_next(&look);
+                if (!is_let && (look.t.kind != SW_SYM || strcmp(look.t.text, "{")))
+                    cd->default_mask |= UINT64_C(1) << fi;
+            } else if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
                 SwLexer init = look;
                 sw_next(&init);
                 if (init.t.kind == SW_SYM && !strcmp(init.t.text, ".")) {
@@ -5825,10 +5829,12 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
                 }
             }
         }
+        int tuple = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
         if ((ac || (cd && fi < SW_MAX_CLASS_FIELDS)) && p->lex.t.kind == SW_SYM &&
             sw_defer_reference_field(p, ac ? &ac->deferred_fields[fi] : &cd->deferred_fields[fi], ac ? NULL : &annotation)) {
             if (ac) ac->has_default[fi] = 1;
-            else if (strcmp(cd->deferred_fields[fi].t.text, ":")) cd->default_mask |= UINT64_C(1) << fi;
+            else if (strcmp(cd->deferred_fields[fi].t.text, ":") || (tuple && !is_let))
+                cd->default_mask |= UINT64_C(1) << fi;
             return SW_TYPE_INVALID;
         }
         type = sw_parse_type(p);
@@ -6167,7 +6173,7 @@ void sw_class_def(SwiftParser *p) {
             sw_next(&p->lex);
             if (sw_class_field_index(cd, fname) >= 0 || sw_class_method_index(cd, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
-            int ftype = sw_reference_field_type(p, cd, NULL, cd->nfields, fline);
+            int ftype = sw_reference_field_type(p, cd, NULL, cd->nfields, fline, is_let);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
                 if (is_let) sw_die(fline, "computed property requires var");
@@ -6554,7 +6560,7 @@ static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extensio
                 sw_die(fline, "duplicate field '%s'", fname);
             int constructor = !shared && sw_actor_empty_constructor(p->lex);
             int ftype = shared || constructor ? sw_actor_constructor_field(p, ac, fline, constructor)
-                                              : sw_reference_field_type(p, NULL, ac, ac->nfields, fline);
+                                              : sw_reference_field_type(p, NULL, ac, ac->nfields, fline, is_let);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 if (is_let) sw_die(fline, "computed property requires var");
                 if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
@@ -7685,7 +7691,7 @@ void sw_class_functions(SwiftParser *p) {
                 sw_expect_sym(p, "=");
                 sw_next(&p->lex);
                 sw_skip_parameters(p);
-            } else (void)sw_reference_field_type(p, NULL, NULL, 0, field.line);
+            } else (void)sw_reference_field_type(p, NULL, NULL, 0, field.line, 0);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 int mi = sw_class_method_index(cd, field.text);
                 if (mi < 0 || !cd->methods[mi].is_getter)
