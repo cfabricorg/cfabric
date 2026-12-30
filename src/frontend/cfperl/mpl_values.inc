@@ -1860,7 +1860,7 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     if (!invert && !cache->literal && shift->flanks)
         return count_flanked(shift, p, end, out);
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
-    if (!invert && !cache->literal && shift->filter_count && !shift->pair_tail) {
+    if (!invert && !cache->literal && shift->filter_count) {
         const CfReFilter *filter = choose_filter(shift, p, end);
         if (filter) return count_candidates(cache, shift, p, end, out, filter);
     }
