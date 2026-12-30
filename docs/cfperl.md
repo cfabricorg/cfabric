@@ -390,6 +390,13 @@ The large-file results divide median wall time by the number of input
 lines and 64-byte units. These figures measure aggregate throughput
 across workers, including process startup and output.
 
+Run `python3 bench/benchmark_cfperl_ranges.py` for ordered output on
+16 MiB files with two-, four-, eight- and sixteen-byte records. Every
+line matches. Add `--baseline /path/to/old/cfgrep` to compare builds.
+The runner checks each output digest against serial CFgrep before timing
+eight workers writing to the null device. It includes bgrep when available
+on `PATH`.
+
 Use `--native --complex` to compare ripgrep, bgrep and compiled `grep.pl`
 on 23 source searches. The extra patterns locate definitions and regex API
 references, follow field accesses, check early exits and platform guards,
