@@ -3952,8 +3952,11 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         if (inputs[i][0] == '-' || is_link_artifact(inputs[i]) ||
             (g_cf.target_os == CF_OS_ZOS && cf_link_is_side_deck(inputs[i]))) continue;
         /* Leave unrecognized linker inputs to the host linker. */
-        if (g_language == CF_LANG_AUTO && cf_frontend_extension(inputs[i]) == CF_LANG_AUTO)
-            continue;
+        if (g_language == CF_LANG_AUTO && cf_frontend_extension(inputs[i]) == CF_LANG_AUTO
+#if CF_FRONTEND_V
+            && !v_is_source_directory(inputs[i])
+#endif
+        ) continue;
         CfLanguage language = input_language(inputs[i]);
         if (language == CF_LANG_OBJC) objc_input = true;
         if (language == CF_LANG_TS) ts_input = true;
