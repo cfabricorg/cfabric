@@ -3389,6 +3389,21 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    byte_vector = r"""
+enum Scan {
+    private typealias Bytes = SIMD16<UInt8>
+    private static let width = Bytes.scalarCount
+    private static let space = Bytes(repeating: 0x20)
+    static func run(_ index: Int) {
+        let v = Bytes(repeating: 255)
+        print(width, space[index], v[15])
+    }
+}
+Scan.run(0)
+Scan.run(9)
+"""
+    r = compiler("--lang=swift", "-e", byte_vector)
+    assert r.returncode == 0 and r.stdout == "16 32 255\n16 32 255\n", (r.stdout, r.stderr)
     step = r"""
 final class Line {
     static let step: UInt64 = 1 << 40

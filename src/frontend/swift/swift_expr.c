@@ -555,6 +555,15 @@ static SwVal sw_construct_struct(SwiftParser *p, SwStruct *sd, int line) {
     if (sd->from_generic && !sd->initializers && p->gen_types[sd->gen_tpl].has_init)
         sw_specialize_initializer(p, sd, &p->gen_types[sd->gen_tpl], line);
     sw_expect_sym(p, "(");
+    if (!strcmp(sd->name, "SIMD16<UInt8>")) {
+        sw_expect_word(p, "repeating");
+        sw_expect_sym(p, ":");
+        int byte = sw_type_intern(p, SW_T_UINT8, 0, 0);
+        SwVal value = sw_convert(p, sw_typed_expr(p, byte), byte, line);
+        sw_expect_sym(p, ")");
+        uint16_t word = sw_node(OP_MUL, FLAG_PURE, 0, value.w[0], sw_const(0x0101010101010101LL), WIRE_NONE, 0);
+        return (SwVal){.type = sd->type_id, .n = 2, .w = {word, word}};
+    }
     if (sd->option_set && sw_accept_sym(p, ")"))
         return sw_option_value(p, sd->type_id, sw_const(0), line);
     if (sd->initializers) return sw_explicit_init(p, sd->type_id, 0, line);
@@ -5827,9 +5836,16 @@ SwVal sw_primary(SwiftParser *p) {
             }
             sw_qualify_type(p, tok.text, sizeof(tok.text));
         }
-        int lanes = sw_float_vector_width(p, tok.text);
+        int lanes = sw_simd_width(p, tok.text);
         if (lanes && !sw_find_var(p, tok.text)) {
-            int type = sw_float_vector_type(p, lanes, line);
+            int type = sw_simd_type(p, lanes, line);
+            if (lanes == 16) {
+                if (sw_accept_sym(p, ".")) {
+                    sw_expect_word(p, "scalarCount");
+                    return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(16)}};
+                }
+                return sw_construct_struct(p, &p->structs[p->types[type].ref], line);
+            }
             SwVal vector = {.type = type, .n = lanes};
             sw_expect_sym(p, "(");
             for (int i = 0; i < lanes; i++) {
@@ -7648,6 +7664,20 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                         v = out;
                         continue;
                     }
+                }
+                if (!strcmp(sd->name, "SIMD16<UInt8>")) {
+                    sw_expect_sym(p, "[");
+                    SwVal index = sw_typed_expr(p, SW_TYPE_INT);
+                    sw_expect_sym(p, "]");
+                    uint16_t i = sw_value_array_index(p, (SwVal){.w = {0, sw_const(16)}}, index, line);
+                    uint16_t low = sw_compare(CC_LO, i, sw_const(8));
+                    uint16_t word = sw_node(OP_MUX, FLAG_PURE, 0, v.w[0], v.w[1], low, 0);
+                    uint16_t off = sw_node(OP_AND, FLAG_PURE, 0, i, sw_const(7), WIRE_NONE, 0);
+                    uint16_t shift = sw_node(OP_SHL, FLAG_PURE, 0, off, sw_const(3), WIRE_NONE, 0);
+                    uint16_t bits = sw_node(OP_LSR, FLAG_PURE, 0, word, shift, WIRE_NONE, 0);
+                    v = (SwVal){.type = sw_type_intern(p, SW_T_UINT8, 0, 0), .n = 1,
+                                .w = {sw_node(OP_AND, FLAG_PURE, 0, bits, sw_const(255), WIRE_NONE, 0)}};
+                    continue;
                 }
                 int mi = sw_struct_method_index(sd, "[]");
                 if (mi < 0) sw_die(line, "struct '%s' has no subscript", sd->name);

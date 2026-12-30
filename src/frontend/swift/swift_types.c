@@ -1226,18 +1226,21 @@ void sw_tuple_label(SwiftParser *p, char labels[][48], int index) {
     sw_next(&p->lex);
 }
 
-int sw_float_vector_width(SwiftParser *p, const char *name) {
-    int width = !strcmp(name, "SIMD2") ? 2 : !strcmp(name, "SIMD4") ? 4 : 0;
+int sw_simd_width(SwiftParser *p, const char *name) {
+    int width = !strcmp(name, "SIMD2") ? 2 : !strcmp(name, "SIMD4") ? 4 : !strcmp(name, "SIMD16") ? 16 : 0;
     return width && !sw_gen_type_find(p, name) && sw_named_type(p, name) < 0 ? width : 0;
 }
 
 /* Model lane access as ordinary Swift value fields. This is the compiler's
  * internal flattened representation, independent of Metal buffer packing. */
-int sw_float_vector_type(SwiftParser *p, int width, int line) {
+int sw_simd_type(SwiftParser *p, int width, int line) {
     sw_expect_sym(p, "<");
-    if (sw_parse_type(p) != SW_TYPE_FLOAT) sw_die(line, "expected Float SIMD lanes");
+    int scalar = sw_parse_type(p);
+    if (width == 16) {
+        if (p->types[scalar].kind != SW_T_UINT8) sw_die(line, "expected UInt8 SIMD16 lanes");
+    } else if (scalar != SW_TYPE_FLOAT) sw_die(line, "expected Float SIMD lanes");
     sw_expect_sym(p, ">");
-    const char *name = width == 2 ? "SIMD2<Float>" : "SIMD4<Float>";
+    const char *name = width == 16 ? "SIMD16<UInt8>" : width == 2 ? "SIMD2<Float>" : "SIMD4<Float>";
     SwStruct *sd = sw_struct_find(p, name);
     if (sd) return sd->type_id;
     if (p->struct_count == SW_MAX_STRUCTS) sw_die(line, "too many structs");
@@ -1247,6 +1250,21 @@ int sw_float_vector_type(SwiftParser *p, int width, int line) {
     cf_str_copy(sd->name, sizeof(sd->name), name);
     sd->type_id = sw_type_intern(p, SW_T_STRUCT, idx, 0);
     sd->equatable = 1;
+    if (width == 16) {
+        /* Pack eight byte lanes per word, with lane zero in the low byte. */
+        sd->nfields = sd->total_nvals = 2;
+        for (int i = 0; i < 2; i++) {
+            sd->fields[i].type = sw_type_intern(p, SW_T_UINT64, 0, 0);
+            sd->field_off[i] = i;
+        }
+        if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(line, "too many static constants");
+        SwStaticLet *count = &p->static_lets[p->nstatic_lets++];
+        count->owner = sd->type_id;
+        count->type = SW_TYPE_INT;
+        strcpy(count->name, "scalarCount");
+        count->literal = (SwToken){.kind = SW_INT, .value = 16, .line = line};
+        return sd->type_id;
+    }
     sd->nfields = sd->total_nvals = width;
     for (int i = 0; i < width; i++) {
         sd->fields[i].name[0] = "xyzw"[i];
@@ -1738,9 +1756,9 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, SW_T_MAP_TABLE, 0, value);
             resolved = 1;
         }
-        int lanes = resolved ? 0 : sw_float_vector_width(p, name);
+        int lanes = resolved ? 0 : sw_simd_width(p, name);
         if (lanes) {
-            t = sw_float_vector_type(p, lanes, line);
+            t = sw_simd_type(p, lanes, line);
             resolved = 1;
         }
         if (!resolved && !strcmp(name, "Result") && p->lex.t.kind == SW_SYM &&
