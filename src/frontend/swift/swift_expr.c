@@ -8707,6 +8707,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_components_get(p, v, field, line);
             continue;
         }
+        if (sw_is_string(p, v.type) && cf_target_darwin() && !strcmp(field, "withCString")) {
+            v = sw_with_c_string(p, v, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL && !strcmp(field, "withUnsafeFileSystemRepresentation")) {
             int wrapped = sw_accept_sym(p, "(");
             sw_expect_sym(p, "{");

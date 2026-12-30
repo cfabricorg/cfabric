@@ -7498,6 +7498,24 @@ void sw_access_modifier(SwiftParser *p) {
     }
 }
 
+static int sw_symbol_type(SwiftParser *p) {
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "UnsafePointer")) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "<");
+        sw_expect_word(p, "CChar");
+        sw_expect_sym(p, ">");
+        return sw_type_intern(p, SW_T_C_POINTER, 0, sw_type_intern(p, SW_T_C_CHAR, 0, 0));
+    }
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mode_t")) {
+        sw_next(&p->lex);
+        return sw_type_intern(p, SW_T_UINT16, 0, 0);
+    }
+    int type = sw_parse_type(p);
+    if (type != SW_TYPE_INT && p->types[type].kind != SW_T_INT32 && p->types[type].kind != SW_T_UINT16)
+        sw_die(p->lex.line, "unsupported native symbol type");
+    return type;
+}
+
 static int sw_native_type(SwiftParser *p) {
     if (p->lex.t.kind == SW_ID && cf_target_darwin() &&
         ((p->imports_notifications && !strcmp(p->lex.t.text, "UNUserNotificationCenter")) ||
@@ -7729,10 +7747,27 @@ int sw_native_decl(SwiftParser *p, int declare) {
     }
     if (!sw_accept_sym(p, "@")) return 0;
     int line = p->lex.t.line;
-    sw_expect_word(p, "_extern");
-    sw_expect_sym(p, "(");
-    sw_expect_word(p, "c");
-    sw_expect_sym(p, ")");
+    char symbol[96] = {0};
+    if (cf_target_darwin() && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "_silgen_name")) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        SwToken token = p->lex.t;
+        if (token.kind != SW_STR || token.interp || token.value <= 0 ||
+            token.value >= (int)sizeof(symbol) || strlen(token.text) != (size_t)token.value ||
+            !sw_is_id_start(token.text[0]))
+            sw_die(line, "expected a native symbol name");
+        for (int i = 1; i < token.value; i++)
+            if (!sw_is_id(token.text[i])) sw_die(line, "invalid native symbol name");
+        strcpy(symbol, token.text);
+        sw_next(&p->lex);
+        sw_expect_sym(p, ")");
+        sw_access_modifier(p);
+    } else {
+        sw_expect_word(p, "_extern");
+        sw_expect_sym(p, "(");
+        sw_expect_word(p, "c");
+        sw_expect_sym(p, ")");
+    }
     sw_expect_word(p, "func");
     SwFunc fn = {.is_extern = 1, .ret_type = SW_TYPE_INT};
     if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= sizeof(fn.name))
@@ -7748,12 +7783,12 @@ int sw_native_decl(SwiftParser *p, int declare) {
             if (p->lex.t.kind != SW_ID) sw_die(line, "expected a parameter name");
             sw_next(&p->lex);
             sw_expect_sym(p, ":");
-            fn.ptypes[fn.nparams++] = sw_native_type(p);
+            fn.ptypes[fn.nparams++] = symbol[0] ? sw_symbol_type(p) : sw_native_type(p);
         } while (sw_accept_sym(p, ","));
         sw_expect_sym(p, ")");
     }
     sw_expect_sym(p, "->");
-    fn.ret_type = sw_native_type(p);
+    fn.ret_type = symbol[0] ? sw_symbol_type(p) : sw_native_type(p);
     if (sw_accept_sym(p, "{")) sw_die(line, "C declarations cannot have a body");
     (void)sw_accept_sym(p, ";");
     if (declare) {
@@ -7761,6 +7796,7 @@ int sw_native_decl(SwiftParser *p, int declare) {
             sw_die(line, "duplicate function '%s'", fn.name);
         if (p->func_count == SW_MAX_FUNCS) sw_die(line, "too many functions (limit %d)", SW_MAX_FUNCS);
         fn.flat_arity = fn.nparams;
+        strcpy(p->extern_names[p->func_count], symbol);
         p->funcs[p->func_count++] = fn;
     }
     return 1;

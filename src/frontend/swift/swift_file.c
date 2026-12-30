@@ -95,6 +95,14 @@ static SwVal pointer_body(SwiftParser *p, uint16_t ptr, int type, int mutable, i
     return result;
 }
 
+SwVal sw_with_c_string(SwiftParser *p, SwVal value, int line) {
+    int wrapped = sw_accept_sym(p, "(");
+    uint16_t address = sw_c_string_argument(p, value, line);
+    SwVal result = pointer_body(p, address, sw_type_intern(p, SW_T_C_CHAR, 0, 0), 0, line);
+    if (wrapped) sw_expect_sym(p, ")");
+    return result;
+}
+
 SwVal sw_with_pointer(SwiftParser *p, int line) {
     sw_expect_word(p, "to");
     sw_expect_sym(p, ":");

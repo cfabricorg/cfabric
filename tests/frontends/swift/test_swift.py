@@ -5941,6 +5941,19 @@ print("done")
 """
         r = compiler("--lang=swift", "-e", unowned_arena)
         assert r.returncode == 0 and r.stdout == "1 2\n1\n2\n2\ndone\n", (r.stdout, r.stderr)
+        shm = r"""
+import Darwin
+@_silgen_name("shm_open")
+private func swiftShmOpen(_ name: UnsafePointer<CChar>, _ oflag: Int32, _ mode: mode_t) -> Int32
+@_silgen_name("strlen")
+private func length(_ name: UnsafePointer<CChar>) -> Int
+let name = ""
+let result = name.withCString { swiftShmOpen($0, O_RDONLY, 0) }
+let size = "A😀".withCString { ptr in length(ptr) }
+print(result == -1, size)
+"""
+        r = compiler("--lang=swift", "-e", shm)
+        assert r.returncode == 0 and r.stdout == "true 5\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)
