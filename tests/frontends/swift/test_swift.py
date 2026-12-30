@@ -6012,6 +6012,23 @@ print(EAGAIN, EWOULDBLOCK, ELOOP, LOCK_UN)
 """
         r = compiler("--lang=swift", "-e", darwin_flags)
         assert r.returncode == 0 and r.stdout == "0 0 0 512 2048 256 16777216\n35 35 62 8\n", (r.stdout, r.stderr)
+        generic_lock = r"""
+import Foundation
+final class Locked<Value> {
+    private let lock = NSLock()
+    private var value: Value
+    init(_ value: Value) { self.value = value }
+    func get() -> Value {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+let item = Locked(42)
+print(item.get(), item.get())
+"""
+        r = compiler("--lang=swift", "-e", generic_lock)
+        assert r.returncode == 0 and r.stdout == "42 42\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

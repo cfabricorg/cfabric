@@ -713,8 +713,8 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
             cd->fields[fi].is_let = gt->fields[i].is_let;
             cd->fields[fi].private_set = gt->fields[i].private_set;
             cd->fields[fi].setter_file = gt->fields[i].setter_file;
-            if (gt->fields[i].default_kind == SW_ID) {
-                if (!sw_is_optional(p, ft))
+            if (gt->fields[i].default_kind) {
+                if (gt->fields[i].default_kind == SW_ID && !sw_is_optional(p, ft))
                     sw_die(line, "nil requires an optional field '%s'", gt->fields[i].name);
                 cd->default_mask |= UINT64_C(1) << fi;
             }
@@ -1734,6 +1734,23 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                     sw_die(fline, "duplicate field '%s'", fname);
             if (gt->nfields == SW_MAX_FIELDS)
                 sw_die(fline, "too many fields in generic type '%s'", gt->name);
+            if (gt->kind == 3 && p->imports_foundation && sw_accept_sym(p, "=")) {
+                if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "NSLock") &&
+                    strcmp(p->lex.t.text, "NSRecursiveLock")))
+                    sw_die(fline, "expected a lock constructor or an explicit generic field type");
+                SwGenField *field = &gt->fields[gt->nfields++];
+                strcpy(field->name, fname);
+                field->ftype = sw_named_type(p, p->lex.t.text);
+                field->is_let = is_let;
+                field->private_set = setter == SW_SET_PRIVATE;
+                if (setter == SW_SET_FILE) field->setter_file = sw_source_file(fline);
+                field->default_kind = SW_FIELD_INIT;
+                sw_next(&p->lex);
+                sw_expect_sym(p, "(");
+                sw_expect_sym(p, ")");
+                (void)sw_accept_sym(p, ";");
+                continue;
+            }
             sw_expect_sym(p, ":");
             SwGenField *field = &gt->fields[gt->nfields];
             SwLexer look = p->lex;
