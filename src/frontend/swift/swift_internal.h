@@ -1329,6 +1329,7 @@ void sw_objc_reference(SwiftParser *p, uint16_t object, int retain);
 SwVal sw_layer_property(SwiftParser *p, SwVal target, const char *name, int write, int line);
 void sw_texture_descriptor_set(SwiftParser *p, SwVal target, const char *name, int line);
 void sw_controller_set_view(SwiftParser *p, SwVar *self, int line);
+void sw_window_set(SwiftParser *p, SwVal window, const char *field, int line);
 void sw_view_property_set(SwiftParser *p, SwVal v, int property, int line);
 void sw_alert_set(SwiftParser *p, SwVal v, const char *field, int line);
 void sw_notification_set(SwiftParser *p, SwVal target, const char *name, int line);

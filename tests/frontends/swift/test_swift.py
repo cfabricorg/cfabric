@@ -6866,7 +6866,32 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    winstyle = r"""
+import AppKit
+final class Shell: NSWindow {
+    override var canBecomeKey: Bool { true }
+    var savedStyle: NSWindow.StyleMask = []
+    var savedLevel: NSWindow.Level = .normal
+    override var canBecomeMain: Bool { true }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let shell = Shell(contentRect: NSRect(x: 0, y: 0, width: 240, height: 128),
+                      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                      backing: .buffered, defer: false)
+    let window: NSWindow = shell
+    print(shell.savedStyle.isEmpty, shell.savedLevel == .normal, window.styleMask.contains(.resizable))
+    shell.savedStyle = window.styleMask
+    window.level = .floating
+    print(window.level == .floating, shell.savedStyle.contains(.fullSizeContentView))
+    window.level = shell.savedLevel
+    window.styleMask = shell.savedStyle
+    print(window.level == .normal)
+} }
+Test.run()
+"""
     cases = [
+        ("winstyle", winstyle, "true true true\ntrue true\ntrue\n"),
         ("winevents", winevents, "11 true\n"),
         ("winrect", winrect, "true true true true\ntrue true\n"),
         ("winbase", winbase, "true true false\n"),

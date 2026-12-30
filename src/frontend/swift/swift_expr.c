@@ -8358,6 +8358,12 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_WINDOW) {
             sw_view_isolation(p, line);
+            if (!strcmp(field, "level") || !strcmp(field, "styleMask")) {
+                int type = sw_named_type(p, !strcmp(field, "level") ? "NSWindowLevel" : "NSWindowStyleMask");
+                uint16_t bits = sw_objc_send(p, "NSWindow", field, v.w[0], NULL, 0);
+                v = (SwVal){.type = type, .n = 1, .w = {bits}};
+                continue;
+            }
             int operation = sw_view_update_name(field);
             if ((operation >= SW_WINDOW_SEND && operation <= SW_WINDOW_FULLSCREEN) || operation == SW_VIEW_PERFORM_KEY_EQUIVALENT) {
                 v = sw_view_update(p, v.w[0], field, 0, line);

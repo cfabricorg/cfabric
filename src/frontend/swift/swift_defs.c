@@ -6754,6 +6754,25 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         if (cd) sw_default_field(cd, fi);
         return collection;
     }
+    if (!ac && sw_is_option_set(p, type) && sw_accept_sym(p, "[")) {
+        sw_expect_sym(p, "]");
+        if (cd) sw_default_field(cd, fi);
+        return type;
+    }
+    if (!ac && sw_is_struct(p, type) && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        SwStaticLet *item = sw_static_let(p, type, look.t.text);
+        if (item && item->type == type && item->literal.kind == SW_INT && sw_type_nvals(p, type) == 1) {
+            if (cd) {
+                cd->defaults[fi] = item->literal.value;
+                sw_default_field(cd, fi);
+            }
+            p->lex = look;
+            sw_next(&p->lex);
+            return type;
+        }
+    }
     if (cd && sw_is_struct(p, type) && p->structs[p->types[type].ref].is_tuple &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
@@ -8484,6 +8503,36 @@ int sw_native_decl(SwiftParser *p, int declare) {
                     item->owner = item->type = p->structs[p->struct_count - 1].type_id;
                     strcpy(item->name, responses[i].name);
                     item->literal = (SwToken){.kind = SW_INT, .line = saved.line, .value = responses[i].value};
+                }
+                p->lex = (SwLexer){.line = 1, .src =
+                    "struct NSWindowStyleMask: Equatable { let rawValue: UInt }"};
+                sw_next(&p->lex);
+                sw_struct_def(p);
+                SwStruct *style = &p->structs[p->struct_count - 1];
+                style->option_set = 1;
+                p->lex = (SwLexer){.line = 1, .src =
+                    "struct NSWindowLevel: Equatable { let rawValue: Int }"};
+                sw_next(&p->lex);
+                sw_struct_def(p);
+                int level = p->structs[p->struct_count - 1].type_id;
+                static const struct { const char *name; int bits; } masks[] = {
+                    {"borderless", 0}, {"titled", 1}, {"closable", 2}, {"miniaturizable", 4},
+                    {"resizable", 8}, {"unifiedTitleAndToolbar", 4096}, {"fullScreen", 16384},
+                    {"fullSizeContentView", 32768}
+                };
+                for (size_t i = 0; i < sizeof(masks) / sizeof(*masks); i++) {
+                    if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(saved.line, "too many static constants");
+                    SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
+                    item->owner = item->type = style->type_id;
+                    strcpy(item->name, masks[i].name);
+                    item->literal = (SwToken){.kind = SW_INT, .line = saved.line, .value = masks[i].bits};
+                }
+                for (int i = 0; i < 2; i++) {
+                    if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(saved.line, "too many static constants");
+                    SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
+                    item->owner = item->type = level;
+                    strcpy(item->name, i ? "floating" : "normal");
+                    item->literal = (SwToken){.kind = SW_INT, .line = saved.line, .value = i ? 3 : 0};
                 }
                 static const char *const operations[] = {"copy", "link", "generic", "private", "move", "delete"};
                 static const char *const phases[] = {"began", "stationary", "changed", "ended", "cancelled", "mayBegin"};

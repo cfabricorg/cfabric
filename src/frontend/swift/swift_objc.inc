@@ -4594,6 +4594,14 @@ static SwVal sw_window_constrain(SwiftParser *p, uint16_t obj, int parent, int l
     return result;
 }
 
+void sw_window_set(SwiftParser *p, SwVal window, const char *field, int line) {
+    sw_view_isolation(p, line);
+    int level = !strcmp(field, "level");
+    int type = sw_named_type(p, level ? "NSWindowLevel" : "NSWindowStyleMask");
+    SwVal value = sw_convert(p, sw_typed_expr(p, type), type, line);
+    sw_objc_send(p, "NSWindow", level ? "setLevel:" : "setStyleMask:", window.w[0], value.w, 1);
+}
+
 static SwVal sw_window_flag(SwiftParser *p, uint16_t obj, const char *field, int line) {
     sw_view_isolation(p, line);
     const char *selector = !strcmp(field, "canBecomeKey") ? "canBecomeKeyWindow" :
@@ -4608,25 +4616,7 @@ static unsigned sw_window_arguments(SwiftParser *p, SwVal *args, int line) {
     args[0] = sw_convert(p, sw_typed_expr(p, type), type, line);
     sw_expect_sym(p, ",");
     sw_foundation_label(p, "styleMask");
-    static const struct { const char *name; int bits; } masks[] = {
-        {"borderless", 0}, {"titled", 1}, {"closable", 2}, {"miniaturizable", 4},
-        {"resizable", 8}, {"unifiedTitleAndToolbar", 4096}, {"fullScreen", 16384},
-        {"fullSizeContentView", 32768}
-    };
-    int list = sw_accept_sym(p, "[");
-    int bits = 0;
-    while (!list || !sw_accept_sym(p, "]")) {
-        sw_expect_sym(p, ".");
-        int value = -1;
-        for (size_t i = 0; i < sizeof(masks) / sizeof(*masks); i++)
-            if (!strcmp(p->lex.t.text, masks[i].name)) value = masks[i].bits;
-        if (value < 0 || p->lex.t.kind != SW_ID) sw_die(line, "invalid NSWindow style mask");
-        bits |= value;
-        sw_next(&p->lex);
-        if (!list) break;
-        if (!sw_accept_sym(p, ",")) { sw_expect_sym(p, "]"); break; }
-    }
-    args[1] = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(bits)}};
+    args[1] = sw_typed_expr(p, sw_named_type(p, "NSWindowStyleMask"));
     sw_expect_sym(p, ",");
     sw_foundation_label(p, "backing");
     sw_expect_sym(p, ".");

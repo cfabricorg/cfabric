@@ -104,6 +104,16 @@ const char *sw_view_type_name(int ref) {
 
 /* Leave member accesses such as .self or .rawValue for their callers. */
 void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
+    if (p->imports_appkit && !strcmp(name, "NSWindow") && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && (!strcmp(look.t.text, "StyleMask") || !strcmp(look.t.text, "Level"))) {
+            snprintf(name, cap, "%s", !strcmp(look.t.text, "Level") ? "NSWindowLevel" : "NSWindowStyleMask");
+            sw_next(&look);
+            p->lex = look;
+            return;
+        }
+    }
     if (p->imports_appkit && !strcmp(name, "NSApplication") && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
