@@ -3499,6 +3499,18 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    forwarddefault = r"""
+final class Window {
+    var options: Options = Options.standard
+}
+struct Options {
+    let count: Int
+    static let standard = Options(count: 42)
+}
+print(Window().options.count)
+"""
+    r = compiler("--lang=swift", "-e", forwarddefault)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     fieldfactory = r"""
 final class Window {
     var count = Palette.initial()

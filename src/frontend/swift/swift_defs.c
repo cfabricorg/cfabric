@@ -6145,6 +6145,11 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
             if (sw_accept_sym(p, "=")) {
                 if (sw_is_optional(p, fields[i].type) && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil"))
                     continue;
+                if (p->lex.t.kind == SW_ID || sw_is_struct(p, fields[i].type)) {
+                    if (g_cf.core_count >= MAX_CORES) sw_die(sites[i].line, "too many field initializers");
+                    p->classes[p->types[owner].ref].field_core[i] = g_cf.core_count++;
+                    continue;
+                }
                 sw_expect_sym(p, ".");
                 SwToken member = p->lex.t;
                 if (member.kind != SW_ID) sw_die(member.line, "expected enum case");
@@ -6379,10 +6384,17 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             } else if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
                 SwLexer init = look;
                 sw_next(&init);
+                int qualified = init.t.kind == SW_ID;
+                if (qualified) sw_next(&init);
                 if (init.t.kind == SW_SYM && !strcmp(init.t.text, ".")) {
                     sw_next(&init);
-                    if (init.t.kind != SW_ID) sw_die(line, "expected enum case");
+                    if (init.t.kind != SW_ID) sw_die(line, "expected static member or enum case");
                     sw_next(&init);
+                    if (qualified && init.t.kind == SW_SYM && !strcmp(init.t.text, "(")) {
+                        p->lex = init;
+                        sw_skip_parameters(p);
+                        init = p->lex;
+                    }
                     look = init;
                     sw_default_field(cd, fi);
                 }
