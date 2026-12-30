@@ -185,6 +185,8 @@ uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
     if (cd->view_dealloc) return sw_view_instance(p, cd, line);
     uint16_t obj = cd->nsobject ? sw_objc_instance(p, cd, line)
                                 : sw_alloc_words(p, cd->total_nvals + managed + (managed && p->weak_captures), cd->name, line);
+    if (cd->class_tag)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, sw_const(cd->type_id), (cd->class_tag - 1) * 8);
     if (managed)
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, sw_const(1), cd->total_nvals * 8);
     return obj;

@@ -5038,17 +5038,27 @@ static void sw_resolve_actor_method(SwiftParser *p, SwActor *ac, int mi) {
 
 /* A Swift view reference always points at the first Swift ivar in the
  * hierarchy. Each descendant adds storage after the inherited prefix. */
-static void sw_inherit_view(SwiftParser *p, SwClass *cd) {
-    if (!cd->view_parent_name[0] || cd->view_parent) return;
+static void sw_inherit_class(SwiftParser *p, SwClass *cd) {
+    if (!cd->swift_parent && (!cd->view_parent_name[0] || cd->view_parent)) return;
     int line = cd->init.body_line;
-    SwClass *base = sw_class_find(p, cd->view_parent_name);
-    if (!base || !base->view_dealloc || base->view_base != cd->view_base)
-        sw_die(line, "invalid view superclass '%s'", cd->view_parent_name);
-    sw_inherit_view(p, base);
-    cd->view_parent = base->type_id;
-    int prefix = base->total_nvals - 1;
+    SwClass *base;
+    int prefix;
+    if (cd->swift_parent) {
+        base = &p->classes[p->types[cd->swift_parent].ref];
+        /* Native siblings share a tag after the base fields and a common
+         * reference count offset after the widest subclass payload. */
+        if (!base->class_tag) base->class_tag = base->total_nvals + 1;
+        prefix = cd->class_tag = base->class_tag;
+    } else {
+        base = sw_class_find(p, cd->view_parent_name);
+        if (!base || !base->view_dealloc || base->view_base != cd->view_base)
+            sw_die(line, "invalid view superclass '%s'", cd->view_parent_name);
+        sw_inherit_class(p, base);
+        cd->view_parent = base->type_id;
+        prefix = base->total_nvals - 1;
+    }
     if (cd->total_nvals + prefix > SW_MAX_WIRES || cd->nfields + base->nfields > SW_MAX_CLASS_FIELDS)
-        sw_die(line, "inherited view fields exceed storage limits");
+        sw_die(line, "inherited class fields exceed storage limits");
     cd->total_nvals += prefix;
     for (int i = 0; i < cd->nfields; i++) cd->field_off[i] += prefix;
     cd->inherited_fields = base->nfields;
@@ -5064,6 +5074,26 @@ static void sw_inherit_view(SwiftParser *p, SwClass *cd) {
         sw_default_field(cd, j);
     }
     int own = cd->nmethods;
+    if (cd->swift_parent) {
+        if (cd->total_nvals > base->total_nvals) base->total_nvals = cd->total_nvals;
+        for (int j = 0; j < own; j++) {
+            SwFunc *m = &cd->methods[j];
+            if (!strcmp(m->name, "init")) continue;
+            int k = sw_class_method_index(base, m->name);
+            if (k < 0 && !cd->method_override[j]) continue;
+            if (k < 0 || !cd->method_override[j] || base->method_final[k])
+                sw_die(m->body_line, "invalid override of '%s'", m->name);
+            SwFunc *parent = &base->methods[k];
+            if (parent->is_generic || parent->overloaded || parent->is_getter || m->is_generic ||
+                m->overloaded || m->is_getter || m->nparams != parent->nparams ||
+                m->ret_type != parent->ret_type || m->inout_mask != parent->inout_mask ||
+                m->main_actor != parent->main_actor)
+                sw_die(m->body_line, "incompatible override of '%s'", m->name);
+            for (int a = 0; a < m->nparams; a++)
+                if (parent->ptypes[a] != m->ptypes[a] || strcmp(base->method_labels[k][a], cd->method_labels[j][a]))
+                    sw_die(m->body_line, "incompatible override of '%s'", m->name);
+        }
+    }
     for (int i = 0; i < base->nmethods; i++) {
         SwFunc *m = &base->methods[i];
         if (!strcmp(m->name, "init")) continue;
@@ -5268,7 +5298,11 @@ void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->class_count; i++)
         sw_resolve_class_members(p, &p->classes[i]);
     for (int i = 0; i < p->class_count; i++)
-        sw_inherit_view(p, &p->classes[i]);
+        sw_inherit_class(p, &p->classes[i]);
+    for (int i = 0; i < p->class_count; i++) {
+        SwClass *cd = &p->classes[i];
+        if (cd->swift_parent) cd->total_nvals = p->classes[p->types[cd->swift_parent].ref].total_nvals;
+    }
     for (int i = 0; i < p->struct_count; i++)
         sw_derive_struct(p, &p->structs[i]);
     for (int i = 0; i < p->class_count; i++)
@@ -6410,7 +6444,7 @@ void sw_resolve_reference_fields(SwiftParser *p) {
         for (int i = 0; i < p->class_count; i++) {
             SwClass *cd = &p->classes[i];
             if (cd->deinit.name[0]) continue;
-            int managed = cd->nsobject || cd->url_protocol || cd->view_dealloc || p->track_uniqueness;
+            int managed = cd->swift_parent || cd->has_children || cd->nsobject || cd->url_protocol || cd->view_dealloc || p->track_uniqueness;
             for (int j = 0; !managed && j < cd->nfields; j++)
                 managed = sw_managed_type(p, cd->fields[j].type);
             if (!managed) continue;
@@ -6915,6 +6949,13 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         }
     }
     int setter = sw_member_access(p);
+    if (cd->swift_parent && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "override")) {
+        sw_next(&p->lex);
+        if (!strcmp(p->lex.t.text, "func")) {
+            if (p->collecting_declarations && cd->nmethods < SW_MAX_CLASS_METHODS)
+                cd->method_override[cd->nmethods] = 1;
+        } else if (strcmp(p->lex.t.text, "init")) sw_die(p->lex.line, "expected method or initializer after override");
+    }
     if (unchecked && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")))
         sw_die(p->lex.line, "@exclusivity(unchecked) requires a variable");
     if (cd->view_dealloc && p->lex.t.kind == SW_ID &&
@@ -6940,6 +6981,8 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         sw_die(p->lex.line, "@ObservationIgnored requires a property");
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) {
         sw_next(&p->lex);
+        if (p->collecting_declarations && !strcmp(p->lex.t.text, "func") && cd->nmethods < SW_MAX_CLASS_METHODS)
+            cd->method_final[cd->nmethods] = 1;
         /* Ordinary class methods already use direct calls. Native view
          * overrides require additional subclass validation. */
         if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "class") && strcmp(p->lex.t.text, "var") &&
@@ -7110,6 +7153,8 @@ void sw_class_def(SwiftParser *p) {
     int idx = p->class_count;
     SwClass *cd = &p->classes[idx];
     memset(cd, 0, sizeof(*cd));
+    cd->is_final = p->final_class;
+    p->final_class = 0;
     cd->main_actor = p->main_actor_class;
     p->main_actor_class = 0;
     cd->observable = p->observable_class;
@@ -7150,12 +7195,22 @@ void sw_class_def(SwiftParser *p) {
             p->has_deinit = 1;
         }
         if (cd->url_protocol) p->has_deinit = 1;
-        int superclass = cd->url_protocol || cd->nsobject || cd->view_dealloc;
+        SwClass *parent = sw_class_find(p, p->lex.t.text);
+        if (!cd->view_dealloc && parent && parent != cd && !(g_cf.cli_flags & CLI_VERILOG)) {
+            if (parent->is_final || parent->swift_parent || parent->from_generic || parent->nsobject ||
+                parent->view_dealloc || parent->url_protocol || !parent->has_init)
+                sw_die(line, "class inheritance is not in the subset for superclass '%s'", parent->name);
+            cd->swift_parent = parent->type_id;
+            cd->main_actor |= parent->main_actor;
+            parent->has_children = p->has_deinit = 1;
+        }
+        int superclass = cd->url_protocol || cd->nsobject || cd->view_dealloc || cd->swift_parent;
         if (superclass) sw_next(&p->lex);
         if (!superclass || sw_accept_sym(p, ","))
             sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
     }
     sw_class_members(p, cd, 0);
+    if (cd->swift_parent && !cd->has_init) sw_die(line, "subclass requires an explicit initializer");
     if (cd->view_parent_name[0] && !cd->has_init) sw_die(line, "Swift view subclass requires an explicit initializer");
     if (!cd->has_init) {
         for (int i = 0; i < cd->nfields; i++)
@@ -8066,7 +8121,10 @@ int sw_native_decl(SwiftParser *p, int declare) {
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) {
         SwLexer look = p->lex;
         sw_next(&look);
-        if (look.t.kind == SW_ID && !strcmp(look.t.text, "class")) p->lex = look;
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "class")) {
+            p->lex = look;
+            if (declare && !sw_current_def_is_generic_type(p)) p->final_class = 1;
+        }
     }
     if (dynamic) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "struct") || sw_current_def_is_generic_type(p))
@@ -8884,8 +8942,12 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
             p->types[f->ret_type].kind == SW_T_EFFECT_RESULT)
             sw_die(line, "expected NSView init(frame:) or init?(coder:)");
         sw_expect_sym(p, "{");
-        sw_view_super_init(p, f->is_failable, line);
+        sw_super_init(p, f->is_failable, line);
         sw_block_contents(p, 0, line);
+    } else if (cd->swift_parent && p->class_init_core && !f->is_convenience) {
+        if (f->is_generic || f->is_failable || p->types[f->ret_type].kind == SW_T_EFFECT_RESULT)
+            sw_die(line, "expected a nonthrowing designated subclass initializer");
+        sw_subclass_block(p, cd, line);
     } else if (f->is_convenience) {
         sw_convenience_block(p, cd, line);
     } else if (f->is_getter && !f->setter_core && p->types[f->ret_type].kind != SW_T_EFFECT_RESULT) {

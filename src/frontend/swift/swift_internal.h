@@ -458,6 +458,8 @@ typedef struct {
     uint32_t objc_class_off;
     unsigned url_callbacks, redirect_core, view_dealloc;
     int view_base, view_parent, inherited_fields;
+    int swift_parent, has_children, class_tag, is_final;
+    unsigned char method_override[SW_MAX_CLASS_METHODS], method_final[SW_MAX_CLASS_METHODS];
     char view_parent_name[48];
     unsigned view_overrides[SW_VIEW_OVERRIDE_COUNT];
     unsigned objc_actions[SW_MAX_CLASS_METHODS];
@@ -794,7 +796,7 @@ typedef struct {
     int imports_dispatch, imports_foundation, imports_darwin;
     int dynamic_lookup;
     int internal_enum_line;
-    int main_actor_class, main_actor_enum, main_actor_protocol, in_main_actor, observable_class;
+    int final_class, main_actor_class, main_actor_enum, main_actor_protocol, in_main_actor, observable_class;
     int imports_security;
     int imports_notifications, imports_observation, imports_power;
     int in_top_level;
@@ -1142,6 +1144,7 @@ SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args, unsign
 int sw_precedence(const char *op);
 void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line, char labels[16][48]);
 void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line);
+void sw_subclass_block(SwiftParser *p, SwClass *cd, int line);
 void sw_convenience_block(SwiftParser *p, SwClass *cd, int line);
 void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *args, unsigned nargs, int line);
@@ -1310,7 +1313,7 @@ uint16_t sw_c_string_argument(SwiftParser *p, SwVal value, int line);
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line);
 uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams);
 uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line);
-void sw_view_super_init(SwiftParser *p, int coder, int line);
+void sw_super_init(SwiftParser *p, int coder, int line);
 uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line);
 void sw_objc_reference(SwiftParser *p, uint16_t object, int retain);
 SwVal sw_layer_property(SwiftParser *p, SwVal target, const char *name, int write, int line);

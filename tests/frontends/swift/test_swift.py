@@ -2672,6 +2672,56 @@ test()
 
 
 def check_class_deinit():
+    ordinary = r"""
+class Base {
+    var count: Int
+    init(start: Int) { self.count = start }
+    func changed(_ n: Int) { count = n }
+    func feed() { changed(7) }
+    deinit { print("base", count) }
+}
+final class Child: Base {
+    let extra: Int
+    init(extra: Int) {
+        self.extra = extra
+        super.init(start: 3)
+    }
+    override func changed(_ n: Int) { count = n + extra }
+    deinit { print("child", extra) }
+}
+final class Other: Base {
+    var delta = 2
+    var plus = 4
+    init() { super.init(start: 12) }
+    override func changed(_ n: Int) { count = n + delta + plus }
+}
+func make() -> Base { return Child(extra: 35) }
+func run() {
+    let a = Base(start: 0)
+    let b = make()
+    print(a.count, b.count)
+    let c: Base = Other()
+    c.feed()
+    print(c.count)
+    a.feed()
+    b.feed()
+    print(a.count, b.count)
+}
+run()
+"""
+    r = compiler("--lang=swift", "-e", ordinary)
+    assert r.returncode == 0 and r.stdout == "0 3\n13\n7 42\nbase 13\nchild 35\nbase 42\nbase 7\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", ordinary.replace("override func changed", "override func unknown"))
+    assert r.returncode != 0 and "invalid override" in r.stderr, r.stderr
+    for old, new, error in [
+        ("class Base", "final class Base", "class inheritance"),
+        ("    func changed", "    final func changed", "invalid override"),
+        ("super.init(start: 3)", "", "requires super.init"),
+        ("super.init(start: 3)", "super.init(start: 3); super.init(start: 2)", "duplicate super.init"),
+        ("override func changed(_ n: Int)", "override func changed(_ n: Bool)", "incompatible override"),
+    ]:
+        r = compiler("--lang=swift", "-e", ordinary.replace(old, new))
+        assert r.returncode != 0 and error in r.stderr, r.stderr
     wideclass = r"""
 final class Wide {
 """ + "".join(f"    var f{i} = {i}\n" for i in range(130)) + r"""

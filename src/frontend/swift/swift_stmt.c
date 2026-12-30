@@ -58,6 +58,19 @@ static void sw_ref_change(SwiftParser *p, SwClass *cd, uint16_t obj, int retain,
     if (p->weak_captures && !cd->nsobject) sw_ref_lock(p, obj, off, 0, line);
     if (!retain) {
         sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, done);
+        if (cd->has_children) {
+            uint16_t tag = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, (cd->class_tag - 1) * 8);
+            for (int i = 0; i < p->class_count; i++) {
+                SwClass *child = &p->classes[i];
+                if (child->swift_parent != cd->type_id) continue;
+                uint32_t next = cf_new_label(line);
+                uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(child->type_id), WIRE_NONE, 0);
+                sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
+                sw_call_raw(p, child->deinit.core, &obj, 1, line);
+                sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+            }
+        }
         sw_call_raw(p, cd->deinit.core, &obj, 1, line);
         if (cd->nsobject) sw_objc_reference(p, obj, 0);
     }
@@ -446,6 +459,11 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
         SwVal field = sw_read_class_storage(p, cd, i, sw_read_slot(0), line);
         sw_refs(p, field.type, field.w, SW_RELEASE, line);
     }
+    if (!done && cd->swift_parent) {
+        SwClass *base = &p->classes[p->types[cd->swift_parent].ref];
+        uint16_t obj = sw_read_slot(0);
+        sw_call_raw(p, base->deinit.core, &obj, 1, line);
+    }
     if (done && cd->nsobject) sw_objc_reference(p, sw_read_slot(0), 0);
     if (done) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
 }
@@ -605,7 +623,7 @@ int sw_function_block(SwiftParser *p, int has_result) {
     return sw_block_contents(p, has_result, line);
 }
 
-static int sw_block_body(SwiftParser *p, int has_result, int line, SwClass *delegating) {
+static int sw_block_body(SwiftParser *p, int has_result, int line, SwClass *delegating, int subclass) {
     int forwarded = 0;
     int exits = 0;
     sw_nest_enter(p, line);
@@ -616,7 +634,16 @@ static int sw_block_body(SwiftParser *p, int has_result, int line, SwClass *dele
         if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "return") ||
             !strcmp(p->lex.t.text, "throw") || !strcmp(p->lex.t.text, "break") ||
             !strcmp(p->lex.t.text, "continue"))) exits = 1;
-        if (delegating && p->lex.t.kind == SW_ID) {
+        if (subclass && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "super")) {
+            if (forwarded) sw_die(line, "duplicate super.init");
+            SwCleanup scope;
+            sw_cleanup_begin(p, &scope);
+            sw_super_init(p, 0, line);
+            sw_cleanup_end(p, &scope, line);
+            forwarded = 1;
+            continue;
+        }
+        if (delegating && !subclass && p->lex.t.kind == SW_ID) {
             SwLexer look = p->lex;
             if (!strcmp(look.t.text, "try")) {
                 sw_next(&look);
@@ -638,7 +665,7 @@ static int sw_block_body(SwiftParser *p, int has_result, int line, SwClass *dele
         sw_statement(p, has_result);
         has_result = 0;
     }
-    if (delegating && !forwarded) sw_die(line, "convenience initializer requires self.init");
+    if (delegating && !forwarded) sw_die(line, subclass ? "subclass initializer requires super.init" : "convenience initializer requires self.init");
     sw_expect_sym(p, "}");
     sw_release_locals(p, saved, line);
     p->var_count = saved;
@@ -647,12 +674,17 @@ static int sw_block_body(SwiftParser *p, int has_result, int line, SwClass *dele
 }
 
 int sw_block_contents(SwiftParser *p, int has_result, int line) {
-    return sw_block_body(p, has_result, line, NULL);
+    return sw_block_body(p, has_result, line, NULL, 0);
 }
 
 void sw_convenience_block(SwiftParser *p, SwClass *cd, int line) {
     sw_expect_sym(p, "{");
-    (void)sw_block_body(p, 0, line, cd);
+    (void)sw_block_body(p, 0, line, cd, 0);
+}
+
+void sw_subclass_block(SwiftParser *p, SwClass *cd, int line) {
+    sw_expect_sym(p, "{");
+    (void)sw_block_body(p, 0, line, cd, 1);
 }
 
 void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src,

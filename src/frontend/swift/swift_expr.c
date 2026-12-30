@@ -493,20 +493,22 @@ static SwFunc *sw_class_init_arguments(SwiftParser *p, SwClass *cd, SwVal *args,
     return chosen;
 }
 
-void sw_view_super_init(SwiftParser *p, int coder, int line) {
+void sw_super_init(SwiftParser *p, int coder, int line) {
     SwClass *cd = &p->classes[p->types[p->type_scope].ref];
-    if (!cd->view_parent) {
+    int parent = cd->swift_parent ? cd->swift_parent : cd->view_parent;
+    if (!parent) {
         sw_native_view_init(p, coder, line);
         return;
     }
-    SwClass *base = &p->classes[p->types[cd->view_parent].ref];
+    SwClass *base = &p->classes[p->types[parent].ref];
     sw_expect_word(p, "super");
     sw_expect_sym(p, ".");
     sw_expect_word(p, "init");
     SwVal args[16];
     unsigned n = 0;
     SwFunc *init = sw_class_init_arguments(p, base, args, &n, line);
-    if (init->is_convenience || init->is_generic || (init->is_failable && !coder))
+    if (init->is_convenience || init->is_generic || (init->is_failable && !coder) ||
+        (init->ret_type >= 0 && p->types[init->ret_type].kind == SW_T_EFFECT_RESULT))
         sw_die(line, "expected compatible designated superclass initializer");
     uint16_t state = sw_read_slot(0);
     sw_init_class_fields(p, base, state, line);
@@ -1162,7 +1164,24 @@ static SwVal sw_invoke_class_method(SwiftParser *p, SwClass *cd, SwFunc *m,
             flat[nf++] = a.w[j];
         }
     }
-    SwVal r = sw_call_flat(p, m->core, flat, nf, m->ret_type, borrowed, nborrow, line);
+    uint16_t target = WIRE_NONE;
+    if (cd->has_children) {
+        uint16_t tag = WIRE_NONE;
+        for (int i = 0; i < p->class_count; i++) {
+            SwClass *child = &p->classes[i];
+            if (child->swift_parent != cd->type_id) continue;
+            int k = sw_class_method_index(child, m->name);
+            if (k < 0 || !child->method_override[k]) continue;
+            if (target == WIRE_NONE) {
+                tag = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), self_wire, WIRE_NONE, WIRE_NONE, (cd->class_tag - 1) * 8);
+                target = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, m->core);
+            }
+            uint16_t override = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, child->methods[k].core);
+            uint16_t match = sw_compare(CC_EQ, tag, sw_const(child->type_id));
+            target = sw_node(OP_MUX, FLAG_PURE, 0, override, target, match, 0);
+        }
+    }
+    SwVal r = sw_call_target(p, m->core, target, flat, nf, m->ret_type, borrowed, nborrow, line);
     if (updates) sw_capture_writeback(updates);
     r = sw_effect_result(p, r, p->try_mode, line);
     if (r.type >= 0) sw_detach_return(p, r.type, &r, line);

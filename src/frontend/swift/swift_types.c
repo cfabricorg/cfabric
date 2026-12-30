@@ -991,6 +991,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
                 return (SwVal){.type = want, .n = 1, .w = {v.w[0]}};
         }
         if (wt->kind == SW_T_CLASS && src.kind == SW_T_CLASS) {
+            if (p->classes[src.ref].swift_parent == want) { v.type = want; return v; }
             for (int base = p->classes[src.ref].view_parent; base; base = p->classes[p->types[base].ref].view_parent) {
                 if (base == want) { v.type = want; return v; }
             }
