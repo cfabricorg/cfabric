@@ -90,6 +90,7 @@ static void sw_session_disposition(SwiftParser *p, char *name, size_t cap) {
         for (int i = 0; i < en->ncases; i++) {
             strcpy(en->cases[i].name, auth ? challenge[i] : response[i]);
             en->cases[i].value = i;
+            en->cases[i].raw_bits = i;
         }
     }
     sw_next(&look);
@@ -168,6 +169,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         for (int i = 0; i < 3; i++) {
             strcpy(en->cases[i].name, names[i]);
             en->cases[i].value = i - 1;
+            en->cases[i].raw_bits = i - 1;
         }
         return en->type_id;
     }
