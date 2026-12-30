@@ -5519,6 +5519,96 @@ inspect(NSRegularExpression.escapedPattern(for: "a.b"))
 """, '(a)(b) 2\ninvalid\na\\.b 0\n'),
     )
 
+def check_arm64_appkit_objects():
+    """Cross-compile on Linux too, then check native dispatch on Apple Silicon."""
+    if sys.platform not in ("linux", "darwin"):
+        return
+    effect = r"""
+import AppKit
+final class Caret: NSVisualEffectView {
+    var matched = false
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        matched = true
+    }
+}
+enum Test {
+    @MainActor static func run() {
+        let caret = Caret(frame: CGRect.zero)
+        let effect: NSVisualEffectView = caret
+        let view: NSView = effect
+        view.resetCursorRects()
+        print(caret.matched)
+    }
+}
+Test.run()
+"""
+    vaction = r"""
+import AppKit
+final class Caret: NSVisualEffectView {
+    var matched = false
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    @objc fileprivate func nextTapped() { matched = true }
+    func check() { print(self.responds(to: #selector(nextTapped))) }
+}
+enum Test {
+    @MainActor static func run() {
+        let caret = Caret(frame: CGRect.zero)
+        caret.check()
+        caret.performSelector(onMainThread: #selector(Caret.nextTapped), with: nil, waitUntilDone: true)
+        print(caret.matched)
+    }
+}
+Test.run()
+"""
+    carbon = r"""
+import Carbon.HIToolbox
+func route(_ code: UInt16) -> Int {
+    switch Int(code) {
+    case kVK_Delete: return 1
+    case kVK_ANSI_KeypadEnter: return 2
+    default: return 0
+    }
+}
+print(route(51), route(76), route(0), UInt16(kVK_LeftArrow), kVK_UpArrow)
+"""
+    keyevent = r"""
+import AppKit
+let event = NSEvent.keyEvent(with: .keyDown, location: CGPoint(x: 2, y: 3), modifierFlags: [], timestamp: 1.0, windowNumber: 0, context: nil, characters: "A", charactersIgnoringModifiers: "a", isARepeat: true, keyCode: 42)!
+func check(_ event: NSEvent) {
+    print(event.keyCode, event.isARepeat, event.characters ?? "-", event.charactersIgnoringModifiers ?? "-")
+}
+check(event)
+"""
+    cases = [
+        ("effect", effect, "true\n"),
+        ("vaction", vaction, "true\ntrue\n"),
+        ("carbon", carbon, "1 2 0 123 126\n"),
+        ("keyevent", keyevent, "42 true A a\n"),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, source, expected in cases:
+            path = Path(tmp) / (name + ".swift")
+            path.write_text(source)
+            obj = path.with_suffix(".o")
+            r = compiler("--target=arm64-macos", "-c", "-o", obj, path)
+            assert r.returncode == 0, (name, r.stderr)
+            # Mach-O 64 little endian, CPU_TYPE_ARM64, MH_OBJECT.
+            header = obj.read_bytes()[:16]
+            assert header[:8] == bytes.fromhex("cffaedfe 0c000001") and header[12:] == bytes.fromhex("01000000"), (name, header)
+            if sys.platform == "darwin" and platform.machine() == "arm64":
+                jit = compiler("--lang=swift", "-e", source)
+                assert jit.returncode == 0 and jit.stdout == expected, (name, jit.stdout, jit.stderr)
+                exe = path.with_suffix("")
+                subprocess.run(["cc", "-arch", "arm64", obj, "-framework", "Foundation", "-lobjc", "-o", exe],
+                               check=True, timeout=60)
+                actual = subprocess.check_output([exe], text=True, timeout=15)
+                assert actual == expected, (name, actual, expected)
+
+
 def check_macos_terminal_features():
     if sys.platform != "darwin":
         return
@@ -6080,74 +6170,6 @@ print(fonts.font.pointSize == 8, missing == nil)
 """
         r = compiler("--lang=swift", "-e", named_font)
         assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
-        effect = r"""
-import AppKit
-final class Caret: NSVisualEffectView {
-    var matched = false
-    override init(frame: CGRect) { super.init(frame: frame) }
-    required init?(coder: NSCoder) { super.init(coder: coder) }
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        matched = true
-    }
-}
-enum Test {
-    @MainActor static func run() {
-        let caret = Caret(frame: CGRect.zero)
-        let effect: NSVisualEffectView = caret
-        let view: NSView = effect
-        view.resetCursorRects()
-        print(caret.matched)
-    }
-}
-Test.run()
-"""
-        r = compiler("--lang=swift", "-e", effect)
-        assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
-        vaction = r"""
-import AppKit
-final class Caret: NSVisualEffectView {
-    var matched = false
-    override init(frame: CGRect) { super.init(frame: frame) }
-    required init?(coder: NSCoder) { super.init(coder: coder) }
-    @objc fileprivate func nextTapped() { matched = true }
-    func check() { print(self.responds(to: #selector(nextTapped))) }
-}
-enum Test {
-    @MainActor static func run() {
-        let caret = Caret(frame: CGRect.zero)
-        caret.check()
-        caret.performSelector(onMainThread: #selector(Caret.nextTapped), with: nil, waitUntilDone: true)
-        print(caret.matched)
-    }
-}
-Test.run()
-"""
-        r = compiler("--lang=swift", "-e", vaction)
-        assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
-        carbon = r"""
-import Carbon.HIToolbox
-func route(_ code: UInt16) -> Int {
-    switch Int(code) {
-    case kVK_Delete: return 1
-    case kVK_ANSI_KeypadEnter: return 2
-    default: return 0
-    }
-}
-print(route(51), route(76), route(0), UInt16(kVK_LeftArrow), kVK_UpArrow)
-"""
-        r = compiler("--lang=swift", "-e", carbon)
-        assert r.returncode == 0 and r.stdout == "1 2 0 123 126\n", (r.stdout, r.stderr)
-        keyevent = r"""
-import AppKit
-let event = NSEvent.keyEvent(with: .keyDown, location: CGPoint(x: 2, y: 3), modifierFlags: [], timestamp: 1.0, windowNumber: 0, context: nil, characters: "A", charactersIgnoringModifiers: "a", isARepeat: true, keyCode: 42)!
-func check(_ event: NSEvent) {
-    print(event.keyCode, event.isARepeat, event.characters ?? "-", event.charactersIgnoringModifiers ?? "-")
-}
-check(event)
-"""
-        r = compiler("--lang=swift", "-e", keyevent)
-        assert r.returncode == 0 and r.stdout == "42 true A a\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)
@@ -14076,6 +14098,7 @@ def run_fast_tier(s2_cases):
     check_wide_pair()
     check_custom_decoder()
     check_collection_defaults_examples()
+    check_arm64_appkit_objects()
     check_macos_terminal_features()
     check_command_line_arguments()
     check_process_environment()
