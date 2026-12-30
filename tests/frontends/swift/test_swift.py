@@ -6610,7 +6610,20 @@ let types: [NSPasteboard.PasteboardType] = [.fileURL, .URL, .string] + images + 
 print(types[0].rawValue, types[1].rawValue, types[2].rawValue)
 print(images.count > 0, promises.count > 0, types.count == images.count + promises.count + 3)
 """
+    pbread = r"""
+import AppKit
+final class Selection {
+    var selectionPasteboard: NSPasteboard = .general
+}
+let board = NSPasteboard.withUniqueName()
+let types: [NSPasteboard.PasteboardType] = [.fileURL, .string]
+print(board.availableType(from: types) == nil)
+print(board.setString("test", forType: .string))
+print(board.availableType(from: types)?.rawValue ?? "none")
+board.releaseGlobally()
+"""
     cases = [
+        ("pbread", pbread, "true\ntrue\npublic.utf8-plain-text\n"),
         ("pb", pb, "public.file-url public.url public.utf8-plain-text\ntrue true true\n"),
         ("vcontroller", vcontroller, "6 false 7\n"),
         ("implicitview", implicitview, "7 1 5\n"),

@@ -6843,6 +6843,15 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
     } else if (cd && p->imports_appkit &&
+               ((type >= 0 && p->types[type].kind == SW_T_NS_PASTEBOARD && !strcmp(p->lex.t.text, ".")) ||
+                (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "NSPasteboard")))) {
+        inferred = sw_named_type(p, "NSPasteboard");
+        if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "general");
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+        cd->field_core[fi] = g_cf.core_count++;
+    } else if (cd && p->imports_appkit &&
                ((p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "NSColor")) ||
                 (type >= 0 && p->types[sw_is_optional(p, type) ? p->types[type].inner : type].kind == SW_T_NS_COLOR &&
                  !strcmp(p->lex.t.text, ".")))) {

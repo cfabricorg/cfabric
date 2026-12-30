@@ -3966,6 +3966,10 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
             sw_next(&member);
             if (member.t.kind == SW_ID && !strcmp(member.t.text, "zero")) return sw_geometry_zero(p, base);
         }
+        if (p->types[base].kind == SW_T_NS_PASTEBOARD) {
+            sw_next(&p->lex);
+            return sw_pasteboard(p, p->lex.t.line);
+        }
         if (p->types[base].kind == SW_T_NS_CURSOR) return sw_cursor_factory(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_NS_COLOR) return sw_color_constant(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_ATTRIBUTE_KEY || p->types[base].kind == SW_T_PASTEBOARD_TYPE)
@@ -5170,6 +5174,7 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->imports_appkit && !strcmp(tok.text, "NSPasteboard") && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             sw_expect_sym(p, ".");
+            if (strcmp(p->lex.t.text, "PasteboardType")) return sw_pasteboard(p, line);
             sw_expect_word(p, "PasteboardType");
             return sw_string_key(p, line, SW_T_PASTEBOARD_TYPE);
         }
@@ -8254,6 +8259,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 uint16_t flag = sw_objc_send(p, NULL, "isEqual:", v.w[0], other.w, 1);
                 v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(flag, 1, true)}};
             } else sw_die(line, "unsupported NSObjectProtocol member '%s'", field);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_PASTEBOARD) {
+            v = sw_pasteboard_member(p, v.w[0], field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_ALERT) {
