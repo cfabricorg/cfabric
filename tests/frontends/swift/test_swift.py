@@ -13142,6 +13142,22 @@ print(a.active)
 
 
 def check_field_defaults():
+    finalfield = r"""
+final class Driver { let value = 42 }
+class Window {
+    final var driver: Driver!
+    final var count = 0
+    func install(_ driver: Driver) {
+        self.driver = driver
+        count = count + 1
+    }
+}
+let window = Window()
+window.install(Driver())
+print(window.driver!.value, window.count)
+"""
+    r = compiler("--lang=swift", "-e", finalfield)
+    assert r.returncode == 0 and r.stdout == "42 1\n", (r.stdout, r.stderr)
     tuplefield = r"""
 final class Grid {
     var size: (columns: Int, rows: Int) = (0, 0)
