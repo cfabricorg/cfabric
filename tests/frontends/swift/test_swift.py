@@ -4972,6 +4972,40 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
             assert output.splitlines() == ["NSFont", "true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
+        logger = r"""
+import os
+enum Atlas {
+    static let log = Logger(subsystem: "org.cfabric.test", category: "Atlas")
+    static func report(_ label: String, _ size: Int) {
+        Self.log.notice("atlas \(label, privacy: .public) \(size) \(label) \(size, privacy: .private)")
+    }
+}
+Atlas.report("gray", 128)
+print("done")
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", logger)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=15) == "done\n"
+        # Capture the SDK buffer to verify redaction even on hosts with logging disabled.
+        capture = Path(tmp) / "logger.c"
+        capture.write_text(r"""
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+_Bool os_log_type_enabled(void *log, unsigned char level) { return 1; }
+void _os_log_impl(void *dso, void *log, unsigned char level, const char *fmt, const unsigned char *buf, unsigned int size) {
+    const char *value = NULL;
+    if (size == 12 && !memcmp(buf, "\2\1\42\10", 4)) memcpy(&value, buf + 4, sizeof(value));
+    printf("%d %s %s\n", level, fmt, value ? value : "invalid");
+    fflush(stdout);
+}
+""")
+        obj = Path(tmp) / "logger.o"
+        r = compiler("-c", "-o", obj, "--lang=swift", "-e", logger.replace("import os", "import os.log"))
+        assert r.returncode == 0, r.stderr
+        subprocess.run(["cc", obj, capture, "-framework", "Foundation", "-lobjc", "-o", exe], check=True)
+        output = subprocess.check_output([exe], text=True, timeout=15)
+        assert output == "0 %{public}s atlas gray 128 <private> <private>\ndone\n", output
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

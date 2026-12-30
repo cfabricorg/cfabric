@@ -7049,7 +7049,17 @@ int sw_native_decl(SwiftParser *p, int declare) {
         if (p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "expected a module name after 'import'");
         const char *module = p->lex.t.text;
-        if (cf_target_darwin() && !strcmp(module, "Metal")) {
+        if (cf_target_darwin() && !strcmp(module, "os")) {
+            p->imports_os = p->has_deinit = 1;
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (!scoped && look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                sw_next(&look);
+                if (look.t.kind != SW_ID || strcmp(look.t.text, "log")) sw_die(look.line, "expected os.log");
+                p->lex = look;
+            }
+        }
+        else if (cf_target_darwin() && !strcmp(module, "Metal")) {
             if (!p->imports_metal) {
                 p->imports_metal = p->imports_foundation = p->has_deinit = 1;
                 SwLexer saved = p->lex;

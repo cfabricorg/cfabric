@@ -4858,6 +4858,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_extern_call(p, "exit", (CType){.base = TY_VOID}, code.w, 1, &status, line);
             return sw_void_value();
         }
+        if (p->imports_os && !strcmp(tok.text, "Logger") && !sw_find_var(p, tok.text))
+            return sw_logger_init(p, line);
         if (p->imports_metal && (!strcmp(tok.text, "MTLCreateSystemDefaultDevice") ||
             !strcmp(tok.text, "MTLTextureDescriptor")) && !sw_find_var(p, tok.text) && !sw_func(p, tok.text))
             return sw_metal_factory(p, !strcmp(tok.text, "MTLCreateSystemDefaultDevice"), line);
@@ -7749,6 +7751,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_MANAGER) {
             v = sw_file_manager_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_LOGGER) {
+            v = sw_logger_method(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_MTL_DEVICE || p->types[v.type].kind == SW_T_MTL_TEXTURE)) {

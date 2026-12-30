@@ -217,6 +217,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_HTTP_RESPONSE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URLResponse"))
         return sw_type_intern(p, SW_T_URL_RESPONSE, 0, 0);
+    if (p->imports_os && !strcmp(name, "Logger")) return sw_type_intern(p, SW_T_LOGGER, 0, 0);
     if (p->imports_metal && !strcmp(name, "MTLDevice")) return sw_type_intern(p, SW_T_MTL_DEVICE, 0, 0);
     if (p->imports_metal && !strcmp(name, "MTLTexture")) return sw_type_intern(p, SW_T_MTL_TEXTURE, 0, 0);
     if (p->imports_metal && !strcmp(name, "MTLTextureDescriptor")) return sw_type_intern(p, SW_T_MTL_DESCRIPTOR, 0, 0);
@@ -1828,6 +1829,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
     else if (ty->kind == SW_T_NS_REGEX) snprintf(out, cap, "NSRegularExpression");
     else if (ty->kind == SW_T_FILE_MANAGER) snprintf(out, cap, "FileManager");
+    else if (ty->kind == SW_T_LOGGER) snprintf(out, cap, "Logger");
     else if (ty->kind == SW_T_MTL_DEVICE) snprintf(out, cap, "MTLDevice");
     else if (ty->kind == SW_T_MTL_TEXTURE) snprintf(out, cap, "MTLTexture");
     else if (ty->kind == SW_T_MTL_DESCRIPTOR) snprintf(out, cap, "MTLTextureDescriptor");

@@ -3820,6 +3820,80 @@ static SwVal sw_display_link(SwiftParser *p, const char *name, int line) {
     return result;
 }
 
+static SwVal sw_logger_init(SwiftParser *p, int line) {
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "subsystem");
+    SwVal subsystem = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "category");
+    SwVal category = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    uint16_t args[] = {sw_packed_bytes(p, subsystem, 1, line), sw_packed_bytes(p, category, 1, line)};
+    uint16_t log = sw_call_import(p, cf_objc_extern("os_log_create", '@', "**"), args, 2);
+    SwVal result = {.type = sw_named_type(p, "Logger"), .n = 1, .w = {log}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_logger_message(SwiftParser *p, int line) {
+    SwToken tok = p->lex.t;
+    if (tok.kind != SW_STR) sw_die(line, "Logger requires a string literal");
+    if (!tok.interp) return sw_string_literal_expr(p, tok);
+    p->lex.pos = tok.raw_pos;
+    p->lex.line = tok.line + !!tok.closing;
+    char buf[SW_MAX_LONG_STRING + 1];
+    int len;
+    int more = sw_lex_string_chunk(&p->lex, tok.closing, tok.hashes, buf, &len);
+    SwVal text = sw_string_value(p, buf, len, line);
+    while (more) {
+        sw_next(&p->lex);
+        SwVal value = sw_expr(p, 1);
+        int visible = value.type == SW_TYPE_INT || value.type == SW_TYPE_DOUBLE || sw_fixed_integer(p, value.type);
+        if (sw_accept_sym(p, ",")) {
+            sw_foundation_label(p, "privacy");
+            sw_expect_sym(p, ".");
+            visible = !strcmp(p->lex.t.text, "public");
+            sw_expect_word(p, visible ? "public" : "private");
+        }
+        if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")"))
+            sw_die(line, "expected ')' after Logger interpolation");
+        SwVal fragment = visible ? sw_stringify(p, value, line) : sw_string_value(p, "<private>", 9, line);
+        text = sw_string_concat(p, text, fragment, line);
+        more = sw_lex_string_chunk(&p->lex, tok.closing, tok.hashes, buf, &len);
+        text = sw_string_concat(p, text, sw_string_value(p, buf, len, line), line);
+    }
+    sw_next(&p->lex);
+    return text;
+}
+
+static SwVal sw_logger_method(SwiftParser *p, SwVal log, const char *field, int line) {
+    int level = !strcmp(field, "debug") || !strcmp(field, "trace") ? 2 :
+                !strcmp(field, "info") ? 1 : !strcmp(field, "error") || !strcmp(field, "warning") ? 16 :
+                !strcmp(field, "fault") || !strcmp(field, "critical") ? 17 :
+                !strcmp(field, "notice") || !strcmp(field, "log") ? 0 : -1;
+    if (level < 0) sw_die(line, "unsupported Logger method '%s'", field);
+    sw_expect_sym(p, "(");
+    uint16_t check[] = {log.w[0], sw_const(level)};
+    uint16_t enabled = sw_call_import(p, cf_objc_extern("os_log_type_enabled", 'B', "@B"), check, 2);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, enabled, WIRE_NONE, WIRE_NONE, done);
+    SwVal text = sw_logger_message(p, line);
+    sw_expect_sym(p, ")");
+    /* Match the SDK os_log_with_type buffer for one public C string.
+     * Format bytes are constant, and private values are redacted above. */
+    uint16_t bytes = sw_packed_bytes(p, text, 1, line);
+    uint16_t buffer = sw_stack_buffer(p, 16);
+    sw_node(OP_MEM_ST, 0, MEM_I64, buffer, WIRE_NONE, sw_const(0x08220102), 0);
+    sw_node(OP_MEM_ST, 0, MEM_I64, buffer, WIRE_NONE, bytes, 4);
+    uint16_t index = sw_const(0);
+    uint16_t header = sw_call_import(p, cf_objc_extern("_dyld_get_image_header", '@', "I"), &index, 1);
+    uint16_t args[] = {header, log.w[0], check[1], sw_url_cstring("%{public}s"), buffer, sw_const(12)};
+    sw_call_import(p, cf_objc_extern("_os_log_impl", 'v', "@@B**I"), args, 6);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return sw_void_value();
+}
+
 static SwVal sw_metal_result(SwiftParser *p, uint16_t obj, const char *name, int line) {
     int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, name));
     SwVal value = {.type = type, .n = 2, .w = {sw_compare(CC_NE, obj, sw_const(0)), obj}};
