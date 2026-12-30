@@ -760,6 +760,18 @@ def check(tmp):
                     r = subprocess.run(args, cwd=ranges, capture_output=True, timeout=10)
                     assert (r.returncode, r.stdout == expected, r.stderr) == (int(not hits), True, b""), args
                     count += 1
+    # A pending match suppresses verification until LF. A candidate
+    # after that LF still belongs to the next record in the same window.
+    rows = [b"a" * (130+i) + b"!" for i in range(64)]
+    rows = [s for left in rows for s in (left, b"aa!", b"aaaa", b"", b"aa!aaa")]
+    rows += [b"!" * 70000, b"aaa"]
+    (ranges / "repeats").write_bytes(b"\n".join(rows))
+    for pat in ("aaa", "aaaa", "aaaaaaaa", "aa!", "!aaa"):
+        selected = sum(pat.encode() in s for s in rows)
+        for flags, n in (([], selected), (["-v"], len(rows)-selected)):
+            got = subprocess.check_output([search, "-c", *flags, pat, "repeats"], cwd=ranges)
+            assert got == f"repeats:{n}\n".encode(), (pat, flags)
+            count += 1
     # Exercise both range readers on each host, including a long record
     # spanning multiple ranges and an unterminated final record.
     for mode in ("0", "1"):

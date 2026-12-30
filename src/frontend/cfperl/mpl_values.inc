@@ -1530,12 +1530,22 @@ static V count_short(const char *p, const char *end, CfReLiteral *lit, int inver
         uint64_t candidates = __builtin_cf_pair_lines64(p, p+right, a, b, &lf) & valid;
         lf &= valid;
         uint64_t matches = candidates;
-        if (len == 2) candidates = 0;
-        while (candidates) {
-            uint64_t word;
-            memcpy(&word, p+__builtin_ctzll(candidates), 8);
-            if ((word & mask) != expected) matches &= ~(candidates & -candidates);
-            candidates &= candidates-1;
+        if (len > 2 && candidates) {
+            matches = 0;
+            /* A confirmed hit suppresses all candidates through its LF.
+             * With no LF, a pending hit owns the entire window. */
+            if (pending) candidates &= -(lf & -lf);
+            while (candidates) {
+                uint64_t word, bit = candidates & -candidates;
+                memcpy(&word, p+__builtin_ctzll(candidates), 8);
+                candidates &= candidates-1;
+                if ((word & mask) != expected) continue;
+                matches |= bit;
+                if (candidates) {
+                    uint64_t later = lf & -bit;
+                    candidates &= -(later & -later);
+                }
+            }
         }
         uint64_t sum = (valid ^ lf) + matches + pending;
         hits += __builtin_popcountll(lf & (sum ^ flip));
