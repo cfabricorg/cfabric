@@ -3128,8 +3128,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 : sw_struct_method_index(&p->structs[ref], "[]=") >= 0;
         }
     }
+    SwStaticLet *shared = !receiver && p->static_owner && tok.kind == SW_ID ?
+        sw_static_let(p, p->static_owner, tok.text) : NULL;
     if (tok.kind == SW_ID && sw_assignment_ahead(&p->lex,
-            subscript_setter || observed_path || typed_array || (!receiver && sw_find_var(p, "self")))) {
+            (shared && shared->mutable_storage) || subscript_setter || observed_path || typed_array || (!receiver && sw_find_var(p, "self")))) {
         int saw_field = 0, saw_bang = 0;
         uint32_t missing = UINT32_MAX;
         SwVal lv = sw_parse_place_base(p, &saw_field, &saw_bang, &missing);

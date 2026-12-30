@@ -1444,6 +1444,38 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    registry = r"""
+final class Window { let width = 8 }
+final class View {
+    @MainActor private final class State { var count = 0 }
+    @MainActor private static var states: [ObjectIdentifier: State] = [:]
+    @MainActor static func add(_ window: Window) {
+        let key = ObjectIdentifier(window)
+        if let state = states[key] {
+            state.count = state.count + 1
+        } else {
+            states[key] = State()
+        }
+    }
+    @MainActor static func check(_ window: Window) {
+        let key = ObjectIdentifier(window)
+        print(states.count, states[key]!.count)
+        states[key] = nil
+        print(states.count)
+    }
+}
+let window = Window()
+let next = Window()
+View.add(window)
+View.add(window)
+View.add(next)
+View.check(window)
+View.check(next)
+"""
+    r = compiler("--lang=swift", "-e", registry)
+    assert r.returncode == 0 and r.stdout == "2 1\n1\n1 0\n0\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", registry.replace("@MainActor static func check", "static func check"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
     nestedactor = r"""
 final class Window {
     @MainActor private final class State {

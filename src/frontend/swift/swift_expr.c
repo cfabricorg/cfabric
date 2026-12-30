@@ -3556,6 +3556,12 @@ SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
     if (item->main_actor && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "access to '%s' requires main actor isolation", item->name);
     if (item->task_local) return sw_task_value(p, item, 0, line);
+    if (item->mutable_storage) {
+        SwVal value = {.type = item->type, .n = 2, .lv_mem = 1, .lv_base = sw_glob_addr(item->offset)};
+        for (int i = 0; i < 2; i++)
+            value.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), value.lv_base, WIRE_NONE, WIRE_NONE, i * 8);
+        return value;
+    }
     if (item->stored_closure) {
         uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, item->init_core);
         return (SwVal){.type = item->type, .n = 1, .w = {address}};

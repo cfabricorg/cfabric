@@ -757,6 +757,51 @@ static int sw_static_transform_suffix(SwiftParser *p) {
     return 1;
 }
 
+/* Empty collections have a zero base and count. Main actor isolation
+ * serializes updates to this shared storage. */
+static int sw_static_dictionary(SwiftParser *p, int owner, int declare) {
+    if (!p->in_main_actor || (g_cf.cli_flags & CLI_VERILOG) ||
+        p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")) return 0;
+    SwLexer start = p->lex;
+    sw_next(&p->lex);
+    SwToken member = p->lex.t;
+    if (member.kind != SW_ID || strlen(member.text) >= 48) { p->lex = start; return 0; }
+    sw_next(&p->lex);
+    if (!sw_accept_sym(p, ":") || p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "[")) {
+        p->lex = start;
+        return 0;
+    }
+    SwLexer look = p->lex;
+    int depth = 1;
+    sw_next(&look);
+    while (depth && look.t.kind != SW_EOF) {
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "[")) depth++;
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "]")) depth--;
+        sw_next(&look);
+    }
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "=")) { p->lex = start; return 0; }
+    int type = sw_parse_type(p);
+    if (p->types[type].kind != SW_T_DICT) sw_die(member.line, "expected a static dictionary");
+    sw_expect_sym(p, "=");
+    sw_expect_sym(p, "[");
+    sw_expect_sym(p, ":");
+    sw_expect_sym(p, "]");
+    (void)sw_accept_sym(p, ";");
+    if (declare) {
+        if (sw_static_let(p, owner, member.text)) sw_die(member.line, "duplicate static dictionary '%s'", member.text);
+        if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(member.line, "too many static members");
+        SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
+        item->owner = owner;
+        item->type = type;
+        item->main_actor = item->mutable_storage = 1;
+        strcpy(item->name, member.text);
+        char name[48];
+        snprintf(name, sizeof(name), "__swift_static_dict_%d", p->nstatic_lets);
+        item->offset = sw_global_alloc(p, name, 16, 8, (CType){.base = TY_I64});
+    }
+    return 1;
+}
+
 static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
     /* An explicit concurrency opt-out on a constant does not change its
      * storage. Never apply it to a mutable variable or a function. */
@@ -786,13 +831,14 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         int saved = p->in_main_actor;
         unsigned first = p->func_count;
         p->in_main_actor = 1;
-        sw_static_function(p, owner, name, declare);
+        if (!sw_static_dictionary(p, owner, declare)) sw_static_function(p, owner, name, declare);
         if (declare && p->func_count > first) p->funcs[first].main_actor = 1;
         p->in_main_actor = saved;
         return 1;
     }
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static")) return 0;
     sw_next(&p->lex);
+    if (sw_static_dictionary(p, owner, declare)) return 1;
     if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var"))) {
         sw_static_function(p, owner, name, declare);
         return 1;
