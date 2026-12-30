@@ -4938,6 +4938,10 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_display_link(p, tok.text, line);
         if (p->imports_quartzcore && !strcmp(tok.text, "CATransaction") && !sw_find_var(p, tok.text))
             return sw_ca_transaction(p, line);
+        if (p->imports_appkit && !strcmp(tok.text, "NSView") && !sw_find_var(p, tok.text)) {
+            sw_next(&p->lex);
+            return sw_view_init(p, line);
+        }
         if (p->imports_appkit && (!strcmp(tok.text, "NSColor") || !strcmp(tok.text, "NSFont")) &&
             !sw_find_var(p, tok.text)) return sw_appkit_factory(p, tok.text, line);
         if (p->imports_coretext && !strcmp(tok.text, "CTFontGetSize") && !sw_func(p, tok.text)) {
@@ -7827,6 +7831,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 uint16_t string = sw_objc_send(p, NULL, "string", v.w[0], NULL, 0);
                 v = sw_nsstring_copy(p, string, SW_TYPE_STRING, line);
             } else sw_die(line, "unknown NSAttributedString member '%s'", field);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_VIEW) {
+            v = sw_view_member(p, v.w[0], field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_MAP_TABLE) {

@@ -5230,6 +5230,16 @@ print(text.string, text.length, empty.length)
 """
         r = compiler("--lang=swift", "-e", attributed)
         assert r.returncode == 0 and r.stdout == "A😀 3 0\n", (r.stdout, r.stderr)
+        if os.uname().machine == "arm64":
+            view = r"""
+import AppKit
+let origin = CGPoint(x: 2, y: 3)
+let frame = CGRect(origin: origin, size: CGSize(width: 16, height: 8))
+let view = NSView(frame: frame)
+print(view.isHidden, view.hitTest(CGPoint(x: 4, y: 5)) != nil, view.hitTest(CGPoint(x: 20, y: 5)) == nil)
+"""
+            r = compiler("--lang=swift", "-e", view)
+            assert r.returncode == 0 and r.stdout == "false true true\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

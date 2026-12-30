@@ -4145,6 +4145,55 @@ static SwVal sw_ca_transaction(SwiftParser *p, int line) {
     return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, raw, 0)}};
 }
 
+static void sw_view_isolation(SwiftParser *p, int line) {
+    if (g_cf.target_arch != ARCH_ARM64) sw_die(line, "NSView geometry requires Apple Silicon");
+    if (!p->in_top_level && !p->in_main_actor) sw_die(line, "NSView requires main actor isolation");
+}
+
+static uint16_t sw_view_frame(SwiftParser *p, uint16_t obj, SwVal frame, int line) {
+    frame = sw_convert(p, frame, sw_named_type(p, "CGRect"), line);
+    uint16_t args[4];
+    for (int i = 0; i < 4; i++) args[i] = sw_double_bits(p, frame.w[i], 1);
+    return sw_objc_send(p, "NSView", "initWithFrame:", obj, args, 4);
+}
+
+static SwVal sw_view_init(SwiftParser *p, int line) {
+    sw_view_isolation(p, line);
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "frame");
+    SwVal frame = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSView");
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    obj = sw_view_frame(p, obj, frame, line);
+    sw_require_objc(obj, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_named_type(p, "NSView"), .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int line) {
+    sw_view_isolation(p, line);
+    if (!strcmp(field, "isHidden")) {
+        uint16_t hidden = sw_objc_send(p, "NSView", field, obj, NULL, 0);
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(hidden, 1, true)}};
+    }
+    if (strcmp(field, "hitTest")) sw_die(line, "unsupported NSView member '%s'", field);
+    sw_expect_sym(p, "(");
+    SwVal point = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "CGPoint"), line);
+    sw_expect_sym(p, ")");
+    uint16_t args[] = {sw_double_bits(p, point.w[0], 1), sw_double_bits(p, point.w[1], 1)};
+    uint16_t hit = sw_objc_send(p, "NSView", "hitTest:", obj, args, 2);
+    sw_objc_reference(p, hit, 1);
+    int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSView"));
+    SwVal result = {.type = type, .n = 2, .w = {sw_compare(CC_NE, hit, sw_const(0)), hit}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
 static SwVal sw_appkit_factory(SwiftParser *p, const char *name, int line) {
     int font = !strcmp(name, "NSFont");
     sw_next(&p->lex);
