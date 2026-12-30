@@ -1808,6 +1808,15 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, SW_T_KEY_PATH, root, value);
             resolved = 1;
         }
+        if (!resolved && p->imports_foundation && !strcmp(name, "NSHashTable") && !sw_gen_type_find(p, name)) {
+            sw_expect_sym(p, "<");
+            int elem = sw_parse_type(p);
+            if (p->types[elem].kind != SW_T_NS_VIEW && !(sw_is_class(p, elem) && p->classes[p->types[elem].ref].view_dealloc))
+                sw_die(line, "NSHashTable requires a native view element");
+            sw_expect_sym(p, ">");
+            t = sw_type_intern(p, SW_T_HASH_TABLE, 0, elem);
+            resolved = 1;
+        }
         if (!resolved && p->imports_foundation && !strcmp(name, "NSMapTable") && !sw_gen_type_find(p, name)) {
             sw_expect_sym(p, "<");
             sw_expect_word(p, "AnyObject");
@@ -2003,6 +2012,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
     else if (ty->kind == SW_T_NS_REGEX) snprintf(out, cap, "NSRegularExpression");
     else if (ty->kind == SW_T_FILE_MANAGER) snprintf(out, cap, "FileManager");
+    else if (ty->kind == SW_T_HASH_TABLE) snprintf(out, cap, "NSHashTable");
     else if (ty->kind == SW_T_MAP_TABLE) snprintf(out, cap, "NSMapTable");
     else if (ty->kind == SW_T_LOGGER) snprintf(out, cap, "Logger");
     else if (ty->kind == SW_T_MTK_LOADER) snprintf(out, cap, "MTKTextureLoader");

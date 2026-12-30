@@ -4134,6 +4134,61 @@ static SwVal sw_map_table_init(SwiftParser *p, int line) {
     return result;
 }
 
+static SwVal sw_hash_table(SwiftParser *p, int line) {
+    int type = sw_parse_type(p);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "weakObjects");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSHashTable");
+    uint16_t obj = sw_objc_send(p, "NSHashTable", "weakObjectsHashTable", cls, NULL, 0);
+    sw_require_objc(obj, line);
+    sw_objc_reference(p, obj, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = type, .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_hash_table_member(SwiftParser *p, SwVal table, const char *field, int line) {
+    int elem = p->types[table.type].inner;
+    SwClass *cd = sw_is_class(p, elem) ? &p->classes[p->types[elem].ref] : NULL;
+    if (!strcmp(field, "add") || !strcmp(field, "remove")) {
+        sw_expect_sym(p, "(");
+        SwVal value = sw_convert(p, sw_expr(p, 1), elem, line);
+        sw_expect_sym(p, ")");
+        uint16_t obj = value.w[0];
+        if (cd) obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, 0);
+        sw_objc_send(p, "NSHashTable", !strcmp(field, "add") ? "addObject:" : "removeObject:", table.w[0], &obj, 1);
+        return sw_void_value();
+    }
+    if (strcmp(field, "allObjects")) sw_die(line, "unsupported NSHashTable member '%s'", field);
+    /* The weak table owns no elements. Retain the snapshot before the
+     * temporary NSArray is drained and project native views to Swift state. */
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t array = sw_objc_send(p, "NSHashTable", "allObjects", table.w[0], NULL, 0);
+    uint16_t count = sw_objc_send(p, NULL, "count", array, NULL, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, sw_node(OP_ADD, FLAG_PURE, 0, count, sw_const(1), WIRE_NONE, 0), line);
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(slot);
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LT, i, count), WIRE_NONE, WIRE_NONE, done);
+    uint16_t obj = sw_objc_send(p, NULL, "objectAtIndex:", array, &i, 1);
+    sw_objc_reference(p, obj, 1);
+    uint16_t item = cd ? sw_view_state(p, cd, obj) : obj;
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_array_elem_addr(p, base, i, line), WIRE_NONE, item, 0);
+    sw_write_slot(slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_array_type(p, elem, line), .n = 2, .w = {base, count}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
 static SwVal sw_map_table_member(SwiftParser *p, SwVal table, const char *field, int line) {
     int set = !strcmp(field, "setObject"), remove = !strcmp(field, "removeObject");
     if (!set && !remove && strcmp(field, "object")) sw_die(line, "unsupported NSMapTable member '%s'", field);

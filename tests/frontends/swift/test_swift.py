@@ -5743,7 +5743,32 @@ enum Test {
 }
 Test.run()
 """
+    hashtable = r"""
+import AppKit
+final class Item: NSView {
+    var count = 42
+    @MainActor final class State {
+        let views = NSHashTable<Item>.weakObjects()
+    }
+    @MainActor static func addOnce(_ state: State) {
+        let item = Item(frame: .zero)
+        state.views.add(item)
+        state.views.add(item)
+        let items = state.views.allObjects
+        print(items.count, items[0].count)
+        state.views.remove(item)
+        print(state.views.allObjects.isEmpty, items[0].count)
+    }
+    @MainActor static func run() {
+        let state = State()
+        addOnce(state)
+        print(state.views.allObjects.isEmpty)
+    }
+}
+Item.run()
+"""
     cases = [
+        ("hashtable", hashtable, "1 42\ntrue 42\ntrue\n"),
         ("scroller", scroller, "42 true true\n"),
         ("events", events, "43 true\n"),
         ("ideinit", ideinit, "ready\n42\n"),

@@ -5062,6 +5062,8 @@ SwVal sw_primary(SwiftParser *p) {
             }
             return sw_attributed_string(p, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "NSHashTable") && !sw_gen_type_find(p, tok.text))
+            return sw_hash_table(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "NSMapTable") && !sw_gen_type_find(p, tok.text))
             return sw_map_table_init(p, line);
         if (p->imports_metalkit && !strcmp(tok.text, "MTKTextureLoader"))
@@ -8065,6 +8067,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             if (p->types[v.type].ref == 2 && !strcmp(field, "scrollerStyle"))
                 v = sw_scroller_style(p, v.w[0], line);
             else v = sw_view_member(p, v.w[0], field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_HASH_TABLE) {
+            v = sw_hash_table_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_MAP_TABLE) {

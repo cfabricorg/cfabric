@@ -6554,9 +6554,13 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
         cd->field_core[fi] = g_cf.core_count++;
     } else if (cd && p->imports_foundation && cf_target_darwin() && p->lex.t.kind == SW_ID &&
-               (!strcmp(p->lex.t.text, "DispatchQueue") || !strcmp(p->lex.t.text, "NSMapTable") ||
+               (!strcmp(p->lex.t.text, "DispatchQueue") || !strcmp(p->lex.t.text, "NSMapTable") || !strcmp(p->lex.t.text, "NSHashTable") ||
                 (p->imports_quartzcore && (!strcmp(p->lex.t.text, "CALayer") || !strcmp(p->lex.t.text, "CAMetalLayer"))))) {
         inferred = sw_parse_type(p);
+        if (p->types[inferred].kind == SW_T_HASH_TABLE) {
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "weakObjects");
+        }
         sw_skip_parameters(p);
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
         cd->field_core[fi] = g_cf.core_count++;
