@@ -3319,6 +3319,33 @@ static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
     return sw_effect_result(p, result, p->try_mode, line);
 }
 
+SwVal sw_error_text(SwiftParser *p, SwVal v, int localized, int line) {
+    uint16_t record = sw_error_status(p, v, line);
+    SwVal text = sw_string_value(p, "The operation could not be completed.", 37, line);
+    unsigned slots[2] = {sw_new_slot(p->core), sw_new_slot(p->core)};
+    for (int j = 0; j < 2; j++) sw_write_slot(slots[j], text.w[j]);
+    uint32_t done = cf_new_label(line);
+    uint16_t tagged = sw_compare(CC_HI, record, sw_const(SW_CANCELLED));
+    sw_node(OP_BRZ, 0, 0, tagged, WIRE_NONE, WIRE_NONE, done);
+    for (int j = 0; j < 2; j++)
+        sw_write_slot(slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), record, WIRE_NONE, WIRE_NONE, j * 8));
+    /* Stored CustomStringConvertible descriptions live in the typed payload.
+     * Preserve localizedDescription independently of interpolation. */
+    if (!localized) for (int i = 0; i < p->struct_count; i++) {
+        SwStruct *sd = &p->structs[i];
+        if (!sd->description_field || sw_managed_type(p, sd->type_id)) continue;
+        uint32_t next = cf_new_label(line);
+        sw_error_match(p, record, sd->type_id, next);
+        int offset = 3 + sd->field_off[sd->description_field - 1];
+        for (int j = 0; j < 2; j++)
+            sw_write_slot(slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), record, WIRE_NONE, WIRE_NONE, (offset + j) * 8));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {sw_read_slot(slots[0]), sw_read_slot(slots[1])}};
+}
+
 SwVal sw_dispatch_uptime(SwiftParser *p, int line) {
     uint16_t clock_id = sw_const(8); /* Darwin CLOCK_UPTIME_RAW */
     CType type = {.base = TY_I32};
@@ -8311,17 +8338,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_CAUGHT_ERROR || sw_is_error(p, v.type)) &&
             !strcmp(field, "localizedDescription")) {
-            uint16_t record = sw_error_status(p, v, line);
-            SwVal text = sw_string_value(p, "The operation could not be completed.", 37, line);
-            unsigned slots[2] = {sw_new_slot(p->core), sw_new_slot(p->core)};
-            for (int j = 0; j < 2; j++) sw_write_slot(slots[j], text.w[j]);
-            uint32_t done = cf_new_label(line);
-            uint16_t tagged = sw_compare(CC_HI, record, sw_const(SW_CANCELLED));
-            sw_node(OP_BRZ, 0, 0, tagged, WIRE_NONE, WIRE_NONE, done);
-            for (int j = 0; j < 2; j++)
-                sw_write_slot(slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), record, WIRE_NONE, WIRE_NONE, j * 8));
-            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-            v = (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {sw_read_slot(slots[0]), sw_read_slot(slots[1])}};
+            v = sw_error_text(p, v, 1, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_COCOA_ERROR && !strcmp(field, "code")) {

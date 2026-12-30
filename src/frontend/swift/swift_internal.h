@@ -1189,6 +1189,7 @@ void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line);
 SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line);
 SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int uns, int line);
 SwVal sw_double_string(SwiftParser *p, SwVal number, int line);
+SwVal sw_error_text(SwiftParser *p, SwVal v, int localized, int line);
 SwVal sw_stringify(SwiftParser *p, SwVal v, int line);
 SwVal sw_string_literal_expr(SwiftParser *p, SwToken tok);
 uint16_t sw_string_cmp(SwiftParser *p, SwVal a, SwVal b, int line);

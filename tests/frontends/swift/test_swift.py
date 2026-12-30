@@ -4740,7 +4740,7 @@ import AppKit
 import CoreGraphics
 import CoreText
 import UniformTypeIdentifiers
-struct Message: CustomStringConvertible {
+struct Message: Error, CustomStringConvertible {
     let description: String
     @MainActor init(_ text: String) { self.description = text }
 }
@@ -4767,6 +4767,7 @@ func bytes(_ short: Bool) -> [UInt8] { short ? [0x41] : [0x41, 0x42] }
 let counter = Counter()
 print(counter.mode == .on, counter.value, counter.time())
 print(Options.text(), Options.contains(3))
+do { throw Options.text() } catch { print("caught: \(error)") }
 Options.env()
 var data = Array("abc".utf8)
 data.reserveCapacity(10)
@@ -4787,7 +4788,7 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
         assert r.returncode == 0, r.stderr
         for env, key in [({}, "fallback"), ({"CF_TERMINAL": "custom"}, "custom")]:
             output = subprocess.check_output([exe], text=True, env=env, timeout=15)
-            assert output.splitlines() == ["true 42 true", "ok true", key + " true",
+            assert output.splitlines() == ["true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
     invalid = source.replace("print(Options.text(), Options.contains(3))",
