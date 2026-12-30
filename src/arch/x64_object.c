@@ -26,7 +26,7 @@
 typedef struct {
     uint32_t off;        /* code offset in merged code */
     uint8_t  space;      /* 0 code, 1 data, 2 string, 3 extern, 4 TLS sym */
-    uint8_t  is_var, call, raw, tls, literal;
+    uint8_t  is_var, call, jmp, raw, tls, literal;
     uint32_t target;     /* resolved offset, import index or TLS sym index */
     char    *name;
 } X64Ref;
@@ -61,6 +61,7 @@ typedef struct {
     uint8_t *code; uint32_t code_len, code_cap;
     uint8_t *data; uint32_t data_len, data_cap;
     uint8_t *str;  uint32_t str_len,  str_cap;
+    uint32_t code_align, str_align;
     uint8_t *tdata; uint32_t tdata_len, tdata_cap;
     uint32_t tbss_size, tls_align;
     X64Ref *refs; uint32_t nref, ref_cap;
@@ -571,6 +572,12 @@ static uint32_t x64_obj_align(uint32_t v, uint64_t align) {
     return (uint32_t)(((uint64_t)v + align - 1) & ~(align - 1));
 }
 
+static uint32_t x64_obj_align_norm(uint64_t align) {
+    if (align <= 1) return 1;
+    if ((align & (align - 1)) || align > 4096) return 16;
+    return (uint32_t)align;
+}
+
 /* _TLS_MODULE_BASE_ names the start of a module's TLS template.  Clang's
  * x86-64 TLSDESC dialect uses it for local-dynamic style accesses followed by
  * R_X86_64_DTPOFF32 offsets. */
@@ -657,6 +664,8 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
         }
         uint32_t size = (uint32_t)size64;
         if (sec_kind[i] == CF_OSEC_TEXT) {
+            uint32_t sa = x64_obj_align_norm(align);
+            if (sa > agg->code_align) agg->code_align = sa;
             uint32_t at = x64_obj_align(agg->code_len, align);
             uint8_t z[16] = {0};
             if (at > agg->code_len)
@@ -665,6 +674,8 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             if (size) x64append(&agg->code, &agg->code_len, &agg->code_cap,
                                 file + (size_t)off64, size);
         } else if (sec_kind[i] == CF_OSEC_RO) {
+            uint32_t sa = x64_obj_align_norm(align);
+            if (sa > agg->str_align) agg->str_align = sa;
             uint32_t at = x64_obj_align(agg->str_len, align);
             uint8_t z[16] = {0};
             if (at > agg->str_len)
@@ -919,12 +930,17 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
                 bool call = type == 4 &&
                     (sec_base[tgt] + (uint32_t)r_offset < agg->code_len) &&
                     agg->code[sec_base[tgt] + (uint32_t)r_offset - 1u] == 0xE8u;
-                if (type == 2 && sec_base[tgt] + (uint32_t)r_offset < agg->code_len &&
-                    agg->code[sec_base[tgt] + (uint32_t)r_offset - 1u] == 0xE8u)
-                    call = true;
-                bool raw = !call && (type == 2 || type == 4);
+                bool jmp = type == 4 &&
+                    (sec_base[tgt] + (uint32_t)r_offset < agg->code_len) &&
+                    agg->code[sec_base[tgt] + (uint32_t)r_offset - 1u] == 0xE9u;
+                if (type == 2 && sec_base[tgt] + (uint32_t)r_offset < agg->code_len) {
+                    uint8_t op = agg->code[sec_base[tgt] + (uint32_t)r_offset - 1u];
+                    if (op == 0xE8u) call = true;
+                    else if (op == 0xE9u) jmp = true;
+                }
+                bool raw = !call && !jmp && (type == 2 || type == 4);
                 uint32_t ref_off;
-                if (call) {
+                if (call || jmp) {
                     if (r_offset < 1) {
                         fprintf(stderr, "cfabric: bad call relocation in '%s'\n", path);
                         free(sec_kind); free(sec_base); free(objs); free(file); return 1;
@@ -951,6 +967,7 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
                 memset(&ref, 0, sizeof(ref));
                 ref.off = ref_off;
                 ref.call = (uint8_t)(call ? 1 : 0);
+                ref.jmp = (uint8_t)(jmp ? 1 : 0);
                 ref.raw = (uint8_t)(raw ? 1 : 0);
                 if (shndx == 0) {
                     ref.space = 3;
@@ -1402,12 +1419,14 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t hdr_size = 64u + phnum * 56u;
     uint32_t interp_off = hdr_size;
     uint32_t note_off = x64align(interp_off + interp_size, 4);
-    uint32_t text_off = shared ? x64align(hdr_size, 16)
-                               : x64align(note_off + note_size, 16);
+    uint32_t text_align = agg->code_align > 16 ? agg->code_align : 16;
+    uint32_t text_off = shared ? x64align(hdr_size, text_align)
+                               : x64align(note_off + note_size, text_align);
     uint64_t base = shared ? 0 : X64_ELF_BASE;
     uint64_t text_va = base + text_off;
     uint64_t entry_va = text_va + entry_rel;
-    uint32_t const_off = x64align(text_off + text_size, 16);
+    uint32_t const_align = agg->str_align > 16 ? agg->str_align : 16;
+    uint32_t const_off = x64align(text_off + text_size, const_align);
     uint64_t const_va = base + const_off;
     uint32_t const_size = agg->str_len;
 
@@ -1545,7 +1564,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             x64put32(file + text_off + r->off, (uint32_t)(int32_t)disp);
             continue;
         }
-        if (r->call) {
+        if (r->call || r->jmp) {
             if (r->off + 5 > agg->code_len) continue;
             uint64_t target_va;
             if (r->space == 0) target_va = text_va + r->target;
@@ -1554,7 +1573,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
                 target_va = stubs_va + (uint64_t)r->target * 6u;
             } else return 1;
             uint8_t *loc = file + text_off + r->off;
-            loc[0] = 0xE8;
+            loc[0] = r->jmp ? 0xE9 : 0xE8;
             int64_t disp = (int64_t)target_va - (int64_t)(text_va + r->off + 5u);
             x64put32(loc + 1, (uint32_t)(int32_t)disp);
             continue;
