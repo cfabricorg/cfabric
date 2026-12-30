@@ -436,6 +436,7 @@ typedef struct {
     int main_actor, observable, url_protocol, nsobject;
     uint32_t objc_class_off;
     unsigned url_callbacks, redirect_core;
+    unsigned objc_actions[SW_MAX_CLASS_METHODS];
     int redirect_method;
     int url_line;
     int type_id;

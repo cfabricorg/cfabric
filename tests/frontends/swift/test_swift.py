@@ -4930,6 +4930,26 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
             assert output.splitlines() == ["NSFont", "true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
+        action = r"""
+import Foundation
+final class Target: NSObject {
+    var count = 0
+    @objc func tick(_ sender: Any) { self.count = count + 1 }
+    @objc func resetCount() { self.count = 0 }
+}
+let target = Target()
+print(target.responds(to: #selector(Target.tick(_:))))
+target.performSelector(onMainThread: #selector(Target.tick(_:)), with: target, waitUntilDone: true)
+print(target.count)
+target.performSelector(onMainThread: #selector(Target.resetCount), with: nil, waitUntilDone: true)
+print(target.count)
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", action)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=15) == "true\n1\n0\n"
+        for bad in [action.replace("sender: Any", "sender: Int"), action.replace("@objc func tick", "func tick")]:
+            r = compiler("-o", exe, "--lang=swift", "-e", bad)
+            assert r.returncode != 0 and "@objc action" in r.stderr, r.stderr
         weak = r"""
 final class Source {
     private weak var driver: Driver?

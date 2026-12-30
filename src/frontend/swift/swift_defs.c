@@ -4398,6 +4398,11 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         }
         m->nparams = (int)nparams;
         m->has_result = p->sig_has_result;
+        if (i >= 0 && cd->objc_actions[i] &&
+            (m->has_result || m->inout_mask || nparams > 1 ||
+             (nparams && (strcmp(labels[0], "_") || p->types[m->ptypes[0]].kind != SW_T_ANY)) ||
+             (m->ret_type >= 0 && p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)))
+            sw_die(m->body_line, "@objc action requires () or (_ sender: Any) returning Void");
         if (m->flat_arity + 1 > MAX_CALL_ARGS)
             sw_die(m->body_line, "too many flattened parameters in method '%s'", m->name);
         if (initializer && m->has_result) sw_die(m->body_line, "init cannot declare a return type");
@@ -6008,6 +6013,21 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     return inferred;
 }
 
+static int sw_objc_action(SwiftParser *p, SwClass *cd) {
+    if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "@")) return 0;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind != SW_ID || strcmp(look.t.text, "objc")) return 0;
+    if (!cd->nsobject || cd->url_protocol || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(look.line, "@objc action requires an NSObject subclass on macOS");
+    p->lex = look;
+    sw_next(&p->lex);
+    sw_access_modifier(p);
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
+        sw_die(look.line, "expected instance method after @objc");
+    return 1;
+}
+
 static int sw_weak_property(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "weak")) return 0;
     int line = p->lex.t.line;
@@ -6169,6 +6189,7 @@ void sw_class_def(SwiftParser *p) {
         int isolated;
         int setter = sw_class_access(p, cd, &isolated);
         int weak = sw_weak_property(p);
+        int action = sw_objc_action(p, cd);
         int convenience = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience");
         if (convenience) {
             sw_next(&p->lex);
@@ -6299,6 +6320,11 @@ void sw_class_def(SwiftParser *p) {
                 sw_die(mline, "too many methods in class '%s'", cd->name);
             SwFunc *method = &cd->methods[cd->nmethods++];
             sw_defer_class_member(p, method, mname, mline);
+            if (action) {
+                if (method->is_generic || g_cf.core_count >= MAX_CORES)
+                    sw_die(mline, "cannot register @objc method '%s'", mname);
+                cd->objc_actions[cd->nmethods - 1] = g_cf.core_count++;
+            }
             if (isolated && !cd->main_actor && method->is_generic)
                 sw_die(mline, "generic @MainActor methods are unsupported");
             method->main_actor = isolated;
@@ -7698,6 +7724,7 @@ void sw_class_functions(SwiftParser *p) {
         int isolated;
         sw_class_access(p, cd, &isolated);
         (void)sw_weak_property(p);
+        (void)sw_objc_action(p, cd);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience")) sw_next(&p->lex);
         if (sw_class_static(p, cd, 0, isolated)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {

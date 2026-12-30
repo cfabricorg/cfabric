@@ -363,6 +363,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"doubleValue", NULL, 'd', "", false},
         {"description", NULL, '@', "", false},
         {"conformsToProtocol:", NULL, 'B', "@", false},
+        {"performSelectorOnMainThread:withObject:waitUntilDone:", NULL, 'v', "@@B", false},
         {"respondsToSelector:", NULL, 'B', "@", false},
         {"copy", NULL, '@', "", false},
         {"retain", NULL, '@', "", false},

@@ -2197,6 +2197,65 @@ static void sw_emit_redirect(SwiftParser *p, SwClass *cd) {
     sw_batch_boundary();
 }
 
+static uint16_t sw_action_selector(SwiftParser *p, SwFunc *m) {
+    char selector[64];
+    snprintf(selector, sizeof(selector), "%s%s", m->name, m->nparams ? ":" : "");
+    return sw_objc_lookup(p, "sel_registerName", selector);
+}
+
+static uint16_t sw_parse_selector(SwiftParser *p, SwClass *cd, int line) {
+    sw_expect_sym(p, "#");
+    sw_expect_word(p, "selector");
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, cd->name);
+    sw_expect_sym(p, ".");
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected action method name");
+    SwToken name = p->lex.t;
+    sw_next(&p->lex);
+    int arity = -1;
+    if (sw_accept_sym(p, "(")) {
+        arity = 0;
+        if (!sw_accept_sym(p, ")")) {
+            sw_expect_word(p, "_");
+            sw_expect_sym(p, ":");
+            sw_expect_sym(p, ")");
+            arity = 1;
+        }
+    }
+    sw_expect_sym(p, ")");
+    SwFunc *match = NULL;
+    for (int i = 0; i < cd->nmethods; i++) {
+        SwFunc *m = &cd->methods[i];
+        if (!cd->objc_actions[i] || strcmp(m->name, name.text) ||
+            (arity >= 0 && m->nparams != arity)) continue;
+        if (match) sw_die(line, "ambiguous selector '%s'", name.text);
+        match = m;
+    }
+    if (!match) sw_die(line, "unknown @objc action '%s'", name.text);
+    return sw_action_selector(p, match);
+}
+
+static void sw_emit_actions(SwiftParser *p, SwClass *cd) {
+    for (int i = 0; i < cd->nmethods; i++) {
+        if (!cd->objc_actions[i]) continue;
+        SwFunc *m = &cd->methods[i];
+        IPCore *core = sw_url_entry(p, cd->objc_actions[i], 2 + m->nparams, TY_VOID);
+        snprintf(core->name, sizeof(core->name), "__swift_action_%u", cd->objc_actions[i]);
+        /* The Objective-C caller supplies self, _cmd and an optional borrowed
+         * sender. Swift receives self and the sender's three-word Any value. */
+        uint16_t args[4] = {sw_read_slot(0)};
+        if (m->nparams) {
+            args[1] = sw_const(sw_type_intern(p, SW_T_NATIVE_DELEGATE, 0, 0));
+            args[2] = sw_read_slot(2);
+            args[3] = sw_const(0);
+        }
+        sw_call_raw(p, m->core, args, m->nparams ? 4 : 1, m->body_line);
+        sw_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        core->end_node = g_cf.node_count;
+        sw_batch_boundary();
+    }
+}
+
 /* class_createInstance zeroes the extra storage after NSObject. */
 uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line) {
     char name[96];
@@ -2217,6 +2276,17 @@ uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line) {
         uint16_t params[] = {cls, sw_objc_lookup(p, "objc_getProtocol", proto)};
         sw_require_objc(params[1], line);
         sw_call_import(p, cf_objc_extern("class_addProtocol", 'B', "@@"), params, 2);
+    }
+    for (int i = 0; i < cd->nmethods; i++) {
+        if (!cd->objc_actions[i]) continue;
+        SwFunc *m = &cd->methods[i];
+        uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->objc_actions[i]);
+        uint16_t method[] = {cls, sw_action_selector(p, m), imp, sw_url_cstring(m->nparams ? "v@:@" : "v@:")};
+        /* These actions are new methods. Never replace an inherited IMP. */
+        uint16_t inherited[] = {args[0], method[1]};
+        uint16_t prior = sw_call_import(p, cf_objc_extern("class_getInstanceMethod", '@', "@@"), inherited, 2);
+        sw_require_objc(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, prior, sw_const(0), WIRE_NONE, 0), line);
+        sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
     }
     sw_register_redirect(p, cd, cls, line);
     sw_call_import(p, cf_objc_extern("objc_registerClassPair", 'v', "@"), &cls, 1);
@@ -3071,6 +3141,7 @@ void sw_emit_url_callbacks(SwiftParser *p) {
     if (p->redirect_completion) sw_emit_redirect(p, NULL);
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
+        sw_emit_actions(p, cd);
         if (cd->redirect_core) sw_emit_redirect(p, cd);
         if (!cd->url_callbacks) continue;
         for (int j = 0; j < 5; j++) sw_url_callback(p, cd, j);
