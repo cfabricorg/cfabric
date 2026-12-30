@@ -350,6 +350,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
     if (!strcmp(name, "Substring")) return sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
     if (p->imports_foundation && !strcmp(name, "CharacterSet")) return sw_type_intern(p, SW_T_CHARACTER_SET, 0, 0);
+    if (!strcmp(name, "ObjectIdentifier")) return sw_type_intern(p, SW_T_OBJECT_ID, 0, 0);
     if (!strcmp(name, "UnicodeScalar")) return sw_type_intern(p, SW_T_SCALAR, 0, 0);
     if (!strcmp(name, "Character")) return sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     SwEnum *named_enum = sw_enum_find(p, name);
@@ -2063,6 +2064,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_CA_LAYER) snprintf(out, cap, "%s", ty->ref ? "CAMetalLayer" : "CALayer");
     else if (ty->kind == SW_T_NS_VIEW) snprintf(out, cap, "%s", sw_view_type_name(ty->ref));
     else if (ty->kind == SW_T_ATTRIBUTED_STRING) snprintf(out, cap, "NSAttributedString");
+    else if (ty->kind == SW_T_OBJECT_ID) snprintf(out, cap, "ObjectIdentifier");
     else if (ty->kind == SW_T_ATTRIBUTE_KEY) snprintf(out, cap, "NSAttributedString.Key");
     else if (ty->kind == SW_T_USER_INFO_KEY) snprintf(out, cap, "CodingUserInfoKey");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");

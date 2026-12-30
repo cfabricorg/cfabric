@@ -1785,7 +1785,7 @@ int sw_dict_type(SwiftParser *p, int key, int value, int line) {
     while (sw_is_optional(p, base)) base = p->types[base].inner;
     SwTKind k = p->types[base].kind;
     if (!(k == SW_T_STRUCT && p->structs[p->types[base].ref].hashable) &&
-        k != SW_T_INT && k != SW_T_STRING && k != SW_T_CHARACTER && k != SW_T_UUID && k != SW_T_USER_INFO_KEY && k != SW_T_ATTRIBUTE_KEY && k != SW_T_URL &&
+        k != SW_T_OBJECT_ID && k != SW_T_INT && k != SW_T_STRING && k != SW_T_CHARACTER && k != SW_T_UUID && k != SW_T_USER_INFO_KEY && k != SW_T_ATTRIBUTE_KEY && k != SW_T_URL &&
         k != SW_T_BOOL && !sw_fixed_integer(p, base))
         sw_die(line, "unsupported dictionary key type");
     if (sw_type_has_param(p, value)) sw_die(line, "unsupported dictionary value type");

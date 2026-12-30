@@ -2594,6 +2594,17 @@ test()
 
 
 def check_class_deinit():
+    identity = r"""
+final class Window { let width = 8 }
+let first = Window()
+let next = Window()
+let id = ObjectIdentifier(first)
+var map: [ObjectIdentifier: Int] = [:]
+map[id] = 42
+print(id == ObjectIdentifier(first), id != ObjectIdentifier(next), map[ObjectIdentifier(first)] ?? 0, map[ObjectIdentifier(next)] == nil)
+"""
+    r = compiler("--lang=swift", "-e", identity)
+    assert r.returncode == 0 and r.stdout == "true true 42 true\n", (r.stdout, r.stderr)
     references = """final class Image {
     var value = 12
     deinit { print("released") }

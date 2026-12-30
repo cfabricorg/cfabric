@@ -5011,6 +5011,21 @@ SwVal sw_primary(SwiftParser *p) {
             uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
             return sw_view_update(p, obj, method.text, 1, line);
         }
+        if (!strcmp(tok.text, "ObjectIdentifier") && !sw_find_var(p, tok.text) && !sw_func(p, tok.text)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            SwVal object = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (object.type < 0 || (!sw_is_class(p, object.type) && !sw_objc_kind(p->types[object.type].kind)))
+                sw_die(line, "ObjectIdentifier requires a class instance");
+            uint16_t identity = object.w[0];
+            if (sw_is_class(p, object.type)) {
+                SwClass *cd = &p->classes[p->types[object.type].ref];
+                if (cd->view_dealloc || cd->url_protocol)
+                    identity = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), identity, WIRE_NONE, WIRE_NONE, 0);
+            }
+            return (SwVal){.type = sw_named_type(p, "ObjectIdentifier"), .n = 1, .w = {identity}};
+        }
         if (!strcmp(tok.text, "UnicodeScalar") && !sw_find_var(p, tok.text) && !sw_func(p, tok.text)) {
             sw_next(&p->lex);
             return sw_scalar_init(p, tok.line);
@@ -9996,6 +10011,10 @@ static uint16_t sw_identity_reference(SwiftParser *p, SwVal value, int line) {
 
 SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                        int line) {
+    if (left.type >= 0 && left.type == right.type && p->types[left.type].kind == SW_T_OBJECT_ID &&
+        (!strcmp(op, "==") || !strcmp(op, "!=")))
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1,
+                       .w = {sw_compare(*op == '=' ? CC_EQ : CC_NE, left.w[0], right.w[0])}};
     unsigned custom = 0;
     if (!strcmp(op, "~=") && sw_is_array(p, left.type) && sw_is_struct(p, right.type))
         custom = p->structs[p->types[right.type].ref].array_pattern_core;
