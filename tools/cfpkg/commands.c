@@ -5279,6 +5279,10 @@ static int compute_build_fingerprint(const LoadedPackage *pkg,
     fp_kv(&ctx, "mode.test", test_mode ? "1" : "0");
     fp_kv(&ctx, "cfabric.path", cfabric_path);
     fp_kv(&ctx, "cfabric", cfabric_id);
+#ifdef __APPLE__
+    /* CFabric embeds the deployment target in Mach-O objects. */
+    fp_kv(&ctx, "MACOSX_DEPLOYMENT_TARGET", getenv("MACOSX_DEPLOYMENT_TARGET"));
+#endif
     if (!graph) {
         snprintf(error, error_size, "missing package graph");
         return -1;

@@ -1592,6 +1592,13 @@ def test_scaffold_variants():
         assert obj.stat().st_size > 0
         res = run(["build", "--lib"], cwd=libpkg)
         assert res.returncode == 0 and "Fresh libpkg" in res.stderr, res.stderr
+        if sys.platform == "darwin":
+            for version, expected in (("13.0", None), ("14.0", "Compiling"), ("14.0", "Fresh")):
+                env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET=version)
+                res = run(["build", "--lib"], cwd=libpkg, env=env)
+                assert res.returncode == 0, res.stderr
+                if expected:
+                    assert f"{expected} libpkg" in res.stderr, res.stderr
         obj.unlink()
         res = run(["build"], cwd=libpkg)
         assert res.returncode == 0 and obj.is_file(), res.stderr
