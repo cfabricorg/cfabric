@@ -1220,6 +1220,11 @@ typedef struct {
     RsFn *fns;
     size_t fn_count;
     size_t fn_cap;
+    /* Lazily built exact-name function lookup index (owned by ast.c).
+     * Indices remain valid across realloc of the fns array; the cache is
+     * rebuilt when fn_count changes or an existing function is renamed. */
+    void *fn_lookup;
+    size_t fn_lookup_count;
     RsUnknownNote *unknowns;
     size_t unknown_count;
     size_t unknown_cap;
@@ -1288,6 +1293,9 @@ RsTypeKind rs_type_unknown(RsModule *mod, RsSpan span, RsShimId shim,
 RsTypeKind rs_parse_type_name(const char *s, size_t len);
 RsTypeKind rs_parse_c_abi_type_name(const char *s, size_t len);
 int rs_find_struct(const RsModule *mod, const char *name, size_t len);
+int rs_find_fn_index_ex(const RsModule *mod, const char *name, size_t len,
+                        bool include_generic, bool ignore_test);
+void rs_fn_lookup_reset(RsModule *mod);
 bool rs_lookup_impl_assoc_type(const char *self_name, size_t self_len,
                                const char *name, size_t name_len,
                                RsTypeKind *out_type, int *out_sid);
@@ -1460,6 +1468,7 @@ void rs_parse_program(const char *source, const char *path, RsModule *mod);
 
 /* Per-crate cache/trust support for dependency checking. */
 int rs_module_crate_index(int module_id);
+int rs_module_mangle_id(int module_id);
 int rs_module_crate_count(void);
 int rs_module_crate_order(int position);
 const char *rs_module_crate_name(int crate, size_t *len);

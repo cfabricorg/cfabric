@@ -377,10 +377,12 @@ provider registry.
   target/profile flags, and build-script cfg values. Entries also record the
   cfabric executable's content hash, so changing the compiler/frontend
   invalidates dependency results automatically by default.
-  `cfabric` still parses all crates (declarations are needed to check the root)
-  but skips check/borrow/fold/lower work for trusted dependency crates.
-  Progress is recorded per crate, so dependencies that completed before a
-  later crate failed are reused on the next run.
+  `cfabric` still graph-scans the closure needed by the root but skips
+  check/borrow/fold/lower work for trusted dependency crates. Development
+  checks (`--unit`, `--file`, `--stop-after`, diagnostic/recovery options) reuse
+  existing trusted dependency entries when safe while never writing new cache
+  entries for filtered runs. Progress is recorded per crate, so dependencies
+  that completed before a later crate failed are reused on the next run.
 
 For fast downstream iteration, `--assume-deps-checked` (or
 `CFPKG_ASSUME_DEPS_CHECKED=1`) reuses cached dependency check results even when
@@ -388,6 +390,21 @@ the cfabric binary changed. This is a development-only escape hatch: a cached
 dependency may hide a newly introduced frontend regression. Without the flag,
 cached dependencies are only reused while the cfabric content hash matches.
 Set `CFPKG_NO_CACHE=1` to disable both persistent caches.
+
+Per-crate Rust objects are also cached on failure: a deterministic frontend
+failure is stored beside the object (`.o.fail`, keyed by the same source,
+feature, cfg, env, graph, and compiler-content hash) and replayed on unchanged
+rebuilds instead of recompiling the crate; `--no-cache` / `CFPKG_NO_CACHE=1`
+bypasses both successful and failed object entries. The same failed-result
+cache also covers single-TU builds and `cfpkg check` failures, while filtered
+successful development checks store a keyed result entry so repeated
+`--stop-after=check|lower` invocations skip the frontend. Oversized crates are
+split into 2/4/8 objects only when cfabric reports a capacity failure such as
+the netlist node limit; ordinary parse/check/lower diagnostics stop immediately
+without retrying the crate. Independent ready crates compile in parallel worker
+processes (`-j`/`--jobs` or `CFPKG_JOBS`, capped at 8 by default); each crate
+still handles its own part retries and cache entries. Per-crate builds load only
+the target crate's dependency closure thanks to stable module symbol ids.
 
 Workflow tips:
 
@@ -407,7 +424,8 @@ Workflow tips:
 | :--- | :--- |
 | `CFPKG_HOME` | Root for cfpkg's persistent caches, registry downloads, and related state (default `$HOME/.cache/cfpkg`) |
 | `CFPKG_OFFLINE=1` | Disable network crate-registry lookups/downloads (use `import requirements --offline` for PyPI imports) |
-| `CFPKG_NO_CACHE=1` | Disable persistent graph and per-crate check caches |
+| `CFPKG_NO_CACHE=1` | Disable persistent graph, check, object, and failed-result caches |
+| `CFPKG_JOBS=N` | Parallel Rust per-crate object workers (same as `-j N`; default auto, capped at 8) |
 | `CFPKG_ASSUME_DEPS_CHECKED=1` | Same development escape hatch as `check --assume-deps-checked` |
 | `CFPKG_USE_CARGO_CACHE=1` | Opt in to read-only Cargo registry source/archive caches |
 | `CFPKG_TRACE_INPUTS=1` | Print declared-input environment reuse counts during scans |

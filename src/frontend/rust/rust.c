@@ -105,7 +105,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
     }
     cf_diag_set_context("check", path, NULL);
     bool stop_check = cf_driver_should_stop(CF_STAGE_CHECK);
-    if (rs_check_cache_active() && !mod.test_mode) {
+    if (rs_check_cache_active() && !mod.test_mode && stop_check) {
         /* cfpkg check mode: run per-crate frontend analysis so completed
          * dependency crates can be cached as trusted. No machine-code lowering
          * is needed for a check-only invocation. */

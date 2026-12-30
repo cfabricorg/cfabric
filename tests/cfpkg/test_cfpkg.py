@@ -2524,6 +2524,324 @@ def test_frontend_loop_tool_and_diagnostics():
         assert str(CFABRIC) in res.stderr, res.stderr
 
 
+def test_frontend_loop_focused_crate_graph():
+    tool = ROOT / "tools" / "frontend_loop.py"
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        base = tmp / "base"
+        app = tmp / "app"
+        write_lib(base, "base", "pub fn value() -> i32 { 41 }\n")
+        write_app(
+            app, "app",
+            'fn main() -> i32 { println!("{}", base::value()); 0 }\n',
+            deps='\n[dependencies]\nbase = { path = "../base" }\n',
+        )
+        env = dict(os.environ, CFPKG_HOME=str(tmp / "cfpkg-home"),
+                   CFPKG_OFFLINE="1")
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        graph = app / "target" / "cfg" / "rust-crates.txt"
+        assert graph.is_file(), graph
+        original = graph.read_text()
+        assert "crate base " in original and "crate app " in original
+
+        # Add an unrelated crate whose source cannot be parsed. A focused
+        # --unit compile must prune it from the graph instead of loading it.
+        unrelated = tmp / "unrelated.rs"
+        unrelated.write_text("this is not valid rust !!!\n")
+        with graph.open("a") as fh:
+            fh.write(f"crate unrelated {unrelated}\n")
+            fh.write("dep app unrelated\n")
+
+        obj = tmp / "base.o"
+        artifacts = tmp / "artifacts"
+        res = subprocess.run(
+            [sys.executable, str(tool), "compile",
+             "--project-dir", str(app), "--unit", "base",
+             "--output", str(obj), "--artifacts-dir", str(artifacts)],
+            capture_output=True, text=True, env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert obj.is_file()
+        focused = app / "target" / "frontend-loop" / "graphs" / "base.graph"
+        assert focused.is_file(), focused
+        focused_text = focused.read_text()
+        assert "root base\n" in focused_text
+        assert "lower base\n" in focused_text
+        assert "crate base " in focused_text
+        assert "unrelated" not in focused_text
+        assert "crate app " not in focused_text
+        command = (artifacts / "compile-command.txt").read_text()
+        assert str(focused) in command and str(graph) not in command, command
+
+        # Parsing the original graph still reaches the invalid unrelated crate.
+        parse = subprocess.run(
+            [str(CFABRIC), "--stop-after=parse", "--diag-format=jsonl",
+             "--crate-graph", str(graph), str(base / "src" / "lib.rs")],
+            capture_output=True, text=True)
+        assert parse.returncode != 0, parse.stdout + parse.stderr
+        # With an explicit lower crate the Rust frontend prunes the graph scan
+        # to that crate's dependency closure, so the unrelated bad crate is not
+        # even read or macro-expanded.
+        lowered = tmp / "lowered.txt"
+        lines = graph.read_text().splitlines()
+        lines.insert(1, "lower base")
+        lines = [ln for ln in lines if not ln.startswith("status ")]
+        lowered.write_text("\n".join(lines) + "\n")
+        focused_parse = subprocess.run(
+            [str(CFABRIC), "--stop-after=parse", "--diag-format=jsonl",
+             "--crate-graph", str(lowered), str(base / "src" / "lib.rs")],
+            capture_output=True, text=True)
+        assert focused_parse.returncode == 0, focused_parse.stdout + focused_parse.stderr
+
+
+def test_dev_check_reuses_but_does_not_write_check_cache():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        home = tmp / "cfpkg-home"
+        env = dict(os.environ, CFPKG_HOME=str(home), CFPKG_OFFLINE="1",
+                   CFPKG_ASSUME_DEPS_CHECKED="0")
+        env.pop("CFPKG_NO_CACHE", None)
+        write_lib(tmp / "base", "base", "pub fn value() -> i32 { 10 }\n")
+        app = tmp / "app"
+        write_app(
+            app, "app",
+            'fn main() -> i32 { println!("{}", base::value()); 0 }\n',
+            deps='\n[dependencies]\nbase = { path = "../base" }\n',
+        )
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        check_dir = home / "cache" / "checks"
+        ok_files = sorted(check_dir.glob("*.ok"))
+        assert len(ok_files) == 1, ok_files
+        graph = app / "target" / "cfg" / "rust-crates.txt"
+
+        # A development/filter check reuses the cached dependency check.
+        res = run(["check", "--unit", "app", "--stop-after=check"],
+                  cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        text = graph.read_text()
+        assert "trusted base\n" in text, text
+        assert len(list(check_dir.glob("*.ok"))) == 1
+
+        # Targeting the dependency explicitly prevents trusting it.
+        res = run(["check", "--unit", "base", "--diag-format=jsonl"],
+                  cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        text = graph.read_text()
+        assert "trusted base\n" not in text, text
+        assert len(list(check_dir.glob("*.ok"))) == 1
+
+        # Development checks never write new cache entries.
+        for path in list(check_dir.glob("*.ok")):
+            path.unlink()
+        res = run(["check", "--unit", "app", "--stop-after=check"],
+                  cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert not list(check_dir.glob("*.ok"))
+        assert "trusted base\n" not in graph.read_text()
+
+
+def test_split_failure_retry_policy_and_failed_object_cache():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        dep = tmp / "dep"
+        app = tmp / "app"
+        write_lib(dep, "dep", "pub fn broken() -> i32 { \"bad\" }\n")
+        write_app(
+            app, "app",
+            "fn main() -> i32 { println!(\"{}\", dep::broken()); 0 }\n",
+            deps='\n[dependencies]\ndep = { path = "../dep" }\n',
+        )
+        env = dict(os.environ, CFPKG_HOME=str(tmp / "cfpkg-home"),
+                   CFPKG_OFFLINE="1", CFPKG_TRACE_COMMANDS="1")
+        env.pop("CFPKG_NO_CACHE", None)
+        res = run(["build"], cwd=app, env=env)
+        assert res.returncode != 0, res.stdout + res.stderr
+        assert ("mismatched types" in res.stderr or "expected i32" in res.stderr or
+                "incompatible aggregate types" in res.stderr), res.stderr
+        # A deterministic frontend error must not retry the crate in 2/4/8 objects.
+        assert "retrying crate" not in res.stderr, res.stderr
+        exec_lines = [ln for ln in res.stderr.splitlines()
+                      if ln.startswith("cfpkg: exec:")]
+        assert len(exec_lines) == 1, res.stderr
+        fail_file = app / "target/cfg/objects/host/dev/dep.o.fail"
+        assert fail_file.is_file(), list((app / "target/cfg/objects/host/dev").glob("*"))
+
+        # The unchanged failed object is replayed from the failure cache
+        # instead of invoking cfabric again.
+        res = run(["build"], cwd=app, env=env)
+        assert res.returncode != 0, res.stdout + res.stderr
+        assert "reusing cached failure for 'dep'" in res.stderr, res.stderr
+        assert ("expected i32" in res.stderr or
+                "incompatible aggregate types" in res.stderr), res.stderr
+        assert not any(ln.startswith("cfpkg: exec:") for ln in res.stderr.splitlines()), res.stderr
+
+        # Fixing the source changes the object key and succeeds.
+        (dep / "src" / "lib.rs").write_text("pub fn broken() -> i32 { 7 }\n")
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "7\n", res.stdout
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        dep = tmp / "dep"
+        app = tmp / "app"
+        write_lib(dep, "dep", "pub fn value() -> i32 { 1 }\n")
+        write_app(
+            app, "app",
+            "fn main() -> i32 { println!(\"{}\", dep::value()); 0 }\n",
+            deps='\n[dependencies]\ndep = { path = "../dep" }\n',
+        )
+        log = tmp / "calls.log"
+        fake = tmp / "fake-cfabric"
+        fake.write_text(
+            "#!/bin/sh\n"
+            f"echo call >> '{log}'\n"
+            "echo 'rust: netlist node limit exceeded' >&2\n"
+            "exit 1\n"
+        )
+        fake.chmod(fake.stat().st_mode | 0o111)
+        env = dict(os.environ, CFPKG_HOME=str(tmp / "cfpkg-home"),
+                   CFPKG_OFFLINE="1", CFABRIC=str(fake))
+        res = run(["build"], cwd=app, env=env)
+        assert res.returncode != 0, res.stdout + res.stderr
+        # Only netlist capacity failures ask for 2/4/8 object splits.
+        assert log.read_text().splitlines() == ["call"] * 4, log.read_text()
+        assert res.stderr.count("retrying crate 'dep' in 2 objects") == 1, res.stderr
+        assert res.stderr.count("retrying crate 'dep' in 4 objects") == 1, res.stderr
+        assert res.stderr.count("retrying crate 'dep' in 8 objects") == 1, res.stderr
+
+
+def test_frontend_loop_result_cache():
+    tool = ROOT / "tools" / "frontend_loop.py"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        src = root / "main.rs"
+        src.write_text("fn main() -> i32 { 0 }\n")
+        obj = root / "main.o"
+        cache_root = root / "target" / "frontend-loop" / "cache"
+        cmd = [sys.executable, str(tool), "compile", "--project-dir", str(root),
+               str(src), "--lang", "rust", "--output", str(obj)]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert obj.is_file()
+        assert "cache: hit" not in res.stderr, res.stderr
+        entries = list(cache_root.iterdir())
+        assert len(entries) == 1, entries
+        obj.unlink()
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert "cache: hit" in res.stderr, res.stderr
+        assert obj.is_file()
+        # Editing the source invalidates the cached result and recompiles.
+        src.write_text("fn helper() -> i32 { 7 }\nfn main() -> i32 { helper() }\n")
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert "cache: hit" not in res.stderr, res.stderr
+        assert len(list(cache_root.iterdir())) == 2
+        # Failed results are cached and replay the same diagnostics.
+        bad = root / "bad.rs"
+        bad.write_text("fn main() -> i32 { let x: i32 = true; 0 }\n")
+        bad_obj = root / "bad.o"
+        bad_cmd = [sys.executable, str(tool), "compile", "--project-dir", str(root),
+                   str(bad), "--lang", "rust", "--output", str(bad_obj)]
+        res = subprocess.run(bad_cmd, capture_output=True, text=True)
+        assert res.returncode != 0
+        res2 = subprocess.run(bad_cmd, capture_output=True, text=True)
+        assert res2.returncode != 0
+        assert "cache: hit" in res2.stderr, res2.stderr
+        assert "mismatched types: expected i32, found bool" in res2.stdout, res2.stdout
+
+
+def test_check_failure_and_dev_success_result_cache():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        write_app(app, "app", "fn main() -> i32 { let x: i32 = true; 0 }\n")
+        env = dict(os.environ, CFPKG_HOME=str(tmp / "cfpkg-home"),
+                   CFPKG_OFFLINE="1", CFPKG_TRACE_COMMANDS="1")
+        env.pop("CFPKG_NO_CACHE", None)
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode != 0, res.stderr
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode != 0, res.stderr
+        assert "reusing cached failure for 'app'" in res.stderr, res.stderr
+        assert "mismatched types" in res.stderr, res.stderr
+        assert not any(line.startswith("cfpkg: exec:") for line in res.stderr.splitlines()), res.stderr
+        # Fixing the source changes the cache key and rechecks.
+        (app / "src" / "main.rs").write_text("fn main() -> i32 { 0 }\n")
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        # Successful development checks are also cached without writing the
+        # normal check fingerprint/check cache.
+        dev = ["check", "--stop-after=check", "--unit", "app"]
+        env2 = dict(env)
+        env2.pop("CFPKG_TRACE_COMMANDS", None)
+        res = run(dev, cwd=app, env=env2)
+        assert res.returncode == 0, res.stderr
+        res = run(dev, cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "reusing cached frontend result for 'app'" in res.stderr, res.stderr
+        assert not any(line.startswith("cfpkg: exec:") for line in res.stderr.splitlines()), res.stderr
+        (app / "src" / "main.rs").write_text("fn main() -> i32 { 1 }\n")
+        res = run(dev, cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert any(line.startswith("cfpkg: exec:") for line in res.stderr.splitlines()), res.stderr
+
+
+def test_parallel_split_object_builds():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        a = tmp / "a"
+        b = tmp / "b"
+        app = tmp / "app"
+        write_lib(a, "a", "pub fn a() -> i32 { 1 }\n")
+        write_lib(b, "b", "pub fn b() -> i32 { 2 }\n")
+        write_app(
+            app, "app",
+            'fn main() -> i32 { println!("{}", a::a() + b::b()); 0 }\n',
+            deps=('\n[dependencies]\n'
+                  'a = { path = "../a" }\n'
+                  'b = { path = "../b" }\n'),
+        )
+        log = tmp / "jobs"
+        log.mkdir()
+        real = str(CFABRIC)
+        wrapper = tmp / "parallel-cfabric"
+        wrapper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys, time\n"
+            "from pathlib import Path\n"
+            f"real = {real!r}\n"
+            f"log = Path({str(log)!r})\n"
+            "args = sys.argv[1:]\n"
+            "if '--rust-core' in args:\n"
+            "    os.execv(real, [real] + args)\n"
+            "graph = ''\n"
+            "for i, a in enumerate(args):\n"
+            "    if a == '--crate-graph' and i + 1 < len(args):\n"
+            "        graph = args[i + 1]\n"
+            "name = Path(graph).name\n"
+            "if name in ('a.graph', 'b.graph'):\n"
+            "    (log / name).write_text('started')\n"
+            "    other = log / ('b.graph' if name == 'a.graph' else 'a.graph')\n"
+            "    deadline = time.time() + 5\n"
+            "    while time.time() < deadline and not other.exists():\n"
+            "        time.sleep(0.02)\n"
+            "    if not other.exists():\n"
+            "        print('dependent crates did not compile concurrently', file=sys.stderr)\n"
+            "        sys.exit(3)\n"
+            "os.execv(real, [real] + args)\n"
+        )
+        wrapper.chmod(wrapper.stat().st_mode | 0o111)
+        env = dict(os.environ, CFPKG_HOME=str(tmp / "cfpkg-home"),
+                   CFPKG_OFFLINE="1", CFABRIC=str(wrapper))
+        env.pop("CFPKG_JOBS", None)
+        res = run(["build", "-j", "2"], cwd=app, env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert (log / "a.graph").is_file() and (log / "b.graph").is_file()
+
+
 def test_frontend_helper_recovery_filtering_source_trace():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -7358,6 +7676,12 @@ def main():
         test_check_features,
         test_frontend_check_driver_options,
         test_frontend_loop_tool_and_diagnostics,
+        test_frontend_loop_focused_crate_graph,
+        test_dev_check_reuses_but_does_not_write_check_cache,
+        test_split_failure_retry_policy_and_failed_object_cache,
+        test_frontend_loop_result_cache,
+        test_check_failure_and_dev_success_result_cache,
+        test_parallel_split_object_builds,
         test_test_artifact_isolation,
         test_python_test_discovery,
         test_large_test_listing,

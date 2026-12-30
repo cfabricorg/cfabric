@@ -51,6 +51,12 @@ char *cfpkg_find_cfabric(const char *override_path, const char *argv0,
  * when killed), or -1 if the process could not be started. */
 int cfpkg_run_process(char *const argv[]);
 
+/* Like cfpkg_run_process, but also captures the child's stderr into a
+ * malloc'd NUL-terminated buffer while forwarding it to stderr unchanged.
+ * Used by providers to classify deterministic failures and cache them. */
+int cfpkg_run_process_capture_stderr(char *const argv[], char **output,
+                                     size_t *length);
+
 /* Print argv as a safely single-quoted shell command. Used by command tracing
  * (CFPKG_TRACE_COMMANDS=1) and failure diagnostics so any frontend build can
  * be reproduced outside cfpkg. */

@@ -244,8 +244,39 @@ typedef struct {
     int ref_prefix_depth;
     bool ref_target_mut;
 } RsGenericImplTpl;
-static RsGenericImplTpl s_generic_impls[8192];
+#define RS_GENERIC_IMPL_MAX 8192
+#define RS_GENERIC_IMPL_BUCKETS 16384
+static RsGenericImplTpl s_generic_impls[RS_GENERIC_IMPL_MAX];
 static size_t s_generic_impl_count = 0;
+/* Index of generic impl templates by (target type id, enum bit). Built lazily
+ * when the template count changes so activation no longer scans all entries. */
+static int s_gimpl_buckets[RS_GENERIC_IMPL_BUCKETS];
+static int s_gimpl_next[RS_GENERIC_IMPL_MAX];
+static size_t s_gimpl_indexed = (size_t)-1;
+static size_t s_gimpl_bucket(int sid, bool is_enum) {
+    unsigned long long x = ((unsigned long long)(unsigned int)sid << 1) |
+                           (is_enum ? 1ULL : 0ULL);
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return (size_t)x & (RS_GENERIC_IMPL_BUCKETS - 1);
+}
+static void rs_gimpl_index_ensure(void) {
+    if (s_gimpl_indexed == s_generic_impl_count) return;
+    for (size_t b = 0; b < RS_GENERIC_IMPL_BUCKETS; b++)
+        s_gimpl_buckets[b] = -1;
+    for (size_t i = s_generic_impl_count; i-- > 0;) {
+        size_t b = s_gimpl_bucket(s_generic_impls[i].struct_id,
+                                  s_generic_impls[i].is_enum);
+        s_gimpl_next[i] = s_gimpl_buckets[b];
+        s_gimpl_buckets[b] = (int)i;
+    }
+    s_gimpl_indexed = s_generic_impl_count;
+}
+static int rs_gimpl_chain_head(int sid, bool is_enum) {
+    rs_gimpl_index_ensure();
+    return s_gimpl_buckets[s_gimpl_bucket(sid, is_enum)];
+}
 /* Trait impls for tuple (and unit) targets: `impl<T,U> Stream for (T,U)`.
  * These have no struct/enum template to key instantiation on, so they are
  * stored separately and instantiated on demand by receiver tuple type. */
@@ -20054,14 +20085,17 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
     memcpy(in_esid, s_last_arg_elem_sids, sizeof(in_esid));
     memcpy(in_arr, s_last_arg_arr_lens, sizeof(in_arr));
     memcpy(in_inner, s_last_arg_arr_inner_lens, sizeof(in_inner));
-    size_t gcount = s_generic_impl_count;
+    int chain = rs_gimpl_chain_head(tpl_sid, tpl_is_enum);
     size_t cand_total = 0;
-    for (size_t gi = 0; gi < gcount; gi++)
-        if (s_generic_impls[gi].struct_id == tpl_sid &&
-            s_generic_impls[gi].is_enum == tpl_is_enum)
-            cand_total++;
+    for (int gi = chain; gi >= 0; gi = s_gimpl_next[gi]) cand_total++;
+    int *chain_idx = (int *)malloc((cand_total ? cand_total : 1) * sizeof(int));
+    if (!chain_idx) return;
+    size_t chain_count = 0;
+    for (int gi = chain; gi >= 0; gi = s_gimpl_next[gi])
+        chain_idx[chain_count++] = gi;
     for (int tpass = 0; tpass < 2; tpass++)
-    for (size_t i = 0; i < gcount; i++) {
+    for (size_t ci = 0; ci < chain_count; ci++) {
+        size_t i = (size_t)chain_idx[ci];
         RsGenericImplTpl *tpl = &s_generic_impls[i];
         bool is_trait_tpl = tpl->trait_name && tpl->trait_len > 0;
         if ((tpass == 0) != is_trait_tpl) continue;
@@ -20431,6 +20465,7 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
         s_active_tps = saved_tps;
         tpl->active = false;
     }
+    free(chain_idx);
 }
 /* Instantiate a tuple/unit trait impl for a concrete receiver tuple type.
  * Returns the impl instance name (arena-owned), or NULL when no stored
@@ -20934,8 +20969,8 @@ int rs_prepare_assoc_generic_call(RsModule *mod,
     if (tpl_sid < 0 || (size_t)tpl_sid >= mod->struct_count ||
         mod->structs[tpl_sid].type_param_count == 0)
         return result;
-    size_t gcount = s_generic_impl_count;
-    for (size_t gi = 0; gi < gcount; gi++) {
+    for (int gi = rs_gimpl_chain_head(tpl_sid, false); gi >= 0;
+         gi = s_gimpl_next[gi]) {
         RsGenericImplTpl *tpl = &s_generic_impls[gi];
         if (tpl->is_enum || tpl->struct_id != tpl_sid || tpl->trait_name)
             continue;
@@ -21388,6 +21423,7 @@ static void push_fn(RsModule *mod, RsFn fn) {
                                                   ef->impl_trait_len, &qn, &qnl);
                         mod->fns[i].name = qn;
                         mod->fns[i].name_len = qnl;
+                        rs_fn_lookup_reset(mod);
                         break;
                     }
                     if (fn_trait && !ef_trait) {
@@ -22814,6 +22850,10 @@ void rs_set_crate_graph_path(const char *path) {
 int rs_module_crate_index(int module_id) {
     return mg_module_crate(module_id);
 }
+int rs_module_mangle_id(int module_id) {
+    if (module_id < 0 || module_id >= s_mg.module_count) return -1;
+    return s_mg.modules[module_id].mangle_id;
+}
 int rs_module_crate_count(void) {
     return s_mg.crate_count;
 }
@@ -22839,41 +22879,43 @@ bool rs_module_crate_trusted(int module_id) {
 bool rs_module_has_lower_crate(void) {
     return s_mg.lower_crate >= 0;
 }
+static void ensure_lower_closure_masks(int lower) {
+    if (s_mg.lower_mask_for == lower) return;
+    unsigned long down = 1UL << lower;
+    for (int pass = 0; pass < s_mg.crate_count; pass++) {
+        unsigned long add = 0;
+        for (int i = 0; i < s_mg.crate_count; i++)
+            if (down & (1UL << i)) add |= s_mg.crates[i].deps_mask;
+        if ((add & ~down) == 0) break;
+        down |= add;
+    }
+    unsigned long up = 1UL << lower;
+    for (int pass = 0; pass < s_mg.crate_count; pass++) {
+        unsigned long add = 0;
+        for (int i = 0; i < s_mg.crate_count; i++)
+            if ((s_mg.crates[i].deps_mask & up) != 0) add |= 1UL << i;
+        if ((add & ~up) == 0) break;
+        up |= add;
+    }
+    s_mg.lower_deps_mask = down;
+    s_mg.lower_consumers_mask = up;
+    s_mg.lower_mask_for = lower;
+}
 bool rs_module_crate_in_lower_deps(int module_id) {
     int crate = mg_module_crate(module_id);
     if (crate < 0 || crate >= s_mg.crate_count) return true;
     int lower = s_mg.lower_crate;
     if (lower < 0 || lower >= s_mg.crate_count) return true;
-    if (crate == lower) return true;
-    unsigned long mask = 1UL << lower;
-    for (int pass = 0; pass < s_mg.crate_count; pass++) {
-        unsigned long add = 0;
-        for (int i = 0; i < s_mg.crate_count; i++) {
-            if (mask & (1UL << i))
-                add |= s_mg.crates[i].deps_mask;
-        }
-        if ((add & ~mask) == 0) break;
-        mask |= add;
-    }
-    return (mask & (1UL << crate)) != 0;
+    ensure_lower_closure_masks(lower);
+    return (s_mg.lower_deps_mask & (1UL << crate)) != 0;
 }
 bool rs_module_crate_consumes_lower(int module_id) {
     int crate = mg_module_crate(module_id);
     if (crate < 0 || crate >= s_mg.crate_count) return false;
     int lower = s_mg.lower_crate;
     if (lower < 0 || lower >= s_mg.crate_count) return false;
-    if (crate == lower) return true;
-    unsigned long mask = 1UL << lower;
-    for (int pass = 0; pass < s_mg.crate_count; pass++) {
-        unsigned long add = 0;
-        for (int i = 0; i < s_mg.crate_count; i++) {
-            if ((s_mg.crates[i].deps_mask & mask) != 0)
-                add |= 1UL << i;
-        }
-        if ((add & ~mask) == 0) break;
-        mask |= add;
-    }
-    return (mask & (1UL << crate)) != 0;
+    ensure_lower_closure_masks(lower);
+    return (s_mg.lower_consumers_mask & (1UL << crate)) != 0;
 }
 bool rs_module_crate_active(int module_id) {
     int crate = mg_module_crate(module_id);
@@ -28534,6 +28576,7 @@ static void reset_parse_state(void) {
     s_impl_self_len = 0;
     s_generic_impl_count = 0;
     s_impl_inst_key_count = 0;
+    s_gimpl_indexed = (size_t)-1;
     s_active_subst = false;
     s_parse_import_scope = 0;
     s_next_parse_import_scope = 0;
@@ -28729,6 +28772,7 @@ static void predeclare_all_module_types(RsModule *mod) {
     int saved_module = s_parse_module_id;
     int saved_cfg_crate = s_cfg_active_crate;
     for (int i = 0; i < s_mg.module_count; i++) {
+        if (!rs_module_crate_in_lower_deps(i)) continue;
         RsMgModule *module = &s_mg.modules[i];
         if (!module->source) continue;
         s_parse_module_id = i;
@@ -28749,6 +28793,7 @@ static void predeclare_all_type_aliases(RsModule *mod) {
     for (int ci = 0; ci < s_mg.crate_count; ci++) {
         int target_crate = s_mg.order[ci];
         for (int i = 0; i < s_mg.module_count; i++) {
+            if (!rs_module_crate_in_lower_deps(i)) continue;
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->crate != target_crate) continue;
             s_parse_module_id = i;
@@ -28782,6 +28827,7 @@ static void predeclare_all_consts(RsModule *mod) {
     for (int ci = 0; ci < s_mg.crate_count; ci++) {
         int target_crate = s_mg.order[ci];
         for (int i = 0; i < s_mg.module_count; i++) {
+            if (!rs_module_crate_in_lower_deps(i)) continue;
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->crate != target_crate) continue;
             s_parse_module_id = i;
@@ -28815,6 +28861,7 @@ static void predeclare_all_enum_bodies(RsModule *mod) {
     for (int ci = 0; ci < s_mg.crate_count; ci++) {
         int target_crate = s_mg.order[ci];
         for (int i = 0; i < s_mg.module_count; i++) {
+            if (!rs_module_crate_in_lower_deps(i)) continue;
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->crate != target_crate) continue;
             s_parse_module_id = i;
@@ -28851,6 +28898,7 @@ static void predeclare_all_impl_assoc_types(RsModule *mod) {
     for (int ci = 0; ci < s_mg.crate_count; ci++) {
         int target_crate = s_mg.order[ci];
         for (int i = 0; i < s_mg.module_count; i++) {
+            if (!rs_module_crate_in_lower_deps(i)) continue;
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->crate != target_crate) continue;
             s_parse_module_id = i;
@@ -28888,6 +28936,7 @@ static void parse_module_tree(RsModule *mod, int module_id) {
     }
     if (module_id < 0 || module_id >= s_mg.module_count) return;
     if (probe_module >= 0 && module_id != probe_module) return;
+    if (probe_module < 0 && !rs_module_crate_in_lower_deps(module_id)) return;
     RsMgModule *module = &s_mg.modules[module_id];
     if (module->parsed || module->disabled) return;
     module->parsed = 1;
@@ -28927,9 +28976,16 @@ static const char *mg_test_display(RsArena *arena, const char *mangled,
             id = id * 10 + (mangled[pos] - '0');
             pos++;
         }
-        if (pos + 2 <= len && mangled[pos] == '_' && mangled[pos + 1] == '_' &&
-            id >= 0 && id < s_mg.module_count) {
-            module = id;
+        int found_module = -1;
+        if (pos + 2 <= len && mangled[pos] == '_' && mangled[pos + 1] == '_') {
+            for (int mi = 0; mi < s_mg.module_count; mi++)
+                if (s_mg.modules[mi].mangle_id == id) {
+                    found_module = mi;
+                    break;
+                }
+        }
+        if (found_module >= 0) {
+            module = found_module;
             fn_name = mangled + pos + 2;
             fn_len = len - (pos + 2);
         }
@@ -28980,6 +29036,7 @@ static void prepare_test_mode(RsModule *mod) {
             memcpy(copy, renamed, rlen + 1);
             fn->name = copy;
             fn->name_len = rlen;
+            rs_fn_lookup_reset(mod);
             continue;
         }
         if (!fn->is_test) continue;
@@ -29026,8 +29083,17 @@ static void parse_program_common(const char *source, const char *path,
         fprintf(stderr, "TRACE imports-resolved\n");
         fflush(stderr);
     }
-    const char *root_source = s_mg.modules[s_mg.root_module].source;
-    bool root_no_core = s_mg.crates[s_mg.root_crate].no_core;
+    int base_crate = s_mg.root_crate;
+    int base_module = s_mg.root_module;
+    if ((base_module < 0 || base_module >= s_mg.module_count) &&
+        s_mg.lower_crate >= 0 && s_mg.lower_crate < s_mg.crate_count) {
+        base_crate = s_mg.lower_crate;
+        base_module = s_mg.crates[base_crate].root_module;
+    }
+    const char *root_source = (base_module >= 0 && base_module < s_mg.module_count)
+                                  ? s_mg.modules[base_module].source : "";
+    bool root_no_core = (base_crate >= 0 && base_crate < s_mg.crate_count)
+                            ? s_mg.crates[base_crate].no_core : false;
     if (!root_no_core && root_source) {
         const char *q = root_source;
         while ((q = strstr(q, "#![")) != NULL) {
@@ -29041,8 +29107,8 @@ static void parse_program_common(const char *source, const char *path,
             q += 3;
         }
     }
-    if (root_no_core)
-        s_mg.crates[s_mg.root_crate].no_core = true;
+    if (root_no_core && base_crate >= 0 && base_crate < s_mg.crate_count)
+        s_mg.crates[base_crate].no_core = true;
     if (!root_no_core)
         register_prelude_enums(mod, root_source ? root_source : "");
     predeclare_all_module_types(mod);

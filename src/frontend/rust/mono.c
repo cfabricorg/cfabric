@@ -7061,29 +7061,7 @@ static bool mono_infer_nested_param(RsModule *mod, const RsMonoCtx *ctx,
 
 
 static int find_fn_idx(const RsModule *mod, const char *name, size_t len) {
-
-
-
-    for (size_t i = 0; i < mod->fn_count; i++) {
-
-
-
-        if (rs_slice_eq(mod->fns[i].name, mod->fns[i].name_len, name, len))
-
-
-
-            return (int)i;
-
-
-
-    }
-
-
-
-    return -1;
-
-
-
+    return rs_find_fn_index_ex(mod, name, len, true, true);
 }
 
 

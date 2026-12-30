@@ -92,6 +92,17 @@ void rs_block_push(RsArena *arena, RsBlock *blk, RsStmt *stmt) {
     blk->items[blk->count++] = stmt;
 }
 
+typedef struct {
+    unsigned long long hash;
+    int next;
+} RsFnLookupEntry;
+
+typedef struct {
+    size_t bucket_count;
+    int *buckets;
+    RsFnLookupEntry *entries;
+} RsFnLookup;
+
 void rs_module_init(RsModule *mod) {
     memset(mod, 0, sizeof(*mod));
 }
@@ -120,8 +131,89 @@ void rs_module_free(RsModule *mod) {
     free(mod->generic_methods);
     free(mod->iters);
     free(mod->fns);
+    if (mod->fn_lookup) {
+        RsFnLookup *idx = (RsFnLookup *)mod->fn_lookup;
+        free(idx->buckets);
+        free(idx->entries);
+        free(idx);
+    }
     free(mod->unknowns);
     memset(mod, 0, sizeof(*mod));
+}
+
+static unsigned long long rs_fn_hash_name(const char *name, size_t len) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (unsigned char)name[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static void rs_fn_lookup_build(const RsModule *mod) {
+    RsModule *m = (RsModule *)mod;
+    RsFnLookup *idx = (RsFnLookup *)m->fn_lookup;
+    size_t count = mod->fn_count;
+    if (!idx) {
+        idx = (RsFnLookup *)calloc(1, sizeof(*idx));
+        if (!idx) return;
+        m->fn_lookup = idx;
+    }
+    size_t buckets = 8;
+    while (buckets < count * 2 + 8) buckets <<= 1;
+    if (idx->bucket_count != buckets) {
+        int *nb = (int *)realloc(idx->buckets, buckets * sizeof(*nb));
+        if (!nb) return;
+        idx->buckets = nb;
+        idx->bucket_count = buckets;
+    }
+    if (count) {
+        RsFnLookupEntry *ne = (RsFnLookupEntry *)realloc(
+            idx->entries, count * sizeof(*ne));
+        if (!ne) return;
+        idx->entries = ne;
+    }
+    for (size_t b = 0; b < buckets; b++) idx->buckets[b] = -1;
+    /* Insert in reverse order so each bucket chain is in ascending index
+     * order, preserving the first-match semantics of linear scans. */
+    for (size_t i = count; i-- > 0;) {
+        const RsFn *fn = &mod->fns[i];
+        unsigned long long h = rs_fn_hash_name(fn->name, fn->name_len);
+        size_t b = (size_t)h & (buckets - 1);
+        idx->entries[i].hash = h;
+        idx->entries[i].next = idx->buckets[b];
+        idx->buckets[b] = (int)i;
+    }
+    m->fn_lookup_count = count;
+}
+
+void rs_fn_lookup_reset(RsModule *mod) {
+    if (!mod) return;
+    mod->fn_lookup_count = (size_t)-1;
+}
+
+int rs_find_fn_index_ex(const RsModule *mod, const char *name, size_t len,
+                        bool include_generic, bool ignore_test) {
+    if (!mod || !name) return -1;
+    RsModule *m = (RsModule *)mod;
+    RsFnLookup *idx = (RsFnLookup *)m->fn_lookup;
+    if (!idx || m->fn_lookup_count != mod->fn_count)
+        rs_fn_lookup_build(mod);
+    idx = (RsFnLookup *)m->fn_lookup;
+    if (!idx || !idx->buckets || !idx->bucket_count) return -1;
+    if (!mod->fn_count) return -1;
+    unsigned long long h = rs_fn_hash_name(name, len);
+    size_t b = (size_t)h & (idx->bucket_count - 1);
+    for (int i = idx->buckets[b]; i >= 0; i = idx->entries[i].next) {
+        if ((size_t)i >= mod->fn_count) continue;
+        if (idx->entries[i].hash != h) continue;
+        const RsFn *fn = &mod->fns[i];
+        if (!rs_slice_eq(fn->name, fn->name_len, name, len)) continue;
+        if (!ignore_test && fn->is_test && !mod->test_mode) continue;
+        if (!include_generic && fn->type_param_count > 0) continue;
+        return i;
+    }
+    return -1;
 }
 
 int rs_find_trait(const RsModule *mod, const char *name, size_t len) {

@@ -150,6 +150,10 @@ void rs_set_part(int index, int count) {
  * stay in every object that reaches them: they are emitted as local symbols,
  * so duplicates across objects are harmless and keep each object
  * self-contained. */
+static bool is_compiler_synthetic_fn(const RsFn *fn) {
+    return fn && fn->name && fn->name_len == 22 &&
+           memcmp(fn->name, "__cf_path_is_separator", 22) == 0;
+}
 static bool part_owned_fn(const RsFn *fn, size_t index) {
     if (s_rust_part_count <= 1) return false;
     if (fn->type_param_count > 0) return false;
@@ -3801,7 +3805,8 @@ static void reach_mark(FnReach *r, int idx) {
     const RsFn *fn = &r->mod->fns[idx];
     if (!rs_module_crate_active(fn->module_id)) return;
     if (r->cross && !fn->emitted_generic_copy &&
-        !(RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_")))
+        !(RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_")) &&
+        !is_compiler_synthetic_fn(fn))
         ((RsFn *)fn)->export_symbol = true;
     if (r->keep[idx]) return;
     r->keep[idx] = true;
@@ -4275,7 +4280,8 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
         if (small_crate) {
             root = !active_has_main || !fn->emitted_generic_copy ||
                    fn_name_ends(fn, "__from") || fn->is_trait_impl;
-            if (!fn->emitted_generic_copy && !is_closure)
+            if (!fn->emitted_generic_copy && !is_closure &&
+                !is_compiler_synthetic_fn(fn))
                 ((RsFn *)fn)->export_symbol = true;
         } else {
             bool local_trait = reach_trait_impl_is_dyn_trait(mod, fn);
@@ -4360,6 +4366,7 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
         if (fn->emitted_generic_copy) continue;
         if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
             continue;
+        if (is_compiler_synthetic_fn(fn)) continue;
         fn->export_symbol = true;
     }
 }

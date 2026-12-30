@@ -141,7 +141,7 @@ static const char *const build_help =
     "  --lib              Build only the library target\n"
     "  --workspace        Build all workspace members\n"
     "  --watch            Rebuild when package inputs change\n"
-    "  -j, --jobs N       Parallel jobs for cc builds (-j alone uses CPU count)\n"
+    "  -j, --jobs N       Parallel jobs for Rust/cc builds (-j uses CPU count)\n"
     "  --dry-run          Print pending cc commands without building\n"
     "  --explain          Show why cc actions need rebuilding\n"
     "  --compile-commands Write compile_commands.json for cc builds\n"
@@ -696,6 +696,7 @@ typedef struct {
     const char *probe_unit;
     const char *probe_file;
     int trace_resolution;
+    int jobs;
     char max_errors_arg[32];
     int test_list;
     int test_no_run;
@@ -844,6 +845,44 @@ static int parse_build_options(int argc, char **argv, int run_mode,
         }
         if (!strcmp(arg, "--trace-resolution")) {
             opts->trace_resolution = 1;
+            continue;
+        }
+        if (!strcmp(arg, "-j") || !strcmp(arg, "--jobs")) {
+            int auto_jobs = 1;
+            const char *value = NULL;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                value = argv[++i];
+                auto_jobs = 0;
+            }
+            if (auto_jobs) {
+                opts->jobs = -1;
+                continue;
+            }
+            char *end = NULL;
+            long n = strtol(value, &end, 10);
+            if (!end || *end || n < 1 || n > 1024)
+                return option_error(error, error_size,
+                                    "%s requires 1 to 1024 jobs", arg);
+            opts->jobs = (int)n;
+            continue;
+        }
+        if (!strncmp(arg, "-j", 2) && arg[2]) {
+            char *end = NULL;
+            long n = strtol(arg + 2, &end, 10);
+            if (!end || *end || n < 1 || n > 1024)
+                return option_error(error, error_size,
+                                    "-j requires 1 to 1024 jobs");
+            opts->jobs = (int)n;
+            continue;
+        }
+        if (!strncmp(arg, "--jobs=", 7)) {
+            const char *value = arg + 7;
+            char *end = NULL;
+            long n = strtol(value, &end, 10);
+            if (!*value || !end || *end || n < 1 || n > 1024)
+                return option_error(error, error_size,
+                                    "--jobs requires 1 to 1024 jobs");
+            opts->jobs = (int)n;
             continue;
         }
         if (!strcmp(arg, "--unit") || !strcmp(arg, "--file") ||
@@ -4890,11 +4929,16 @@ static int write_check_cache_metadata(const char *path, const char *cfabric_id,
 static int collect_trusted_crates(const CfPkgPackageGraph *graph,
                                   const char hashes[][65], const char *cfg_sig,
                                   const char *cfabric_id, int assume,
+                                  const BuildOptions *opts,
                                   char ***out_names, size_t *out_count,
                                   char *error, size_t error_size) {
     *out_names = NULL;
     *out_count = 0;
     if (cfpkg_cache_disabled() || graph->root_index >= graph->node_count)
+        return 0;
+    /* A symbol or resolution trace can target items in any dependency; keep
+     * the full graph active when those development options are present. */
+    if (opts && (opts->filter_symbol || opts->trace_resolution))
         return 0;
     const CfPkgPackageNode *root = &graph->nodes[graph->root_index];
     char **names = (char **)calloc(graph->node_count, sizeof(*names));
@@ -4906,6 +4950,17 @@ static int collect_trusted_crates(const CfPkgPackageGraph *graph,
     for (size_t i = 0; i < graph->node_count; i++) {
         const CfPkgPackageNode *node = &graph->nodes[i];
         if (i == graph->root_index || !strcmp(node->root, root->root))
+            continue;
+        /* Reuse a cached dependency check for development runs, but never
+         * trust a dependency explicitly targeted by --unit/--file. */
+        if (opts && opts->unit &&
+            (strstr(node->crate_name, opts->unit) ||
+             (node->source_path && strstr(node->source_path, opts->unit)) ||
+             (node->root && strstr(node->root, opts->unit))))
+            continue;
+        if (opts && opts->filter_file &&
+            ((node->source_path && strstr(node->source_path, opts->filter_file)) ||
+             (node->root && strstr(node->root, opts->filter_file))))
             continue;
         char key[65];
         node_check_cache_key(graph, hashes, i, cfg_sig, key);
@@ -6310,6 +6365,7 @@ static int do_build(LoadedPackage *pkg,
         request.probe_file = opts->probe_file;
         request.trace_resolution = opts->trace_resolution;
         request.check_no_cache = opts->no_cache;
+        request.jobs = opts->jobs;
     }
     { const char *we = getenv("CFPKG_WATCH"); request.watch = spec->watch || (we && *we && strcmp(we, "0") != 0); }
     char *rust_status_path = NULL;
@@ -6337,7 +6393,8 @@ static int do_build(LoadedPackage *pkg,
         }
     }
     if (check_only && *cfabric_id && !strcmp(manifest->language, "rust") &&
-        !cfpkg_cache_disabled() && !build_has_check_dev_options(opts)) {
+        !cfpkg_cache_disabled()) {
+        int dev_options = build_has_check_dev_options(opts);
         char cache_error[256];
         cache_error[0] = '\0';
         check_node_hashes = (char (*)[65])calloc(
@@ -6347,18 +6404,22 @@ static int do_build(LoadedPackage *pkg,
                                     sizeof(cache_error)) == 0 &&
             hash_check_cfg(&request, &effective_features, check_cfg_sig,
                            cache_error, sizeof(cache_error)) == 0) {
+            /* Development/filter checks may still reuse completed dependency
+             * checks, but must never write a filtered result as a full check. */
             if (collect_trusted_crates(graph, check_node_hashes, check_cfg_sig,
-                                       cfabric_id, assume_deps_checked,
+                                       cfabric_id, assume_deps_checked, opts,
                                        &trusted_names, &trusted_count,
                                        cache_error, sizeof(cache_error)) == 0 &&
                 trusted_count > 0) {
                 request.trusted_crates = (const char *const *)trusted_names;
                 request.trusted_crate_count = trusted_count;
             }
-            rust_status_path = join_path(target_dir,
-                                         "cfg/rust-check-status.txt");
-            if (rust_status_path)
-                request.check_status_path = rust_status_path;
+            if (!dev_options) {
+                rust_status_path = join_path(target_dir,
+                                             "cfg/rust-check-status.txt");
+                if (rust_status_path)
+                    request.check_status_path = rust_status_path;
+            }
         }
     }
     if (env_tmp_path) {
@@ -6388,7 +6449,48 @@ static int do_build(LoadedPackage *pkg,
         return 1;
         }
     }
+    char *failure_path = NULL;
+    if (*cfabric_id && !external_inputs && !cfpkg_cache_disabled() &&
+        !strcmp(manifest->language, "rust")) {
+        CfPkgSha256 fctx;
+        cfpkg_sha256_init(&fctx);
+        fp_kv(&fctx, "format", "cfpkg-rust-failure-v1");
+        fp_kv(&fctx, "fingerprint", fingerprint);
+        fp_kv(&fctx, "stop", opts && opts->stop_after ? opts->stop_after : "");
+        fp_kv(&fctx, "diag", opts && opts->diag_format ? opts->diag_format : "");
+        fp_kv(&fctx, "file", opts && opts->filter_file ? opts->filter_file : "");
+        fp_kv(&fctx, "unit", opts && opts->unit ? opts->unit : "");
+        fp_kv(&fctx, "symbol", opts && opts->filter_symbol ? opts->filter_symbol : "");
+        fp_kv(&fctx, "trace", opts && opts->trace_unit ? opts->trace_unit : "");
+        fp_kv(&fctx, "probe", opts && opts->probe_unit ? opts->probe_unit : "");
+        fp_kv(&fctx, "probefile", opts && opts->probe_file ? opts->probe_file : "");
+        fp_kv(&fctx, "maxerr", opts && opts->max_errors > 0 ? "1" : "0");
+        if (opts && opts->max_errors > 0) {
+            char me[32];
+            snprintf(me, sizeof(me), "%d", opts->max_errors);
+            fp_kv(&fctx, "maxerr_n", me);
+        }
+        fp_kv(&fctx, "recover", opts && opts->recover_check ? "1" : "0");
+        fp_kv(&fctx, "resolution", opts && opts->trace_resolution ? "1" : "0");
+        fp_kv(&fctx, "checkcfg", check_only ? check_cfg_sig : "");
+        for (size_t ti = 0; ti < trusted_count; ti++)
+            fp_kv(&fctx, "trusted", trusted_names[ti]);
+        unsigned char digest[32];
+        cfpkg_sha256_final(&fctx, digest);
+        char fkey[65];
+        cfpkg_sha256_hex(digest, fkey);
+        char *fdir = fmt("%s/cfg/failures", target_dir);
+        char mkd_error[128];
+        mkd_error[0] = '\0';
+        if (fdir && cfpkg_mkdir_p(fdir, mkd_error, sizeof(mkd_error)) == 0)
+            failure_path = fmt("%s/%s.fail", fdir, fkey);
+        free(fdir);
+        request.failure_cache_path = failure_path;
+        request.cache_success_result = check_only && opts &&
+            build_has_check_dev_options(opts);
+    }
     int status = build_with_packages(provider, &request, pkg_count, error, sizeof(error));
+    free(failure_path);
     if (check_only && rust_status_path && check_node_hashes) {
         char cache_error[256];
         cache_error[0] = '\0';

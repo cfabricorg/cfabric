@@ -235,25 +235,16 @@ static const RsFn *find_assoc_fn_by_arity(const RsModule *mod,
 }
 
 static const RsFn *find_fn(const RsModule *mod, const char *name, size_t len) {
-    for (size_t i = 0; i < mod->fn_count; i++) {
-        const RsFn *fn = &mod->fns[i];
-        if (fn->is_test && !mod->test_mode) continue;
-        if (fn->type_param_count > 0) continue;
-        if (rs_slice_eq(fn->name, fn->name_len, name, len)) return fn;
-    }
-    return NULL;
+    int i = rs_find_fn_index_ex(mod, name, len, false, false);
+    return i >= 0 ? &mod->fns[i] : NULL;
 }
 
 /* Like find_fn but also returns generic templates (for qualified-name
  * resolution, which instantiates them with explicit arguments). */
 static const RsFn *find_fn_incl_generic(const RsModule *mod, const char *name,
                                         size_t len) {
-    for (size_t i = 0; i < mod->fn_count; i++) {
-        const RsFn *fn = &mod->fns[i];
-        if (fn->is_test && !mod->test_mode) continue;
-        if (rs_slice_eq(fn->name, fn->name_len, name, len)) return fn;
-    }
-    return NULL;
+    int i = rs_find_fn_index_ex(mod, name, len, true, false);
+    return i >= 0 ? &mod->fns[i] : NULL;
 }
 
 static int find_field(const RsModule *mod, int struct_id,
@@ -6627,9 +6618,11 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                  * parser built this variable reference.  Resolve the exact
                  * module-mangled item name as a same-module fallback. */
                 char mbuf[320];
-                int mn = snprintf(mbuf, sizeof(mbuf), "_rs_m%d__%.*s",
-                                  ctx->fn->module_id,
-                                  (int)e->u.var.len, e->u.var.name);
+                int mid = rs_module_mangle_id(ctx->fn->module_id);
+                int mn = mid >= 0
+                    ? snprintf(mbuf, sizeof(mbuf), "_rs_m%d__%.*s",
+                               mid, (int)e->u.var.len, e->u.var.name)
+                    : -1;
                 if (mn > 0 && (size_t)mn < sizeof(mbuf)) {
                     for (size_t ci = 0; ci < ctx->mod->const_count; ci++) {
                         const RsConstDef *cd = &ctx->mod->consts[ci];
@@ -6956,9 +6949,11 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (found_eid < 0 && !prelude_variant_name) {
                 char modpfx[32];
                 int modpfx_len = -1;
-                if (ctx->fn && ctx->fn->module_id >= 0)
+                int diag_mid = ctx->fn
+                    ? rs_module_mangle_id(ctx->fn->module_id) : -1;
+                if (diag_mid >= 0)
                     modpfx_len = snprintf(modpfx, sizeof(modpfx), "_rs_m%d__",
-                                          ctx->fn->module_id);
+                                          diag_mid);
                 int same_eid = -1, same_vid = -1;
                 int other_eid = -1, other_vid = -1;
                 int other_matches = 0;
@@ -15870,8 +15865,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 (ffn->ret_type == RS_TY_STRUCT ||
                                  ffn->ret_type == RS_TY_ENUM)) {
                                 char mpfx[32];
-                                int ml = snprintf(mpfx, sizeof(mpfx), "_rs_m%d__",
-                                                  ctx->fn->module_id);
+                                int mid9 = rs_module_mangle_id(ctx->fn->module_id);
+                                int ml = mid9 >= 0
+                                    ? snprintf(mpfx, sizeof(mpfx), "_rs_m%d__", mid9)
+                                    : -1;
                                 const char *rn = NULL;
                                 size_t rnl = 0;
                                 if (ffn->ret_type == RS_TY_STRUCT &&
@@ -24354,6 +24351,28 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
     if (tmpl_suppress) s_suppress_errors = true;
     check_block(&ctx, &fn->body);
     if (tmpl_suppress) s_suppress_errors = prev_suppress;
+    if (!tmpl_suppress && !fn->inferred_ret && fn->ret_type != RS_TY_VOID &&
+        !rs_type_is_unresolved(fn->ret_type) && fn->body.tail) {
+        const RsExpr *tail = fn->body.tail;
+        RsTypeKind tt = tail->type;
+        if (!rs_type_is_unresolved(tt) && tt != RS_TY_VOID && tt != RS_TY_INFER) {
+            bool mismatch = obvious_assign_type_mismatch(fn->ret_type, tt, tail);
+            if (!mismatch && fn->ret_type >= RS_TY_I8 &&
+                fn->ret_type <= RS_TY_F128) {
+                if (tt == RS_TY_BOOL) mismatch = true;
+                if (tt == RS_TY_STRUCT && tail->struct_id >= 0 &&
+                    (size_t)tail->struct_id < mod->struct_count &&
+                    type_name_is_string_like(
+                        mod->structs[tail->struct_id].name,
+                        mod->structs[tail->struct_id].name_len))
+                    mismatch = true;
+            }
+            if (mismatch)
+                rs_check_error_at(tail->span.line, tail->span.col,
+                                  "mismatched types: expected %s, found %s",
+                                  rs_type_name(fn->ret_type), rs_type_name(tt));
+        }
+    }
     if (!tmpl_suppress && fn->diverges && !fn->extern_name && !block_diverges(&fn->body))
         rs_check_error_at(fn->span.line, fn->span.col,
                                "cannot prove diverging function never returns");

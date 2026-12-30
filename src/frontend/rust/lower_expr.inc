@@ -3513,12 +3513,8 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
 
 static int find_fn_idx(const RsModule *mod, const RsExpr *fn_e) {
     if (!fn_e || fn_e->kind != RS_EXPR_VAR) return -1;
-    for (size_t k = 0; k < mod->fn_count; k++) {
-        if (rs_slice_eq(mod->fns[k].name, mod->fns[k].name_len, fn_e->u.var.name, fn_e->u.var.len)) {
-            return (int)k;
-        }
-    }
-    return -1;
+    return rs_find_fn_index_ex(mod, fn_e->u.var.name, fn_e->u.var.len,
+                               true, true);
 }
 
 static int find_local_binding(Lower *l, const char *name, size_t len) {

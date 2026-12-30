@@ -85,9 +85,13 @@ cfpkg check --no-cache --diag-format=jsonl
 | `--no-cache` | Disables cfpkg caches for this run (`CFPKG_NO_CACHE=1`) and bypasses fingerprint reuse |
 
 When any frontend-development check option is used, cfpkg does not reuse or
-write the normal check fingerprint and does not use the Rust trusted-crate
-check cache. This avoids recording a filtered or parse-only run as a complete
-successful check.
+write the normal check fingerprint and never records a filtered or parse-only
+run as a complete successful check. Existing trusted dependency check entries
+are still reused for safe development runs (`--unit`, `--file`, `--stop-after`,
+diagnostic/recovery options), except for a dependency explicitly targeted by
+`--unit`/`--file` and for `--symbol` or resolution traces where dependency
+items may be inspected. New check-cache entries are not written unless the
+full check succeeds without development options.
 
 ## Stage model
 
@@ -242,10 +246,15 @@ as before.
   only `emit`. A real C# frontend should register parse/resolve/check/lower/
   codegen stages and follow the extension checklist below.
 - **Caching:** cfpkg's trusted dependency check cache remains Rust-specific.
-  Development/filtered check options already disable cache reuse and writes.
-  A future generic unit cache should key by frontend binary hash, stage/flags,
-  source/generated inputs, transitive dependencies, and dependency files from
-  C/C++ headers or C# project/generated sources.
+  Development/filtered check options reuse existing dependency entries when
+  safe but never write filtered results; repeated `--stop-after`/filtered
+  checks also reuse a keyed frontend-result entry under `target/cfg/failures/`.
+  `tools/frontend_loop.py` has a persistent focused result/object cache keyed by
+  the executable bytes, normalized command, graph and crate source trees, and
+  environment; hits skip parse/mono/check/borrow/fold entirely. A future
+  generalized cache should move from result/object replay to unit-based
+  checked-AST snapshots and include dependency files from C/C++ headers or C#
+  project/generated sources.
 - **Scoped diagnostic attribution:** `CfDiagScope` /
   `cf_diag_scope_enter()` / `cf_diag_scope_leave()` in `diag.h` save and restore
   source path/source-map plus phase/unit/symbol context. Frontends should use
@@ -264,6 +273,14 @@ as before.
   `CF_TRACE_RESOLUTION_MATCH=<substr>` to narrow output to matching symbols,
   receivers, or details. The shared API is
   `cf_driver_trace_resolution_enabled()` / `cf_driver_trace_resolution()`.
+- **Focused Rust crate work:** when a crate graph has a `lower <crate>`
+  directive (cfpkg per-crate object builds and `tools/frontend_loop.py --unit`),
+  Rust graph reading, macro expansion, module scanning, prepasses, and full AST
+  parsing are restricted to that crate's transitive dependency closure.
+  Unrelated downstream crates are not loaded at all. Module symbol mangling uses
+  a stable crate-plus-module-path id, so separate per-crate objects do not
+  depend on loaded-crate enumeration for cross-object symbol identity.
+  `tools/frontend_loop.py --unit` additionally writes a closure-only graph.
 - **Probe/trace:** generic `--trace-unit`, `--probe-unit`, and `--probe-file`
   hooks emit opt-in lines such as
   `cfabric: trace stage=check-start unit=app path=...` and

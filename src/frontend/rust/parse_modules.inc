@@ -74,6 +74,7 @@ typedef struct {
     int line_map_count;
     int parent;
     int crate;
+    int mangle_id; /* stable module id derived from crate + module path */
     int parsed;
     int disabled;
 } RsMgModule;
@@ -97,6 +98,9 @@ typedef struct {
     int root_module;
     int order[RS_MG_MAX_CRATES];
     int lower_crate; /* -1 lowers every non-trusted crate */
+    int lower_mask_for; /* cached lower_crate for dependency-closure masks */
+    unsigned long lower_deps_mask;
+    unsigned long lower_consumers_mask;
     RsMgModule modules[RS_MG_MAX_MODULES];
     RsMgItem items[RS_MG_MAX_ITEMS];
     RsMgUse uses[RS_MG_MAX_USES];
@@ -263,6 +267,7 @@ static void mg_reset(void) {
     s_mg.root_crate = 0;
     s_mg.root_module = 0;
     s_mg.lower_crate = -1;
+    s_mg.lower_mask_for = -2;
     s_parse_module_id = 0;
 }
 
@@ -499,6 +504,34 @@ static void mg_register_source_maps(RsModule *mod) {
     }
 }
 
+static unsigned mg_hash_mix(unsigned h, const void *data, size_t len) {
+    const unsigned char *p = (const unsigned char *)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+static int mg_module_stable_id(RsModule *mod, int parent, int crate,
+                               const char *name, size_t name_len) {
+    unsigned h = 2166136261u;
+    if (parent >= 0 && parent < s_mg.module_count) {
+        unsigned pid = (unsigned)s_mg.modules[parent].mangle_id;
+        unsigned char tag = 'M';
+        h = mg_hash_mix(h, &tag, 1);
+        h = mg_hash_mix(h, &pid, sizeof(pid));
+    } else {
+        const char *crate_name = (crate >= 0 && crate < s_mg.crate_count &&
+                                  s_mg.crates[crate].name)
+                                     ? s_mg.crates[crate].name : "main";
+        unsigned char tag = 'R';
+        h = mg_hash_mix(h, &tag, 1);
+        h = mg_hash_mix(h, crate_name, strlen(crate_name));
+    }
+    h = mg_hash_mix(h, name ? name : "", name_len);
+    h &= 0x7fffffffu;
+    return (int)(h ? h : 1u);
+}
 static int mg_new_module(RsModule *mod, int parent, int crate,
                          const char *name, size_t name_len, const char *dir,
                          const char *path, const char *source,
@@ -524,6 +557,7 @@ static int mg_new_module(RsModule *mod, int parent, int crate,
     m->original_source = original_source;
     m->parent = parent;
     m->crate = crate;
+    m->mangle_id = mg_module_stable_id(mod, parent, crate, name, name_len);
     m->parsed = 0;
     return id;
 }
@@ -536,7 +570,9 @@ static char *mg_mangle_decl(RsModule *mod, int module, const char *name,
         return copy;
     }
     char prefix[32];
-    int n = snprintf(prefix, sizeof(prefix), "_rs_m%d__", module);
+    int mid = (module >= 0 && module < s_mg.module_count)
+                  ? s_mg.modules[module].mangle_id : module;
+    int n = snprintf(prefix, sizeof(prefix), "_rs_m%d__", mid);
     size_t mlen = (size_t)n + len;
     char *mangled = (char *)rs_alloc(&mod->arena, mlen + 1);
     memcpy(mangled, prefix, (size_t)n);
@@ -3774,8 +3810,30 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
             }
         }
     }
+    int crate_keep[RS_MG_MAX_CRATES];
+    memset(crate_keep, 0, sizeof(crate_keep));
+    if (s_mg.lower_crate >= 0 && s_mg.lower_crate < crate_lines) {
+        crate_keep[s_mg.lower_crate] = 1;
+        for (int changed = 1; changed;) {
+            changed = 0;
+            for (int di = 0; di < dep_count; di++) {
+                int from = -1, to = -1;
+                for (int c = 0; c < crate_lines; c++) {
+                    if (!strcmp(crates[c].name, deps[di].from)) from = c;
+                    if (!strcmp(crates[c].name, deps[di].to)) to = c;
+                }
+                if (from >= 0 && to >= 0 && crate_keep[from] && !crate_keep[to]) {
+                    crate_keep[to] = 1;
+                    changed = 1;
+                }
+            }
+        }
+    } else {
+        for (int i = 0; i < crate_lines; i++) crate_keep[i] = 1;
+    }
     for (int oi = 0; oi < crate_lines; oi++) {
         int i = expand_order[oi];
+        if (!crate_keep[i]) continue;
         char *source = NULL;
         int ok = 0;
         if (cf_safe_getenv("CF_RUST_TRACE"))
@@ -3828,6 +3886,7 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
         s_mg.crates[from].deps_mask |= 1UL << to;
     }
     for (int i = 0; i < crate_lines; i++)
-        mg_scan_module(mod, s_mg.crates[i].root_module);
+        if (s_mg.crates[i].root_module >= 0)
+            mg_scan_module(mod, s_mg.crates[i].root_module);
     mg_finish_graph_scan(mod);
 }

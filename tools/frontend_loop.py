@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import math
 import os
@@ -102,6 +103,16 @@ def manifest_default_source(project_dir: Path) -> Path | None:
     return None
 
 
+def match_crate_name(unit: str, crates: dict[str, str], graph: Path | None) -> str:
+    if unit in crates:
+        return unit
+    # accept a unique suffix / crate label match
+    matches = [k for k in crates if k.endswith(unit) or unit in k]
+    if len(matches) == 1:
+        return matches[0]
+    raise SystemExit(f"frontend_loop: unit '{unit}' not found in crate graph {graph}")
+
+
 def resolve_source(args, project_dir: Path, graph: Path | None) -> Path:
     if getattr(args, "source", None):
         p = Path(args.source)
@@ -111,17 +122,108 @@ def resolve_source(args, project_dir: Path, graph: Path | None) -> Path:
     crates = read_crate_graph(graph) if graph else {}
     unit = getattr(args, "unit", None)
     if unit:
-        if unit in crates:
-            return Path(crates[unit]).resolve()
-        # accept a unique suffix / crate label match
-        matches = [v for k, v in crates.items() if k.endswith(unit) or unit in k]
-        if len(matches) == 1:
-            return Path(matches[0]).resolve()
-        raise SystemExit(f"frontend_loop: unit '{unit}' not found in crate graph {graph}")
+        return Path(crates[match_crate_name(unit, crates, graph)]).resolve()
     src = manifest_default_source(project_dir)
     if src:
         return src
     raise SystemExit("frontend_loop: no source file; pass SOURCE or --unit/--project-dir")
+
+
+def parse_crate_graph_lines(path: Path) -> dict:
+    """Parse a cfabric Rust crate graph while preserving directive data."""
+    crates: dict[str, str] = {}
+    deps: dict[str, list[str]] = {}
+    cfg: list[tuple[str, str, str]] = []
+    env: list[str] = []
+    proc_macros: list[str] = []
+    trusted: list[str] = []
+    with path.open(errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\r\n").strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(None, 1)
+            keyword = parts[0]
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            if keyword == "crate":
+                bits = rest.split(None, 1)
+                if len(bits) == 2:
+                    crates[bits[0]] = bits[1].strip()
+            elif keyword == "dep":
+                bits = rest.split()
+                if len(bits) >= 2:
+                    deps.setdefault(bits[0], []).append(bits[1])
+            elif keyword == "cfg":
+                bits = rest.split(None, 1)
+                if len(bits) == 2:
+                    cfg.append((bits[0], bits[1].strip(), raw.rstrip("\r\n")))
+            elif keyword == "env":
+                env.append(raw.rstrip("\r\n"))
+            elif keyword == "proc-macro":
+                proc_macros.append(raw.rstrip("\r\n"))
+            elif keyword == "trusted":
+                if rest:
+                    trusted.append(rest.split()[0])
+    return {
+        "crates": crates,
+        "deps": deps,
+        "cfg": cfg,
+        "env": env,
+        "proc_macros": proc_macros,
+        "trusted": trusted,
+    }
+
+
+def write_focused_crate_graph(graph: Path, unit: str, project_dir: Path) -> Path:
+    """Write a closure-only graph for focused crate work.
+
+    Keeping only the selected crate and its transitive dependencies avoids
+    loading unrelated crates from a large workspace graph. The selected crate
+    is both root and lower target so check, mono, borrow, fold, and lowering
+    only operate on that unit while dependencies remain available for type
+    information.
+    """
+    parsed = parse_crate_graph_lines(graph)
+    crates = parsed["crates"]
+    deps = parsed["deps"]
+    if not crates:
+        raise SystemExit(f"frontend_loop: empty crate graph {graph}")
+    actual = match_crate_name(unit, crates, graph)
+    keep: set[str] = set()
+    stack = [actual]
+    while stack:
+        cur = stack.pop()
+        if cur in keep:
+            continue
+        keep.add(cur)
+        for dep in deps.get(cur, []):
+            if dep in crates and dep not in keep:
+                stack.append(dep)
+    out_lines: list[str] = [f"root {actual}", f"lower {actual}"]
+    for name in parsed["trusted"]:
+        if name in keep and name != actual:
+            out_lines.append(f"trusted {name}")
+    out_lines.extend(parsed["env"])
+    out_lines.extend(parsed["proc_macros"])
+    for name, src in crates.items():
+        if name in keep:
+            out_lines.append(f"crate {name} {src}")
+    for crate, spec, _raw in parsed["cfg"]:
+        if crate in keep:
+            out_lines.append(f"cfg {crate} {spec}")
+    for frm, tos in deps.items():
+        if frm not in keep:
+            continue
+        for to in tos:
+            if to in keep:
+                out_lines.append(f"dep {frm} {to}")
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", actual)
+    out_path = project_dir / "target" / "frontend-loop" / "graphs" / f"{safe}.graph"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    text = "\n".join(out_lines) + "\n"
+    if not out_path.is_file() or out_path.read_text(errors="replace") != text:
+        out_path.write_text(text)
+    return out_path.resolve()
 
 
 def add_common_options(p: argparse.ArgumentParser, *, stage_default: str | None = None,
@@ -144,6 +246,8 @@ def add_common_options(p: argparse.ArgumentParser, *, stage_default: str | None 
     p.add_argument("--artifacts-dir", help="directory for command/log/diagnostic artifacts")
     p.add_argument("--no-context", action="store_true",
                    help="omit source excerpts from diagnostic summaries")
+    p.add_argument("--no-cache", action="store_true",
+                   help="disable the persistent focused frontend result cache")
     p.add_argument("source", nargs="?", help="source file (or use --unit/--project-dir)")
 
 
@@ -182,6 +286,9 @@ def build_command(args, project_dir: Path, source: Path, *, mode: str,
     append_common_flags(argv, args, jsonl=jsonl)
     graph = graph_for(args, project_dir, source)
     if graph and graph.is_file():
+        unit = getattr(args, "unit", None)
+        if unit:
+            graph = write_focused_crate_graph(graph, unit, project_dir)
         argv += ["--crate-graph", str(graph)]
     if getattr(args, "trace_resolution", False) and "--trace-resolution" not in argv:
         argv.append("--trace-resolution")
@@ -331,6 +438,179 @@ def write_artifacts(art_dir: Path, label: str, command: list[str] | None,
             "".join(json.dumps(d, sort_keys=True) + "\n" for d in diags))
 
 
+CACHE_VERSION = "frontend-loop-result-v1"
+CACHE_SKIP_DIRS = {".git", "target", "cache", "cfkg-home", "cfpkg-home",
+                   "registry", "node_modules", "build", "__pycache__"}
+
+
+def cache_disabled(args) -> bool:
+    if getattr(args, "no_cache", False):
+        return True
+    v = os.environ.get("FRONTEND_LOOP_NO_CACHE", "")
+    return bool(v and v != "0")
+
+
+def hash_file_into(h, path: Path) -> None:
+    try:
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(1 << 20)
+                if not chunk:
+                    break
+                h.update(chunk)
+    except OSError:
+        h.update(b"<missing>")
+
+
+def hash_rust_tree(h, root: Path, seen: set[Path]) -> None:
+    if not root.exists():
+        return
+    files: list[Path] = []
+    if root.is_file():
+        if root.suffix == ".rs" and root not in seen:
+            files.append(root)
+    elif root.is_dir():
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in CACHE_SKIP_DIRS)
+            for name in sorted(filenames):
+                if not name.endswith(".rs"):
+                    continue
+                p = Path(dirpath) / name
+                if p not in seen:
+                    files.append(p)
+    for p in files:
+        seen.add(p)
+        h.update(b"file\0")
+        h.update(str(p).encode("utf-8", "replace"))
+        h.update(b"\0")
+        hash_file_into(h, p)
+
+
+def frontend_cache_key(command: list[str], source: Path,
+                       project_dir: Path, *, output: Path | None = None) -> str:
+    h = hashlib.blake2b(digest_size=32)
+    h.update(CACHE_VERSION.encode())
+    h.update(b"\0")
+    cfabric = Path(command[0])
+    h.update(str(cfabric).encode("utf-8", "replace"))
+    h.update(b"\0")
+    hash_file_into(h, cfabric)
+    normalized = []
+    out_str = str(output) if output is not None else None
+    for arg in command:
+        if out_str is not None and arg == out_str:
+            normalized.append("<output>")
+        else:
+            normalized.append(arg)
+    for arg in normalized:
+        h.update(arg.encode("utf-8", "replace"))
+        h.update(b"\0")
+    for k in sorted(os.environ):
+        if k in ("_", "SHLVL", "OLDPWD", "PWD"):
+            continue
+        h.update(b"env\0" + k.encode("utf-8", "replace") + b"\0" +
+                 os.environ[k].encode("utf-8", "replace") + b"\0")
+    graph = None
+    for i, arg in enumerate(command):
+        if arg == "--crate-graph" and i + 1 < len(command):
+            graph = Path(command[i + 1])
+            break
+        if arg.startswith("--crate-graph="):
+            graph = Path(arg.split("=", 1)[1])
+            break
+    seen: set[Path] = set()
+    if graph and graph.is_file():
+        h.update(b"graph\0")
+        hash_file_into(h, graph)
+        parsed = parse_crate_graph_lines(graph)
+        for name, src in sorted(parsed["crates"].items()):
+            p = Path(src)
+            h.update(b"crate\0" + name.encode() + b"\0")
+            hash_rust_tree(h, p, seen)
+            hash_rust_tree(h, p.parent, seen)
+    h.update(b"source\0" + str(source).encode("utf-8", "replace") + b"\0")
+    hash_file_into(h, source)
+    hash_rust_tree(h, source.parent, seen)
+    return h.hexdigest()
+
+
+def cache_entry_dir(project_dir: Path, key: str) -> Path:
+    return project_dir / "target" / "frontend-loop" / "cache" / key
+
+
+def cache_load(project_dir: Path, key: str, *, output: Path | None = None):
+    entry = cache_entry_dir(project_dir, key)
+    meta_path = entry / "meta.json"
+    if not meta_path.is_file():
+        return None
+    try:
+        meta = json.loads(meta_path.read_text())
+        rc = int(meta["rc"])
+    except Exception:
+        return None
+    artifact = entry / "artifact"
+    meta_artifact = entry / "artifact.cfrmeta"
+    if rc == 0 and output is not None:
+        if not artifact.is_file():
+            return None
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(artifact, output)
+            sidecar = Path(str(output) + ".cfrmeta")
+            if meta_artifact.is_file():
+                shutil.copyfile(meta_artifact, sidecar)
+            elif sidecar.exists():
+                sidecar.unlink()
+        except OSError:
+            return None
+    try:
+        stdout = (entry / "stdout").read_text(errors="replace") if (entry / "stdout").is_file() else ""
+        stderr = (entry / "stderr").read_text(errors="replace") if (entry / "stderr").is_file() else ""
+    except OSError:
+        return None
+    return rc, stdout, stderr
+
+
+def cache_store(project_dir: Path, key: str, rc: int, stdout: str, stderr: str,
+                *, output: Path | None = None) -> None:
+    entry = cache_entry_dir(project_dir, key)
+    tmp = entry.with_name(entry.name + f".tmp.{os.getpid()}")
+    try:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True, exist_ok=True)
+        (tmp / "stdout").write_text(stdout)
+        (tmp / "stderr").write_text(stderr)
+        if output is not None and rc == 0 and output.is_file():
+            shutil.copyfile(output, tmp / "artifact")
+            sidecar = Path(str(output) + ".cfrmeta")
+            if sidecar.is_file():
+                shutil.copyfile(sidecar, tmp / "artifact.cfrmeta")
+        (tmp / "meta.json").write_text(json.dumps({"rc": rc, "version": CACHE_VERSION}))
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        if entry.exists():
+            shutil.rmtree(entry, ignore_errors=True)
+        tmp.rename(entry)
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_cached_command(command: list[str], *, project_dir: Path, source: Path,
+                       output: Path | None = None, trace_commands: bool = False,
+                       cwd: Path | None = None, use_cache: bool = True):
+    key = ""
+    if use_cache:
+        key = frontend_cache_key(command, source, project_dir, output=output)
+        hit = cache_load(project_dir, key, output=output)
+        if hit is not None:
+            eprint(f"cache: hit {key[:12]}")
+            return hit[0], hit[1], hit[2], True
+    rc, out, err = run_command(command, trace_commands=trace_commands, cwd=cwd)
+    if use_cache:
+        cache_store(project_dir, key, rc, out, err, output=output)
+    return rc, out, err, False
+
+
 def cmd_diagnose(args) -> int:
     project_dir = Path(args.project_dir).resolve()
     graph = default_graph(project_dir, args.crate_graph)
@@ -340,7 +620,9 @@ def cmd_diagnose(args) -> int:
     command = build_command(args, project_dir, source, mode="check",
                             jsonl=True)
     art_dir = make_artifact_dir(args.artifacts_dir, project_dir, "diagnose")
-    rc, out, err = run_command(command, cwd=project_dir)
+    rc, out, err, _hit = run_cached_command(
+        command, project_dir=project_dir, source=source, cwd=project_dir,
+        use_cache=not cache_disabled(args))
     diags = parse_jsonl(out, err)
     write_artifacts(art_dir, "diagnose", command, out, err, diags)
     summarize_diagnostics(diags, command=command, output=out + err,
@@ -373,7 +655,10 @@ def cmd_repro(args) -> int:
                             output=out_path, jsonl=True)
     print(shlex.join(command))
     if args.run:
-        rc, out, err = run_command(command, trace_commands=True, cwd=project_dir)
+        rc, out, err, _hit = run_cached_command(
+            command, project_dir=project_dir, source=source, output=out_path,
+            trace_commands=True, cwd=project_dir,
+            use_cache=not cache_disabled(args))
         if out:
             sys.stdout.write(out)
         if err:
@@ -395,7 +680,10 @@ def cmd_compile(args) -> int:
     command = build_command(args, project_dir, source, mode="compile",
                             output=out_path, jsonl=True)
     art_dir = make_artifact_dir(args.artifacts_dir, project_dir, "compile")
-    rc, out, err = run_command(command, trace_commands=True, cwd=project_dir)
+    rc, out, err, _hit = run_cached_command(
+        command, project_dir=project_dir, source=source, output=out_path,
+        trace_commands=True, cwd=project_dir,
+        use_cache=not cache_disabled(args))
     diags = parse_jsonl(out, err)
     write_artifacts(art_dir, "compile", command, out, err, diags)
     (art_dir / "compile-command.txt").write_text(shlex.join(command) + "\n")

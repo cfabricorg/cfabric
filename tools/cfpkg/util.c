@@ -1122,6 +1122,150 @@ int cfpkg_run_capture(char *const argv[], char **output, size_t *length) {
     return cfpkg_run_filter(argv, -1, output, length);
 }
 
+int cfpkg_run_process_capture_stderr(char *const argv[], char **output,
+                                     size_t *length) {
+    if (output) *output = NULL;
+    if (length) *length = 0;
+    if (!argv || !argv[0]) return -1;
+    if (cfpkg_trace_commands_enabled()) {
+        fputs("cfpkg: exec: ", stderr);
+        cfpkg_print_command(stderr, argv);
+        fputc('\n', stderr);
+        fflush(stderr);
+    }
+#ifdef _WIN32
+    int fds[2];
+    if (_pipe(fds, 4096, 0) != 0) {
+        fprintf(stderr, "cfpkg: error: cannot create pipe: %s\n",
+                strerror(errno));
+        return -1;
+    }
+    int saved_err = _dup(STDERR_FILENO);
+    if (saved_err < 0 || _dup2(fds[1], STDERR_FILENO) < 0) {
+        fprintf(stderr, "cfpkg: error: cannot redirect stderr: %s\n",
+                strerror(errno));
+        if (saved_err >= 0) _close(saved_err);
+        _close(fds[0]);
+        _close(fds[1]);
+        return -1;
+    }
+    _close(fds[1]);
+    intptr_t child = _spawnvp(_P_NOWAIT, argv[0], argv);
+    int spawn_errno = errno;
+    _dup2(saved_err, STDERR_FILENO);
+    _close(saved_err);
+    if (child < 0) {
+        _close(fds[0]);
+        errno = spawn_errno;
+        fprintf(stderr, "cfpkg: error: cannot execute '%s': %s\n", argv[0],
+                strerror(errno));
+        return 127;
+    }
+    size_t cap = 1024, used = 0;
+    char *buffer = (char *)malloc(cap);
+    if (!buffer) {
+        _close(fds[0]);
+        int term = 0;
+        _cwait(&term, child, 0);
+        return -1;
+    }
+    for (;;) {
+        if (used + 512 + 1 > cap) {
+            size_t next = cap * 2;
+            char *grown = (char *)realloc(buffer, next);
+            if (!grown) break;
+            buffer = grown;
+            cap = next;
+        }
+        int got = _read(fds[0], buffer + used, (unsigned int)(cap - used - 1));
+        if (got <= 0) break;
+        fwrite(buffer + used, 1, (size_t)got, stderr);
+        fflush(stderr);
+        used += (size_t)got;
+    }
+    buffer[used] = '\0';
+    _close(fds[0]);
+    int term = 0;
+    intptr_t waited = _cwait(&term, child, 0);
+    int rc = waited < 0 ? 1 : term;
+    if (output) *output = buffer;
+    else free(buffer);
+    if (length) *length = used;
+    if (rc != 0) cfpkg_report_process_command(argv, rc, "failing command");
+    return rc;
+#else
+    int fds[2];
+    if (pipe(fds) != 0) {
+        fprintf(stderr, "cfpkg: error: cannot create pipe: %s\n",
+                strerror(errno));
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        fprintf(stderr, "cfpkg: error: cannot start process: %s\n",
+                strerror(errno));
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(fds[0]);
+        if (dup2(fds[1], STDERR_FILENO) < 0) _exit(127);
+        close(fds[1]);
+        execvp(argv[0], argv);
+        fprintf(stderr, "cfpkg: error: cannot execute '%s': %s\n", argv[0],
+                strerror(errno));
+        _exit(127);
+    }
+    close(fds[1]);
+    size_t cap = 1024, used = 0;
+    char *buffer = (char *)malloc(cap);
+    if (!buffer) {
+        char drain[512];
+        while (read(fds[0], drain, sizeof(drain)) > 0) {}
+        close(fds[0]);
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        return -1;
+    }
+    for (;;) {
+        if (used + 512 + 1 > cap) {
+            size_t next = cap * 2;
+            char *grown = (char *)realloc(buffer, next);
+            if (!grown) break;
+            buffer = grown;
+            cap = next;
+        }
+        ssize_t got = read(fds[0], buffer + used, cap - used - 1);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (got == 0) break;
+        fwrite(buffer + used, 1, (size_t)got, stderr);
+        fflush(stderr);
+        used += (size_t)got;
+    }
+    buffer[used] = '\0';
+    close(fds[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno == EINTR) continue;
+        fprintf(stderr, "cfpkg: error: wait failed: %s\n", strerror(errno));
+        free(buffer);
+        return -1;
+    }
+    int rc = WIFEXITED(status) ? WEXITSTATUS(status)
+             : WIFSIGNALED(status) ? 128 + WTERMSIG(status)
+             : 1;
+    if (output) *output = buffer;
+    else free(buffer);
+    if (length) *length = used;
+    if (rc != 0) cfpkg_report_process_command(argv, rc, "failing command");
+    return rc;
+#endif
+}
+
 int cfpkg_run_filter(char *const argv[], int input_fd, char **output, size_t *length) {
     if (!output) return -1;
     *output = NULL;

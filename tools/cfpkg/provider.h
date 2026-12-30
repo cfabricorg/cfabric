@@ -94,6 +94,10 @@ typedef struct CfPkgBuildRequest {
     const char *const *trusted_crates;
     size_t trusted_crate_count;
     const char *check_status_path;
+    /* Optional failed-frontend-result cache path (non-split builds/checks). */
+    const char *failure_cache_path;
+    int cache_success_result; /* cache successful check-only dev results too */
+    int jobs; /* <=0: auto ($CFPKG_JOBS or CPU count) */
     int watch;
 } CfPkgBuildRequest;
 

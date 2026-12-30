@@ -79,9 +79,19 @@ Behavior:
   excerpts. Artifacts (`command.txt`, `output.log`, `diagnostics.jsonl`) are
   written under `--artifacts-dir` or `target/frontend-loop/<timestamp>-...`.
 - For Rust projects with a crate graph (`target/cfg/rust-crates.txt` by
-  default), `--unit <crate>` selects that crate's source and `repro --mode
-  compile` emits a single-crate `cfabric ... -c -o ...` command. For other
+  default), `--unit <crate>` selects that crate's source and writes a focused
+  closure-only graph to `target/frontend-loop/graphs/<crate>.graph` (root and
+  lower target set to that crate, plus only its transitive dependencies).
+  `repro --mode compile` then emits a single-crate
+  `cfabric --crate-graph <focused> ... -c -o ...` command, so unrelated crates
+  in a large workspace graph are neither parsed nor analyzed. For other
   frontends pass the source file directly; the same stages and filters apply.
+- Focused `diagnose`/`compile`/`repro --run` runs persist their result under
+  `target/frontend-loop/cache/<key>` (normalized command, cfabric executable
+  bytes, focused graph, crate `.rs` trees, and relevant environment). Successful
+  compiles store and copy back the object plus `.cfrmeta`; failures store and
+  replay diagnostics. Use `--no-cache` or `FRONTEND_LOOP_NO_CACHE=1` to bypass
+  the result cache, and `--no-context` only changes presentation, not the key.
 - `compile` runs that focused command with `CFPKG_TRACE_COMMANDS` context and
   saves the exact command, output, and JSONL diagnostics.
 - `fixture run` discovers `.toml` fixture descriptors (see below), supports
