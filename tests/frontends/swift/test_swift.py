@@ -1420,6 +1420,20 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    late = """final class Surface {
+    let geometry: Box<Int>
+    var previous: Box<Int>?
+    init(_ geometry: Box<Int>) { self.geometry = geometry }
+}
+final class Box<T> {
+    let value: T
+    init(_ value: T) { self.value = value }
+}
+let surface = Surface(Box(12))
+print(surface.geometry.value, surface.previous == nil)
+"""
+    r = compiler("--lang=swift", "-e", late)
+    assert r.returncode == 0 and r.stdout == "12 true\n", (r.stdout, r.stderr)
     pool = """final class Pool {
     func make<T>(_ vertices: [T]) -> Int { return vertices.count }
     func make<T>(_ vertices: [T], reusing buffer: Int?) -> Int {

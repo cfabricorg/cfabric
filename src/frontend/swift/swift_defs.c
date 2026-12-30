@@ -1451,6 +1451,21 @@ int sw_derivable_field(SwiftParser *p, int type, int coding) {
 
 /* A later declaration may supply a stored field's type. Keep its spelling
  * until layout, without inserting a provisional type into the type table. */
+static int sw_after_type_arguments(SwLexer *look) {
+    int depth = 1;
+    sw_next(look);
+    while (depth > 0 && look->t.kind != SW_EOF) {
+        if (look->t.kind == SW_SYM) {
+            if (!strcmp(look->t.text, "<")) depth++;
+            else if (!strcmp(look->t.text, ">")) depth--;
+            else if (!strcmp(look->t.text, ">>")) depth -= 2;
+            else if (!strcmp(look->t.text, "}")) break;
+        }
+        sw_next(look);
+    }
+    return depth == 0;
+}
+
 int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
     SwLexer look = p->lex;
     /* A tuple can refer to types declared in later files. Replay the entire
@@ -1523,18 +1538,8 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
     if (!bracketed && p->collecting_declarations && p->generic_type_decl < 0 &&
         !deferred->line && look.t.kind == SW_SYM && !strcmp(look.t.text, "<") &&
         (template_alias || sw_gen_type_find(p, token.text) || p->protocol_decl >= 0)) {
-        int depth = 1;
-        sw_next(&look);
-        while (depth && look.t.kind != SW_EOF) {
-            if (look.t.kind == SW_SYM) {
-                if (!strcmp(look.t.text, "<")) depth++;
-                else if (!strcmp(look.t.text, ">")) depth--;
-                else if (!strcmp(look.t.text, ">>")) depth -= 2;
-                else if (!strcmp(look.t.text, "}")) break;
-            }
-            sw_next(&look);
-        }
-        if (!depth && (look.t.kind != SW_SYM || !strcmp(look.t.text, ";") || !strcmp(look.t.text, "}") ||
+        int complete = sw_after_type_arguments(&look);
+        if (complete && (look.t.kind != SW_SYM || !strcmp(look.t.text, ";") || !strcmp(look.t.text, "}") ||
                        (p->protocol_decl >= 0 && !strcmp(look.t.text, "{")) ||
                        !strcmp(look.t.text, "@") || !strcmp(look.t.text, ",") || !strcmp(look.t.text, ")"))) {
             if (strlen(token.text) >= sizeof(deferred->name)) sw_die(token.line, "type name is too long");
@@ -5858,6 +5863,8 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             sw_named_type(p, p->lex.t.text) < 0 && strcmp(p->lex.t.text, "any")) {
             SwLexer look = p->lex;
             sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "<") && !sw_after_type_arguments(&look))
+                sw_die(line, "unterminated generic field type");
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
                 sw_next(&look);
                 if (!is_let && (look.t.kind != SW_SYM || strcmp(look.t.text, "{")))
