@@ -612,7 +612,7 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                      gt->alias_names[i]);
             sd->alias_types[i] = sw_subst_type(p, gt->alias_types[i], args, nargs);
         }
-        sw_infer_conformer_associatives(p, "struct", sd->name, sd->methods,
+        sw_infer_conformer_associatives(p, "struct", sd->name, sd->methods, sd->method_labels,
                                         sd->nmethods, sd->fields, sd->nfields,
                                         sd->protos, sd->nproto, &sd->naliases,
                                         sd->alias_names, sd->alias_types, line);
@@ -680,7 +680,7 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                      gt->alias_names[i]);
             en->alias_types[i] = sw_subst_type(p, gt->alias_types[i], args, nargs);
         }
-        sw_infer_conformer_associatives(p, "enum", en->name, en->methods,
+        sw_infer_conformer_associatives(p, "enum", en->name, en->methods, en->method_labels,
                                         en->nmethods, NULL, 0, en->protos,
                                         en->nproto, &en->naliases,
                                         en->alias_names, en->alias_types, line);
@@ -767,7 +767,7 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                      gt->alias_names[i]);
             cd->alias_types[i] = sw_subst_type(p, gt->alias_types[i], args, nargs);
         }
-        sw_infer_conformer_associatives(p, "class", cd->name, cd->methods,
+        sw_infer_conformer_associatives(p, "class", cd->name, cd->methods, cd->method_labels,
                                         cd->nmethods, cd->fields, cd->nfields,
                                         cd->protos, cd->nproto, &cd->naliases,
                                         cd->alias_names, cd->alias_types, line);
@@ -1937,7 +1937,7 @@ SwFunc *sw_find_getter(SwFunc *methods, int count, const char *name) {
 }
 
 void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
-                                            const char *name, SwFunc *methods,
+                                            const char *name, SwFunc *methods, char (*labels)[16][48],
                                             int nmethods, SwField *fields,
                                             int nfields, int *protos,
                                             int nproto, int *naliases,
@@ -1957,7 +1957,7 @@ void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
                 SwFunc *req = &pr->methods[ri];
                 if (req->extension_only) continue;
                 if (req->is_generic) continue;
-                int mi = sw_methods_find(methods, nmethods, req->name, req->nparams);
+                int mi = sw_protocol_witness(pr, req, methods, labels, nmethods);
                 if (mi < 0) continue;
                 SwFunc *got = &methods[mi];
                 if (got->is_generic) continue;
@@ -2079,7 +2079,7 @@ int sw_generic_requirement_matches(SwiftParser *p, const SwGeneric *req,
 
 
 void sw_validate_conformance(SwiftParser *p, const char *kind,
-                                    const char *name, SwFunc *methods, int nmethods,
+                                    const char *name, SwFunc *methods, char (*labels)[16][48], int nmethods,
                                     int *protos, int nproto, int naliases,
                                     char alias_names[SW_MAX_TYPEALIASES][48],
                                     int *alias_types, int line) {
@@ -2213,7 +2213,7 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
         for (int ri = 0; ri < pr->nmethods; ri++) {
             SwFunc *req = &pr->methods[ri];
             if (req->extension_only) continue;
-            int mi = sw_methods_find(methods, nmethods, req->name, req->nparams);
+            int mi = sw_protocol_witness(pr, req, methods, labels, nmethods);
             if (mi < 0) {
                 if (req->has_default) continue;
                 for (int j = 0; j < nmethods; j++)
@@ -2316,11 +2316,11 @@ static void sw_validate_properties(SwiftParser *p, const char *kind, const char 
 void sw_validate_all_conformers(SwiftParser *p) {
     for (int i = 0; i < p->enum_count; i++) {
         SwEnum *en = &p->enums[i];
-        sw_infer_conformer_associatives(p, "enum", en->name, en->methods,
+        sw_infer_conformer_associatives(p, "enum", en->name, en->methods, en->method_labels,
                                         en->nmethods, NULL, 0, en->protos,
                                         en->nproto, &en->naliases,
                                         en->alias_names, en->alias_types, 0);
-        sw_validate_conformance(p, "enum", en->name, en->methods, en->nmethods,
+        sw_validate_conformance(p, "enum", en->name, en->methods, en->method_labels, en->nmethods,
                                 en->protos, en->nproto, en->naliases,
                                 en->alias_names, en->alias_types, 0);
         sw_validate_properties(p, "enum", en->name, en->methods, en->nmethods, NULL, 0,
@@ -2330,11 +2330,11 @@ void sw_validate_all_conformers(SwiftParser *p) {
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
         if (sd->is_tuple) continue;
-        sw_infer_conformer_associatives(p, "struct", sd->name, sd->methods,
+        sw_infer_conformer_associatives(p, "struct", sd->name, sd->methods, sd->method_labels,
                                         sd->nmethods, sd->fields, sd->nfields,
                                         sd->protos, sd->nproto, &sd->naliases,
                                         sd->alias_names, sd->alias_types, 0);
-        sw_validate_conformance(p, "struct", sd->name, sd->methods, sd->nmethods,
+        sw_validate_conformance(p, "struct", sd->name, sd->methods, sd->method_labels, sd->nmethods,
                                 sd->protos, sd->nproto, sd->naliases,
                                 sd->alias_names, sd->alias_types, 0);
         sw_validate_properties(p, "struct", sd->name, sd->methods, sd->nmethods, sd->fields, sd->nfields,
@@ -2343,11 +2343,11 @@ void sw_validate_all_conformers(SwiftParser *p) {
     }
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
-        sw_infer_conformer_associatives(p, "class", cd->name, cd->methods,
+        sw_infer_conformer_associatives(p, "class", cd->name, cd->methods, cd->method_labels,
                                         cd->nmethods, cd->fields, cd->nfields,
                                         cd->protos, cd->nproto, &cd->naliases,
                                         cd->alias_names, cd->alias_types, 0);
-        sw_validate_conformance(p, "class", cd->name, cd->methods, cd->nmethods,
+        sw_validate_conformance(p, "class", cd->name, cd->methods, cd->method_labels, cd->nmethods,
                                 cd->protos, cd->nproto, cd->naliases,
                                 cd->alias_names, cd->alias_types, 0);
         sw_validate_properties(p, "class", cd->name, cd->methods, cd->nmethods, cd->fields, cd->nfields,

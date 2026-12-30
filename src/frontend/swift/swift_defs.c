@@ -162,6 +162,21 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
 
 
 
+int sw_labeled_method(SwFunc *methods, char (*names)[16][48], int count, const char *name, int arity, char labels[][48]) {
+    for (int i = 0; i < count; i++) {
+        if (methods[i].nparams != arity || strcmp(methods[i].name, name)) continue;
+        int j = 0;
+        while (j < arity && !strcmp(names[i][j], labels[j])) j++;
+        if (j == arity) return i;
+    }
+    return -1;
+}
+
+int sw_protocol_witness(SwProtocol *pr, SwFunc *req, SwFunc *methods, char (*labels)[16][48], int count) {
+    if (req->is_generic) return sw_methods_find(methods, count, req->name, req->nparams);
+    return sw_labeled_method(methods, labels, count, req->name, req->nparams, pr->method_labels[req - pr->methods]);
+}
+
 int sw_methods_find(SwFunc *methods, int nmethods, const char *name, int arity) {
     for (int i = 0; i < nmethods; i++)
         if (methods[i].nparams == arity && !strcmp(methods[i].name, name)) return i;
@@ -4157,8 +4172,9 @@ static void sw_reserve_protocol_method(SwProtocol *pr, int line) {
     if (pr->nmethods >= SW_MAX_PROTO_INSTANCE_METHODS)
         sw_die(line, "too many methods in protocol '%s'", pr->name);
     if (!pr->methods) {
-        pr->methods = calloc(SW_MAX_PROTO_INSTANCE_METHODS, sizeof(*pr->methods));
+        pr->methods = calloc(SW_MAX_PROTO_INSTANCE_METHODS, sizeof(*pr->methods) + sizeof(*pr->method_labels));
         if (!pr->methods) sw_die(line, "out of memory allocating protocol methods");
+        pr->method_labels = (void *)(pr->methods + SW_MAX_PROTO_INSTANCE_METHODS);
     }
 }
 
@@ -4240,7 +4256,7 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
         for (int j = 0; j < base->nmethods; j++) {
             SwFunc *m = &base->methods[j];
             if (m->is_generic) sw_die(pr->decl_line, "inheriting generic methods is unsupported");
-            int k = sw_methods_find(pr->methods, pr->nmethods, m->name, m->nparams);
+            int k = sw_labeled_method(pr->methods, pr->method_labels, pr->nmethods, m->name, m->nparams, base->method_labels[j]);
             if (k >= 0) {
                 SwFunc *prev = &pr->methods[k];
                 if (prev->is_generic || prev->main_actor != m->main_actor || prev->is_mutating != m->is_mutating ||
@@ -4252,6 +4268,7 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
                 continue;
             }
             sw_reserve_protocol_method(pr, pr->decl_line);
+            memcpy(pr->method_labels[pr->nmethods], base->method_labels[j], sizeof(*pr->method_labels));
             pr->methods[pr->nmethods++] = *m;
         }
     }
@@ -6105,12 +6122,12 @@ static int sw_protocol_getter_site(SwiftParser *p, SwProtocol *pr, int isolated,
     return 1;
 }
 
-static int sw_default_signature(SwiftParser *p, SwProtocol *pr, SwFunc *req,
+static int sw_default_signature(SwiftParser *p, SwProtocol *pr, SwFunc *req, char labels[][48],
                                 char params[16][48], int types[16], unsigned *nparams,
                                 int *ret_type, int line) {
     int outer = p->protocol_decl;
     p->protocol_decl = (int)(pr - p->protocols);
-    int flat = sw_signature(p, params, types, nparams, ret_type, line, NULL, NULL,
+    int flat = sw_signature(p, params, types, nparams, ret_type, line, NULL, labels,
                             !req || !req->is_mutating);
     p->protocol_decl = outer;
     return flat;
@@ -6237,10 +6254,12 @@ static void sw_declare_extension(SwiftParser *p, int index) {
         int ptypes[16];
         unsigned nparams = 0;
         int ret_type = 0;
-        int flat = sw_default_signature(p, pr, req, params, ptypes, &nparams, &ret_type, mline);
-        mi = sw_methods_find(pr->methods, pr->nmethods, mname, (int)nparams);
+        char labels[16][48] = {0};
+        int flat = sw_default_signature(p, pr, req, labels, params, ptypes, &nparams, &ret_type, mline);
+        mi = sw_labeled_method(pr->methods, pr->method_labels, pr->nmethods, mname, (int)nparams, labels);
         if (mi < 0) {
             sw_reserve_protocol_method(pr, mline);
+            memcpy(pr->method_labels[pr->nmethods], labels, sizeof(labels));
             req = &pr->methods[pr->nmethods++];
             sw_store_callable(req, mname, 0, params, ptypes, nparams, ret_type, flat);
             req->extension_only = 1;
@@ -6381,12 +6400,12 @@ void sw_collect_extensions(SwiftParser *p) {
             int allowed = p->inout_allowed;
             p->inout_allowed = m->is_mutating ? 0 : 2;
             m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                         m->body_line, NULL, NULL, !m->is_mutating);
+                                         m->body_line, NULL, pr->method_labels[j], !m->is_mutating);
             p->inout_allowed = allowed;
             m->inout_mask = p->sig_inout_mask;
             m->error_type = p->sig_error_type;
             m->escaping_mask = p->sig_escaping_mask;
-            if (sw_methods_find(pr->methods, j, m->name, (int)nparams) >= 0)
+            if (sw_labeled_method(pr->methods, pr->method_labels, j, m->name, (int)nparams, pr->method_labels[j]) >= 0)
                 sw_die(m->body_line, "duplicate protocol method '%s'", m->name);
             if (p->lex.pos != pr->signature_end[j]) sw_die(p->lex.line, "invalid protocol requirement");
             m->nparams = (int)nparams;
@@ -9159,8 +9178,9 @@ void sw_extension_functions(SwiftParser *p) {
         int ptypes[16];
         unsigned nparams = 0;
         int ret_type = 0;
-        (void)sw_default_signature(p, pr, req, params, ptypes, &nparams, &ret_type, mline);
-        mi = sw_methods_find(pr->methods, pr->nmethods, mname, (int)nparams);
+        char labels[16][48] = {0};
+        (void)sw_default_signature(p, pr, req, labels, params, ptypes, &nparams, &ret_type, mline);
+        mi = sw_labeled_method(pr->methods, pr->method_labels, pr->nmethods, mname, (int)nparams, labels);
         if (mi >= 0) req = &pr->methods[mi];
         if (isolated && !pr->main_actor && !req->main_actor)
             sw_die(mline, "isolated default cannot satisfy a nonisolated protocol method");

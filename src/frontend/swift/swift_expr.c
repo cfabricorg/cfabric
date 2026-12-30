@@ -1678,6 +1678,18 @@ static void sw_capture_writeback(SwCaptureUpdates *updates) {
                                                WIRE_NONE, WIRE_NONE, updates->offsets[i]));
 }
 
+static SwFunc *sw_protocol_args(SwiftParser *p, SwProtocol *pr, SwFunc *first,
+                                SwVal *args, unsigned *nargs, int line) {
+    char labels[16][48];
+    sw_contextual_args(p, args, nargs, line, labels, first, NULL, NULL, 0, NULL, NULL);
+    int i = sw_labeled_method(pr->methods, pr->method_labels, pr->nmethods, first->name, (int)*nargs, labels);
+    if (i >= 0) return &pr->methods[i];
+    int candidate = sw_methods_find(pr->methods, pr->nmethods, first->name, (int)*nargs);
+    if (candidate >= 0 && !pr->methods[candidate].is_generic)
+        sw_die(line, "incorrect argument labels for protocol method '%s'", first->name);
+    return first;
+}
+
 SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
                            SwVal receiver, SwVal *args, unsigned nargs, int line) {
     SwCaptureUpdates updates = {0};
@@ -1700,7 +1712,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         }
     }
     int mi = sw_methods_find(pr->methods, pr->nmethods, req->name, (int)nargs);
-    if (mi >= 0) req = &pr->methods[mi];
+    if (mi >= 0 && req->nparams != (int)nargs) req = &pr->methods[mi];
     if ((pr->main_actor || req->main_actor) && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "access to @MainActor protocol '%s' requires main actor isolation", pr->name);
     SwFunc *orig_req = req;
@@ -1774,7 +1786,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         for (int k = 0; k < c->nproto; k++)
             if (c->protos[k] == pr_idx) { conforms = true; break; }
         if (!conforms) continue;
-        int mi = sw_methods_find(c->methods, c->nmethods, req->name, req->nparams);
+        int mi = sw_protocol_witness(pr, orig_req, c->methods, c->method_labels, c->nmethods);
         if (mi < 0) {
             if (!req->has_default)
                 sw_die(line, "class '%s' does not implement '%s.%s'",
@@ -1801,7 +1813,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         for (int k = 0; k < sd->nproto; k++)
             if (sd->protos[k] == pr_idx) { conforms = true; break; }
         if (!conforms) continue;
-        int mi = sw_methods_find(sd->methods, sd->nmethods, req->name, req->nparams);
+        int mi = sw_protocol_witness(pr, orig_req, sd->methods, sd->method_labels, sd->nmethods);
         if (mi < 0) {
             if (!req->has_default)
                 sw_die(line, "struct '%s' does not implement '%s.%s'",
@@ -1838,7 +1850,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         for (int k = 0; k < en->nproto; k++)
             if (en->protos[k] == pr_idx) { conforms = true; break; }
         if (!conforms) continue;
-        int mi = sw_methods_find(en->methods, en->nmethods, req->name, req->nparams);
+        int mi = sw_protocol_witness(pr, orig_req, en->methods, en->method_labels, en->nmethods);
         if (mi < 0) {
             if (!req->has_default)
                 sw_die(line, "enum '%s' does not implement '%s.%s'",
@@ -1928,7 +1940,7 @@ SwVal sw_concrete_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         sw_die(line, "mutating default protocol methods are not in the S4d subset");
     SwVal args[64];
     unsigned nargs = 0;
-    sw_parse_call_args(p, args, &nargs, line);
+    req = sw_protocol_args(p, pr, req, args, &nargs, line);
     SwVal receiver;
     memset(&receiver, 0, sizeof(receiver));
     receiver.type = pr->type_id;
@@ -6380,8 +6392,8 @@ SwVal sw_primary(SwiftParser *p) {
                 if (mi >= 0) {
                     SwVal args[64];
                     unsigned nargs = 0;
-                    sw_contextual_args(p, args, &nargs, line, NULL, &pr->methods[mi], NULL, NULL, 0, NULL, NULL);
-                    return sw_proto_call(p, pr, &pr->methods[mi], sw_read_var(p, self), args, nargs, line);
+                    SwFunc *selected = sw_protocol_args(p, pr, &pr->methods[mi], args, &nargs, line);
+                    return sw_proto_call(p, pr, selected, sw_read_var(p, self), args, nargs, line);
                 }
             }
             if (!local && self && sw_is_enum(p, self->type)) {
@@ -9923,8 +9935,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 sw_die(line, "protocol method '%s.%s' must be called", pr->name, field);
             SwVal args[64];
             unsigned nargs = 0;
-            sw_contextual_args(p, args, &nargs, line, NULL, &pr->methods[mi], NULL, NULL, 0, NULL, NULL);
-            v = sw_proto_call(p, pr, &pr->methods[mi], v, args, nargs, line);
+            SwFunc *selected = sw_protocol_args(p, pr, &pr->methods[mi], args, &nargs, line);
+            v = sw_proto_call(p, pr, selected, v, args, nargs, line);
             continue;
         }
         if (sw_is_class(p, v.type)) {

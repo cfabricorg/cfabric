@@ -4705,6 +4705,28 @@ print(Defaults.missing == Value.null, Defaults.property == Value.object([:]))
 
 
 def check_protocol_arity():
+    routelabel = r"""
+protocol Router {
+    func route(send bytes: Int) -> Int
+    func route(sendText text: Int) -> Int
+}
+struct Keyboard: Router {
+    func route(sendText text: Int) -> Int { return text + 10 }
+    func route(send bytes: Int) -> Int { return bytes + 1 }
+}
+func check(_ r: Router) {
+    print(r.route(send: 2), r.route(sendText: 4))
+}
+check(Keyboard())
+extension Router {
+    func route(send bytes: Int) -> Int { return bytes + 100 }
+    func route(sendText text: Int) -> Int { return text + 200 }
+}
+struct Fallback: Router { let key: Int }
+check(Fallback(key: 1))
+"""
+    r = compiler("--lang=swift", "-e", routelabel)
+    assert r.returncode == 0 and r.stdout == "3 14\n102 204\n", (r.stdout, r.stderr)
     source = r"""protocol Mode {
     func mode() -> Int
     func mode(for value: Int) -> Int
