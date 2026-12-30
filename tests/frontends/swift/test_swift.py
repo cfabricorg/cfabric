@@ -1444,6 +1444,16 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    nonactor = r"""
+final class Handler: Sendable { let value = 42 }
+final class Holder {
+    nonisolated private let handler = Handler()
+    nonisolated func read() -> Int { handler.value }
+}
+print(Holder().read())
+"""
+    r = compiler("--lang=swift", "-e", nonactor)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     delegate = """protocol OpenLink {
     @available(*, deprecated, message: "Use open(request:)")
     @MainActor static func open(_ value: Int) -> Int

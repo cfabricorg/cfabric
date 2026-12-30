@@ -6627,7 +6627,6 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "class"))
             sw_die(p->lex.line, "expected a nested class after final");
     }
-    if (!cd->main_actor) return setter;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated")) {
         sw_next(&p->lex);
         sw_access_modifier(p);
