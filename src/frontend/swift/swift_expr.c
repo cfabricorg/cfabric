@@ -3777,11 +3777,11 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         SwVal value = sw_float_constant(p, type, line);
         return sw_expr_tail(p, value, 1, type, line);
     }
-    if (type == SW_TYPE_INT && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+    if ((type == SW_TYPE_INT || sw_fixed_integer(p, type)) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (!strcmp(look.t.text, "min") || !strcmp(look.t.text, "max")) {
-            int64_t limit = !strcmp(look.t.text, "max") ? INT64_MAX : INT64_MIN;
+            int64_t limit = sw_integer_bound(p, type, !strcmp(look.t.text, "max"));
             p->lex = look;
             sw_next(&p->lex);
             SwVal bound = {.type = type, .n = 1, .w = {sw_const(limit)}};
@@ -5743,10 +5743,7 @@ SwVal sw_primary(SwiftParser *p) {
                 (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max")))
                 sw_die(line, "expected %s.min or %s.max", tok.text, tok.text);
             SwVal bound = {.type = sw_named_type(p, tok.text), .n = 1};
-            int minimum = !strcmp(tok.text, "Int32") ? INT32_MIN : 0;
-            int64_t maximum = !strcmp(tok.text, "Int32") ? INT32_MAX : !strcmp(tok.text, "UInt8") ? UINT8_MAX :
-                              !strcmp(tok.text, "UInt16") ? UINT16_MAX : !strcmp(tok.text, "UInt32") ? (int64_t)UINT32_MAX : -1;
-            bound.w[0] = sw_const(!strcmp(p->lex.t.text, "max") ? maximum : minimum);
+            bound.w[0] = sw_const(sw_integer_bound(p, bound.type, !strcmp(p->lex.t.text, "max")));
             sw_next(&p->lex);
             return bound;
         }

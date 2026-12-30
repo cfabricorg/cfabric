@@ -6120,6 +6120,12 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         inferred = SW_TYPE_BOOL;
         value = !strcmp(p->lex.t.text, "true");
         sw_next(&p->lex);
+    } else if (!negative && !ac && (type == SW_TYPE_INT || sw_fixed_integer(p, type)) && sw_accept_sym(p, ".")) {
+        if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max")))
+            sw_die(line, "expected integer .min or .max");
+        inferred = type;
+        value = sw_integer_bound(p, type, !strcmp(p->lex.t.text, "max"));
+        sw_next(&p->lex);
     } else if (!ac && type >= 0 && p->types[type].kind == SW_T_ENUM && sw_accept_sym(p, ".")) {
         SwToken member = p->lex.t;
         if (member.kind != SW_ID) sw_die(line, "expected enum case");

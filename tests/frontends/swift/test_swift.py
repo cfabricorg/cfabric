@@ -3263,6 +3263,18 @@ print(maybe(10, true)!, fallback(nil, 7))
 
 
 def check_integer_double_defaults():
+    limits = """final class Cache {
+    var context: UInt64 = .max
+    let small: UInt8 = .max
+    var signed: Int32 = .min
+    let low: Int = .min
+}
+let cache = Cache()
+print(cache.context == UInt64.max, cache.small == UInt8.max, cache.signed == Int32.min, cache.low == Int.min)
+"""
+    r = compiler("--lang=swift", "-e", limits)
+    assert r.returncode == 0 and r.stdout == "true true true true\n", (r.stdout, r.stderr)
+
     if sys.platform != "darwin":
         return
     source = r"""import Foundation

@@ -840,6 +840,19 @@ SwVal sw_convert_collection(SwiftParser *p, SwVal input, int want, unsigned *val
     return out;
 }
 
+int64_t sw_integer_bound(SwiftParser *p, int type, int maximum) {
+    switch (p->types[type].kind) {
+    case SW_T_INT: case SW_T_INT64: return maximum ? INT64_MAX : INT64_MIN;
+    case SW_T_INT32: return maximum ? INT32_MAX : INT32_MIN;
+    case SW_T_UINT8: return maximum ? UINT8_MAX : 0;
+    case SW_T_UINT16: return maximum ? UINT16_MAX : 0;
+    case SW_T_UINT32: return maximum ? UINT32_MAX : 0;
+    case SW_T_UINT64: return maximum ? -1 : 0;
+    default: sw_die(p->lex.line, "expected integer type");
+    }
+    return 0;
+}
+
 int sw_fixed_integer(SwiftParser *p, int type) {
     if (type < 0) return 0;
     SwTKind kind = p->types[type].kind;
