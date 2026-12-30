@@ -767,6 +767,20 @@ print(value.save(7), await runtime.record(23))
 
 
 def check_set_mutations():
+    cache = """final class Cache {
+    var values: Set<Int> = []
+    var pinned: Set<Int> = [2, 4]
+    func add(_ key: Int) { values.insert(key) }
+    func contains(_ key: Int) -> Bool { return values.contains(key) }
+}
+let left = Cache()
+let right = Cache()
+left.add(3)
+print(left.contains(3), right.contains(3), left.pinned.contains(4))
+"""
+    r = compiler("--lang=swift", "-e", cache)
+    assert r.returncode == 0 and r.stdout == "true false true\n", (r.stdout, r.stderr)
+
     source = """struct PID: Hashable { let id: Int }
 actor Runtime {
     var hurried: Set<PID> = []

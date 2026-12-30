@@ -5901,7 +5901,8 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_skip_block(p);
         return type;
     }
-    if (cd && type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_DICT) &&
+    if (cd && type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY ||
+                            p->types[type].kind == SW_T_SET || p->types[type].kind == SW_T_DICT) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
         SwLexer look = p->lex;
         sw_next(&look);
@@ -5923,7 +5924,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         }
     }
     if (type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY ||
-                      (ac && p->types[type].kind == SW_T_SET)) && sw_accept_sym(p, "[")) {
+                      p->types[type].kind == SW_T_SET) && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, "]");
         if (ac) ac->has_default[fi] = 1;
         if (cd) cd->default_mask |= UINT64_C(1) << fi;
