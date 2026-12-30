@@ -723,6 +723,19 @@ def check(tmp):
                            capture_output=True, timeout=10)
         assert (r.returncode, r.stdout == expected.stdout, r.stderr) == (expected.returncode, True, b""), pattern
         count += 1
+    # Short matching records shrink the ranges. An oversized line holds
+    # the print turn while other workers can post several empty ranges,
+    # then wait for their own later hit. Drain the final partial range.
+    (ranges / "bursts").write_bytes(b"x\n" * 5000 + b"x" * 2200000 + b"\n" +
+                                  (b"miss\n" * 400000 + b"x\n") * 3 + b"x")
+    for flags in ([], ["-n"]):
+        expected = subprocess.check_output([search, "-j", "1", *flags, "x", "bursts"], cwd=ranges)
+        for mode in ("0", "1"):
+            for jobs in ("2", "3", "8"):
+                got = subprocess.check_output([search, "-j", jobs, *flags, "x", "bursts"], cwd=ranges,
+                                              env=dict(os.environ, CFPERL_MMAP=mode), timeout=10)
+                assert got == expected, (mode, flags, jobs)
+                count += 1
     # Find the rightmost LF in each byte position. A VT immediately
     # after an LF must survive even if several newlines share the word.
     lanes = [b"h", b"", b""] + [b"\v" + b"x" * i + b"h" for i in range(32)]

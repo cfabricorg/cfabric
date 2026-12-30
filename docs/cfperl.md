@@ -329,14 +329,21 @@ fall back to `pread`. Truncating a mapped file can cause SIGBUS.
 For counts, each worker claims another range as soon as it finishes.
 Ranges are 512 KiB by default. Buffered macOS counts use 1 MiB when
 there are at least 4 MiB per worker.
-For ordered printing, each of N workers reads every Nth 1 MiB range.
+For ordered printing, each of N workers reads every Nth range. Ranges
+start at 1 MiB. For short records, the scanner uses the existing 8 KiB
+binary probe to estimate how much space filenames and line numbers add.
+It can shrink ranges to 64 KiB to keep formatting parallel when a full
+output buffer would otherwise force a worker to write mid-range.
 Boundaries advance through the next newline, so even a record spanning
 several ranges belongs to one worker. For numbered matches, each worker
 counts its line breaks and passes the next starting number to its
 successor before formatting. Each worker reuses a 2 MiB output buffer
 and waits for the previous range to finish printing before its first
-write. Ready turns use atomics. Only a worker waiting for a turn and
-the worker waking it need the mutex and condition variable. Larger
+write. A worker with no output posts a skip without waiting for its
+print turn. The preceding writer consumes these skips in file order.
+A worker with buffered output can read the next range and count its
+newlines before waiting. Short waits use atomic polling before falling
+back to the mutex and condition variable. Larger
 records stream directly from the input buffer.
 
 For one file, `grep.pl` uses up to eight workers, with at most one

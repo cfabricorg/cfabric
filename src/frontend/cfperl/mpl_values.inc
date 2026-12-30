@@ -655,23 +655,30 @@ static const char mpl_range_turns[] =
     "#include <pthread.h>\n#define MPL_RANGE_OUTPUT 1\n"
     MPL_C(
 enum { RANGE_NUMBER, RANGE_PRINT };
-enum { TURN_EMPTY, TURN_READY, TURN_WAITING };
+/* A turn subtracts two, an empty range adds two. Negative means
+ * ready. Bit zero registers a sleeping consumer independently of
+ * any earlier empty ranges. Even a maximum-size file has fewer
+ * than 2^48 ranges at the minimum width. */
+enum { TURN_EMPTY = 0, TURN_WAITING = 1, TURN_SKIP = 2, TURN_READY = -2 };
 typedef struct RangeTurn {
     pthread_mutex_t lock;
     pthread_cond_t changed;
     struct RangeTurn *next;
-    int ready[2];
+    int64_t ready[2];
     uint64_t base;
 } RangeTurn;
 /* Each token has one producer and one consumer. A token cannot
  * return until this worker passes it on. Publish the base with the
  * number token and only enter pthreads when a waiter registers. */
 static uint64_t await_turn(RangeTurn *t, int kind) {
-    int *slot = &t->ready[kind];
-    if (__atomic_load_n(slot, 2) != TURN_READY &&
-        __atomic_exchange_n(slot, TURN_WAITING, 2) != TURN_READY) {
+    int64_t *slot = &t->ready[kind];
+    /* Short gaps can close before a condition wait even starts. */
+    for (unsigned i = 0; i < 2048; i++)
+        if (__atomic_load_n(slot, 0) < 0) break;
+    if (__atomic_load_n(slot, 2) >= 0 &&
+        __atomic_fetch_or(slot, TURN_WAITING, 2) >= 0) {
         pthread_mutex_lock(&t->lock);
-        while (__atomic_load_n(slot, 2) != TURN_READY)
+        while (__atomic_load_n(slot, 2) >= 0)
             if (pthread_cond_wait(&t->changed, &t->lock)) exit(2);
         pthread_mutex_unlock(&t->lock);
     }
@@ -679,9 +686,15 @@ static uint64_t await_turn(RangeTurn *t, int kind) {
     return kind == RANGE_NUMBER ? t->base : 0;
 }
 static void pass_turn(RangeTurn *t, int kind, uint64_t base) {
-    t = t->next;
-    if (kind == RANGE_NUMBER) t->base = base;
-    if (__atomic_exchange_n(&t->ready[kind], TURN_READY, 3) == TURN_WAITING) {
+    int64_t prev;
+    if (kind == RANGE_NUMBER) t->next->base = base;
+    /* A worker can already be waiting to print a later range.
+     * Bypass its empty ranges without waking it prematurely. */
+    do {
+        t = t->next;
+        prev = __atomic_fetch_sub(&t->ready[kind], TURN_SKIP, 3);
+    } while (prev >= TURN_SKIP);
+    if (prev == TURN_WAITING) {
         pthread_mutex_lock(&t->lock);
         pthread_cond_signal(&t->changed);
         pthread_mutex_unlock(&t->lock);
@@ -1462,12 +1475,16 @@ static void init_writer(RangeWorker *w, RangeWorker *next, Collector *out) {
     LineBuffer *source = out->array;
     w->block.prefix = source->prefix;
     w->block.printing = 1;
-    w->block.cap = w->job->width * 2;
+    w->block.cap = 2097152;
     w->block.data = malloc(w->block.cap);
     if (!w->block.data) exit(1);
     w->dest.array = &w->block;
     w->dest.save = format_line;
     if (source->number) w->block.number = w->dest.number = &w->number;
+}
+static void finish_range(RangeWorker *w) {
+    flush_lines(&w->block);
+    pass_turn(&w->turn, RANGE_PRINT, 0);
 }
 static V print_range(RangeWorker *w, const char *p, const char *end) {
     RangeScan *job = w->job;
@@ -1475,13 +1492,22 @@ static V print_range(RangeWorker *w, const char *p, const char *end) {
         uint64_t lines = count_lf(p, end) + (p < end && end[-1] != 10);
         w->lines += lines;
         w->number.cursor = p;
+        /* Finish the previous range before taking another number
+         * token. Its formatted bytes no longer borrow the input. */
+        if (w->block.turn) finish_range(w);
         w->number.value = await_turn(&w->turn, RANGE_NUMBER);
         pass_turn(&w->turn, RANGE_NUMBER, w->number.value + lines);
-    }
+    } else if (w->block.turn) finish_range(w);
     w->block.turn = &w->turn;
     V hits = p < end ? job->scan(job->ctx, p, end, job->invert, &w->dest) : 0;
-    flush_lines(&w->block);
-    pass_turn(&w->turn, RANGE_PRINT, 0);
+    /* When an earlier writer is busy, overlap the wait with the
+     * next read and LF count. A partial flush already owns the turn. */
+    int64_t *slot = &w->turn.ready[RANGE_PRINT];
+    if (!hits) {
+        w->block.turn = 0;
+        if (__atomic_fetch_add(slot, TURN_SKIP, 4) < 0)
+            pass_turn(&w->turn, RANGE_PRINT, 0);
+    } else if (!w->block.turn || __atomic_load_n(slot, 2) < 0) finish_range(w);
     return hits;
 }
 ) "#endif\n" MPL_C(
@@ -1524,6 +1550,9 @@ static void *scan_ranges(void *arg) {
             pos = next;
         }
     }
+) "#ifdef MPL_RANGE_OUTPUT\n" MPL_C(
+    if (w->block.turn) finish_range(w);
+) "#endif\n" MPL_C(
     w->hits = hits;
     if (!MPL_NO_FREE) free(buf.data);
     return 0;
@@ -1548,11 +1577,12 @@ static int parallel_lines(V limit, int fd, int probe,
 ) "#endif\n" MPL_C(
     if (mode && (mode[0] == '0' || mode[0] == '1') && !mode[1]) use_map = mode[0] == '1';
     if (use_map) map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    char sample[8192];
+    const char *head = map == MAP_FAILED ? sample : map;
     if (probe) {
-        char sample[8192];
         if (map == MAP_FAILED && !cf_read_at(fd, sample, sizeof(sample), 0))
             return count_lines(0, fd, probe, scan, ctx, invert, counter, out);
-        if (memchr(map == MAP_FAILED ? sample : map, 0, sizeof(sample))) {
+        if (memchr(head, 0, sizeof(sample))) {
             if (map != MAP_FAILED) munmap(map, st.st_size);
             return 1;
         }
@@ -1565,6 +1595,26 @@ static int parallel_lines(V limit, int fd, int probe,
     if (n > st.st_size / 1048576) n = st.st_size / 1048576;
     /* Larger output ranges amortize ordered handoffs. */
     size_t width = out ? 1048576 : 524288;
+) "#ifdef MPL_RANGE_OUTPUT\n" MPL_C(
+    /* Reuse the binary probe to estimate prefix expansion. A worker
+     * that fills its buffer mid-range must hold the print turn while
+     * formatting the rest, serializing dense short records. */
+    if (out && probe) {
+        LineBuffer *source = out->array;
+        size_t extra = source->prefix->len;
+        if (extra > sizeof(sample)) extra = sizeof(sample);
+        if (source->number) {
+            extra++;
+            for (uint64_t size = st.st_size; size; size /= 10) extra++;
+        }
+        if (extra * count_lf(head, head+sizeof(sample)) > sizeof(sample)) {
+            size_t hits = scan(ctx, head, head+sizeof(sample), invert, 0);
+            size_t estimate = sizeof(sample) + extra * hits;
+            while (width > 65536 && estimate * width > 2097152ULL * sizeof(sample))
+                width >>= 1;
+        }
+    }
+) "#endif\n" MPL_C(
 ) "#ifdef __APPLE__\n" MPL_C(
     /* Amortize buffered reads on large files, retaining at least
      * four count ranges per worker for dynamic load balancing. */
