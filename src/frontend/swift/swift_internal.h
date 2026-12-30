@@ -1107,6 +1107,8 @@ void sw_convenience_block(SwiftParser *p, SwClass *cd, int line);
 void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *args, unsigned nargs, int line);
 SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line);
+void sw_class_subscript_setter(SwFunc *setter, SwFunc *getter);
+SwVal sw_class_subscript(SwiftParser *p, SwVal base, int write, int line);
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m, uint16_t self_wire, int line);
 SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name, SwFunc *m, SwVal self, int line);
 void sw_check_class_isolation(SwiftParser *p, SwClass *cd, int line);

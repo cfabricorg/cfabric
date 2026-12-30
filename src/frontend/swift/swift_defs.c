@@ -4575,6 +4575,20 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         m->body_line = p->lex.line;
         m->body_tok = p->lex.t;
         sw_expect_sym(p, "{");
+        if (!strcmp(m->name, "[]")) {
+            if (nparams != 1 || !m->has_result || m->inout_mask || m->default_mask ||
+                (strcmp(labels[0], "_") && strcmp(labels[0], m->pnames[0])) ||
+                p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)
+                sw_die(m->body_line, "subscript requires one unlabeled index and a result");
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get")) {
+                sw_next(&p->lex);
+                sw_skip_block(p);
+                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "set")) {
+                    if (g_cf.core_count >= MAX_CORES) sw_die(m->body_line, "too many class accessors");
+                    m->setter_core = g_cf.core_count++;
+                }
+            }
+        }
     }
     for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
         if (!cd->view_overrides[i]) continue;
@@ -6564,7 +6578,8 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
         int isolated;
         int setter = sw_class_access(p, cd, &isolated);
         if (extension && (p->lex.t.kind != SW_ID ||
-            (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static"))))
+            (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "subscript") &&
+             strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static"))))
             sw_die(p->lex.line, "expected a method or computed property in class extension");
         int weak = sw_weak_property(p);
         int action = sw_objc_action(p, cd);
@@ -6575,6 +6590,19 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                 sw_die(p->lex.line, "expected init after convenience");
         }
         if (sw_class_static(p, cd, 1, isolated)) continue;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "subscript")) {
+            int line = p->lex.t.line;
+            sw_next(&p->lex);
+            if (sw_class_method_index(cd, "[]") >= 0 || strcmp(p->lex.t.text, "(") ||
+                setter != SW_SET_DEFAULT || action || weak)
+                sw_die(line, "expected one non-generic class subscript without modifiers");
+            sw_reserve_class_method(cd, line);
+            SwFunc *method = &cd->methods[cd->nmethods++];
+            sw_defer_class_member(p, method, "[]", line);
+            method->main_actor = isolated;
+            method->nonisolated = cd->main_actor && !isolated;
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_def(p);
             continue;
@@ -8213,6 +8241,39 @@ void sw_class_functions(SwiftParser *p) {
         (void)sw_objc_action(p, cd);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience")) sw_next(&p->lex);
         if (sw_class_static(p, cd, 0, isolated)) continue;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "subscript")) {
+            int line = p->lex.t.line;
+            while (next_method < cd->nmethods && cd->methods[next_method].is_getter) next_method++;
+            if (next_method >= cd->nmethods || strcmp(cd->methods[next_method].name, "[]"))
+                sw_die(line, "undeclared class subscript");
+            SwFunc *m = &cd->methods[next_method++];
+            p->lex.pos = m->body_pos;
+            p->lex.line = m->body_line;
+            p->lex.t = m->body_tok;
+            SwLexer look = p->lex;
+            sw_next(&look);
+            int explicit_get = look.t.kind == SW_ID && !strcmp(look.t.text, "get");
+            if (explicit_get) {
+                p->lex = look;
+                sw_next(&p->lex);
+            }
+            sw_emit_class_callable(p, cd, m, m->pnames, m->ptypes, 1, line, -1);
+            if (m->setter_core) {
+                sw_expect_word(p, "set");
+                SwFunc setter;
+                sw_class_subscript_setter(&setter, m);
+                if (sw_accept_sym(p, "(")) {
+                    if (p->lex.t.kind != SW_ID) sw_die(line, "expected setter parameter");
+                    cf_str_copy(setter.pnames[1], sizeof(setter.pnames[1]), p->lex.t.text);
+                    sw_next(&p->lex);
+                    sw_expect_sym(p, ")");
+                }
+                sw_emit_class_callable(p, cd, &setter, setter.pnames, setter.ptypes, 2, line, -1);
+            }
+            if (explicit_get) sw_expect_sym(p, "}");
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_functions(p);
             continue;

@@ -10260,6 +10260,46 @@ print(Store.shared.count)
     )
 
 def check_write_subscript():
+    line = r"""
+final class Line {
+    var cell = Cell(code: 0)
+    subscript(index: Int) -> Cell {
+        get {
+            if index < 0 { return Cell(code: -1) }
+            return cell
+        }
+        set(value) { cell = Cell(code: value.code + index) }
+    }
+    func reset() { self[0] = Cell(code: 7) }
+}
+struct Cell { let code: Int }
+let line = Line()
+line[2] = Cell(code: 40)
+print(line[1].code, line[-1].code)
+line.reset()
+print(line[0].code)
+"""
+    r = compiler("--lang=swift", "-e", line)
+    assert r.returncode == 0 and r.stdout == "42 -1\n7\n", (r.stdout, r.stderr)
+    accessors = r"""final class Store {
+    var count = 0
+    subscript(i: Int) -> Int {
+        get { count + i }
+        set { count = newValue - i }
+    }
+}
+final class ReadOnly {
+    subscript(i: Int) -> Int { i * 2 }
+}
+let store = Store()
+let reader = ReadOnly()
+store[1] = reader[4]
+print(store[2])
+"""
+    r = compiler("--lang=swift", "-e", accessors)
+    assert r.returncode == 0 and r.stdout == "9\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", accessors + "reader[1] = 3")
+    assert r.returncode != 0 and "read-only subscript" in r.stderr, r.stderr
     source = r"""struct Settings {
     var profiles: [String: String] = [:]
     subscript(profile: String) -> String? {

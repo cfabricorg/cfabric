@@ -1108,6 +1108,34 @@ static SwVal sw_invoke_class_method(SwiftParser *p, SwClass *cd, SwFunc *m,
     return r;
 }
 
+void sw_class_subscript_setter(SwFunc *setter, SwFunc *getter) {
+    char params[16][48] = {{0}, "newValue"};
+    strcpy(params[0], getter->pnames[0]);
+    int types[16] = {getter->ptypes[0], getter->ret_type};
+    sw_store_callable(setter, "[]=", getter->setter_core, params, types, 2, SW_TYPE_VOID, 0);
+    setter->main_actor = getter->main_actor;
+    setter->nonisolated = getter->nonisolated;
+}
+
+SwVal sw_class_subscript(SwiftParser *p, SwVal base, int write, int line) {
+    SwClass *cd = &p->classes[p->types[base.type].ref];
+    int mi = sw_class_method_index(cd, "[]");
+    if (mi < 0) sw_die(line, "class '%s' has no subscript", cd->name);
+    SwFunc *m = &cd->methods[mi], setter;
+    SwVal args[2];
+    sw_expect_sym(p, "[");
+    args[0] = sw_typed_expr(p, m->ptypes[0]);
+    sw_expect_sym(p, "]");
+    if (write) {
+        if (!m->setter_core) sw_die(line, "cannot assign to a read-only subscript");
+        sw_expect_sym(p, "=");
+        args[1] = sw_typed_expr(p, m->ret_type);
+        sw_class_subscript_setter(&setter, m);
+        m = &setter;
+    }
+    return sw_invoke_class_method(p, cd, m, base.w[0], args, write ? 2 : 1, NULL, line);
+}
+
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
                                   uint16_t self_wire, int line) {
     SwCaptureUpdates updates = {0};
@@ -7585,6 +7613,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             }
             if (sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) {
                 v = sw_string_subscript(p, v, line);
+                continue;
+            }
+            if (sw_is_class(p, v.type)) {
+                v = sw_class_subscript(p, v, 0, line);
                 continue;
             }
             if (sw_is_struct(p, v.type)) {
