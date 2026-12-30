@@ -358,7 +358,7 @@ typedef struct {
     int ncases;
     int has_payload;
     int payload_nvals, pending_layout, laying_out;
-    int string_raw, double_raw, integer_raw, case_iterable, coding_key, codable, decodable, equatable, hashable, decl_line;
+    int string_raw, double_raw, integer_raw, raw_integer_type, case_iterable, coding_key, codable, decodable, equatable, hashable, decl_line;
     int emitting_print;
     SwFunc *encoder;
     SwInitializer *initializers;

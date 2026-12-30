@@ -86,6 +86,7 @@ static void sw_session_disposition(SwiftParser *p, char *name, size_t cap) {
         en->type_id = sw_type_intern(p, SW_T_ENUM, idx, 0);
         en->decl_line = look.line;
         en->integer_raw = 1;
+        en->raw_integer_type = SW_TYPE_INT;
         en->ncases = 4;
         for (int i = 0; i < en->ncases; i++) {
             strcpy(en->cases[i].name, auth ? challenge[i] : response[i]);
@@ -164,6 +165,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         strcpy(en->name, name);
         en->type_id = sw_type_intern(p, SW_T_ENUM, idx, 0);
         en->integer_raw = en->equatable = 1;
+        en->raw_integer_type = SW_TYPE_INT;
         en->ncases = 3;
         const char *names[] = {"orderedAscending", "orderedSame", "orderedDescending"};
         for (int i = 0; i < 3; i++) {

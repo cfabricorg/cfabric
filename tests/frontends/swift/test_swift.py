@@ -4027,6 +4027,23 @@ print(try await item.change("saved"))
 
 
 def check_static_enum():
+    tag = r"""
+enum Tag: UInt8, Sendable {
+    case empty = 0, glyph = 254, color
+}
+enum Event: UInt32 {
+    case last = 4294967295
+}
+let code: UInt8 = Tag.color.rawValue
+let event: UInt32 = Event.last.rawValue
+print(code, Tag(rawValue: code) == .color, Tag(rawValue: 5) == nil)
+print(event, Event(rawValue: event) == .last)
+"""
+    r = compiler("--lang=swift", "-e", tag)
+    assert r.returncode == 0 and r.stdout == "255 true true\n4294967295 true\n", (r.stdout, r.stderr)
+    for cases in ("case a = -1", "case a = 256", "case a = 255, b"):
+        r = compiler("--lang=swift", "-e", "enum Tag: UInt8 { " + cases + " }")
+        assert r.returncode != 0 and "raw value out of range" in r.stderr, r.stderr
     nested = r"""
 final class Progress {
     var state: Terminal.State = .remove

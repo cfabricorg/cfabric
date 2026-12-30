@@ -2552,7 +2552,7 @@ static SwVal sw_enum_raw_number(SwEnum *en, SwVal value) {
         uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0], sw_const(ec->value), WIRE_NONE, 0);
         bits = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(ec->raw_bits), bits, match, 0);
     }
-    return (SwVal){.type = en->integer_raw ? SW_TYPE_INT : SW_TYPE_DOUBLE, .n = 1, .w = {bits}};
+    return (SwVal){.type = en->integer_raw ? en->raw_integer_type : SW_TYPE_DOUBLE, .n = 1, .w = {bits}};
 }
 
 static SwVal sw_raw_enum_init(SwiftParser *p, SwEnum *en, int line) {
@@ -2563,7 +2563,7 @@ static SwVal sw_raw_enum_init(SwiftParser *p, SwEnum *en, int line) {
         sw_die(line, "expected rawValue: for enum initializer");
     sw_next(&p->lex);
     sw_expect_sym(p, ":");
-    SwVal key = sw_convert(p, sw_expr(p, 1), (integer || en->integer_raw) ? SW_TYPE_INT : en->double_raw ? SW_TYPE_DOUBLE : SW_TYPE_STRING, line);
+    SwVal key = sw_convert(p, sw_expr(p, 1), integer ? SW_TYPE_INT : en->integer_raw ? en->raw_integer_type : en->double_raw ? SW_TYPE_DOUBLE : SW_TYPE_STRING, line);
     sw_expect_sym(p, ")");
     int type = sw_type_intern(p, SW_T_OPTIONAL, 0, en->type_id);
     SwVal result = sw_optional_none(p, type, line);

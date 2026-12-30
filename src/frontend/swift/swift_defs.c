@@ -1326,8 +1326,11 @@ static void sw_parse_enum_def(SwiftParser *p, int local) {
             en->double_raw = 1;
             sw_next(&p->lex);
         }
-        else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Int")) {
+        else if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "Int") ||
+                 !strcmp(p->lex.t.text, "UInt8") || !strcmp(p->lex.t.text, "UInt16") ||
+                 !strcmp(p->lex.t.text, "UInt32"))) {
             en->integer_raw = 1;
+            en->raw_integer_type = sw_named_type(p, p->lex.t.text);
             sw_next(&p->lex);
         }
         if ((!en->string_raw && !en->double_raw && !en->integer_raw) || sw_accept_sym(p, ","))
@@ -1445,6 +1448,9 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
                     if (previous == INT64_MAX) sw_die(cline, "enum raw value overflows Int");
                     ec->raw_bits = previous + 1;
                 }
+                if (en->raw_integer_type != SW_TYPE_INT &&
+                    (ec->raw_bits < 0 || ec->raw_bits > sw_integer_bound(p, en->raw_integer_type, 1)))
+                    sw_die(cline, "enum raw value out of range");
                 for (int i = 0; i < en->ncases; i++)
                     if (ec->raw_bits == en->cases[i].raw_bits) sw_die(cline, "duplicate enum raw value");
             } else if (en->double_raw) {
