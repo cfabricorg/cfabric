@@ -217,6 +217,12 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_HTTP_RESPONSE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URLResponse"))
         return sw_type_intern(p, SW_T_URL_RESPONSE, 0, 0);
+    if (p->imports_coretext && !strcmp(name, "CTFontTableTag"))
+        return sw_type_intern(p, SW_T_UINT32, 0, 0);
+    if (p->imports_graphics && !strcmp(name, "CGGlyph"))
+        return sw_type_intern(p, SW_T_UINT16, 0, 0);
+    if (p->imports_coretext && !strcmp(name, "CFArray"))
+        return sw_type_intern(p, SW_T_CF_ARRAY, 0, 0);
     if (p->imports_corevideo && !strcmp(name, "CVDisplayLink"))
         return sw_type_intern(p, SW_T_CV_DISPLAY_LINK, 0, 0);
     if (p->imports_corevideo && !strcmp(name, "CVReturn"))
@@ -1819,6 +1825,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
     else if (ty->kind == SW_T_NS_REGEX) snprintf(out, cap, "NSRegularExpression");
     else if (ty->kind == SW_T_FILE_MANAGER) snprintf(out, cap, "FileManager");
+    else if (ty->kind == SW_T_CF_ARRAY) snprintf(out, cap, "CFArray");
     else if (ty->kind == SW_T_CV_DISPLAY_LINK) snprintf(out, cap, "CVDisplayLink");
     else if (ty->kind == SW_T_NS_COLOR) snprintf(out, cap, "NSColor");
     else if (ty->kind == SW_T_NS_FONT) snprintf(out, cap, "NSFont");

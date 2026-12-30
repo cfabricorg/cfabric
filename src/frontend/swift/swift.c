@@ -258,7 +258,7 @@ void sw_compile_unit(const char *source, const char *path) {
     p.json_date_strategy = p.imports_foundation && strstr(source, "dateEncodingStrategy");
     if (p.imports_foundation && (strstr(source, "Locale") || strstr(source, "DateFormatter") || strstr(source, "Calendar") || strstr(source, "NSRegularExpression") || strstr(source, "NSMutableString") || strstr(source, "enumerator") || strstr(source, "URLComponents") || strstr(source, "URLSession") || strstr(source, "URLRequest") || strstr(source, "URLResponse") || strstr(source, "FileHandle") || strstr(source, "Process") || strstr(source, "Pipe") || strstr(source, "Dispatch"))) p.has_deinit = 1;
     /* Uniqueness queries need counts even for classes without deinitializers. */
-    if (p.imports_notifications || p.imports_corevideo) p.has_deinit = 1;
+    if (p.imports_notifications || p.imports_corevideo || p.imports_coretext) p.has_deinit = 1;
     p.readability_used = p.imports_foundation && cf_target_darwin() && strstr(source, "readabilityHandler");
     p.weak_captures |= p.readability_used && strstr(source, "weak");
     if (p.track_uniqueness && !sw_func(&p, "isKnownUniquelyReferenced")) p.has_deinit = 1;

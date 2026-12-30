@@ -3650,6 +3650,20 @@ static SwVal sw_process_member(SwiftParser *p, SwVal task, const char *field, in
 }
 
 
+/* Only for framework functions using integer and pointer registers. */
+static SwVal sw_framework_call(SwiftParser *p, const char *path, const char *name,
+                               uint16_t *args, int count, int line) {
+    uint16_t open[] = {sw_url_cstring(path), sw_const(1)};
+    uint16_t lib = sw_call_import(p, cf_objc_extern("dlopen", '@', "*i"), open, 2);
+    sw_require_objc(lib, line);
+    uint16_t lookup[] = {lib, sw_url_cstring(name)};
+    uint16_t fn = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
+    sw_require_objc(fn, line);
+    SwVal result = sw_call_target(p, 0, fn, args, count, SW_TYPE_INT, NULL, 0, line);
+    sw_call_import(p, cf_objc_extern("dlclose", 'i', "@"), &lib, 1);
+    return result;
+}
+
 static SwVal sw_register_fonts(SwiftParser *p, int line) {
     sw_next(&p->lex);
     sw_expect_sym(p, "(");
@@ -3661,15 +3675,9 @@ static SwVal sw_register_fonts(SwiftParser *p, int line) {
     sw_expect_word(p, "nil");
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t open[] = {sw_url_cstring("/System/Library/Frameworks/CoreText.framework/CoreText"), sw_const(1)};
-    uint16_t lib = sw_call_import(p, cf_objc_extern("dlopen", '@', "*i"), open, 2);
-    sw_require_objc(lib, line);
-    uint16_t lookup[] = {lib, sw_url_cstring("CTFontManagerRegisterFontsForURL")};
-    uint16_t fn = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
-    sw_require_objc(fn, line);
     uint16_t args[] = {sw_foundation_url(p, url, line), sw_const(1), sw_const(0)};
-    SwVal result = sw_call_target(p, 0, fn, args, 3, SW_TYPE_INT, NULL, 0, line);
-    sw_call_import(p, cf_objc_extern("dlclose", 'i', "@"), &lib, 1);
+    SwVal result = sw_framework_call(p, "/System/Library/Frameworks/CoreText.framework/CoreText",
+                                     "CTFontManagerRegisterFontsForURL", args, 3, line);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result.w[0], 1, true)}};
 }
@@ -3707,6 +3715,63 @@ static SwVal sw_main_bundle(SwiftParser *p, int line) {
     return result;
 }
 
+static SwVal sw_font_table_query(SwiftParser *p, const char *name, int line) {
+    int traits = !strcmp(name, "CTFontGetSymbolicTraits");
+    int has = !strcmp(name, "CTFontHasTable");
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    uint16_t args[2] = {sw_convert(p, sw_expr(p, 1), sw_named_type(p, "CTFont"), line).w[0]};
+    if (!traits) {
+        sw_expect_sym(p, ",");
+        if (has) args[1] = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "CTFontTableTag"), line).w[0];
+        else {
+            sw_expect_sym(p, "[");
+            sw_expect_sym(p, "]");
+            args[1] = sw_const(0);
+        }
+    }
+    sw_expect_sym(p, ")");
+    uint16_t raw = sw_framework_call(p, "/System/Library/Frameworks/CoreText.framework/CoreText",
+                                     name, args, traits ? 1 : 2, line).w[0];
+    if (traits) {
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "contains");
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "traitColorGlyphs");
+        sw_expect_sym(p, ")");
+        raw = sw_node(OP_AND, FLAG_PURE, 0, raw, sw_const(1 << 13), WIRE_NONE, 0);
+    }
+    if (has) raw = sw_actor_norm(raw, 8, true);
+    uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, raw, sw_const(0), WIRE_NONE, 0);
+    if (traits || has) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {valid}};
+    int array = sw_named_type(p, "CFArray");
+    SwVal result = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, array), .n = 2, .w = {valid, raw}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_cf_array_query(SwiftParser *p, int index, int line) {
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    SwVal array = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "CFArray"), line);
+    uint16_t count = sw_call_import(p, cf_objc_extern("CFArrayGetCount", 'q', "@"), array.w, 1);
+    if (!index) {
+        sw_expect_sym(p, ")");
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {count}};
+    }
+    sw_expect_sym(p, ",");
+    SwVal offset = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+    sw_expect_sym(p, ")");
+    sw_index_check(sw_compare(CC_GE, offset.w[0], sw_const(0)), line);
+    sw_index_check(sw_compare(CC_LT, offset.w[0], count), line);
+    uint16_t args[] = {array.w[0], offset.w[0]};
+    uint16_t raw = sw_call_import(p, cf_objc_extern("CFArrayGetValueAtIndex", '*', "@q"), args, 2);
+    int ptr = sw_type_intern(p, SW_T_RAW_POINTER, 0, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, ptr), .n = 2,
+                   .w = {sw_compare(CC_NE, raw, sw_const(0)), raw}};
+}
+
 /* CVDisplayLink is a bridged, reference-counted Core Foundation object.
  * The create calls transfer their +1 result to the caller's optional slot. */
 static SwVal sw_display_link(SwiftParser *p, const char *name, int line) {
@@ -3742,14 +3807,8 @@ static SwVal sw_display_link(SwiftParser *p, const char *name, int line) {
         sw_node(OP_MEM_ST, 0, MEM_I64, buffer, WIRE_NONE, sw_const(0), 0);
     }
     sw_expect_sym(p, ")");
-    uint16_t open[] = {sw_url_cstring("/System/Library/Frameworks/CoreVideo.framework/CoreVideo"), sw_const(1)};
-    uint16_t lib = sw_call_import(p, cf_objc_extern("dlopen", '@', "*i"), open, 2);
-    sw_require_objc(lib, line);
-    uint16_t lookup[] = {lib, sw_url_cstring(name)};
-    uint16_t fn = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
-    sw_require_objc(fn, line);
-    SwVal result = sw_call_target(p, 0, fn, args, count, SW_TYPE_INT, NULL, 0, line);
-    sw_call_import(p, cf_objc_extern("dlclose", 'i', "@"), &lib, 1);
+    SwVal result = sw_framework_call(p, "/System/Library/Frameworks/CoreVideo.framework/CoreVideo",
+                                     name, args, count, line);
     if (out) {
         uint16_t object = sw_node(OP_MEM_LD, 0, MEM_I64, buffer, WIRE_NONE, WIRE_NONE, 0);
         uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, object, sw_const(0), WIRE_NONE, 0);

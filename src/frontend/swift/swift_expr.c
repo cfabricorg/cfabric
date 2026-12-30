@@ -1,6 +1,7 @@
 #include "swift_internal.h"
 static void sw_capture_writeback(SwCaptureUpdates *updates);
 static void sw_index_check(uint16_t valid, int line);
+static uint16_t sw_compare(uint8_t cc, uint16_t a, uint16_t b);
 #include "swift_objc.inc"
 
 
@@ -4857,6 +4858,21 @@ SwVal sw_primary(SwiftParser *p) {
             sw_extern_call(p, "exit", (CType){.base = TY_VOID}, code.w, 1, &status, line);
             return sw_void_value();
         }
+        if (p->imports_coretext && !sw_find_var(p, tok.text) && !sw_func(p, tok.text)) {
+            if (!strcmp(tok.text, "CTFontCopyAvailableTables") || !strcmp(tok.text, "CTFontGetSymbolicTraits") ||
+                !strcmp(tok.text, "CTFontHasTable")) return sw_font_table_query(p, tok.text, line);
+            if (!strcmp(tok.text, "CFArrayGetCount") || !strcmp(tok.text, "CFArrayGetValueAtIndex"))
+                return sw_cf_array_query(p, !strcmp(tok.text, "CFArrayGetValueAtIndex"), line);
+            static const struct { const char *name; uint32_t bits; } tags[] = {
+                {"kCTFontTableSbix", 0x73626978}, {"kCTFontTableCBDT", 0x43424454},
+                {"kCTFontTableCOLR", 0x434f4c52}, {"kCTFontTableSVG", 0x53564720}
+            };
+            for (unsigned i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+                if (strcmp(tok.text, tags[i].name)) continue;
+                sw_next(&p->lex);
+                return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(tags[i].bits)}};
+            }
+        }
         if (p->imports_corevideo && !(g_cf.cli_flags & CLI_VERILOG) &&
             (!strncmp(tok.text, "CVDisplayLink", 13) || !strcmp(tok.text, "kCVReturnSuccess") ||
              !strcmp(tok.text, "kCVReturnError")) && !sw_func(p, tok.text) && !sw_find_var(p, tok.text))
@@ -5507,6 +5523,21 @@ SwVal sw_primary(SwiftParser *p) {
             return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2,
                            .w = {present, bits.w[0]}};
         }
+        if (!strcmp(tok.text, "UInt") && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_ID && !strcmp(look.t.text, "bitPattern")) {
+                p->lex = look;
+                sw_foundation_label(p, "bitPattern");
+                SwVal ptr = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+                int optional = sw_is_optional(p, ptr.type);
+                int inner = optional ? p->types[ptr.type].inner : ptr.type;
+                if (inner < 0 || (p->types[inner].kind != SW_T_RAW_POINTER && p->types[inner].kind != SW_T_C_POINTER))
+                    sw_die(line, "UInt(bitPattern:) requires a pointer");
+                return (SwVal){.type = sw_type_intern(p, SW_T_UINT64, 0, 0), .n = 1, .w = {ptr.w[optional]}};
+            }
+        }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(") && !sw_find_var(p, tok.text)) {
             int concrete = sw_active_type(p, tok.text);
             if (concrete == SW_TYPE_INT || sw_fixed_integer(p, concrete))
@@ -5561,7 +5592,10 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_die(line, "UInt64 requires an integer");
             return (SwVal){.type = sw_type_intern(p, SW_T_UINT64, 0, 0), .n = 1, .w = {arg.w[0]}};
         }
-        if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt16") || !strcmp(tok.text, "UInt32") || (p->imports_power &&
+        if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt16") || !strcmp(tok.text, "UInt32") ||
+             (p->imports_coretext && !strcmp(tok.text, "CTFontTableTag")) ||
+             (p->imports_graphics && (!strcmp(tok.text, "CGGlyph") || !strcmp(tok.text, "CGDirectDisplayID"))) ||
+             (p->imports_power &&
              (!strcmp(tok.text, "IOPMAssertionID") || !strcmp(tok.text, "IOPMAssertionLevel")))) &&
             sw_accept_sym(p, "(")) {
             if (!strcmp(tok.text, "UInt8") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "ascii")) {

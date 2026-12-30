@@ -4972,6 +4972,20 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
             assert output.splitlines() == ["NSFont", "true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
+        tables = r"""
+import AppKit
+import CoreText
+let font = NSFont.systemFont(ofSize: 13) as CTFont
+let formats: Set<CTFontTableTag> = [CTFontTableTag(kCTFontTableSbix), CTFontTableTag(kCTFontTableSVG)]
+print(formats.contains(0x73626978), formats.contains(0x53564720))
+if let tags = CTFontCopyAvailableTables(font, []) {
+    let first = CTFontTableTag(UInt(bitPattern: CFArrayGetValueAtIndex(tags, 0)))
+    print(CFArrayGetCount(tags) > 0, CTFontHasTable(font, first))
+}
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", tables)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=15) == "true true\ntrue true\n"
         clock = r"""
 import Foundation
 final class Clock {
