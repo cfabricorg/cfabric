@@ -1676,6 +1676,17 @@ print(item.status)
     assert r.returncode != 0 and "setter for 'status' is private" in r.stderr, r.stderr
 
 def check_class_enum():
+    source = """enum Cascade {
+    private nonisolated(unsafe) static let base = 41
+    static func value() -> Int { base + 1 }
+}
+print(Cascade.value())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("static let", "static var"))
+    assert r.returncode != 0 and "requires a static constant" in r.stderr, r.stderr
+
     source = """enum Alpha: Double { case full = 1, dark = 0.75, low = -0.5 }
 let a = Alpha.dark
 print(a.rawValue == 0.75, Alpha.full.rawValue == 1.0, Alpha.low.rawValue == -0.5)

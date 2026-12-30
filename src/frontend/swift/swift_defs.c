@@ -688,6 +688,20 @@ static int sw_static_map_suffix(SwiftParser *p) {
 }
 
 static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
+    /* An explicit concurrency opt-out on a constant does not change its
+     * storage. Never apply it to a mutable variable or a function. */
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated") &&
+        (sw_is_enum(p, owner) || sw_is_struct(p, owner))) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        sw_expect_word(p, "unsafe");
+        sw_expect_sym(p, ")");
+        SwLexer start = p->lex;
+        sw_expect_word(p, "static");
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "let"))
+            sw_die(p->lex.t.line, "nonisolated(unsafe) requires a static constant in this subset");
+        p->lex = start;
+    }
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
         SwLexer look = p->lex;
         sw_next(&look);
