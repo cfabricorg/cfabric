@@ -436,6 +436,16 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
                    "  shfl.sync.%s.b32 %%t0, %%t0, %%t1, 31, 0xffffffff;\n",
                    args[0], args[1], !strcmp(name, "shuffle_down") ? "down" :
                    !strcmp(name, "shuffle_index") ? "idx" : "bfly");
+    } else if (count == 1 && (!strcmp(name, "sum4") || !strcmp(name, "sum8") || !strcmp(name, "sum16"))) {
+        /* Adjacent groups can finish on different iterations. Only name
+         * lanes in this row, including when the final warp has idle groups. */
+        unsigned width = !strcmp(name, "sum4") ? 4 : !strcmp(name, "sum8") ? 8 : 16;
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  mov.u32 %%t2, %%laneid;\n"
+                   "  and.b32 %%t2, %%t2, %u;\n  shl.b32 %%t3, %u, %%t2;\n",
+                   args[0], 32-width, (1u << width)-1);
+        for (unsigned delta = width/2; delta; delta >>= 1)
+            gpu_printf("  shfl.sync.bfly.b32 %%t1, %%t0, %u, 31, %%t3;\n"
+                       "  add.rn.f32 %%t0, %%t0, %%t1;\n", delta);
     } else if (count == 1 && (!strcmp(name, "warp_sum") || !strcmp(name, "warp_max"))) {
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n", args[0]);
         for (unsigned mask = 16; mask; mask >>= 1)

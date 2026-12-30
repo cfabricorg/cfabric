@@ -389,6 +389,16 @@ static void fold_update(Parser *p, const char *op, Expr *operand, int id) {
 }
 
 /* Reduce over flat storage without materializing the promoted expression. */
+static const char *group_sum(Parser *p) {
+    if (p->metal) return "simd_sum";
+    switch (p->options->row_lanes) {
+    case 4: return "cf_cuda_sum4";
+    case 8: return "cf_cuda_sum8";
+    case 16: return "cf_cuda_sum16";
+    default: return "cf_cuda_warp_sum";
+    }
+}
+
 static void reduction(Parser *p, Expr *e, int id, bool warp) {
     const char *op = e->token.text;
     bool sum = !strcmp(op, "+");
@@ -432,8 +442,8 @@ static void reduction(Parser *p, Expr *e, int id, bool warp) {
     p->reduce_id = 0;
     emit(p, ";\n}\n");
     if (specialized) emit(p, "}\n");
-    if (warp) emit(p, "if (ch_width == 32) v%d = %s(v%d);\n", id,
-                   p->metal ? "simd_sum" : "cf_cuda_warp_sum", id);
+    if (warp) emit(p, "if (ch_width > 1) v%d = %s(v%d);\n", id,
+                   group_sum(p), id);
 }
 
 static void expr(Parser *p, Expr *e) {
@@ -885,9 +895,9 @@ static Stmt *simd_sum_group(Parser *p, Stmt *first) {
         expr(p, s->value->left);
         emit(p, ";\n");
     }
-    emit(p, "}\nif (ch_width == 32) {\n");
+    emit(p, "}\nif (ch_width > 1) {\n");
     for (Stmt *s = first; s != last->next; s = s->next)
-        emit(p, "v%d = %s(v%d);\n", s->symbol->id, p->metal ? "simd_sum" : "cf_cuda_warp_sum", s->symbol->id);
+        emit(p, "v%d = %s(v%d);\n", s->symbol->id, group_sum(p), s->symbol->id);
     emit(p, "}\n");
     return last;
 }
@@ -1343,6 +1353,8 @@ static void shared_grid(Parser *p, Stmt *loop) {
     emit(p, "; }\ncf_cuda_barrier();\nif (step >= ch_end-base) break; base += step; }\n");
 }
 
+static Stmt *simd_store(Stmt *loop);
+
 static Stmt *grid_function(Parser *p) {
     if (!cf_target_gpu() || !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)) return NULL;
     if (g_cf.cli_flags & (CLI_GPU_PERSIST | CLI_GPU_RUN))
@@ -1363,6 +1375,9 @@ static Stmt *grid_function(Parser *p) {
     if (loop && loop->kind == DECL && loop->domain && !loop->symbol->type && loop->next &&
         loop->next->kind == FOR_STMT && loop->next->domain == loop->domain) loop = loop->next;
     fuse_grid_stages(p, loop);
+    if (p->options->row_lanes && (!loop || loop->kind != FOR_STMT || loop->domain ||
+        loop->iterations || !loop->body || !simd_store(loop)))
+        ch_error(p, entry->token, "--gpu-row-lanes requires a row reduction");
     if (loop && (loop->block_size || loop->iterations)) {
         if (g_cf.target_arch != ARCH_CUDA)
             ch_error(p, loop->token, "GPU loop attributes currently require CUDA");
@@ -1582,8 +1597,13 @@ static void grid_loop(Parser *p, Stmt *loop) {
             }
             emit(p, ")");
         }
-        emit(p, ") {\nch_width = 32; ch_lane = cf_cuda_lane();\n"
-                "ch_step >>= 5; v%d >>= 5;\n}\n", iv);
+        unsigned lanes = p->options->row_lanes;
+        if (lanes) {
+            unsigned shift = lanes == 4 ? 2 : lanes == 8 ? 3 : 4;
+            emit(p, ") {\nch_width = %u; ch_lane = cf_cuda_lane() & %u;\n"
+                    "ch_step >>= %u; v%d >>= %u;\n}\n", lanes, lanes-1, shift, iv, shift);
+        } else emit(p, ") {\nch_width = 32; ch_lane = cf_cuda_lane();\n"
+                       "ch_step >>= 5; v%d >>= 5;\n}\n", iv);
     }
     emit(p, "while (v%d < ch_end) {\n", iv);
     lower_statements(p, loop->body, warp_store);
@@ -1630,6 +1650,8 @@ void ch_lower(Parser *p) {
                 "extern void cf_cuda_barrier(void); "
                 "extern unsigned cf_cuda_block_size(void); extern unsigned cf_cuda_lane(void); "
                 "extern float cf_cuda_warp_sum(float);\n");
+    if (grid && p->options->row_lanes)
+        emit(p, "extern float %s(float);\n", group_sum(p));
     if (grid && g_cf.gpu_tensor_cores)
         emit(p, "extern void cf_cuda_mma_zero(void); extern float cf_cuda_mma_read(unsigned);\n"
                 "extern unsigned long long cf_cuda_load_f32x2(const float *);\n"

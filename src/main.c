@@ -407,6 +407,7 @@ static void print_usage(void) {
         "  --gpu-inline-args       Pass void CUDA kernel arguments as a by-value slot array\n"
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
 #if CF_FRONTEND_CHAPEL
+        "  --gpu-row-lanes=4|8|16  Select a Chapel CUDA reduction subgroup\n"
         "  --gpu-schedule=auto|thread|warp  Select a Chapel CUDA row reduction schedule\n"
         "  --gpu-tune              Benchmark a Chapel CUDA projection (off by default)\n"
         "  --gpu-rows=N --gpu-cols=N  Set the projection shape for --gpu-tune\n"
@@ -658,6 +659,13 @@ static int chapel_option(int argc, char **argv, int i, ChapelOptions *options) {
             options->argc = argc;
             options->argv = argv;
         }
+        return 1;
+    }
+    if (!strncmp(arg, "--gpu-row-lanes=", 16)) {
+        const char *value = arg + 16;
+        if (strcmp(value, "4") && strcmp(value, "8") && strcmp(value, "16"))
+            cf_die(0, "--gpu-row-lanes expects 4, 8 or 16");
+        if (options) options->row_lanes = (unsigned)atoi(value);
         return 1;
     }
     if (!strncmp(arg, "--gpu-schedule=", 15)) {
@@ -6421,6 +6429,10 @@ static int run_cli(int argc, char **argv) {
 #endif
 #if CF_FRONTEND_CHAPEL
     ChapelProfile profile = {0};
+    if (chapel_options.row_lanes && (lang != CF_LANG_CHAPEL || g_cf.target_arch != ARCH_CUDA ||
+        !(g_cf.cli_flags & CLI_GPU_AUTOLOOP) || ch_tune.requested || chapel_options.profile_path ||
+        chapel_options.schedule || g_cf.gpu_tensor_cores || (g_cf.cli_flags & CLI_GPU_PERSIST)))
+        cf_die(0, "--gpu-row-lanes requires a standalone Chapel CUDA grid without other schedules");
     if (ch_tune.requested) {
         if (!ch_tune.enabled) cf_die(0, "GPU tuning options require --gpu-tune");
         if (cf_safe_enabled()) cf_die(0, "--safe: --gpu-tune executes GPU code and is unavailable");

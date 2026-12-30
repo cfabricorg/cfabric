@@ -16,6 +16,7 @@ typedef struct {
     const char *dirs[CH_MAX_DIRS];
     int dir_count;
     ChapelSchedule schedule;
+    unsigned row_lanes;
     const char *cache_dir;
     const char *profile_path;
     unsigned profile_threads;

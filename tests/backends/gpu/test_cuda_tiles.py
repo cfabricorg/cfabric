@@ -646,6 +646,19 @@ def chapel_formats(tmp, gpu):
 
 
 def chapel_schedule(tmp, gpu):
+    for lanes in (4, 8, 16):
+        ptx = compile_ptx(tmp/'group.ptx', ROOT/'examples/chapel/project.chpl',
+                          '--gpu-auto-loop', f'--gpu-row-lanes={lanes}')
+        assert ptx.count('shfl.sync.bfly.b32') == lanes.bit_length()-1
+        assert f'shl.b32 %t3, {(1 << lanes)-1}, %t2;' in ptx
+        if gpu:
+            rows, cols = 139, 37
+            x = (C.c_float * cols)(*range(cols))
+            w = (C.c_float * (rows*cols))(*(i//cols+1 for i in range(rows*cols)))
+            for threads in (64, 63):
+                y = (C.c_float * rows)()
+                gpu.run(ptx, [x, w, y], [(0, 0), (1, 0), (2, 0), rows, cols], 1, threads)
+                assert list(y) == [sum(range(cols))*(i+1) for i in range(rows)]
     # FP32 serial addition loses the first unit, while the warp tree
     # cancels the two large terms before adding the two units together.
     rows = 139
