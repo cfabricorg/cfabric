@@ -93,6 +93,35 @@ Details, flags, stdin handling and DWARF debugging:
   [`docs/cfdoc.md`](docs/cfdoc.md)
 - **`cfabric lsp`** — stdio language server: [`docs/lsp.md`](docs/lsp.md)
 
+## CFPerl grep benchmarks
+
+[CFgrep](examples/cfperl/grep.pl), bgrep and ripgrep count matching lines in
+the same 165 MiB file with an eight-worker limit. Times are median wall
+milliseconds over nine warm runs. Lower is better. Every count is checked.
+In the patterns, `␠` marks a trailing space.
+
+Run `make bench-cfperl-readme` to [add or refresh a machine](doc/cfperl-benchmarks.md).
+
+<!-- CFPERL-BENCH:BEGIN -->
+
+### Apple M1 Max · Darwin arm64 · [apple-m1-max-darwin-arm64](bench/cfperl-results/apple-m1-max-darwin-arm64.json)
+
+2026-12-30 · CFabric `a6c249ca7` · bgrep 0.1.9 · ripgrep 16.0.0 · **High system load**
+
+| Count pattern | CFgrep | bgrep | ripgrep |
+| --- | ---: | ---: | ---: |
+| `return` | **15.12** | 17.11 | 51.42 |
+| `^static␠` | **12.41** | 21.30 | 45.62 |
+| `^static (inline )?[a-z_]+` | **13.08** | 23.15 | 47.57 |
+| `^(static\|extern)␠` | **12.94** | 16.21 | 65.68 |
+| `(return\|break\|continue)[ ;]` | **17.77** | 21.30 | 88.99 |
+| `(static\|extern) [a-z]+` | **14.02** | 15.95 | 67.22 |
+| `(return\|continue)[ ;]` | **15.98** | 19.97 | 81.59 |
+| `(TODO\|FIXME)[: ]` | 11.73 | **11.46** | 52.28 |
+| `[a-z]+->[a-z]+` | 40.93 | **37.40** | 149.81 |
+
+<!-- CFPERL-BENCH:END -->
+
 ## Documentation map
 
 | Area | Read |
