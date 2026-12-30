@@ -1475,6 +1475,24 @@ static V count_flanked(CfReShift *plan, const char *p, const char *end, Collecto
     }
     return hits;
 }
+/* Only complete records enter this matcher. The gap cannot cross LF.
+ * Resume the DFA after the first literal, retaining overlapping retries. */
+static int match_gap(CfReDfa *d, CfReShift *plan, const char *p, const char *end) {
+    unsigned state = d->initial;
+    while (p < end) {
+        state = d->next[(state << 8) + (unsigned char)*p++];
+        if (state >= 128) return 1;
+        if (plan->loop[state]) {
+            p = find_probed(p, end-p, (const char *)plan->gap_key, plan->gap_len,
+                            plan->gap_a, plan->gap_b);
+            if (!p) return 0;
+            state = plan->gap_after;
+            if (state >= 128) return 1;
+            p += plan->gap_len;
+        }
+    }
+    return 0;
+}
 /* Search complete blocks for mandatory bytes, then verify the candidate
  * record with the full matcher. No key contains a record separator. */
 static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const char *end,
@@ -1485,8 +1503,9 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
     size_t len = plan->key_len;
     int prefix = filter ? filter->offset != 255 && !cache->d->anchored : plan->key_prefix;
     size_t off = filter && prefix ? filter->offset : 0;
+    size_t back = filter ? 0 : plan->key_back;
 ) "#ifndef MPL_VECTOR_SEARCH\n" MPL_C(
-    if (MPL_WORD_SEARCH && plan->pairs) prefix = 0;
+    if (plan->pairs) prefix = back = 0;
 ) "#endif\n" MPL_C(
     while (p < end) {
         const char *hit =
@@ -1518,11 +1537,13 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
         }
         /* No match can start before the first mandatory prefix.
          * Recover the full record only if it will be printed. */
-        const char *start = prefix ? hit : line_start(p, hit);
-        if (match_span(cache, start, next)) {
+        const char *start = hit;
+        if (back) start = (size_t)(hit-p) < back ? p : hit-back;
+        else if (!prefix) start = line_start(p, hit);
+        if (plan->gap_len ? match_gap(cache->d, plan, start, next) : match_span(cache, start, next)) {
             hits++;
             if (out) {
-                const char *record = prefix ? line_start(p, hit) : start;
+                const char *record = prefix || back ? line_start(p, hit) : start;
                 out->save(out->array, record, next-record);
             }
         }

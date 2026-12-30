@@ -257,6 +257,8 @@ typedef struct {
     uint32_t mask[256], starts, ends;
     unsigned key_len, probe_a, probe_b;
     bool key_prefix, pair_tail;
+    uint8_t key_back, gap_len, gap_after, gap_key[8];
+    unsigned gap_a, gap_b;
     unsigned char pair_offset, pair_byte;
     unsigned char key[8];
     unsigned pairs;
@@ -518,6 +520,10 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
     uint64_t literals = fixed;
     unsigned char run[8];
     bool prefix = false;
+    /* A leading class (even X+) needs only its final byte before
+     * the literal in an unanchored search. */
+    bool leading = unanchored && seq.first == 1 && (seq.required & 1) &&
+                   (r->follow[0] & ~UINT64_C(1)) == 2 && !(r->bytes[10] & 1);
     unsigned len = 0, start = 0;
     uint64_t next = 0;
     for (; fixed; fixed &= fixed-1) {
@@ -530,10 +536,13 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
         unsigned c = 0;
         while (!(r->bytes[c] & bit)) c++;
         if (len < sizeof(run)) run[len++] = c;
-        if (len > out->key_len) {
+        /* Prefer a substantial start probe to a longer interior
+         * key that would require recovering the whole record. */
+        if (len > out->key_len && !(start > 1 && out->key_back && out->key_len >= 4)) {
             memcpy(out->key, run, len);
             out->key_len = len;
             out->key_prefix = prefix;
+            out->key_back = leading && start == 1;
         }
         next = r->follow[__builtin_ctzll(bit)];
         /* A field label can be common while its value is selective.
@@ -561,6 +570,7 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
                     for (unsigned j = 1; j < len; j++)
                         if (cf_re_byte_weight(run[j]) < cf_re_byte_weight(run[probe])) probe = j;
                 }
+                out->key_back = leading && start == 1 ? probe+1 : 0;
                 out->pair_offset = __builtin_ctzll(bit) - start - probe;
                 out->pair_byte = run[probe];
                 /* Two more required positions can rule out short
@@ -660,6 +670,53 @@ static inline void cf_re_plan_last(CfReShift *out, const CfReDfa *d,
     for (unsigned c = 0; c < 256; c++) out->last[c] = decision[d->classes[c]];
 }
 
+/* At a dot-star followed by a mandatory literal, an active loop
+ * can consume any intervening non-LF bytes. Require a single entry
+ * into the suffix and no earlier accepting position. Once the loop
+ * is live and no suffix is in progress, all earlier paths are
+ * redundant: every possible finish can start from the loop. */
+static inline void cf_re_gap(CfReShift *out, const CfReParser *r, CfReSequence seq,
+                             const uint64_t *states, const CfReDfa *d) {
+    uint64_t any = ~r->bytes[10];
+    for (unsigned c = 0; any && c < 256; c++)
+        if (c != 10) any &= r->bytes[c];
+    for (; any; any &= any-1) {
+        uint64_t dot = any & -any, first = dot << 1;
+        if (!(first & seq.required) || r->follow[__builtin_ctzll(dot)] != (dot | first)) continue;
+        uint64_t early = first-1, exits = seq.first;
+        if (seq.last & early) continue;
+        for (uint64_t b = early; b; b &= b-1) exits |= r->follow[__builtin_ctzll(b)];
+        if (exits & ~(early | first)) continue;
+        unsigned n = 0;
+        for (uint64_t b = first; n < sizeof(out->gap_key) && (b & seq.required); b <<= 1) {
+            unsigned c = 0;
+            while (c < 256 && !(r->bytes[c] & b)) c++;
+            if (c == 256 || c == 10) break;
+            unsigned j = c+1;
+            while (j < 256 && !(r->bytes[j] & b)) j++;
+            if (j != 256) break;
+            out->gap_key[n++] = c;
+            if ((seq.last & b) || r->follow[__builtin_ctzll(b)] != (b << 1)) break;
+        }
+        if (n < 2) continue;
+        unsigned state = 0;
+        for (unsigned i = 0; i < d->count; i++) {
+            out->loop[i] = (states[i] & (dot | first)) == (dot | first) &&
+                           !(states[i] & ~(early | first));
+            if (out->loop[i]) state = i;
+        }
+        if (!state) continue;
+        /* All marked states recognize the same remaining language.
+         * Precompute the transition across the verified bytes once. */
+        for (unsigned i = 0; i < n && state < 128; i++)
+            state = d->next[state*d->width + d->classes[out->gap_key[i]]];
+        out->gap_after = state;
+        out->gap_len = n;
+        cf_re_probe(out->gap_key, n, &out->gap_a, &out->gap_b);
+        return;
+    }
+}
+
 /* State zero is dead. Bit 7 marks accepting states. Each column represents
  * bytes that match precisely the same set of positions. Pass NULL for d to
  * check syntax before the caller knows the search mode. */
@@ -699,6 +756,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->starts = 0;
         shift->key_len = 0;
         shift->key_prefix = false;
+        shift->key_back = shift->gap_len = 0;
         shift->pair_tail = false;
         shift->pair_offset = 0;
         shift->pairs = 0;
@@ -791,6 +849,8 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
             d->next[s * d->width + k] = t | ((next & accept) ? 128 : 0);
         }
     }
+    if (shift && !d->anchored && !d->end && shift->key_len >= 2 && !r.bytes[10])
+        cf_re_gap(shift, &r, seq, states, d);
     if (shift && d->anchored && d->end && !r.bytes[10])
         cf_re_plan_last(shift, d, &r, states);
     if (shift && shift->key_len && !d->anchored && !d->end &&
