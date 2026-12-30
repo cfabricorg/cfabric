@@ -1364,6 +1364,20 @@ static bool match_product_range(uint32_t s, uint32_t e, CfStr iv_name,
            rre == rrs + 4 && tok_is_arr_iv(rrs, iv_name, b_name);
 }
 
+/* Predicated reductions require an explicit destination. Never enable
+ * them through a host probe or in a JIT that could execute locally. */
+static bool predicated_dot_target(void) {
+    if (!(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_HOSTED_EXE))) return false;
+    if (g_cf.target_arch == ARCH_X64) {
+        const char *cpu = cf_safe_getenv("CF_X64_CPU");
+        return cpu && !strcmp(cpu, "v4") && !cf_safe_getenv("CF_X64_NO_AVX") &&
+               !cf_safe_getenv("CF_X64_NO_FMA");
+    }
+    if (g_cf.target_arch != ARCH_ARM64) return false;
+    const char *cpu = cf_safe_getenv("CF_ARM64_CPU");
+    return cpu && (!strcmp(cpu, "sve") || !strcmp(cpu, "sve2"));
+}
+
 /* Four independent FP32 dots share one input load per vector. Only the
  * reduction locals are modified, so read-only streams may overlap. */
 static bool four_dots(uint32_t start, uint32_t end, uint32_t body, CfStr name,
@@ -2384,6 +2398,25 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     ok_red = true;
 
                 if (ok_red) {
+                    if (is_dot && a_arr.base_ty == TY_F32 && y.arr.base_ty == TY_F32 &&
+                        !bound_is_const && bound_loc->type.base == TY_I32 && iv_loc->type.base == TY_I64 &&
+                        predicated_dot_target()) {
+                        uint32_t done = alloc_label();
+                        uint16_t pos = read_flop(iv_loc->slot), stop = read_flop(bound_loc->slot);
+                        uint16_t ok = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, pos, stop, WIRE_NONE, 0);
+                        flush_dirty_flops();
+                        emit_node(OP_BRZ, 0, 0, ok, WIRE_NONE, WIRE_NONE, done);
+                        uint16_t bytes = emit_simd_scaled_iv(pos, 2);
+                        uint16_t a = emit_node(OP_ADD, FLAG_PURE, 0, emit_simd_row_base(&x), bytes, WIRE_NONE, 0);
+                        uint16_t b = emit_node(OP_ADD, FLAG_PURE, 0, emit_simd_row_base(&y), bytes, WIRE_NONE, 0);
+                        uint16_t count = emit_node(OP_SUB, FLAG_PURE, 0, stop, pos, WIRE_NONE, 0);
+                        uint16_t part = emit_node(OP_DOT_F32, FLAG_FLOAT | FLAG_F32, 0, a, b, count, 0);
+                        write_flop(acc_loc->slot, emit_node(OP_FADD, FLAG_PURE | FLAG_FLOAT | FLAG_F32,
+                                   0, read_flop(acc_loc->slot), part, WIRE_NONE, 0));
+                        write_flop(iv_loc->slot, stop);
+                        emit_block_label(done);
+                        return true;
+                    }
                     /* For separate ARM64 projection streams, hide FMA latency
                      * with four chains, or eight for the smaller packed rows.
                      * Keep short fixed trips and single-buffer dots compact. */

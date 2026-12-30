@@ -204,7 +204,7 @@ static uint32_t x64_allowed_features(void) {
     }
     /* An explicit object target describes the destination, even when
      * cross-compiling. Never assume these features for a local JIT. */
-    if (cpu && !strcmp(cpu, "v3") && (g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_HOSTED_EXE)))
+    if (cpu && (!strcmp(cpu, "v3") || !strcmp(cpu, "v4")) && (g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_HOSTED_EXE)))
         allowed = X64F_AVX | X64F_FMA | X64F_BMI2 | X64F_ABM;
     else
         allowed = want ? x64_host_features() : 0;
@@ -3867,6 +3867,47 @@ static void emit_one_core_x64(IPCore *core) {
             eb(0x66); rex(false, t, 0, va); eb(0x0F); eb(add); modrm_rr(t, va);
             if (xd != t) x_movsd_rr(xd, t, false);
             store_xvec(n, xd);
+            break;
+        }
+        case OP_DOT_F32: {
+            /* Explicit v4 objects only. Both final memory operands use
+             * k1, so a row may end immediately before an unmapped page.
+             * The short jumps are local to this fixed sequence. */
+            x_mov_rr(X_RAX, load_xint(n->in0, X_RAX));
+            x_mov_rr(X_RDX, load_xint(n->in1, X_RDX));
+            x_mov_rr(X_RCX, load_xint(n->in2, X_RCX));
+            static const uint8_t dot[] = {
+                0x62,0xf1,0x7c,0x48,0x57,0xc0, /* vxorps %zmm0, %zmm0, %zmm0 */
+                0x48,0x83,0xf9,0x10, /* cmpq $0x10, %rcx */
+                0x72,0x23, /* jb masked tail */
+                0x62,0xf1,0x7c,0x48,0x10,0x08, /* vmovups (%rax), %zmm1 */
+                0x62,0xf2,0x75,0x48,0xb8,0x02, /* vfmadd231ps (%rdx), %zmm1, %zmm0 */
+                0x48,0x83,0xc0,0x40, /* addq $0x40, %rax */
+                0x48,0x83,0xc2,0x40, /* addq $0x40, %rdx */
+                0x48,0x83,0xe9,0x10, /* subq $0x10, %rcx */
+                0x48,0x83,0xf9,0x10, /* cmpq $0x10, %rcx */
+                0x73,0xe2, /* jae vector loop */
+                0x48,0x85,0xc9, /* testq %rcx, %rcx */
+                0x74,0x23, /* je horizontal sum */
+                0xc4,0xe1,0xf9,0x6e,0xd0, /* vmovq %rax, %xmm2 */
+                0xb8,0xff,0xff,0xff,0xff, /* movl $0xffffffff, %eax */
+                0xd3,0xe0, /* shll %cl, %eax */
+                0xf7,0xd0, /* notl %eax */
+                0xc5,0xf8,0x92,0xc8, /* kmovw %eax, %k1 */
+                0xc4,0xe1,0xf9,0x7e,0xd0, /* vmovq %xmm2, %rax */
+                0x62,0xf1,0x7c,0xc9,0x10,0x08, /* vmovups (%rax), %zmm1 {%k1} {z} */
+                0x62,0xf2,0x75,0x49,0xb8,0x02, /* vfmadd231ps (%rdx), %zmm1, %zmm0 {%k1} */
+                0x62,0xf3,0x7d,0x48,0x1b,0xc1,0x01, /* vextractf32x8 $0x1, %zmm0, %ymm1 */
+                0xc5,0xf4,0x58,0xc0, /* vaddps %ymm0, %ymm1, %ymm0 */
+                0xc4,0xe3,0x7d,0x19,0xc1,0x01, /* vextractf128 $0x1, %ymm0, %xmm1 */
+                0xc5,0xf0,0x58,0xc0, /* vaddps %xmm0, %xmm1, %xmm0 */
+                0xc5,0xfb,0x7c,0xc0, /* vhaddps %xmm0, %xmm0, %xmm0 */
+                0xc5,0xfb,0x7c,0xc0, /* vhaddps %xmm0, %xmm0, %xmm0 */
+            };
+            for (size_t j = 0; j < sizeof(dot); j++) eb(dot[j]);
+            int xd = dst_xfp(n, 0);
+            if (xd) x_movsd_rr(xd, 0, true);
+            store_xfp(n, xd);
             break;
         }
         case OP_F16_F32:

@@ -750,6 +750,7 @@ enum NetOp {
     OP_VBF16_F32,     /* widen low (imm=0) or high (imm=1) four BF16 lanes of in0 */
     OP_F16_F32, OP_VF16_F32, /* ARM64 IEEE half widening, scalar or low/high four lanes */
     OP_BITS_F32,      /* move low 32 integer bits into an FP32 register unchanged */
+    OP_DOT_F32,       /* FP32 pointers in0/in1 and a positive element count in2 */
     OP_COUNT
 };
 

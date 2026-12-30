@@ -45,7 +45,7 @@ static void cf_opt_validate_unrolled(void) {
             const Node *n = &g_cf.nodes[i];
             if (n->flags & FLAG_DEAD) continue;
             uint8_t op = n->op;
-            bool bad = (op == OP_MEM_LD || op == OP_MEM_ST || op == OP_VLOAD || cf_op_is_opaque(op) ||
+            bool bad = (op == OP_MEM_LD || op == OP_MEM_ST || op == OP_VLOAD || op == OP_DOT_F32 || cf_op_is_opaque(op) ||
                         op == OP_VSTORE || op == OP_CORE_CALL || op == OP_CORE_TAIL ||
                         op == OP_EXTERN_CALL || op == OP_CALL_IND || op == OP_ARG || op == OP_ALLOCA ||
                         op == OP_PEEK8 || op == OP_PEEK32 || op == OP_PEEK64 ||

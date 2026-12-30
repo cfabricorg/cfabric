@@ -1222,7 +1222,7 @@ static bool simd_wide_ok(void) {
         !cf_safe_getenv("CF_X64_NO_AVX") &&
         !(g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_DUMP | CLI_GPU_KERNEL |
                              CLI_GPU_AUTOLOOP | CLI_GPU_PERSIST | CLI_VERILOG | CLI_DENSITY))) {
-        if (!strcmp(cpu, "v3") && (g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_HOSTED_EXE)))
+        if ((!strcmp(cpu, "v3") || !strcmp(cpu, "v4")) && (g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_HOSTED_EXE)))
             return true;
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         unsigned eax, ebx, ecx, edx;

@@ -56,6 +56,20 @@ class ProjectionCodegen(unittest.TestCase):
                            text=True, check=True)
             subprocess.run([exe], check=True, timeout=10)
 
+    def test_predicated_dot(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CF_X64_", "CF_ARM64_", "CF_SIMD_"))}
+        with tempfile.TemporaryDirectory() as d:
+            obj = Path(d)/"dot.o"
+            for arch, cpu, load in (("arm64", "sve", "014246a5"), ("arm64", "sve2", "014246a5"),
+                                    ("x64", "v4", "62f17cc91008")):
+                options = dict(env, **{"CF_"+arch.upper()+"_CPU": cpu})
+                for flags in ([], ["--no-simd"], ["--overflow-checks"]):
+                    result = subprocess.run([CF, "--arch="+arch, "--netlist", *flags,
+                                             "-c", PROJECT, "-o", obj], env=options,
+                                            text=True, capture_output=True, check=True)
+                    self.assertEqual("DOT_F32" in result.stderr, not flags)
+                    self.assertEqual(bytes.fromhex(load) in obj.read_bytes(), not flags)
+
     def test_v3_half(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("CF_X64_")}
         with tempfile.TemporaryDirectory() as d:

@@ -7,7 +7,7 @@ static bool x64_target_f16c(void) {
     if (g_cf.target_arch != ARCH_X64 || !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_HOSTED_EXE)))
         return false;
     const char *cpu = cf_safe_getenv("CF_X64_CPU");
-    return cpu && !strcmp(cpu, "v3") && !cf_safe_getenv("CF_X64_NO_AVX");
+    return cpu && (!strcmp(cpu, "v3") || !strcmp(cpu, "v4")) && !cf_safe_getenv("CF_X64_NO_AVX");
 }
 
 static ExprVal synth_expr(void);

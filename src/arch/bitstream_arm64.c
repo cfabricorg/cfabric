@@ -4580,6 +4580,30 @@ static void emit_one_core_arm64(IPCore *core) {
             store_fp_dst(n, vd);
             break;
         }
+        case OP_DOT_F32: {
+            /* SVE, independent of vector length. The merging FMLA keeps
+             * the earlier partial sums of lanes inactive on the last trip. */
+            a_mov_reg(6, load_int_op(n->in0, 6));
+            a_mov_reg(7, load_int_op(n->in1, 7));
+            a_mov_reg(8, load_int_op(n->in2, 8));
+            a_mov_reg(16, 6);
+            a_mov_reg(17, 7);
+            emit32(0xaa1f03e6); /* mov x6, xzr */
+            emit32(0x25b8c000); /* mov z0.s, #0 */
+            emit32(0x25a814c0); /* whilelt p0.s, x6, x8 */
+            emit32(0xa5464201); /* ld1w z1.s, p0/z, [x16,x6,lsl #2] */
+            emit32(0xa5464222); /* ld1w z2.s, p0/z, [x17,x6,lsl #2] */
+            emit32(0x65a20020); /* fmla z0.s, p0/m, z1.s, z2.s */
+            emit32(0x04b0e3e6); /* incw x6 */
+            emit32(0x25a814c0); /* whilelt p0.s, x6, x8 */
+            emit32(0x54ffff61); /* b.any -20 */
+            emit32(0x2598e3e0); /* ptrue p0.s */
+            emit32(0x65802000); /* faddv s0, p0, z0.s */
+            uint32_t vd = dst_fp_reg(n, 0);
+            a_fmov_reg(vd, 0, true);
+            store_fp_dst(n, vd);
+            break;
+        }
         case OP_BITS_F32:
         case OP_F16_F32: {
             uint32_t rn = load_int_op(n->in0, 8);

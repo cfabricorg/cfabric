@@ -72,7 +72,7 @@ static uint32_t timing_family(uint8_t op) {
         return TF_DIV;
     case OP_CORE_CALL: case OP_EXTERN_CALL: case OP_CALL_IND:
         return TF_CALL;
-    case OP_MEM_LD: case OP_MEM_ST: case OP_VLOAD: case OP_VSTORE:
+    case OP_MEM_LD: case OP_MEM_ST: case OP_VLOAD: case OP_VSTORE: case OP_DOT_F32:
         return TF_MEM;
     case OP_MUL: case OP_FMUL: case OP_FADD: case OP_FSUB:
     case OP_DSP_MADD: case OP_DSP_MSUB: case OP_DSP_FMADD: case OP_DSP_FMSUB:
