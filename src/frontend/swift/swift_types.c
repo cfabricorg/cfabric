@@ -52,13 +52,13 @@ void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken
 }
 
 /* Resolve a nested type from the innermost lexical owner outwards. */
-static int sw_nested_name(SwiftParser *p, const char *name, char out[48]) {
+static int sw_nested_name(SwiftParser *p, const char *name, char out[SW_QUALIFIED_NAME_SIZE]) {
     const char *scope = sw_scope_name(p);
     if (!scope) return 0;
     CfStr member = cf_str_cstr(name);
     size_t len = strlen(scope);
     while (len > 0) {
-        if (qualified_name(out, 48, cf_str(scope, len), member) &&
+        if (qualified_name(out, SW_QUALIFIED_NAME_SIZE, cf_str(scope, len), member) &&
             (sw_struct_find(p, out) || sw_enum_find(p, out) || sw_class_find(p, out) || sw_gen_type_find(p, out))) return 1;
         while (len && scope[--len] != '.') {}
     }
@@ -111,13 +111,13 @@ void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
         sw_session_disposition(p, name, cap);
         return;
     }
-    char nested[48];
+    char nested[SW_QUALIFIED_NAME_SIZE];
     if (sw_nested_name(p, name, nested)) snprintf(name, cap, "%s", nested);
     while ((sw_struct_find(p, name) || sw_enum_find(p, name) || sw_actor_find(p, name) || sw_class_find(p, name)) &&
            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
-        if (look.t.kind != SW_ID || snprintf(nested, sizeof(nested), "%s.%s", name, look.t.text) >= 48 ||
+        if (look.t.kind != SW_ID || snprintf(nested, sizeof(nested), "%s.%s", name, look.t.text) >= SW_QUALIFIED_NAME_SIZE ||
             !(sw_struct_find(p, nested) || sw_enum_find(p, nested) || sw_class_find(p, nested) || sw_gen_type_find(p, nested))) break;
         snprintf(name, cap, "%s", nested);
         sw_next(&look);
@@ -132,7 +132,7 @@ static int sw_lexical_alias(SwiftParser *p, const char *name) {
     if (alias >= 0 || p->type_scope < 0) return alias;
     const char *scope = sw_scope_name(p);
     if (!scope || !strchr(scope, '.')) return -1;
-    char parent[48];
+    char parent[SW_QUALIFIED_NAME_SIZE];
     snprintf(parent, sizeof(parent), "%s", scope);
     char *dot;
     while ((dot = strrchr(parent, '.'))) {
@@ -155,7 +155,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     }
     int alias = sw_lexical_alias(p, name);
     if (alias >= 0) return alias;
-    char scoped[48];
+    char scoped[SW_QUALIFIED_NAME_SIZE];
     if (sw_nested_name(p, name, scoped)) name = scoped;
     if (p->imports_foundation && !strcmp(name, "ComparisonResult") && !sw_enum_find(p, name)) {
         if (p->enum_count == SW_MAX_ENUMS) sw_die(p->lex.t.line, "too many enums");
@@ -1559,7 +1559,7 @@ int sw_parse_base_type(SwiftParser *p) {
     } else {
         if (p->lex.t.kind != SW_ID)
             sw_die(line, "expected a type name");
-        char name[64];
+        char name[SW_QUALIFIED_NAME_SIZE];
         cf_str_copy(name, sizeof(name), p->lex.t.text);
         sw_next(&p->lex);
         int resolved = 0;

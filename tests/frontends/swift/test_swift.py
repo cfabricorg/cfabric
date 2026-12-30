@@ -4047,6 +4047,20 @@ print(Priority.allCases.map(\.rawValue)[1], Priority.allCases.count)
 
 
 def check_enum_methods():
+    longname = r"""
+enum HangulInput {
+    struct ResyllabificationTransaction {
+        enum InsertionResult: Equatable { case noMatch, prefixReinserted }
+        enum InsertionReason: Equatable { case noMatch, prefixReinserted }
+        func insert() -> InsertionResult { return .prefixReinserted }
+    }
+}
+let item = HangulInput.ResyllabificationTransaction()
+let result: HangulInput.ResyllabificationTransaction.InsertionResult = item.insert()
+print(result == .prefixReinserted)
+"""
+    r = compiler("--lang=swift", "-e", longname)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
     custom_eq = r"""
 struct Attribute {
     enum Color: Equatable {

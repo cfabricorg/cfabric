@@ -1326,7 +1326,7 @@ static void sw_parse_enum_def(SwiftParser *p, int local) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* enum */
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
-    char ename[48];
+    char ename[SW_QUALIFIED_NAME_SIZE];
     const char *owner = local ? NULL : sw_scope_name(p);
     if (local) snprintf(ename, sizeof(ename), "#enum%d", p->enum_count);
     else if (owner) sw_static_name(ename, sizeof(ename), owner, &p->lex.t);
@@ -1853,7 +1853,7 @@ static SwStaticLet *sw_initializer_constant(SwiftParser *p, const char *name) {
     SwStaticLet *item = sw_static_let(p, p->type_scope, name);
     const char *scope = sw_scope_name(p);
     if (item || !scope) return item;
-    char parent[48];
+    char parent[SW_QUALIFIED_NAME_SIZE];
     snprintf(parent, sizeof(parent), "%s", scope);
     char *dot;
     while ((dot = strrchr(parent, '.'))) {
@@ -8839,7 +8839,7 @@ void sw_enum_functions(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
-    char ename[48];
+    char ename[SW_QUALIFIED_NAME_SIZE];
     const char *owner = sw_scope_name(p);
     if (owner) sw_static_name(ename, sizeof(ename), owner, &p->lex.t);
     else cf_str_copy(ename, sizeof(ename), p->lex.t.text);

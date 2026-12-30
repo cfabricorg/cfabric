@@ -353,7 +353,7 @@ typedef struct {
 
 
 typedef struct {
-    char name[48];
+    char name[SW_QUALIFIED_NAME_SIZE];
     int type_id;
     int ncases;
     int has_payload;
