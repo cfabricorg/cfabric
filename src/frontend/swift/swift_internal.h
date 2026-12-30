@@ -492,6 +492,7 @@ typedef struct {
     int main_actor, class_only;
     SwInitializer *init_requirements;
     int nstatic_requirements;
+    unsigned char static_main_actor[SW_MAX_PROTO_METHODS];
     SwSave static_requirements[SW_MAX_PROTO_METHODS];
     int static_end[SW_MAX_PROTO_METHODS], static_generic[SW_MAX_PROTO_METHODS];
     int static_property[SW_MAX_PROTO_METHODS]; /* one-based resolved type */

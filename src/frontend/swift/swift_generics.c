@@ -2130,7 +2130,12 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
                         int type = sw_subst_protocol_type(p, req->ptypes[j], naliases, alias_names, alias_types, line);
                         if (impl->ptypes[j] != type || strcmp(req->param_labels[j], p->function_labels[fi][j])) break;
                     }
-                    if (j == req->nparams) { found = 1; break; }
+                    if (j == req->nparams) {
+                        if (impl->main_actor && !pr->static_main_actor[ri])
+                            sw_die(line, "isolated static method '%s' cannot satisfy a nonisolated requirement", qualified);
+                        found = 1;
+                        break;
+                    }
                 }
             }
             for (int gi = 0; gi < p->generic_count; gi++) {

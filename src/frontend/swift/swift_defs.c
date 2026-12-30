@@ -4855,7 +4855,9 @@ static int sw_protocol_method_attribute(SwiftParser *p) {
     if (!sw_accept_sym(p, "@")) return 0;
     sw_expect_word(p, "MainActor");
     sw_access_modifier(p);
-    if ((g_cf.cli_flags & CLI_VERILOG) || p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
+    SwLexer look = p->lex;
+    if (look.t.kind == SW_ID && !strcmp(look.t.text, "static")) sw_next(&look);
+    if ((g_cf.cli_flags & CLI_VERILOG) || look.t.kind != SW_ID || strcmp(look.t.text, "func"))
         sw_die(p->lex.line, "@MainActor requires a native protocol method");
     return 1;
 }
@@ -5057,6 +5059,7 @@ void sw_protocol_def(SwiftParser *p) {
             if (pr->nstatic_requirements == SW_MAX_PROTO_METHODS)
                 sw_die(line, "too many static protocol requirements");
             int slot = pr->nstatic_requirements++;
+            pr->static_main_actor[slot] = isolated || pr->main_actor;
             pr->static_requirements[slot] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
             /* Resolve generic bounds and forward references with the other
              * protocol signatures. No instance dispatch slot is needed. */
@@ -5514,6 +5517,8 @@ static void sw_declare_extension(SwiftParser *p, int index) {
     }
     SwEnum *en = sw_enum_find(p, pname);
     if (en) {
+        if (sw_accept_sym(p, ":"))
+            sw_parse_proto_list(p, en->protos, &en->nproto, "enum", en->name, line);
         sw_enum_members(p, en, line, 1);
         return;
     }
@@ -7106,6 +7111,17 @@ static int sw_declaration_metadata(SwiftParser *p) {
     sw_next(&look);
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "(")) return 0;
     sw_next(&look);
+    if (look.t.kind == SW_SYM && !strcmp(look.t.text, "*")) {
+        sw_next(&look);
+        if (look.t.kind != SW_SYM || strcmp(look.t.text, ",")) return 0;
+        sw_next(&look);
+        if (look.t.kind != SW_ID || strcmp(look.t.text, "deprecated")) return 0;
+        sw_next(&look);
+        if (look.t.kind != SW_SYM || strcmp(look.t.text, ")")) return 0;
+        sw_next(&look);
+        p->lex = look;
+        return 1;
+    }
     if (look.t.kind != SW_ID) return 0;
     do {
         sw_next(&look);

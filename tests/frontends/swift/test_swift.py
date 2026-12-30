@@ -1432,6 +1432,23 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    delegate = """protocol OpenLink {
+    @MainActor static func open(_ value: Int) -> Int
+}
+enum Delegate {}
+@available(*, deprecated)
+extension Delegate: OpenLink {
+    @MainActor static func open(_ value: Int) -> Int { return value + 1 }
+}
+print(Delegate.open(8))
+"""
+    r = compiler("--lang=swift", "-e", delegate)
+    assert r.returncode == 0 and r.stdout == "9\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", delegate.replace("@MainActor ", "", 1))
+    assert r.returncode != 0 and "nonisolated requirement" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", delegate + "func invalid() -> Int { Delegate.open(3) }")
+    assert r.returncode != 0 and "main actor isolation" in r.stderr, r.stderr
+
     late = """final class Surface {
     let geometry: Box<Int>
     var previous: Box<Int>?
