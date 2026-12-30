@@ -8086,6 +8086,21 @@ int sw_native_decl(SwiftParser *p, int declare) {
                 sw_enum_def(p);
                 strcpy(p->enums[p->enum_count - 1].name, "NSScroller.Style");
                 p->lex = (SwLexer){.line = 1, .src =
+                    "struct NSModalResponse: Equatable { let rawValue: Int }"};
+                sw_next(&p->lex);
+                sw_struct_def(p);
+                static const struct { const char *name; int value; } responses[] = {
+                    {"OK", 1}, {"cancel", 0}, {"stop", -1000}, {"abort", -1001}, {"continue", -1002},
+                    {"alertFirstButtonReturn", 1000}, {"alertSecondButtonReturn", 1001}, {"alertThirdButtonReturn", 1002}
+                };
+                for (size_t i = 0; i < sizeof(responses) / sizeof(*responses); i++) {
+                    if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(saved.line, "too many static constants");
+                    SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
+                    item->owner = item->type = p->structs[p->struct_count - 1].type_id;
+                    strcpy(item->name, responses[i].name);
+                    item->literal = (SwToken){.kind = SW_INT, .line = saved.line, .value = responses[i].value};
+                }
+                p->lex = (SwLexer){.line = 1, .src =
                     "struct NSEventModifierFlags: Equatable { let rawValue: UInt }"};
                 sw_next(&p->lex);
                 sw_struct_def(p);

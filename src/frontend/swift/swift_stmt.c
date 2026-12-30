@@ -3425,6 +3425,11 @@ assigned:
                 (void)sw_accept_sym(p, ";");
                 return;
             }
+            if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_NS_ALERT) {
+                sw_alert_set(p, sw_read_var(p, v), path[0], path_line);
+                (void)sw_accept_sym(p, ";");
+                return;
+            }
             if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_MTL_DESCRIPTOR) {
                 sw_texture_descriptor_set(p, sw_read_var(p, v), path[0], path_line);
                 (void)sw_accept_sym(p, ";");

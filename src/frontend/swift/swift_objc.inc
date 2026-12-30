@@ -4576,6 +4576,17 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
     return sw_void_value();
 }
 
+void sw_alert_set(SwiftParser *p, SwVal v, const char *field, int line) {
+    sw_view_isolation(p, line);
+    const char *selector = !strcmp(field, "messageText") ? "setMessageText:" :
+                           !strcmp(field, "informativeText") ? "setInformativeText:" : NULL;
+    if (!selector) sw_die(line, "unsupported NSAlert setter '%s'", field);
+    SwVal value = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    uint16_t text = sw_nsstring_object(p, value, line);
+    sw_objc_send(p, "NSAlert", selector, v.w[0], &text, 1);
+    sw_objc_reference(p, text, 0);
+}
+
 static SwVal sw_scroller_style(SwiftParser *p, uint16_t obj, int line) {
     sw_view_isolation(p, line);
     uint16_t style = sw_objc_send(p, "NSScroller", "scrollerStyle", obj, NULL, 0);

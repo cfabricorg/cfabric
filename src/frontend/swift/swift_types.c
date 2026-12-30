@@ -104,6 +104,16 @@ const char *sw_view_type_name(int ref) {
 
 /* Leave member accesses such as .self or .rawValue for their callers. */
 void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
+    if (p->imports_appkit && !strcmp(name, "NSApplication") && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "ModalResponse")) {
+            snprintf(name, cap, "NSModalResponse");
+            sw_next(&look);
+            p->lex = look;
+            return;
+        }
+    }
     if (p->imports_appkit && !strcmp(name, "NSEvent") && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
@@ -269,6 +279,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_NS_FONT, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSObjectProtocol")) return sw_type_intern(p, SW_T_NS_OBJECT_PROTOCOL, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSCursor")) return sw_type_intern(p, SW_T_NS_CURSOR, 0, 0);
+    if (p->imports_appkit && !strcmp(name, "NSAlert")) return sw_type_intern(p, SW_T_NS_ALERT, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSMenuItem")) return sw_type_intern(p, SW_T_NS_MENU_ITEM, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSWindow")) return sw_type_intern(p, SW_T_NS_WINDOW, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSEvent")) return sw_type_intern(p, SW_T_NS_EVENT, 0, 0);
@@ -2052,6 +2063,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_NS_FONT) snprintf(out, cap, "NSFont");
     else if (ty->kind == SW_T_NS_OBJECT_PROTOCOL) snprintf(out, cap, "NSObjectProtocol");
     else if (ty->kind == SW_T_NS_CURSOR) snprintf(out, cap, "NSCursor");
+    else if (ty->kind == SW_T_NS_ALERT) snprintf(out, cap, "NSAlert");
     else if (ty->kind == SW_T_NS_MENU_ITEM) snprintf(out, cap, "NSMenuItem");
     else if (ty->kind == SW_T_NS_WINDOW) snprintf(out, cap, "NSWindow");
     else if (ty->kind == SW_T_NS_EVENT) snprintf(out, cap, "NSEvent");

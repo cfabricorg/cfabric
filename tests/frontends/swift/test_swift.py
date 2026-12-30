@@ -6160,7 +6160,26 @@ enum Test {
 }
 Test.run()
 """
+    alert = r"""
+import AppKit
+enum Test {
+    @MainActor static func show(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        return alert.runModal()
+    }
+    @MainActor static func run() {
+        _ = NSApplication.shared
+        let alert = NSAlert()
+        alert.messageText = "Open link?"
+        alert.informativeText = "Check the destination"
+        print(alert.messageText, alert.informativeText)
+        let reply: NSApplication.ModalResponse = .alertSecondButtonReturn
+        print(reply.rawValue, reply == .alertFirstButtonReturn, reply == .alertSecondButtonReturn)
+    }
+}
+Test.run()
+"""
     cases = [
+        ("alert", alert, "Open link? Check the destination\n1001 false true\n"),
         ("textview", textview, "true\n"),
         ("finder", finder, "0\ntrue\ntrue\n-3\n-2\n"),
         ("command", command, "true\nfalse\n"),
