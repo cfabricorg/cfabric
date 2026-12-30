@@ -1496,9 +1496,58 @@ static V count_verified(CfReDfa *d, CfReShift *plan, const char *p, const char *
     const char *base = p;
     size_t len = plan->key_len;
     V hits = 0;
+    while ((size_t)(end-p) >= len) {
+        p = find_probed(p, end-p, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
+        if (!p) break;
+        p += len;
+        unsigned state = plan->key_after;
+        while (state > 1 && state < 128 && p < end)
+            state = d->next[(state << 8) + (unsigned char)*p++];
+        if (state >= 128) {
+            hits++;
+            p = finish_match(out, base, p, end);
+        }
+    }
+    return hits;
+}
+/* A leading class can reject a key, while a live wildcard can skip
+ * straight to its suffix. Keep these tests out of plain prefix scans. */
+static V count_extended(CfReDfa *d, CfReShift *plan, const char *p, const char *end, Collector *out) {
+    const char *base = p;
+    size_t len = plan->key_len;
+    V hits = 0;
     unsigned lead = plan->key_back != 0;
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+    /* The key occupies at most eight bytes. Hoist its mask and
+     * both lane probes out of the scan, including across hits. */
+    unsigned left = plan->probe_a, right = plan->probe_b;
+    unsigned a = plan->key[left], b = plan->key[right];
+    uint64_t word = 0, mask = UINT64_MAX >> (8*(8-len));
+    memcpy(&word, plan->key, len);
+) "#endif\n" MPL_C(
     while ((size_t)(end-p) >= len+lead) {
-        p = find_probed(p+lead, end-p-lead, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
+        p += lead;
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+        if (MPL_WORD_SEARCH && end-p >= 23) {
+            /* All 16 lanes must permit a full word load. On a
+             * miss retain the last incomplete vector for memmem. */
+            size_t span = end-p-7;
+            size_t i = probe_pair(p+left, p+right, span, a, b);
+            if (i < span) {
+                uint64_t value;
+                p += i;
+                memcpy(&value, p, 8);
+                if ((value & mask) != word) {
+                    p += 1-lead;
+                    continue;
+                }
+            } else {
+                p += span & ~(size_t)15;
+                p = memmem(p, end-p, plan->key, len);
+            }
+        } else
+) "#endif\n" MPL_C(
+        p = find_probed(p, end-p, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
         if (!p) break;
         /* A rejected class leaves p on the key, so the next search
          * advances just one byte and preserves overlapping keys. */
@@ -1582,7 +1631,8 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
         if (back) start = (size_t)(hit-p) < back ? p : hit-back;
         else if (!prefix) start = line_start(p, hit);
         if (plan->gap_len ? match_gap(cache->d, plan, start, next, cache->d->initial)
-                          : match_span(cache, start, next)) {
+                          : cf_re_test_record(cache->d, plan, (const unsigned char *)start,
+                                              (const unsigned char *)next)) {
             hits++;
             if (out) {
                 const char *record = prefix || back ? line_start(p, hit) : start;
@@ -1941,6 +1991,8 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
                 s++;
             }
         }
+        if (shift->key_back || shift->gap_len)
+            return count_extended(d, shift, p, end, out);
         return count_verified(d, shift, p, end, out);
     }
     if (MPL_WORD_SEARCH && !invert && !cache->literal && shift->line_pairs)

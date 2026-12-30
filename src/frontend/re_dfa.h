@@ -538,7 +538,15 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
         if (len < sizeof(run)) run[len++] = c;
         /* Prefer a substantial start probe to a longer interior
          * key that would require recovering the whole record. */
-        if (len > out->key_len && !(start > 1 && out->key_back && out->key_len >= 4)) {
+        bool keep = start > 1 && out->key_back;
+        if (out->key_prefix && start == out->key_len+1 && start > 1) {
+            /* In prefix[class]+literal the prefix can enter the DFA
+             * directly. An interior probe must recover the line first. */
+            uint64_t run_bit = UINT64_C(1) << (start-1);
+            if ((seq.required & run_bit) && r->follow[start-1] == (run_bit | (run_bit << 1)))
+                keep = true;
+        }
+        if (len > out->key_len && !(keep && out->key_len >= 4)) {
             memcpy(out->key, run, len);
             out->key_len = len;
             out->key_prefix = prefix;
@@ -668,6 +676,25 @@ static inline void cf_re_plan_last(CfReShift *out, const CfReDfa *d,
         if (results == 2) out->skip_middle = true;
     }
     for (unsigned c = 0; c < 256; c++) out->last[c] = decision[d->classes[c]];
+    /* Walk back over the acyclic suffix. Once the only live paths
+     * are an all-byte loop and positions after it, a match ending at
+     * EOF cannot use an already started suffix longer than this bound.
+     * Keep one byte to re-enter every exit from the loop (also for .+).
+     * Values above one encode the retained width plus one. */
+    for (unsigned i = r->atoms; i > 0; i--) {
+        uint64_t bit = UINT64_C(1) << (i-1);
+        uint64_t back = r->follow[i-1] & (bit | (bit-1));
+        if (!back) continue;
+        if (back != bit || !(loops & bit)) break;
+        unsigned keep = r->atoms-i+1;
+        for (unsigned s = 1; s < d->count; s++) {
+            if ((states[s] & (bit | (bit-1))) != bit) continue;
+            out->loop[s] = keep+1;
+            out->skip_middle = true;
+            if (s == (d->initial & 127)) out->span_width = keep+1;
+        }
+        break;
+    }
 }
 
 /* At a dot-star followed by a mandatory literal, an active loop
@@ -953,7 +980,9 @@ static inline bool cf_re_test_record(const CfReDfa *d, const CfReShift *plan,
     unsigned state = d->initial;
     unsigned last = p < end ? plan->last[end[-1]] : 0;
     while (p < end && state) {
-        if (last && plan->loop[state & 127]) return last == 2;
+        unsigned loop = plan->loop[state & 127];
+        if (last && loop) return last == 2;
+        if (loop > 1 && (size_t)(end-p) >= loop) p = end-(loop-1);
         state = d->next[((state & 127) << 8) + *p++];
     }
     return state >= 128;

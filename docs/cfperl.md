@@ -337,8 +337,18 @@ When a required literal begins every match, the scanner starts verification
 at the first candidate and finds the beginning of the line only for output.
 For a two-member class after a required literal, the scanner can check
 the first literal byte and the choice together. Two more mandatory bytes
-can reject short fields before record verification. An interior probe
-still requires checking the whole record.
+can reject short fields before record verification. If the class is
+common, a full literal check can resume at a precomputed DFA state.
+A leading class such as `[A-Z]+` in an unanchored search needs only
+the last byte before the literal. Other interior probes still require
+checking the whole record.
+
+For anchored expressions such as `^prefix.*(ERROR|FATAL)$`, the DFA
+can jump near the end once the wildcard is active and no earlier
+branch remains live. The compiler checks that the suffix has no loops,
+then keeps enough input for every suffix position and one byte to
+take the wildcard exit. A loop or an unresolved branch that could
+still affect the result prevents the jump.
 
 Dense keys can trigger record-by-record matching. Alternatives
 such as `(if|while)` can use two pairs when every branch requires one of
