@@ -5265,6 +5265,34 @@ Test.runView()
             assert output == "4 false true\nreleased\n" * 2, output
             r = compiler("--lang=swift", "-e", subclass.replace("super.init(frame: rect)", ""))
             assert r.returncode != 0 and "super" in r.stderr, r.stderr
+            decoded = r"""
+import AppKit
+@MainActor final class Surface: NSView {
+    var count = 0
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        count = 1
+    }
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        count = 2
+    }
+}
+enum Test { @MainActor static func run() {
+    let output = NSKeyedArchiver(requiringSecureCoding: true)
+    output.finishEncoding()
+    let input = try! NSKeyedUnarchiver(forReadingFrom: output.encodedData)
+    if let view = Surface(coder: input) {
+        print(view.count)
+    } else { print("failed") }
+    input.finishDecoding()
+} }
+Test.run()
+"""
+            for view_source, expected in ((decoded, "2\n"), (decoded.replace("count = 2", "return nil"), "failed\n")):
+                r = compiler("-o", exe, "--lang=swift", "-e", view_source)
+                assert r.returncode == 0, r.stderr
+                assert subprocess.check_output([exe], text=True, timeout=15) == expected
         archive = r"""
 import Foundation
 let output = NSKeyedArchiver(requiringSecureCoding: true)

@@ -6127,7 +6127,8 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         }
     }
     int setter = sw_member_access(p);
-    if (cd->view_dealloc && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "override")) {
+    if (cd->view_dealloc && p->lex.t.kind == SW_ID &&
+        (!strcmp(p->lex.t.text, "override") || !strcmp(p->lex.t.text, "required"))) {
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init"))
             sw_die(p->lex.line, "unsupported NSView override '%s'", p->lex.t.text);
@@ -7808,11 +7809,12 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         sw_write_slot(p->class_init_mask_slot, sw_const(cd->default_mask));
     }
     if (cd->view_dealloc && p->class_init_core) {
-        if (f->is_failable || f->is_convenience || f->is_generic || nparams != 1 ||
-            ptypes[0] != sw_named_type(p, "CGRect") || p->types[f->ret_type].kind == SW_T_EFFECT_RESULT)
-            sw_die(line, "expected NSView frame initializer");
+        if (f->is_convenience || f->is_generic || nparams != 1 ||
+            ptypes[0] != sw_named_type(p, f->is_failable ? "NSCoder" : "CGRect") ||
+            p->types[f->ret_type].kind == SW_T_EFFECT_RESULT)
+            sw_die(line, "expected NSView init(frame:) or init?(coder:)");
         sw_expect_sym(p, "{");
-        sw_view_super_init(p, line);
+        sw_view_super_init(p, f->is_failable, line);
         sw_block_contents(p, 0, line);
     } else if (f->is_convenience) {
         sw_convenience_block(p, cd, line);

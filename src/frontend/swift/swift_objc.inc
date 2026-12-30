@@ -4260,17 +4260,27 @@ uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
     return state;
 }
 
-void sw_view_super_init(SwiftParser *p, int line) {
+void sw_view_super_init(SwiftParser *p, int coder, int line) {
     sw_expect_word(p, "super");
     sw_expect_sym(p, ".");
     sw_expect_word(p, "init");
     sw_expect_sym(p, "(");
-    sw_foundation_label(p, "frame");
-    SwVal frame = sw_expr(p, 1);
+    sw_foundation_label(p, coder ? "coder" : "frame");
+    SwVal arg = sw_expr(p, 1);
     sw_expect_sym(p, ")");
     (void)sw_accept_sym(p, ";");
     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(0), WIRE_NONE, WIRE_NONE, 0);
-    uint16_t result = sw_view_frame(p, obj, frame, line);
+    uint16_t result;
+    if (coder) {
+        arg = sw_convert(p, arg, sw_named_type(p, "NSCoder"), line);
+        result = sw_objc_send(p, "NSView", "initWithCoder:", obj, arg.w, 1);
+        /* A nil Objective-C initializer has consumed its receiver. Return
+         * failure without loading or releasing the invalidated Swift state. */
+        uint32_t ok = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, result, WIRE_NONE, WIRE_NONE, ok);
+        sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+    } else result = sw_view_frame(p, obj, arg, line);
     sw_require_objc(sw_compare(CC_EQ, obj, result), line);
 }
 

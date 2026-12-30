@@ -20,6 +20,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"resourceURL", NULL, '@', "", false},
         {"colorWithSRGBRed:green:blue:alpha:", "NSColor", '@', "dddd", false},
         /* Apple Silicon passes CGRect and CGPoint as homogeneous double aggregates. */
+        {"initWithCoder:", "NSView", '@', "@", false},
         {"initWithFrame:", "NSView", '@', "dddd", false},
         {"hitTest:", "NSView", '@', "dd", false},
         {"isHidden", "NSView", 'B', "", false},
