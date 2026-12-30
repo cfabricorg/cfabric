@@ -7087,7 +7087,23 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    cgstate = r"""
+import AppKit
+func configure(_ context: CGContext) {
+    context.saveGState()
+    context.setShouldAntialias(false)
+    context.restoreGState()
+}
+let canvas = NSImage(size: NSSize(width: 8, height: 8))
+canvas.lockFocus()
+if let graphics = NSGraphicsContext.current {
+    configure(graphics.cgContext)
+    print("painted")
+}
+canvas.unlockFocus()
+"""
     cases = [
+        ("cgstate", cgstate, "painted\n"),
         ("objcprefs", objcprefs, "false true\ntrue true\n"),
         ("winsize", winsize, "0 0 0 0\n24 80 640 480\n"),
         ("workitem", workitem, "2 false\ntrue\nexecuted\nterminal\n"),

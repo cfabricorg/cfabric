@@ -5251,6 +5251,19 @@ SwVal sw_primary(SwiftParser *p) {
                 return sw_drawing_init(p, type, line);
             }
         }
+        if (p->imports_appkit && !strcmp(tok.text, "NSGraphicsContext") && !sw_find_var(p, tok.text)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "current");
+            sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSGraphicsContext");
+            uint16_t obj = sw_objc_send(p, "NSGraphicsContext", "currentContext", cls, NULL, 0);
+            sw_objc_reference(p, obj, 1);
+            int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSGraphicsContext"));
+            SwVal context = {.type = type, .n = 2, .w = {sw_compare(CC_NE, obj, sw_const(0)), obj}};
+            sw_owned_result(p, context, line);
+            return context;
+        }
         if (p->imports_appkit && !strcmp(tok.text, "NSPasteboard") && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             if (!strcmp(p->lex.t.text, "(")) return sw_pasteboard(p, line);
@@ -8355,6 +8368,36 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 uint16_t mask = sw_objc_send(p, "NSDraggingInfo", field, v.w[0], NULL, 0);
                 v = sw_option_value(p, sw_named_type(p, "NSDragOperation"), mask, line);
             } else sw_die(line, "unsupported NSDraggingInfo member '%s'", field);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_CONTEXT && !strcmp(field, "cgContext")) {
+            uint16_t obj = sw_objc_send(p, "NSGraphicsContext", "CGContext", v.w[0], NULL, 0);
+            sw_require_objc(obj, line);
+            sw_objc_reference(p, obj, 1);
+            v = (SwVal){.type = sw_named_type(p, "CGContext"), .n = 1, .w = {obj}};
+            sw_owned_result(p, v, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CG_CONTEXT) {
+            const char *name = !strcmp(field, "saveGState") ? "CGContextSaveGState" :
+                               !strcmp(field, "restoreGState") ? "CGContextRestoreGState" :
+                               !strcmp(field, "setShouldAntialias") ? "CGContextSetShouldAntialias" : NULL;
+            if (!name) sw_die(line, "unsupported CGContext member '%s'", field);
+            sw_expect_sym(p, "(");
+            uint16_t args[2] = {v.w[0]};
+            int flag = !strcmp(field, "setShouldAntialias");
+            if (flag) args[1] = sw_convert(p, sw_expr(p, 1), SW_TYPE_BOOL, line).w[0];
+            sw_expect_sym(p, ")");
+            sw_framework_call(p, "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", name, args, 1 + flag, line);
+            v = sw_void_value();
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_IMAGE &&
+            (!strcmp(field, "lockFocus") || !strcmp(field, "unlockFocus"))) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            sw_objc_send(p, "NSImage", field, v.w[0], NULL, 0);
+            v = sw_void_value();
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_PATH) {
