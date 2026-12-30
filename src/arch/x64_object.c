@@ -703,6 +703,15 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             fprintf(stderr, "cfabric: truncated ELF object '%s'\n", path);
             free(sec_kind); free(sec_base); free(file); return 1;
         }
+        if (shtype == 8u &&
+            (size64 > UINT32_MAX - agg->code_len ||
+             size64 > UINT32_MAX - agg->str_len ||
+             size64 > UINT32_MAX - agg->tdata_len ||
+             size64 > UINT32_MAX - agg->data_len ||
+             size64 > UINT32_MAX - agg->tbss_size)) {
+            fprintf(stderr, "cfabric: NOBITS section too large in '%s'\n", path);
+            free(sec_kind); free(sec_base); free(file); return 1;
+        }
         uint32_t size = (uint32_t)size64;
         if (sec_kind[i] == CF_OSEC_TEXT) {
             uint32_t sa = x64_obj_align_norm(align);
@@ -712,8 +721,13 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             if (at > agg->code_len)
                 x64append(&agg->code, &agg->code_len, &agg->code_cap, z, at - agg->code_len);
             sec_base[i] = agg->code_len;
-            if (size) x64append(&agg->code, &agg->code_len, &agg->code_cap,
-                                file + (size_t)off64, size);
+            if (size && shtype != 8u) x64append(&agg->code, &agg->code_len, &agg->code_cap,
+                                                file + (size_t)off64, size);
+            else for (uint32_t left = size; left > 0; ) {
+                uint32_t n = left > 16u ? 16u : left;
+                x64append(&agg->code, &agg->code_len, &agg->code_cap, z, n);
+                left -= n;
+            }
         } else if (sec_kind[i] == CF_OSEC_RO) {
             uint32_t sa = x64_obj_align_norm(align);
             if (sa > agg->str_align) agg->str_align = sa;
@@ -722,8 +736,13 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             if (at > agg->str_len)
                 x64append(&agg->str, &agg->str_len, &agg->str_cap, z, at - agg->str_len);
             sec_base[i] = agg->str_len;
-            if (size) x64append(&agg->str, &agg->str_len, &agg->str_cap,
-                                file + (size_t)off64, size);
+            if (size && shtype != 8u) x64append(&agg->str, &agg->str_len, &agg->str_cap,
+                                                file + (size_t)off64, size);
+            else for (uint32_t left = size; left > 0; ) {
+                uint32_t n = left > 16u ? 16u : left;
+                x64append(&agg->str, &agg->str_len, &agg->str_cap, z, n);
+                left -= n;
+            }
         } else if (sec_kind[i] == CF_OSEC_TLS) {
             uint32_t talign = 1;
             while (talign < align && talign < (1u << 20)) talign <<= 1;
@@ -740,8 +759,13 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
                     x64append(&agg->tdata, &agg->tdata_len, &agg->tdata_cap, z, n);
                 }
                 sec_base[i] = agg->tdata_len;
-                if (size) x64append(&agg->tdata, &agg->tdata_len, &agg->tdata_cap,
-                                    file + (size_t)off64, size);
+                if (size && shtype != 8u) x64append(&agg->tdata, &agg->tdata_len, &agg->tdata_cap,
+                                                    file + (size_t)off64, size);
+                else for (uint32_t left = size; left > 0; ) {
+                    uint32_t n = left > 16u ? 16u : left;
+                    x64append(&agg->tdata, &agg->tdata_len, &agg->tdata_cap, z, n);
+                    left -= n;
+                }
             }
         } else if (sec_kind[i] == CF_OSEC_DATA || sec_kind[i] == CF_OSEC_BSS) {
             uint32_t at = x64_obj_align(agg->data_len, align);
@@ -749,7 +773,7 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             if (at > agg->data_len)
                 x64append(&agg->data, &agg->data_len, &agg->data_cap, z, at - agg->data_len);
             sec_base[i] = agg->data_len;
-            if (sec_kind[i] == CF_OSEC_DATA && size)
+            if (sec_kind[i] == CF_OSEC_DATA && size && shtype != 8u)
                 x64append(&agg->data, &agg->data_len, &agg->data_cap,
                           file + (size_t)off64, size);
             else if (size) {
@@ -961,8 +985,8 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
                 continue; /* marker on call *(%rax); the descriptor is already loaded */
             if (kind == CF_OSEC_TEXT && type == 1) {
                 /* R_X86_64_64: a link-time absolute address in an imm64. */
-                if (sec_base[tgt] == UINT32_MAX ||
-                    sec_base[tgt] + (uint32_t)r_offset + 8u > agg->code_len) {
+                if (sec_base[tgt] == UINT32_MAX || r_offset > UINT32_MAX ||
+                    (uint64_t)sec_base[tgt] + r_offset + 8u > agg->code_len) {
                     fprintf(stderr, "cfabric: bad absolute text relocation in '%s'\n", path);
                     free(sec_kind); free(sec_base); free(objs); free(file); return 1;
                 }
@@ -1625,7 +1649,11 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         X64Ref *r = &agg->refs[i];
         if (r->tls) continue;
         if (r->abs64) {
-            if (r->off + 8 > agg->code_len) continue;
+            if (shared) {
+                fprintf(stderr, "cfabric: absolute reference in shared x86-64 ELF is not supported\n");
+                return 1;
+            }
+            if (r->off > agg->code_len || 8u > agg->code_len - r->off) continue;
             uint64_t target_va;
             if (r->space == 0) target_va = text_va + r->target;
             else if (r->space == 1) target_va = data_va + r->target;
