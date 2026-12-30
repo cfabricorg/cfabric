@@ -299,6 +299,11 @@ such as `(if|while)` can use two pairs when every branch requires one of
 them. The SIMD path can check up to four mandatory prefixes such as
 `(TODO|FIXME|HACK|XXX)`. It resumes vector scanning when the DFA returns
 to its initial state.
+For two to four short alternatives such as `(if|while|for)`, a byte
+position that distinguishes all branches can index a precomputed table.
+A masked word comparison verifies the entire candidate and a second
+table checks any required trailing character class. The DFA handles
+the short tail and branches that cannot be distinguished safely.
 Short fixed alternatives such as `(return|break|continue)[ ;]`
 can use one 32-bit Shift-And mask per byte value. Each worker caches the
 masks for its current scalar pattern. A worker allocates a transition

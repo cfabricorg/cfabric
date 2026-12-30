@@ -656,6 +656,23 @@ def check(tmp):
                 got = subprocess.check_output([binary, flag, pat, "windows"], cwd=corpus, timeout=10)
                 assert got == expected, (binary, flag, pat)
                 count += 1
+    # Short alternatives can select a branch by a distinguishing byte.
+    # Check shared prefixes, per-branch suffix classes, overlapping
+    # candidates, end anchors, LF and all alignments of the scalar tail.
+    rows = [b"!" * i + word for i in range(65) for word in
+            (b"axif while", b"iffor", b"for;", b"while.", b"foobar", b"foox",
+             b"far7", b"fair", b"abc", b"ab", b"cd", b"continue;", b"break ")]
+    rows += [b"fo", b"obar", b"while", b"continue;"]
+    (corpus / "choices").write_bytes(b"\n".join(rows))
+    for pat in ("(if|while|for)", "(if|while|for)[ .]", "(foo|far|fair)", "(foo[bx]|far[0-9])",
+                "(foo|far)$", "(ab|cd)+", "(ab|abc|cd)", "(return|break|continue)[ ;]",
+                "(if|while|for|continue)", r"(foo|far)[x\n]", "(ab|cd)[xy]?"):
+        expected = b"".join(f"choices:{i}:".encode() + s + b"\n" for i, s in enumerate(rows, 1)
+                            if re.search(pat.encode(), s + (b"\n" if i < len(rows) else b"")))
+        for binary in (search, scalar_search):
+            got = subprocess.run([binary, "-n", pat, "choices"], cwd=corpus, capture_output=True, timeout=10)
+            assert (got.returncode, got.stdout, got.stderr) == (int(not expected), expected, b""), pat
+            count += 1
     # Anchored probes must include the first record, adjacent starts,
     # false positives, a dense block and a final line without LF.
     anchored = [b"static a", b"extern b", b"", b"xstatic c", b"error d"]

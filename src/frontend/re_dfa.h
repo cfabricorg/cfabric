@@ -257,6 +257,9 @@ typedef struct {
     uint64_t first[2], second[2];
     unsigned distance, branches, offset;
     unsigned char head[4], tail[4];
+    uint64_t word[4], word_mask[4];
+    uint8_t word_len[4], word_id[256], selector;
+    bool words;
     bool skip_middle, line_pairs, local, interval;
     uint8_t loop[128], last[256];
     unsigned char flanks, low, high;
@@ -272,6 +275,8 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
      * selective vector probes, even for two alternatives. */
     unsigned limit = 8;
     unsigned char prefix[4][9];
+    uint64_t suffix[4] = {0};
+    bool words = !out->flanks;
     unsigned common = limit+1, branch = 0;
     unsigned pair[32], paths[32], n = 0, path = 1;
     for (uint64_t left = seq.first; left; left &= left-1, path <<= 1) {
@@ -280,10 +285,13 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
         for (unsigned i = 0; i <= limit && bit && !(bit & (bit-1)); i++) {
             unsigned c = 0;
             while (c < 256 && !(r->bytes[c] & bit)) c++;
-            if (c == 256 || c == 10) break;
+            if (c == 256 || c == 10) { words = false; break; }
             unsigned other = c+1;
             while (other < 256 && !(r->bytes[other] & bit)) other++;
-            if (other != 256) break;
+            if (other != 256) {
+                suffix[branch] = bit;
+                break;
+            }
             prefix[branch][len++] = c;
             if (i) {
                 unsigned key = (prev << 8) | c, k = 0;
@@ -295,17 +303,23 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
             prev = c;
             bit = r->follow[__builtin_ctzll(bit)];
         }
+        /* A complete word can end at its last literal or at one
+         * following byte class. Never accept a prefix that still
+         * requires a branch, a loop iteration or a record boundary. */
+        if (!len || len > 8 || !bit || (bit & (bit-1)) || !(seq.last & bit) || (r->bytes[10] & bit))
+            words = false;
+        out->word_len[branch] = len;
         if (len < common) common = len;
         branch++;
     }
     /* Filter candidate starts using the same two offsets in every
      * mandatory prefix. Keep the two-pair plan for scalar targets. */
-    if (common >= 3) {
+    if (common >= 3 || (common == 2 && words)) {
         /* Minimize the estimated number of false positives across all
          * paths. Both positions must precede every optional suffix. */
         unsigned best = ~0u;
         for (unsigned a = 0; a+1 < common; a++) {
-            for (unsigned b = a+2; b < common; b++) {
+            for (unsigned b = a+(common == 2 ? 1 : 2); b < common; b++) {
                 unsigned cost = 0;
                 for (unsigned i = 0; i < branches; i++)
                     cost += cf_re_byte_weight(prefix[i][a]) * cf_re_byte_weight(prefix[i][b]);
@@ -320,6 +334,32 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
         for (unsigned i = 0; i < branches; i++) {
             out->head[i] = prefix[i][out->offset];
             out->tail[i] = prefix[i][out->offset+out->distance];
+        }
+    }
+    /* Use a distinguishing column to select a word in one lookup.
+     * The final comparison still checks all bytes, including the
+     * selector. Unknown columns may therefore map to word zero. */
+    if (words && out->distance) {
+        for (unsigned pos = 0; pos < common; pos++) {
+            bool unique = true;
+            for (unsigned i = 0; i < branches; i++)
+                for (unsigned j = 0; j < i; j++)
+                    if (prefix[i][pos] == prefix[j][pos]) unique = false;
+            if (!unique) continue;
+            out->words = true;
+            out->selector = pos;
+            memset(out->word_id, 0, sizeof(out->word_id));
+            memset(out->last, 0, sizeof(out->last));
+            for (unsigned i = 0; i < branches; i++) {
+                out->word_id[prefix[i][pos]] = i;
+                unsigned len = out->word_len[i];
+                out->word[i] = 0;
+                memcpy(&out->word[i], prefix[i], len);
+                out->word_mask[i] = UINT64_MAX >> (64-8*len);
+                for (unsigned c = 0; c < 256; c++)
+                    if (!suffix[i] || (r->bytes[c] & suffix[i])) out->last[c] |= 1u << i;
+            }
+            break;
         }
     }
     for (unsigned i = 0; i < n; i++) {
@@ -493,6 +533,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->key_len = 0;
         shift->pairs = 0;
         shift->distance = 0;
+        shift->words = false;
         if (!d->anchored && !d->end && seq.min_len && memchr(pattern, '|', len))
             cf_re_pack_shift(shift, &r, seq);
         if ((options & CF_RE_BYTES) && seq.required)

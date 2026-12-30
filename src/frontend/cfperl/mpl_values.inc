@@ -1232,6 +1232,18 @@ static V count_prefixes(CfReDfa *d, CfReShift *plan, const char *p, const char *
     V hits = 0;
     while (p < end) {
         p = skip_prefixes(plan, p, end);
+        if (MPL_WORD_SEARCH && plan->words && !d->end && end-p >= 9) {
+            unsigned id = plan->word_id[(unsigned char)p[plan->selector]];
+            unsigned len = plan->word_len[id];
+            uint64_t word;
+            memcpy(&word, p, 8);
+            if ((word & plan->word_mask[id]) == plan->word[id] &&
+                (plan->last[(unsigned char)p[len]] & (1u << id))) {
+                hits++;
+                p = finish_match(out, base, p+len, end);
+            } else p++;
+            continue;
+        }
         unsigned state = d->initial;
         do {
             unsigned c = (unsigned char)*p++;
