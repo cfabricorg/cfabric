@@ -3389,6 +3389,19 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    groupstruct = r"""
+struct Pair {
+    enum Color { case black, white }
+    private(set) var fg, bg: Color
+    var style: Int = 1
+}
+let pair = Pair(fg: .black, bg: .white)
+print(pair.fg == .black, pair.bg == .white, pair.style)
+"""
+    r = compiler("--lang=swift", "-e", groupstruct)
+    assert r.returncode == 0 and r.stdout == "true true 1\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", groupstruct + "var p = pair\np.bg = .black")
+    assert r.returncode != 0 and "private" in r.stderr, r.stderr
     intmask = r"""
 enum Cache {
     static let size = 1 << 10

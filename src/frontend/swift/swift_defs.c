@@ -2759,6 +2759,20 @@ static void sw_dynamic_subscript(SwiftParser *p, SwStruct *sd) {
     (void)sw_accept_sym(p, ";");
 }
 
+/* Collect the remaining names in a shared type annotation. The body
+ * pass only advances the lexer and counts the corresponding field slots. */
+static int sw_field_group(SwiftParser *p, char (*more)[48], int available, int line) {
+    int count = 0;
+    while (sw_accept_sym(p, ",")) {
+        if (count + 1 >= available) sw_die(line, "too many grouped fields");
+        if (p->lex.t.kind != SW_ID) sw_die(line, "expected a field name");
+        if (more) cf_str_copy(more[count], sizeof(more[0]), p->lex.t.text);
+        count++;
+        sw_next(&p->lex);
+    }
+    return count;
+}
+
 static int sw_unsafe_unowned(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "unowned")) return 0;
     sw_next(&p->lex);
@@ -2857,9 +2871,14 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
         char fname[48];
         cf_str_copy(fname, sizeof(fname), p->lex.t.text);
         sw_next(&p->lex);
+        char more[SW_MAX_STRUCT_FIELDS][48];
+        int count = sw_field_group(p, more, SW_MAX_STRUCT_FIELDS - sd->nfields, line);
+        if (count && strcmp(p->lex.t.text, ":")) sw_die(line, "expected a shared field type");
         SwSave annotation = {p->lex.pos, p->lex.line, p->lex.t};
         int property_line = p->lex.t.line;
         int ftype = sw_struct_field_type(p, sd, sd->nfields, 1, NULL);
+        if (count && (sd->defaults[sd->nfields].kind != SW_EOF || !strcmp(p->lex.t.text, "{")))
+            sw_die(property_line, "grouped fields require a shared type without an initializer");
         int mi = sw_struct_member_index(sd, fname, 1);
         if (mi >= 0 && sd->methods[mi].is_getter)
             sw_die(property_line, "duplicate property '%s'", fname);
@@ -2889,6 +2908,15 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
         if (setter == SW_SET_FILE) sd->fields[sd->nfields].setter_file = sw_source_file(property_line);
         sw_did_set(p, sd, sd->nfields, 1);
         sd->nfields++;
+        int first = sd->nfields - 1;
+        for (int j = 0; j < count; j++) {
+            if (sw_struct_field_index(sd, more[j]) >= 0 || sw_struct_member_index(sd, more[j], 1) >= 0)
+                sw_die(property_line, "duplicate field '%s'", more[j]);
+            int next = sd->nfields++;
+            sd->fields[next] = sd->fields[first];
+            strcpy(sd->fields[next].name, more[j]);
+            sd->deferred[next] = sd->deferred[first];
+        }
         (void)sw_accept_sym(p, ";");
     }
     if (dynamic && !sd->dynamic_base[0]) sw_die(line, "missing dynamicMember subscript");
@@ -6694,14 +6722,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             if (sw_class_field_index(cd, fname) >= 0 || sw_class_method_index(cd, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
             char more[SW_MAX_CLASS_FIELDS][48];
-            int count = 0;
-            while (sw_accept_sym(p, ",")) {
-                if (cd->nfields + count + 1 >= SW_MAX_CLASS_FIELDS)
-                    sw_die(fline, "too many fields in class '%s'", cd->name);
-                if (p->lex.t.kind != SW_ID) sw_die(fline, "expected a field name");
-                cf_str_copy(more[count++], sizeof(more[0]), p->lex.t.text);
-                sw_next(&p->lex);
-            }
+            int count = sw_field_group(p, more, SW_MAX_CLASS_FIELDS - cd->nfields, fline);
             int ftype;
             if (count) {
                 sw_expect_sym(p, ":");
@@ -8361,10 +8382,7 @@ void sw_class_functions(SwiftParser *p) {
             if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
             SwToken field = p->lex.t;
             sw_next(&p->lex);
-            while (sw_accept_sym(p, ",")) {
-                if (p->lex.t.kind != SW_ID) sw_die(field.line, "expected a field name");
-                sw_next(&p->lex);
-            }
+            (void)sw_field_group(p, NULL, SW_MAX_CLASS_FIELDS, field.line);
             int fi = sw_class_field_index(cd, field.text);
             if (fi >= 0 && cd->field_core[fi]) {
                 sw_emit_field_expression(p, cd->field_core[fi], cd->fields[fi].type, field.line);
@@ -8687,11 +8705,13 @@ void sw_struct_functions(SwiftParser *p) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
+            int count = sw_field_group(p, NULL, sd->nfields - field_index, line);
             SwToken *def = &sd->defaults[field_index];
             if (def->kind == SW_FIELD_INIT)
                 sw_emit_field_expression(p, (unsigned)def->value, sd->fields[field_index].type, def->line);
             else (void)sw_struct_field_type(p, sd, field_index, 0, NULL);
-            sw_did_set(p, sd, field_index++, 0);
+            sw_did_set(p, sd, field_index, 0);
+            field_index += count + 1;
             (void)sw_accept_sym(p, ";");
         } else if (sw_struct_callable_token(&p->lex.t)) {
             int mline = p->lex.t.line;
