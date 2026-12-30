@@ -96,8 +96,10 @@ Details, flags, stdin handling and DWARF debugging:
 ## CFPerl grep benchmarks
 
 [CFgrep](examples/cfperl/grep.pl), bgrep and ripgrep count matching lines in
-the same 165 MiB file with an eight-worker limit. Times are median wall
-milliseconds over nine warm runs. Lower is better. Every count is checked.
+the same 165 MiB file with an eight-worker limit. Each cell shows median
+wall time over nine warm runs, followed by nanoseconds per input line
+in parentheses. The per-line figure divides the full command time by
+3,968,690 lines. Lower is better. Every count is checked.
 In the patterns, `␠` marks a trailing space.
 
 Run `make bench-cfperl-readme` to [add or refresh a machine](doc/cfperl-benchmarks.md).
@@ -106,19 +108,24 @@ Run `make bench-cfperl-readme` to [add or refresh a machine](doc/cfperl-benchmar
 
 ### Apple M1 Max · Darwin arm64 · [apple-m1-max-darwin-arm64](bench/cfperl-results/apple-m1-max-darwin-arm64.json)
 
-2026-12-30 · CFabric `b8990ed0c` · bgrep 0.1.9 · ripgrep 16.0.0 (rev 669cb4c755) · **High system load**
+2026-12-30 · CFabric `e142b73d8` · bgrep 0.1.9 · ripgrep 16.0.0 (rev 669cb4c755) · **High system load**
 
 | Count pattern | CFgrep | bgrep | ripgrep |
 | --- | ---: | ---: | ---: |
-| `return` | **11.10** | 13.35 | 49.43 |
-| `^static␠` | **9.30** | 16.98 | 42.96 |
-| `^static (inline )?[a-z_]+` | **10.93** | 19.70 | 45.83 |
-| `^(static\|extern)␠` | **12.81** | 16.95 | 64.16 |
-| `(return\|break\|continue)[ ;]` | **14.81** | 18.75 | 88.58 |
-| `(static\|extern) [a-z]+` | **11.22** | 14.24 | 66.38 |
-| `(return\|continue)[ ;]` | **14.70** | 18.72 | 85.80 |
-| `(TODO\|FIXME)[: ]` | **11.63** | 12.00 | 54.46 |
-| `[a-z]+->[a-z]+` | **15.53** | 31.58 | 145.01 |
+| `return` | **8.75 ms (2.21 ns)** | 11.02 ms (2.78 ns) | 39.10 ms (9.85 ns) |
+| `^static␠` | **7.71 ms (1.94 ns)** | 13.36 ms (3.37 ns) | 34.43 ms (8.68 ns) |
+| `^static (inline )?[a-z_]+` | **9.34 ms (2.35 ns)** | 17.34 ms (4.37 ns) | 36.57 ms (9.22 ns) |
+| `^(static\|extern)␠` | **9.78 ms (2.46 ns)** | 12.31 ms (3.10 ns) | 51.60 ms (13.00 ns) |
+| `(return\|break\|continue)[ ;]` | **12.99 ms (3.27 ns)** | 17.22 ms (4.34 ns) | 71.45 ms (18.00 ns) |
+| `(static\|extern) [a-z]+` | **9.43 ms (2.37 ns)** | 11.45 ms (2.89 ns) | 53.45 ms (13.47 ns) |
+| `(return\|continue)[ ;]` | **10.21 ms (2.57 ns)** | 13.54 ms (3.41 ns) | 62.72 ms (15.80 ns) |
+| `(TODO\|FIXME)[: ]` | **7.92 ms (2.00 ns)** | 8.50 ms (2.14 ns) | 40.27 ms (10.15 ns) |
+| `[a-z]+->[a-z]+` | **11.47 ms (2.89 ns)** | 23.02 ms (5.80 ns) | 109.99 ms (27.71 ns) |
+| `^[A-Za-z_]` | **8.50 ms (2.14 ns)** | 17.70 ms (4.46 ns) | 112.83 ms (28.43 ns) |
+| `[a-z]$` | **8.22 ms (2.07 ns)** | 86.44 ms (21.78 ns) | 320.01 ms (80.63 ns) |
+| `[;{}]$` | **8.30 ms (2.09 ns)** | 31.81 ms (8.02 ns) | 201.73 ms (50.83 ns) |
+| `^.$` | **8.23 ms (2.07 ns)** | 18.80 ms (4.74 ns) | 117.85 ms (29.70 ns) |
+| `\);$` | **8.00 ms (2.01 ns)** | 19.22 ms (4.84 ns) | 81.63 ms (20.57 ns) |
 
 <!-- CFPERL-BENCH:END -->
 

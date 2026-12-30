@@ -27,10 +27,12 @@ PATTERNS = [
     "return", "^static ", "^static (inline )?[a-z_]+", "^(static|extern) ",
     "(return|break|continue)[ ;]", "(static|extern) [a-z]+",
     "(return|continue)[ ;]", "(TODO|FIXME)[: ]", "[a-z]+->[a-z]+",
+    "^[A-Za-z_]", "[a-z]$", "[;{}]$", "^.$", r"\);$",
 ]
 TOOLS = ("CFgrep", "bgrep", "ripgrep")
 RUNS = 9
 JOBS = 8
+LINES = 3_968_690
 
 
 def corpus(path):
@@ -47,8 +49,8 @@ def corpus(path):
         for _ in range(10):
             out.write(block)
             digest.update(block)
-    if digest.hexdigest() != SHA:
-        raise SystemExit("Unexpected corpus hash. Check Git archive settings.")
+    if digest.hexdigest() != SHA or block.count(b"\n") * 10 != LINES:
+        raise SystemExit("Unexpected corpus hash or line count. Check Git archive settings.")
 
 
 def executable(key, default):
@@ -142,7 +144,10 @@ def render(doc, records):
                 if len(samples) != RUNS or not all(type(x) is int and x > 0 for x in samples):
                     raise SystemExit(f"Invalid timings for {machine} {name}")
                 values.append(statistics.median(samples))
-            cells = [f"**{v/1e6:.2f}**" if v == min(values) else f"{v/1e6:.2f}" for v in values]
+            cells = []
+            for v in values:
+                timing = f"{v/1e6:.2f} ms ({v/LINES:.2f} ns)"
+                cells.append(f"**{timing}**" if v == min(values) else timing)
             pattern = row["pattern"].replace("|", r"\|")
             if pattern.endswith(" "):
                 pattern = pattern[:-1] + "␠"

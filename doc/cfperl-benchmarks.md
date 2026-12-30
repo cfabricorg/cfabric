@@ -44,7 +44,8 @@ The runner checks its SHA-256 digest. It sets `LC_ALL=C` and
 `BGREP_NO_CACHE=1`, disables competitor config files, rotates tool order
 and discards one warmup per pattern and tool. Each timed invocation includes
 process startup and captured stdout. The table shows median wall time over
-nine runs. A visible `␠` represents a literal space in a pattern.
+nine runs in milliseconds and the same median divided by 3,968,690 input
+lines in nanoseconds per line. A visible `␠` represents a literal space in a pattern.
 
 A missing executable, failed command, corpus mismatch or inconsistent count
 stops publication. Resolve the cause and rerun the whole target. Keep every
