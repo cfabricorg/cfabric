@@ -21,7 +21,17 @@ static void metal_tile_weight(Parser *p, Expr *weight, const char *vector) {
     }
 }
 
-/* Reuse each input vector across four adjacent rows. Preserve the
+/* Override only the row count. The inner load width and token block
+ * remain four. Launchers overriding the count must size the grid too. */
+static void metal_row_count(Parser *p) {
+    emit(p, "#ifdef CFABRIC_ROW_TILE\n"
+            "#if CFABRIC_ROW_TILE != 2 && CFABRIC_ROW_TILE != 4 && CFABRIC_ROW_TILE != 8 && CFABRIC_ROW_TILE != 16\n"
+            "#error invalid CFABRIC_ROW_TILE\n#endif\n"
+            "constexpr int ch_tile = CFABRIC_ROW_TILE;\n#else\n"
+            "constexpr int ch_tile = 4;\n#endif\n");
+}
+
+/* Reuse each input vector across adjacent rows. Preserve the
  * per-row SIMD reduction order and the original scalar epilogue. */
 static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
     Stmt *base = loop->body, *dot = base->next;
@@ -45,25 +55,26 @@ static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
     Expr *x = sum->left->left;
     if (x->kind == PACKED_LOAD) x = x->left;
     int row = loop->symbol->id;
-    emit(p, "if (ch_width == 32 && ch_end > 0 && (ch_end & 3) == 0 && "
+    metal_row_count(p);
+    emit(p, "if (ch_width == 32 && ch_end > 0 && (ch_end & (ch_tile-1)) == 0 && "
             "v%d > 0 && (v%d & 3) == 0 && "
             "(uint64_t(v%d) & %d) == 0 && (uint64_t(v%d) & %d) == 0) {\n",
             cols->id, cols->id, x->symbol->id, x->type == U16 ? 7 : 15,
             w->symbol->id, w->type == U16 ? 7 : 15);
     emit(p, "uint ch_cols = uint(v%d) / 4;\n", cols->id);
-    emit(p, "for (long tile = v%d; tile < ch_end / 4; tile += ch_step) {\n", row);
-    emit(p, "v%d = tile * 4;\nlong v%d = v%d * v%d;\n", row, base->symbol->id, row, cols->id);
+    emit(p, "for (long tile = v%d; tile < ch_end / ch_tile; tile += ch_step) {\n", row);
+    emit(p, "v%d = tile * ch_tile;\nlong v%d = v%d * v%d;\n", row, base->symbol->id, row, cols->id);
     metal_vectors(p, sum, true);
-    emit(p, "float ch_acc[4] = {0};\n"
+    emit(p, "float ch_acc[ch_tile] = {0};\n"
             "for (uint k = uint(ch_lane); k < ch_cols; k += 32) {\n"
             "float4 ch_input = ");
     metal_vector_load(p, sum->left->left, "ch_x[k]");
-    emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
-            "uint j = k + r * ch_cols;\n");
+    emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < ch_tile; r++) {\n"
+            "ulong j = k + ulong(r) * ch_cols;\n");
     metal_tile_weight(p, sum->left->right, "ch_w[j]");
     emit(p, "ch_acc[r] += dot(ch_input, w);\n}\n}\n");
-    emit(p, "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
-            "v%d = tile * 4 + r;\nfloat ch_sum = simd_sum(ch_acc[r]);\n", row);
+    emit(p, "#pragma unroll\nfor (uint r = 0; r < ch_tile; r++) {\n"
+            "v%d = tile * ch_tile + r;\nfloat ch_sum = simd_sum(ch_acc[r]);\n", row);
     if (dot == store) {
         emit(p, "if (ch_lane == 0) ");
         expr(p, store->target);
@@ -145,7 +156,7 @@ static void metal_matrix_mma(Parser *p, Stmt *rows, Stmt *store, Symbol *xs, Sym
 }
 
 /* Keep each inner loop statically bounded, including for a short batch.
- * Each input vector feeds four rows and each weight feeds width inputs. */
+ * Each input vector feeds a row tile and each weight feeds width inputs. */
 static void metal_matrix_tile(Parser *p, Stmt *rows, const MatrixPlan *plan) {
     Stmt *dot = plan->dot, *store = plan->store;
     Expr *x = plan->x, *w = plan->w;
@@ -157,7 +168,8 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, const MatrixPlan *plan) {
      * vector grid whenever an epilogue needs the reduced value. */
     if (dot == store) metal_matrix_mma(p, rows, store, xs, ws);
     else emit(p, "long ch_start = 0;\n");
-    emit(p, "if (ch_width == 32 && ch_end > 0 && (ch_end & 3) == 0 && "
+    metal_row_count(p);
+    emit(p, "if (ch_width == 32 && ch_end > 0 && (ch_end & (ch_tile-1)) == 0 && "
             "v%d > 0 && (v%d & 3) == 0 && "
             "(uint64_t(v%d) & %d) == 0 && (uint64_t(v%d) & %d) == 0) {\n",
             cols->id, cols->id, xs->id, xs->type == U16 ? 7 : 15,
@@ -165,11 +177,11 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, const MatrixPlan *plan) {
     int iv = rows->symbol->id;
     /* Preserve arbitrary grid strides for native callers. A full grid can
      * schedule all token blocks independently, even for narrow projections. */
-    emit(p, "long ch_rows = ch_end / 4;\n"
+    emit(p, "long ch_rows = ch_end / ch_tile;\n"
             "long ch_first = v%d, ch_stride = 4;\n"
             "if (ch_step > ch_rows && ch_step %% ch_rows == 0) {\n"
             "uint ch_blocks = uint(ch_step) / uint(ch_rows);\n"
-            /* Four neighboring SIMD groups cover sixteen weight rows.
+            /* Four neighboring SIMD groups cover four weight tiles.
              * Run all input blocks on these rows before moving to the
              * next strip. Only permute complete strips. Grid IDs fit in
              * uint, while input and output offsets stay 64-bit. */
@@ -189,20 +201,20 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, const MatrixPlan *plan) {
         emit(p, "if (ch_live == %d) {\n"
                 "uint ch_cols = uint(v%d) / 4;\n"
                 "for (long tile = ch_first; tile < ch_rows; tile += ch_step) {\n"
-                "long base = tile * 4;\n"
+                "long base = tile * ch_tile;\n"
                 "device const auto *ch_x = (device const %s *)v%d + ch_t * ch_cols;\n"
                 "device const auto *ch_w = (device const %s *)v%d + base * ch_cols;\n"
-                "float ch_acc[4][%d] = {{0}};\n"
+                "float ch_acc[ch_tile][%d] = {{0}};\n"
                 "for (uint k = uint(ch_lane); k < ch_cols; k += 32) {\n"
                 "float4 x[%d];\n#pragma unroll\nfor (uint t = 0; t < %d; t++) x[t] = ",
                 width, cols->id, xs->type == U16 ? "ushort4" : "float4", xs->id,
                 ws->type == U16 ? "ushort4" : "float4", ws->id, width, width, width);
         metal_vector_load(p, x, "ch_x[t * ch_cols + k]");
-        emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n");
-        metal_tile_weight(p, w, "ch_w[r * ch_cols + k]");
+        emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < ch_tile; r++) {\n");
+        metal_tile_weight(p, w, "ch_w[ulong(r) * ch_cols + k]");
         emit(p, "#pragma unroll\nfor (uint t = 0; t < %d; t++) ch_acc[r][t] += dot(x[t], w);\n"
                 "}\n}\n#pragma unroll\nfor (uint t = 0; t < %d; t++) {\n"
-                "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
+                "#pragma unroll\nfor (uint r = 0; r < ch_tile; r++) {\n"
                 "float value = simd_sum(ch_acc[r][t]);\n", width, width);
         if (dot == store) {
             emit(p, "if (!ch_lane) v%d[(ch_t + t) * ch_end + base + r] = value;\n",

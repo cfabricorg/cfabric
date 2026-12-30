@@ -118,6 +118,9 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
         kernels["thread"] = register("1", vector_source)
         if simdgroup_matrix:
             kernels["vector"] = register("threads_per_simdgroup", vector_source)
+        for rows_per_group in (2, 8, 16):
+            kernels[f"tile{rows_per_group}"] = register("threads_per_simdgroup",
+                f"#define CFABRIC_ROW_TILE {rows_per_group}\n" + vector_source + "\n#undef CFABRIC_ROW_TILE\n")
     schedules, timings = {}, {}
 
     def launch(*tensors):
@@ -144,6 +147,7 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
 
         def run(mode):
             groups = rows
+            divisor = int(mode[4:]) if mode.startswith("tile") else int(tile[1]) if tile else 1
             if mode == "matrix" and eligible:
                 tiles16 = (rows // 16) * (sizes[batch] // 16)
                 if rows % 16 == 0 and sizes[batch] % 16 == 0 and tiles16 >= 64:
@@ -153,8 +157,8 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
                     groups = (rows // 16) * (sizes[batch] // 8)
                 else:
                     groups = (rows // 8) * (sizes[batch] // 8)
-            elif mode != "thread" and tile and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0:
-                groups //= int(tile[1])
+            elif mode != "thread" and tile and rows % divisor == 0 and sizes[tile[2]] % 4 == 0:
+                groups //= divisor
                 if matrix:
                     # Supply more independent blocks for narrow projections.
                     groups *= min((sizes[batch] + 3) // 4, max(1, 1024 // groups))
@@ -177,6 +181,8 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
             for mode in kernels:
                 if mode == base or (mode == "matrix" and not eligible):
                     continue
+                if mode.startswith("tile") and (rows % int(mode[4:]) or sizes[tile[2]] % 4):
+                    continue
                 if mx.allclose(run(mode), ref, atol=1e-3, rtol=1e-4).item():
                     samples[mode] = []
             modes = list(samples)
@@ -187,10 +193,10 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
                     samples[mode].append(perf_counter_ns() - start)
                 modes = modes[1:] + modes[:1]
             timings[key] = {mode: median(values) / 8000 for mode, values in samples.items()}
-            winner = min(samples, key=timings[key].get)
-            # Avoid changing schedule for a noisy or marginal win.
-            wins = sum(a < b for a, b in zip(samples[winner], samples[base]))
-            schedules[key] = winner if wins >= 6 else base
+            # A noisy fastest candidate must not hide a consistent win.
+            stable = [mode for mode in samples if mode == base or
+                      sum(a < b for a, b in zip(samples[mode], samples[base])) >= 6]
+            schedules[key] = min(stable, key=timings[key].get)
         return run(schedules[key])
 
     launch.timings_us = timings

@@ -2287,10 +2287,10 @@ class Chapel(unittest.TestCase):
         code = src.read_text()
         result = run("--gpu=metal", "--gpu-auto-loop", src)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.count("uint2 ch_bits = as_type<uint2>(ch_w[r * ch_cols + k])"), 4)
+        self.assertEqual(result.stdout.count("uint2 ch_bits = as_type<uint2>(ch_w[ulong(r) * ch_cols + k])"), 4)
         self.assertEqual(result.stdout.count("uint4(ch_bits << 16, ch_bits & 0xffff0000u)).xzyw"), 4)
         for width in range(1, 5):
-            self.assertIn(f"ch_acc[4][{width}]", result.stdout)
+            self.assertIn(f"ch_acc[ch_tile][{width}]", result.stdout)
             self.assertIn(f"float4 x[{width}]", result.stdout)
             self.assertIn(f"t < {width}; t++) ch_acc[r][t]", result.stdout)
         for marker in ("// cf_matrix x w batch cols", "simd_sum(",
@@ -2375,7 +2375,7 @@ class Chapel(unittest.TestCase):
             src = REFERENCE / f"project{fmt}.chpl"
             result = run("--gpu=metal", "--gpu-auto-loop", src)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for op in ("// cf_row_tile 4 cols", "ch_acc[4]", "packed_float4", "dot(float4(", "& 3) == 0", "+= ch_width", "simd_sum("):
+            for op in ("// cf_row_tile 4 cols", "ch_acc[ch_tile]", "packed_float4", "dot(float4(", "& 3) == 0", "+= ch_width", "simd_sum("):
                 self.assertIn(op, result.stdout)
             if fmt == "_bf16":
                 self.assertIn("uint2 ch_bits = as_type<uint2>(ch_w[j])", result.stdout)
@@ -2396,7 +2396,7 @@ class Chapel(unittest.TestCase):
                                 f"__builtin_cfabric_{fmt}(w[i]) * x[base + i]")
             result = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e", code)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for op in ("packed_ushort4 *ch_x", "packed_float4 *ch_w", "ch_acc[4]", "ch_x[k]",
+            for op in ("packed_ushort4 *ch_x", "packed_float4 *ch_w", "ch_acc[ch_tile]", "ch_x[k]",
                        "device const ushort4 *ch_x", "device const float4 *ch_w", "& 7) == 0", "& 15) == 0"):
                 self.assertIn(op, result.stdout)
 
