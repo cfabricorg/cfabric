@@ -4613,6 +4613,27 @@ static void sw_defer_class_member(SwiftParser *p, SwFunc *m, const char *name, i
     sw_parse_generic_skip(p);
 }
 
+void sw_prepare_class_subscript(SwiftParser *p, SwFunc *m, char labels[][48]) {
+    SwLexer saved = p->lex;
+    p->lex.pos = m->body_pos;
+    p->lex.line = m->body_line;
+    p->lex.t = m->body_tok;
+    sw_expect_sym(p, "{");
+    if (m->nparams != 1 || !m->has_result || m->inout_mask || m->default_mask ||
+        (strcmp(labels[0], "_") && strcmp(labels[0], m->pnames[0])) ||
+        p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)
+        sw_die(m->body_line, "subscript requires one unlabeled index and a result");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get")) {
+        sw_next(&p->lex);
+        sw_skip_block(p);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "set")) {
+            if (g_cf.core_count >= MAX_CORES) sw_die(m->body_line, "too many class accessors");
+            m->setter_core = g_cf.core_count++;
+        }
+    }
+    p->lex = saved;
+}
+
 static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
     if (cd->from_generic) return;
     SwLexer saved = p->lex;
@@ -4693,20 +4714,7 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         m->body_line = p->lex.line;
         m->body_tok = p->lex.t;
         sw_expect_sym(p, "{");
-        if (!strcmp(m->name, "[]")) {
-            if (nparams != 1 || !m->has_result || m->inout_mask || m->default_mask ||
-                (strcmp(labels[0], "_") && strcmp(labels[0], m->pnames[0])) ||
-                p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)
-                sw_die(m->body_line, "subscript requires one unlabeled index and a result");
-            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get")) {
-                sw_next(&p->lex);
-                sw_skip_block(p);
-                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "set")) {
-                    if (g_cf.core_count >= MAX_CORES) sw_die(m->body_line, "too many class accessors");
-                    m->setter_core = g_cf.core_count++;
-                }
-            }
-        }
+        if (!strcmp(m->name, "[]")) sw_prepare_class_subscript(p, m, labels);
     }
     for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
         if (!cd->view_overrides[i]) continue;
@@ -8174,6 +8182,30 @@ void sw_extension_functions(SwiftParser *p) {
 
 
 
+void sw_emit_class_subscript(SwiftParser *p, SwClass *cd, SwFunc *m, int line) {
+    SwLexer look = p->lex;
+    sw_next(&look);
+    int explicit_get = look.t.kind == SW_ID && !strcmp(look.t.text, "get");
+    if (explicit_get) {
+        p->lex = look;
+        sw_next(&p->lex);
+    }
+    sw_emit_class_callable(p, cd, m, m->pnames, m->ptypes, 1, line, -1);
+    if (m->setter_core) {
+        sw_expect_word(p, "set");
+        SwFunc setter;
+        sw_class_subscript_setter(&setter, m);
+        if (sw_accept_sym(p, "(")) {
+            if (p->lex.t.kind != SW_ID) sw_die(line, "expected setter parameter");
+            cf_str_copy(setter.pnames[1], sizeof(setter.pnames[1]), p->lex.t.text);
+            sw_next(&p->lex);
+            sw_expect_sym(p, ")");
+        }
+        sw_emit_class_callable(p, cd, &setter, setter.pnames, setter.ptypes, 2, line, -1);
+    }
+    if (explicit_get) sw_expect_sym(p, "}");
+}
+
 void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
                                    char params[16][48], int ptypes[16],
                                    unsigned nparams, int line, int gen_idx) {
@@ -8351,27 +8383,7 @@ void sw_class_functions(SwiftParser *p) {
             p->lex.pos = m->body_pos;
             p->lex.line = m->body_line;
             p->lex.t = m->body_tok;
-            SwLexer look = p->lex;
-            sw_next(&look);
-            int explicit_get = look.t.kind == SW_ID && !strcmp(look.t.text, "get");
-            if (explicit_get) {
-                p->lex = look;
-                sw_next(&p->lex);
-            }
-            sw_emit_class_callable(p, cd, m, m->pnames, m->ptypes, 1, line, -1);
-            if (m->setter_core) {
-                sw_expect_word(p, "set");
-                SwFunc setter;
-                sw_class_subscript_setter(&setter, m);
-                if (sw_accept_sym(p, "(")) {
-                    if (p->lex.t.kind != SW_ID) sw_die(line, "expected setter parameter");
-                    cf_str_copy(setter.pnames[1], sizeof(setter.pnames[1]), p->lex.t.text);
-                    sw_next(&p->lex);
-                    sw_expect_sym(p, ")");
-                }
-                sw_emit_class_callable(p, cd, &setter, setter.pnames, setter.ptypes, 2, line, -1);
-            }
-            if (explicit_get) sw_expect_sym(p, "}");
+            sw_emit_class_subscript(p, cd, m, line);
             (void)sw_accept_sym(p, ";");
             continue;
         }

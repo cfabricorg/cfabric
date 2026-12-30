@@ -750,8 +750,9 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                                                    cd->nmethods, m, line);
                 cd->nmethods++;
             } else {
-                sw_gen_method_to_func(p, &gt->methods[i], args, nargs,
-                                      &cd->methods[cd->nmethods++], line);
+                SwFunc *m = &cd->methods[cd->nmethods++];
+                sw_gen_method_to_func(p, &gt->methods[i], args, nargs, m, line);
+                if (!strcmp(m->name, "[]")) sw_prepare_class_subscript(p, m, gt->methods[i].labels);
             }
         }
         if (cd->nfields > 0 && !cd->has_init)
@@ -1689,6 +1690,18 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                 sw_die(p->lex.t.line,
                        "expected 'func' after 'mutating' in generic type '%s'",
                        gt->name);
+        }
+        if (gt->kind == 3 && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "subscript")) {
+            int line = p->lex.t.line;
+            sw_next(&p->lex);
+            if (gt->nmethods == SW_MAX_METHODS || strcmp(p->lex.t.text, "(") || setter != SW_SET_DEFAULT)
+                sw_die(line, "unsupported generic class subscript");
+            for (int i = 0; i < gt->nmethods; i++)
+                if (!strcmp(gt->methods[i].name, "[]")) sw_die(line, "duplicate class subscript");
+            SwGenMethod *gm = &gt->methods[gt->nmethods++];
+            strcpy(gm->name, "[]");
+            sw_defer_template_method(p, gm, line);
+            continue;
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             int mline = p->lex.t.line;
@@ -2652,8 +2665,9 @@ int sw_emit_generic_type_pending(SwiftParser *p) {
             p->lex.pos = m->body_pos;
             p->lex.line = m->body_line;
             p->lex.t = m->body_tok;
-            sw_emit_class_callable(p, cd, m, m->pnames, m->ptypes,
-                                   (unsigned)m->nparams, m->body_line, -1);
+            if (!strcmp(m->name, "[]")) sw_emit_class_subscript(p, cd, m, m->body_line);
+            else sw_emit_class_callable(p, cd, m, m->pnames, m->ptypes,
+                                        (unsigned)m->nparams, m->body_line, -1);
             m->is_emitted = 1;
             p->lex.pos = saved_lex.pos;
             p->lex.line = saved_lex.line;

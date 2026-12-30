@@ -1473,6 +1473,8 @@ void sw_check_callable_sig(SwFunc *f, int ptypes[16], unsigned nparams, int ret_
 void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f, char params[16][48], int ptypes[16], unsigned nparams, int line);
 int sw_builtin_extension(SwiftParser *p, const char *name);
 void sw_extension_functions(SwiftParser *p);
+void sw_prepare_class_subscript(SwiftParser *p, SwFunc *m, char labels[][48]);
+void sw_emit_class_subscript(SwiftParser *p, SwClass *cd, SwFunc *m, int line);
 void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f, char params[16][48], int ptypes[16], unsigned nparams, int line, int gen_idx);
 void sw_class_functions(SwiftParser *p);
 void sw_emit_value_callable(SwiftParser *p, const char *type_name, int type_id, SwFunc *f, char params[16][48], int ptypes[16], unsigned nparams, int line, int gen_idx);

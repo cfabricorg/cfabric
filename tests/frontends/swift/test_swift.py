@@ -10413,6 +10413,30 @@ print(Store.shared.count)
     )
 
 def check_write_subscript():
+    gsub = r"""
+final class Ring<T> {
+    var first: T
+    var last: T
+    init(_ x: T, _ y: T) { self.first = x; self.last = y }
+    subscript(index: Int) -> T {
+        get {
+            if index == 0 { return first }
+            return last
+        }
+        set(value) {
+            if index == 0 { first = value }
+            else { last = value }
+        }
+    }
+}
+let numbers = Ring(1, 2)
+numbers[1] = 42
+let words = Ring("one", "two")
+words[0] = "first"
+print(numbers[0], numbers[1], words[0], words[1])
+"""
+    r = compiler("--lang=swift", "-e", gsub)
+    assert r.returncode == 0 and r.stdout == "1 42 first two\n", (r.stdout, r.stderr)
     line = r"""
 final class Line {
     var cell = Cell(code: 0)
