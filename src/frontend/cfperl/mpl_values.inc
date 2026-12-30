@@ -1481,7 +1481,7 @@ static int match_gap(CfReDfa *d, CfReShift *plan, const char *p, const char *end
     unsigned state = d->initial;
     while (p < end) {
         state = d->next[(state << 8) + (unsigned char)*p++];
-        if (state >= 128) return 1;
+        if (!state || state >= 128) return state >= 128;
         if (plan->loop[state]) {
             p = find_probed(p, end-p, (const char *)plan->gap_key, plan->gap_len,
                             plan->gap_a, plan->gap_b);

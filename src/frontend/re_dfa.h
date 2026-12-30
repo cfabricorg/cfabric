@@ -849,7 +849,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
             d->next[s * d->width + k] = t | ((next & accept) ? 128 : 0);
         }
     }
-    if (shift && !d->anchored && !d->end && shift->key_len >= 2 && !r.bytes[10])
+    if (shift && !d->end && shift->key_len >= 2 && !r.bytes[10])
         cf_re_gap(shift, &r, seq, states, d);
     if (shift && d->anchored && d->end && !r.bytes[10])
         cf_re_plan_last(shift, d, &r, states);

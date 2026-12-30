@@ -849,7 +849,7 @@
 "            d->next[s * d->width + k] = t | ((next & accept) ? 128 : 0);\n"
 "        }\n"
 "    }\n"
-"    if (shift && !d->anchored && !d->end && shift->key_len >= 2 && !r.bytes[10])\n"
+"    if (shift && !d->end && shift->key_len >= 2 && !r.bytes[10])\n"
 "        cf_re_gap(shift, &r, seq, states, d);\n"
 "    if (shift && d->anchored && d->end && !r.bytes[10])\n"
 "        cf_re_plan_last(shift, d, &r, states);\n"
