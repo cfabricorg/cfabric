@@ -3457,6 +3457,14 @@ assigned:
                 (void)sw_accept_sym(p, ";");
                 return;
             }
+            if (path_n == 1 && v->type >= 0 && !strcmp(path[0], "isEnabled") &&
+                ((p->types[v->type].kind == SW_T_NS_VIEW && p->types[v->type].ref == 4) ||
+                 (sw_is_class(p, v->type) && p->classes[p->types[v->type].ref].view_dealloc &&
+                  p->types[p->classes[p->types[v->type].ref].view_base].ref == 4))) {
+                sw_button_set(p, sw_read_var(p, v), path_line);
+                (void)sw_accept_sym(p, ";");
+                return;
+            }
             if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_NS_ALERT) {
                 sw_alert_set(p, sw_read_var(p, v), path[0], path_line);
                 (void)sw_accept_sym(p, ";");

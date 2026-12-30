@@ -6412,7 +6412,32 @@ print(Fonts.families.count)
 Fonts.register()
 print(Fonts.families.count, Fonts.families[1])
 """
+    button = r"""
+import AppKit
+final class Action: NSButton {
+    var changes = 0
+    var previous = false
+    override var isEnabled: Bool {
+        didSet {
+            changes = changes + 1
+            previous = oldValue
+        }
+    }
+}
+enum Test { @MainActor static func run() {
+    _ = NSApplication.shared
+    let button = Action(frame: .zero)
+    let native: NSButton = button
+    let before = button.changes
+    native.isEnabled = false
+    print(button.previous, button.isEnabled, button.changes - before)
+    native.isEnabled = true
+    print(button.previous, button.isEnabled, button.changes - before)
+} }
+Test.run()
+"""
     cases = [
+        ("button", button, "true false 1\nfalse true 2\n"),
         ("families", families, "0\n2 Bold\n"),
         ("staticregex", staticregex, "1 true\nhttps?://(\\w+)\n"),
         ("timealias", timealias, "true true true\n"),

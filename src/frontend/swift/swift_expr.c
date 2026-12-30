@@ -5248,7 +5248,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&look);
             if (strcmp(look.t.text, "ModifierFlags")) return sw_key_event(p, line);
         }
-        if (p->imports_appkit && (!strcmp(tok.text, "NSView") || !strcmp(tok.text, "NSVisualEffectView") || !strcmp(tok.text, "NSScroller") || !strcmp(tok.text, "NSTextView")) && !sw_find_var(p, tok.text)) {
+        if (p->imports_appkit && (!strcmp(tok.text, "NSView") || !strcmp(tok.text, "NSVisualEffectView") || !strcmp(tok.text, "NSScroller") || !strcmp(tok.text, "NSTextView") || !strcmp(tok.text, "NSButton")) && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             return sw_view_init(p, tok.text, line);
         }
@@ -6437,6 +6437,10 @@ SwVal sw_primary(SwiftParser *p) {
             }
             if (self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
+                if (cd->view_dealloc && p->types[cd->view_base].ref == 4 && !strcmp(tok.text, "isEnabled")) {
+                    uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
+                    return sw_button_enabled(p, obj, line);
+                }
                 if (cd->view_dealloc && p->types[cd->view_base].ref == 2 && !strcmp(tok.text, "scrollerStyle")) {
                     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
                     return sw_scroller_style(p, obj, line);
@@ -8234,6 +8238,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_VIEW) {
             if (p->types[v.type].ref == 2 && !strcmp(field, "scrollerStyle"))
                 v = sw_scroller_style(p, v.w[0], line);
+            else if (p->types[v.type].ref == 4 && !strcmp(field, "isEnabled")) v = sw_button_enabled(p, v.w[0], line);
             else v = sw_view_member(p, v.w[0], field, line);
             continue;
         }
@@ -9781,7 +9786,9 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             }
             if (mi < 0 && cd->view_dealloc) {
                 uint16_t receiver = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
-                if (p->types[cd->view_base].ref == 2 && !strcmp(field, "scrollerStyle"))
+                if (p->types[cd->view_base].ref == 4 && !strcmp(field, "isEnabled"))
+                    v = sw_button_enabled(p, receiver, line);
+                else if (p->types[cd->view_base].ref == 2 && !strcmp(field, "scrollerStyle"))
                     v = sw_scroller_style(p, receiver, line);
                 else v = sw_view_member(p, receiver, field, line);
                 continue;

@@ -6940,6 +6940,44 @@ static int sw_unavailable_method(SwiftParser *p) {
     return 1;
 }
 
+/* An inherited property observer calls the native setter, then receives
+ * the previous value. It has no additional Swift field storage. */
+static int sw_button_observer(SwiftParser *p, SwClass *cd, int declare) {
+    if (!cd->view_dealloc || p->types[cd->view_base].ref != 4 ||
+        p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")) return 0;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (strcmp(look.t.text, "isEnabled")) return 0;
+    int line = look.t.line;
+    p->lex = look;
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    sw_expect_word(p, "Bool");
+    sw_expect_sym(p, "{");
+    sw_expect_word(p, "didSet");
+    char params[16][48] = {"oldValue"};
+    if (sw_accept_sym(p, "(")) {
+        if (p->lex.t.kind != SW_ID) sw_die(line, "expected old value parameter");
+        cf_str_copy(params[0], sizeof(params[0]), p->lex.t.text);
+        sw_next(&p->lex);
+        sw_expect_sym(p, ")");
+    }
+    if (declare) {
+        if (cd->enabled_imp || g_cf.core_count + 2 > MAX_CORES) sw_die(line, "invalid isEnabled observer");
+        cd->enabled_imp = g_cf.core_count++;
+        cd->enabled_observer = g_cf.core_count++;
+        sw_skip_block(p);
+    } else {
+        SwFunc method = {.core = cd->enabled_observer, .is_setter = 1, .ret_type = SW_TYPE_VOID};
+        strcpy(method.name, "__enabledDidSet");
+        int types[16] = {SW_TYPE_BOOL};
+        sw_emit_class_callable(p, cd, &method, params, types, 1, line, -1);
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+    return 1;
+}
+
 static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     *isolated = cd->main_actor;
     int ignored = 0;
@@ -6995,6 +7033,8 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
             SwLexer look = p->lex;
             sw_next(&look);
             int i = 0;
+            if (p->types[cd->view_base].ref == 4 && !strcmp(p->lex.t.text, "var") &&
+                !strcmp(look.t.text, "isEnabled")) return setter;
             while (i < SW_VIEW_OVERRIDE_COUNT && strcmp(look.t.text, sw_view_names[i])) i++;
             if (i == SW_VIEW_OVERRIDE_COUNT || strcmp(p->lex.t.text, i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS ? "var" : "func"))
                 sw_die(look.line, "unsupported NSView override '%s'", look.t.text);
@@ -7149,7 +7189,7 @@ static int sw_view_root(SwiftParser *p, const char *name) {
         }
     }
     for (int n = 0; n <= p->view_header_count; n++) {
-        if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView") || !strcmp(name, "NSScroller") || !strcmp(name, "NSTextView"))
+        if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView") || !strcmp(name, "NSScroller") || !strcmp(name, "NSTextView") || !strcmp(name, "NSButton"))
             return sw_named_type(p, name);
         SwClass *known = sw_class_find(p, name);
         if (known) return known->view_dealloc ? known->view_base : -1;
@@ -7255,6 +7295,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
         int isolated;
         int unavailable = sw_unavailable_method(p);
         int setter = sw_class_access(p, cd, &isolated);
+        if (sw_button_observer(p, cd, 1)) continue;
         if (extension && (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "subscript") &&
              strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static"))))
@@ -9060,6 +9101,7 @@ void sw_class_functions(SwiftParser *p) {
         int isolated;
         (void)sw_unavailable_method(p);
         sw_class_access(p, cd, &isolated);
+        if (sw_button_observer(p, cd, 0)) continue;
         (void)sw_weak_property(p);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "lazy")) sw_next(&p->lex);
         (void)sw_objc_action(p, cd);

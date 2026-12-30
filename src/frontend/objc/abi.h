@@ -114,6 +114,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"informativeText", "NSAlert", '@', "", false},
         {"setMessageText:", "NSAlert", 'v', "@", false},
         {"setInformativeText:", "NSAlert", 'v', "@", false},
+        {"isEnabled", "NSButton", 'B', "", false},
+        {"setEnabled:", "NSButton", 'v', "B", false},
         {"viewDidChangeBackingProperties", "NSView", 'v', "", false},
         {"setFrameSize:", "NSView", 'v', "dd", false},
         {"drawRect:", "NSView", 'v', "dddd", false},
