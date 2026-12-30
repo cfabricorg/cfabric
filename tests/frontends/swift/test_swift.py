@@ -2066,6 +2066,20 @@ print(names[1], await p.count(), missing == nil)
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
 def check_forward_protocol():
+    source = """protocol PaintHost { var size: View.Size { get } }
+struct View { struct Size { let width: Int } }
+struct Host: PaintHost { let size: View.Size }
+let h = Host(size: View.Size(width: 11))
+print(h.size.width)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "11\n", (r.stdout, r.stderr)
+    props = "".join(f"var p{i}: Int {{ get }} " for i in range(16))
+    r = compiler("--lang=swift", "-e", "protocol Wide { " + props + "}")
+    assert r.returncode == 0, r.stderr
+    r = compiler("--lang=swift", "-e", "protocol Wide { " + props + "var extra: Int { get } }")
+    assert r.returncode != 0 and "too many properties" in r.stderr, r.stderr
+
     source = """protocol Provider: Sendable {
     func configure(_ policy: Policy) async -> Reply
     func reset() async

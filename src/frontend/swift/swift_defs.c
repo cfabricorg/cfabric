@@ -4455,6 +4455,14 @@ static void sw_resolve_actor_method(SwiftParser *p, SwActor *ac, int mi) {
 
 
 void sw_resolve_protocols(SwiftParser *p) {
+    for (int i = 0; i < p->protocol_count; i++) {
+        SwProtocol *pr = &p->protocols[i];
+        for (int j = 0; j < pr->nprops; j++) {
+            SwProtoProp *prop = &pr->props[j];
+            if (prop->type < 0 && prop->deferred.line)
+                prop->type = sw_resolve_stored_type(p, &prop->deferred);
+        }
+    }
     for (int i = 0; i < p->nstatic_lets; i++)
         if (p->static_lets[i].init_core) sw_static_type(p, &p->static_lets[i]);
     for (int i = 0; i < p->protocol_count; i++)
@@ -4955,7 +4963,9 @@ void sw_protocol_def(SwiftParser *p) {
             if (pr->nprops == SW_MAX_PROTO_PROPS)
                 sw_die(pline, "too many properties in protocol '%s'", pr->name);
             sw_expect_sym(p, ":");
-            int ptype = sw_parse_type(p);
+            SwProtoProp *prop = &pr->props[pr->nprops];
+            int ptype = pr->nassocs || !strcmp(p->lex.t.text, "Self") ? sw_parse_type(p) :
+                        sw_stored_type(p, &prop->deferred, propname);
             sw_expect_sym(p, "{");
             if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get")))
                 sw_die(pline, "protocol property '%s' requires { get } or { get set }",
@@ -4967,7 +4977,7 @@ void sw_protocol_def(SwiftParser *p) {
                 sw_next(&p->lex);
             }
             sw_expect_sym(p, "}");
-            SwProtoProp *prop = &pr->props[pr->nprops++];
+            pr->nprops++;
             snprintf(prop->name, sizeof(prop->name), "%s", propname);
             prop->type = ptype;
             prop->is_settable = settable;

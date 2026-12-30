@@ -471,6 +471,7 @@ typedef struct {
     int type;
     int is_settable, default_nil;
     unsigned default_core;
+    SwDeferredType deferred;
 } SwProtoProp;
 
 
