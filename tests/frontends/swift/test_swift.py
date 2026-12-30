@@ -4238,6 +4238,17 @@ check(Custom(id: 2))
     assert r.returncode != 0 and "duplicate protocol method" in r.stderr, r.stderr
 
 def check_static_math():
+    threshold = r"""
+enum Layer {
+    static let threshold = Int32.min / 2
+    static let maximum = UInt16.max
+}
+let minimum: Int32 = Layer.threshold
+let maximum: UInt16 = Layer.maximum
+print(minimum, maximum)
+"""
+    r = compiler("--lang=swift", "-e", threshold)
+    assert r.returncode == 0 and r.stdout == "-1073741824 65535\n", (r.stdout, r.stderr)
     source = r"""struct Constants {
     static let bytes = 64 * 1024 * 1024
     static let offset = 2 + 3 * (8 - 1) / 2

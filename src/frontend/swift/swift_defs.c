@@ -934,7 +934,24 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             if (look.t.kind == SW_ID) {
                 SwLexer after = look;
                 sw_next(&after);
-                if (after.t.kind != SW_SYM || strcmp(after.t.text, "(")) {
+                int bound = (!strcmp(look.t.text, "min") || !strcmp(look.t.text, "max"))
+                    ? sw_named_type(p, literal.text) : -1;
+                if (bound == SW_TYPE_INT || sw_fixed_integer(p, bound)) {
+                    if (annotation >= 0 && annotation != bound)
+                        sw_die(literal.line, "static integer bound type mismatch");
+                    annotation = bound;
+                    /* Replay the expression with its fixed-width type, including
+                     * any arithmetic on the bound, in the initializer core. */
+                    p->lex = after;
+                    while (p->lex.t.kind == SW_SYM && (sw_precedence(p->lex.t.text) == 6 ||
+                           sw_precedence(p->lex.t.text) == 7)) {
+                        sw_next(&p->lex);
+                        if (p->lex.t.kind != SW_INT && p->lex.t.kind != SW_UINT)
+                            sw_die(p->lex.line, "expected literal after integer bound operator");
+                        sw_next(&p->lex);
+                    }
+                    bare = 1;
+                } else if (after.t.kind != SW_SYM || strcmp(after.t.text, "(")) {
                     cf_str_copy(inferred_member, sizeof(inferred_member), look.t.text);
                     p->lex = look;
                 } else if (!strcmp(literal.text, name) || !strcmp(literal.text, "Self")) {
