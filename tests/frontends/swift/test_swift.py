@@ -3495,9 +3495,9 @@ def check_class_capacity():
     r = compiler("--lang=swift", "-e", large + "print(instance.op0(), instance.op256(), instance.op499())")
     assert r.returncode == 0 and r.stdout == "0 256 499\n", (r.stdout, r.stderr)
 
-    source = "".join(f"class C{i} {{ var n = {i} }}\n" for i in range(128))
-    r = compiler("--lang=swift", "-e", source + "print(C0().n, C127().n)")
-    assert r.returncode == 0 and r.stdout == "0 127\n", (r.stdout, r.stderr)
+    source = "".join(f"class C{i} {{ var n = {i} }}\n" for i in range(256))
+    r = compiler("--lang=swift", "-e", source + "print(C0().n, C255().n)")
+    assert r.returncode == 0 and r.stdout == "0 255\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", source + "class Extra {}")
     assert r.returncode != 0 and "too many classes" in r.stderr, r.stderr
 
