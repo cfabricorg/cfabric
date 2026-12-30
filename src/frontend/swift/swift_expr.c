@@ -4003,6 +4003,21 @@ static SwVal sw_string_key(SwiftParser *p, int line, SwTKind kind) {
         {"writingDirection", "NSWritingDirection"}, {"ligature", "NSLigature"}
     };
     SwVal value;
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
+            p->lex = look;
+            sw_next(&p->lex);
+        } else if (look.t.kind == SW_ID) {
+            SwStaticLet *item = sw_static_let(p, sw_type_intern(p, kind, 0, 0), look.t.text);
+            if (item) {
+                p->lex = look;
+                sw_next(&p->lex);
+                return sw_static_value(p, item, line);
+            }
+        }
+    }
     if (sw_accept_sym(p, "(")) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "rawValue")) sw_foundation_label(p, "rawValue");
         value = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);

@@ -7154,7 +7154,17 @@ extension TTColor {
 }
 print(NSColor.white.adjusted(40))
 """
+    attrkey = r"""
+import Foundation
+extension NSAttributedString.Key {
+    static let fullBackgroundColor: NSAttributedString.Key = .init("SwiftTerm_fullBackgroundColor")
+    static let selectionBackgroundColor: NSAttributedString.Key = .init("SwiftTerm_selectionBackgroundColor")
+}
+let selection: NSAttributedString.Key = .selectionBackgroundColor
+print(NSAttributedString.Key.fullBackgroundColor.rawValue, selection.rawValue)
+"""
     cases = [
+        ("attrkey", attrkey, "SwiftTerm_fullBackgroundColor SwiftTerm_selectionBackgroundColor\n"),
         ("colorext", colorext, "42\n"),
         ("cgstate", cgstate, "painted\n"),
         ("objcprefs", objcprefs, "false true\ntrue true\n"),

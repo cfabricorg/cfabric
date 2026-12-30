@@ -576,7 +576,7 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     SwVal value = source ? sw_static_map(p, source, body, item->type, line)
                        : body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
                        : item->type == SW_TYPE_BOOL || sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET ||
-                         p->types[item->type].kind == SW_T_VALUE_ARRAY ||
+                         p->types[item->type].kind == SW_T_VALUE_ARRAY || p->types[item->type].kind == SW_T_ATTRIBUTE_KEY ||
                          (sw_is_enum(p, item->type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))
                            ? sw_typed_expr(p, item->type) : sw_expr(p, sw_is_range(p, item->type) ? 1 : 6);
     if (p->types[item->type].kind == SW_T_SET || p->types[item->type].kind == SW_T_DICT)
@@ -6169,6 +6169,11 @@ static void sw_declare_extension(SwiftParser *p, int index) {
         if (!owner || !owner->main_actor)
             sw_die(line, "@MainActor extension requires a main actor class '%s'", pname);
     }
+    if (p->imports_foundation && !strcmp(pname, "NSAttributedString") && sw_accept_sym(p, ".")) {
+        sw_expect_word(p, "Key");
+        sw_builtin_members(p, "NSAttributedString.Key", sw_type_intern(p, SW_T_ATTRIBUTE_KEY, 0, 0), 1);
+        return;
+    }
     int builtin = sw_builtin_extension(p, pname);
     if (builtin >= 0) {
         sw_builtin_members(p, pname, builtin, 1);
@@ -9158,6 +9163,14 @@ void sw_extension_functions(SwiftParser *p) {
     if (sw_constrained_extension(p, 0)) return;
     SwLexer look = p->lex;
     sw_next(&look);
+    if (p->imports_foundation && look.t.kind == SW_ID && !strcmp(look.t.text, "NSAttributedString")) {
+        p->lex = look;
+        sw_next(&p->lex);
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "Key");
+        sw_builtin_members(p, "NSAttributedString.Key", sw_type_intern(p, SW_T_ATTRIBUTE_KEY, 0, 0), 0);
+        return;
+    }
     int builtin = look.t.kind == SW_ID ? sw_builtin_extension(p, look.t.text) : -1;
     if (builtin >= 0) {
         p->lex = look;
