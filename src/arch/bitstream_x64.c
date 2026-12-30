@@ -202,7 +202,12 @@ static uint32_t x64_allowed_features(void) {
     } else if (!cpu && (g_cf.cli_flags & (CLI_HOSTED_EXE | CLI_HOSTED_OBJ))) {
         want = false;   /* portable output: baseline unless asked */
     }
-    allowed = want ? x64_host_features() : 0;
+    /* An explicit object target describes the destination, even when
+     * cross-compiling. Never assume these features for a local JIT. */
+    if (cpu && !strcmp(cpu, "v3") && (g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_HOSTED_EXE)))
+        allowed = X64F_AVX | X64F_FMA | X64F_BMI2 | X64F_ABM;
+    else
+        allowed = want ? x64_host_features() : 0;
     if (cf_safe_getenv("CF_X64_NO_AVX"))  allowed &= ~X64F_AVX;
     if (cf_safe_getenv("CF_X64_NO_BMI2")) allowed &= ~X64F_BMI2;
     if (cf_safe_getenv("CF_X64_NO_FMA"))  allowed &= ~X64F_FMA;

@@ -1214,8 +1214,6 @@ static int alloc_temp_vec_slot(uint8_t kind) {
  * high register pressure regress (spills), while simple streaming
  * loops gain. FMA emission is independent and stays on for native. */
 static bool simd_wide_ok(void) {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
     int ok = 0;
     const char *vec8 = cf_safe_getenv("CF_X64_VEC8");
     const char *cpu = cf_safe_getenv("CF_X64_CPU");
@@ -1224,6 +1222,8 @@ static bool simd_wide_ok(void) {
         !cf_safe_getenv("CF_X64_NO_AVX") &&
         !(g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_DUMP | CLI_GPU_KERNEL |
                              CLI_GPU_AUTOLOOP | CLI_GPU_PERSIST | CLI_VERILOG | CLI_DENSITY))) {
+        if (!strcmp(cpu, "v3") && (g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_HOSTED_EXE)))
+            return true;
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         unsigned eax, ebx, ecx, edx;
         __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1u), "c"(0u));
@@ -1235,7 +1235,6 @@ static bool simd_wide_ok(void) {
         }
 #endif
     }
-    cached = ok;
     return ok != 0;
 }
 
