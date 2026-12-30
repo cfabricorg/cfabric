@@ -6847,8 +6847,14 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
                 (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "NSPasteboard")))) {
         inferred = sw_named_type(p, "NSPasteboard");
         if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, "general");
+        if (!strcmp(p->lex.t.text, "(")) sw_skip_parameters(p);
+        else {
+            sw_expect_sym(p, ".");
+            if (!strcmp(p->lex.t.text, "withUniqueName")) {
+                sw_next(&p->lex);
+                sw_skip_parameters(p);
+            } else sw_expect_word(p, "general");
+        }
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
         cd->field_core[fi] = g_cf.core_count++;
     } else if (cd && p->imports_appkit &&

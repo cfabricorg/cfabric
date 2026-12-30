@@ -6622,7 +6622,22 @@ print(board.setString("test", forType: .string))
 print(board.availableType(from: types)?.rawValue ?? "none")
 board.releaseGlobally()
 """
+    pbfind = r"""
+import AppKit
+final class Search {
+    var findPasteboard = NSPasteboard(name: .find)
+    var selectionPasteboard: NSPasteboard = .general
+}
+let search = Search()
+let board = NSPasteboard.withUniqueName()
+print(board.setString("café", forType: .string))
+print(board.string(forType: .string) ?? "none")
+_ = board.clearContents()
+print(board.string(forType: .string) == nil)
+board.releaseGlobally()
+"""
     cases = [
+        ("pbfind", pbfind, "true\ncafé\ntrue\n"),
         ("pbread", pbread, "true\ntrue\npublic.utf8-plain-text\n"),
         ("pb", pb, "public.file-url public.url public.utf8-plain-text\ntrue true true\n"),
         ("vcontroller", vcontroller, "6 false 7\n"),

@@ -3210,14 +3210,25 @@ static int sw_view_update_name(const char *field) {
 
 static SwVal sw_pasteboard(SwiftParser *p, int line) {
     int unique = !strcmp(p->lex.t.text, "withUniqueName");
-    sw_expect_word(p, unique ? "withUniqueName" : "general");
+    int named = sw_accept_sym(p, "(");
+    uint16_t name = WIRE_NONE;
+    if (named) {
+        sw_foundation_label(p, "name");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "find");
+        sw_expect_sym(p, ")");
+        const char *raw = "Apple CFPasteboard find";
+        name = sw_nsstring_object(p, sw_string_value(p, raw, strlen(raw), line), line);
+    } else sw_expect_word(p, unique ? "withUniqueName" : "general");
     if (unique) {
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
     }
     sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSPasteboard");
-    uint16_t obj = sw_objc_send(p, "NSPasteboard", unique ? "pasteboardWithUniqueName" : "generalPasteboard", cls, NULL, 0);
+    const char *selector = named ? "pasteboardWithName:" : unique ? "pasteboardWithUniqueName" : "generalPasteboard";
+    uint16_t obj = sw_objc_send(p, "NSPasteboard", selector, cls, &name, named);
+    if (named) sw_objc_reference(p, name, 0);
     sw_require_objc(obj, line);
     sw_objc_reference(p, obj, 1);
     SwVal board = {.type = sw_named_type(p, "NSPasteboard"), .n = 1, .w = {obj}};
@@ -3228,6 +3239,22 @@ static SwVal sw_pasteboard(SwiftParser *p, int line) {
 static SwVal sw_pasteboard_member(SwiftParser *p, uint16_t obj, const char *field, int line) {
     int type = sw_type_intern(p, SW_T_PASTEBOARD_TYPE, 0, 0);
     sw_expect_sym(p, "(");
+    if (!strcmp(field, "clearContents")) {
+        sw_expect_sym(p, ")");
+        uint16_t count = sw_objc_send(p, "NSPasteboard", field, obj, NULL, 0);
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {count}};
+    }
+    if (!strcmp(field, "string")) {
+        sw_foundation_label(p, "forType");
+        SwVal key = sw_convert(p, sw_typed_expr(p, type), type, line);
+        sw_expect_sym(p, ")");
+        key.type = SW_TYPE_STRING;
+        uint16_t name = sw_nsstring_object(p, key, line);
+        uint16_t result = sw_objc_send(p, "NSPasteboard", "stringForType:", obj, &name, 1);
+        SwVal value = sw_nsstring_copy(p, result, sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING), line);
+        sw_objc_reference(p, name, 0);
+        return value;
+    }
     if (!strcmp(field, "availableType")) {
         sw_foundation_label(p, "from");
         int types = sw_array_type(p, type, line);

@@ -5173,6 +5173,7 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_logger_init(p, line);
         if (p->imports_appkit && !strcmp(tok.text, "NSPasteboard") && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
+            if (!strcmp(p->lex.t.text, "(")) return sw_pasteboard(p, line);
             sw_expect_sym(p, ".");
             if (strcmp(p->lex.t.text, "PasteboardType")) return sw_pasteboard(p, line);
             sw_expect_word(p, "PasteboardType");
