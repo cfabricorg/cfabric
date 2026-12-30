@@ -742,7 +742,7 @@ typedef struct {
     char c_handles[512][64];
     struct { char name[64]; int value; } c_constants[SW_MAX_C_CONSTANTS];
     char c_modules[SW_MAX_C_MODULES][64];
-    int imports_coretext, imports_graphics, imports_appkit, imports_uniform_types;
+    int imports_quartzcore, imports_coretext, imports_graphics, imports_appkit, imports_uniform_types;
     int imports_dispatch, imports_foundation, imports_darwin;
     int dynamic_lookup;
     int internal_enum_line;

@@ -3636,6 +3636,32 @@ static SwVal sw_main_bundle(SwiftParser *p, int line) {
     return result;
 }
 
+static SwVal sw_ca_transaction(SwiftParser *p, int line) {
+    sw_next(&p->lex);
+    sw_expect_sym(p, ".");
+    SwToken method = p->lex.t;
+    int read = !strcmp(method.text, "animationDuration");
+    int write = !strcmp(method.text, "setAnimationDuration");
+    if (method.kind != SW_ID || (!read && !write && strcmp(method.text, "begin") &&
+        strcmp(method.text, "commit") && strcmp(method.text, "flush")))
+        sw_die(line, "unsupported CATransaction method '%s'", method.text);
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    uint16_t arg = 0;
+    if (write) {
+        SwVal value = sw_convert(p, sw_typed_expr(p, SW_TYPE_DOUBLE), SW_TYPE_DOUBLE, line);
+        arg = sw_double_bits(p, value.w[0], 1);
+    }
+    sw_expect_sym(p, ")");
+    sw_load_framework(p, "/System/Library/Frameworks/QuartzCore.framework", line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "CATransaction");
+    sw_require_objc(cls, line);
+    uint16_t raw = sw_objc_send(p, "CATransaction", write ? "setAnimationDuration:" : method.text,
+                                cls, &arg, write);
+    if (!read) return sw_void_value();
+    return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, raw, 0)}};
+}
+
 static SwVal sw_appkit_factory(SwiftParser *p, const char *name, int line) {
     int font = !strcmp(name, "NSFont");
     sw_next(&p->lex);

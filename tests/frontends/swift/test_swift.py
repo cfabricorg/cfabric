@@ -4918,6 +4918,20 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
             assert output.splitlines() == ["NSFont", "true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
+        transaction = r"""
+import QuartzCore
+CATransaction.begin()
+CATransaction.setAnimationDuration(0.75)
+CATransaction.begin()
+CATransaction.setAnimationDuration(0.5)
+print(CATransaction.animationDuration() == 0.5)
+CATransaction.commit()
+print(CATransaction.animationDuration() == 0.75)
+CATransaction.commit()
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", transaction)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=15) == "true\ntrue\n"
         usage = r"""
 import AppKit
 let key = "cfabric-test-" + UUID().uuidString

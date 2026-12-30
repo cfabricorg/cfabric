@@ -317,7 +317,9 @@ MACOSX_DEPLOYMENT_TARGET=13.0 cc -arch arm64 geometry.o -framework Foundation -l
 
 The macOS bindings cover selected operations on CGPoint, CGSize, CGRect,
 NSApplication, NSColor, NSFont, Bundle and UTType. CoreText support includes
-font registration and font size queries. The frontend implements these
+font registration and font size queries. QuartzCore supports beginning,
+committing and flushing CATransaction and reading and setting its animation
+duration. The frontend implements these
 operations directly. Importing a framework does not expose every SDK declaration.
 In particular, full AppKit view subclasses and CoreText font cascades still
 need compiler work. The native regression cases live in

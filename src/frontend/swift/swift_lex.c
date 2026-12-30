@@ -295,7 +295,7 @@ static int sw_condition(SwLexer *l, int depth, int precedence) {
                 value = 0; /* No simulator or Mac Catalyst targets. */
             else
                 value = !strcmp(name, "Swift") || (cf_target_darwin() &&
-                        (!strcmp(name, "CoreText") || !strcmp(name, "CoreGraphics") || !strcmp(name, "AppKit") || !strcmp(name, "UniformTypeIdentifiers") ||
+                        (!strcmp(name, "QuartzCore") || !strcmp(name, "CoreText") || !strcmp(name, "CoreGraphics") || !strcmp(name, "AppKit") || !strcmp(name, "UniformTypeIdentifiers") ||
                          !strcmp(name, "Foundation") || !strcmp(name, "Darwin") || !strcmp(name, "Dispatch") || !strcmp(name, "Security") ||
                          !strcmp(name, "UserNotifications")));
             sw_next(l);
