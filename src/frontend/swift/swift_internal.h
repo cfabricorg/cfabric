@@ -159,7 +159,7 @@ typedef struct {
     int ptypes[16];
     int ret_type;
     int flat_arity;
-    int is_mutating, is_consuming, error_type, overloaded, is_convenience;
+    int is_mutating, is_consuming, error_type, overloaded, is_convenience, is_failable;
     int has_default, extension_only;
     /* S13b: generic protocol requirement/default without its own core until
      * instantiated, plus the generic default template index when present. */

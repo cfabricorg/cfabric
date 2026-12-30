@@ -2425,6 +2425,35 @@ test()
 
 
 def check_class_deinit():
+    failable = """final class Texture {
+    let count = 1
+    deinit { print("texture") }
+}
+final class Atlas {
+    let texture: Texture
+    let size: Int
+    init?(size: Int = 16) {
+        self.texture = Texture()
+        guard size > 0 else { return nil }
+        self.size = size
+        if size > 100 { return nil }
+    }
+    deinit { print("atlas") }
+}
+func make() {
+    print(Atlas(size: 0) == nil)
+    print(Atlas(size: 128) == nil)
+    if let atlas = Atlas() { print(atlas.size) }
+}
+make()
+"""
+    r = compiler("--lang=swift", "-e", failable)
+    assert r.returncode == 0 and r.stdout.splitlines() == [
+        "texture", "true", "atlas", "texture", "true", "16", "atlas", "texture"
+    ], (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", failable.replace("return nil", "return 42"))
+    assert r.returncode != 0 and "only return nil" in r.stderr, r.stderr
+
     source = r"""final class Pin {
     let id: Int
     init(_ id: Int) { self.id = id }

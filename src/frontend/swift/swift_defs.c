@@ -4406,6 +4406,12 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         if (m->flat_arity + 1 > MAX_CALL_ARGS)
             sw_die(m->body_line, "too many flattened parameters in method '%s'", m->name);
         if (initializer && m->has_result) sw_die(m->body_line, "init cannot declare a return type");
+        if (m->is_failable) {
+            if (m->ret_type >= 0 && p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)
+                sw_die(m->body_line, "throwing or async init? is unsupported");
+            /* Only the status crosses the initializer call. The caller owns self. */
+            m->ret_type = SW_TYPE_BOOL;
+        }
         if (initializer && p->types[m->ret_type].kind == SW_T_EFFECT_RESULT &&
             (p->types[m->ret_type].ref & SW_ASYNC))
             sw_die(m->body_line, "async class initializers are unsupported");
@@ -6320,7 +6326,11 @@ void sw_class_def(SwiftParser *p) {
             SwFunc *init = index < 0 ? &cd->init : &cd->methods[index];
             cd->has_init = 1;
             sw_next(&p->lex);
+            int failable = sw_accept_sym(p, "?");
+            if (failable && (convenience || !strcmp(p->lex.t.text, "<")))
+                sw_die(iline, "init? requires a non-generic designated initializer");
             sw_defer_class_member(p, init, "init", iline);
+            init->is_failable = failable;
             init->is_convenience = convenience;
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             int mline = p->lex.t.line;
@@ -7696,7 +7706,8 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     p->class_init_core = !strcmp(f->name, "init") ? core : NULL;
     unsigned saved_mask = p->class_init_mask_slot;
     p->class_init_mask_slot = 0;
-    if (p->class_init_core && cd->deinit.name[0] && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT) {
+    if (p->class_init_core && cd->deinit.name[0] &&
+        (f->is_failable || (f->ret_type >= 0 && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT))) {
         p->class_init_mask_slot = sw_new_slot(core);
         sw_write_slot(p->class_init_mask_slot, sw_const(cd->default_mask));
     }

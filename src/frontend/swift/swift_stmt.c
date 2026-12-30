@@ -406,7 +406,7 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
         uint32_t partial = cf_new_label(line);
         uint16_t full = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
                                 sw_read_slot(p->class_init_mask_slot),
-                                sw_const((cd->nfields == 64 ? UINT64_MAX : (cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1))), WIRE_NONE, 0);
+                                sw_const((cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1)), WIRE_NONE, 0);
         sw_node(OP_BRZ, 0, 0, full, WIRE_NONE, WIRE_NONE, partial);
         sw_ref_change(p, cd, sw_read_slot(0), 0, line);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
@@ -419,6 +419,7 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
         SwVal field = sw_read_class_storage(p, cd, i, sw_read_slot(0), line);
         sw_refs(p, field.type, field.w, SW_RELEASE, line);
     }
+    if (done && cd->nsobject) sw_objc_reference(p, sw_read_slot(0), 0);
     if (done) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
 }
 
@@ -440,6 +441,12 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
             value = sw_copy_aggregate_field(p, value, value.type, line);
             break;
         }
+    }
+    if (p->class_init_core && p->core == p->class_init_core && p->cur_ret_type == SW_TYPE_BOOL) {
+        if (has_value && value.type != SW_TYPE_NIL)
+            sw_die(line, "init? may only return nil or return without a value");
+        value = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(!has_value)}};
+        has_value = 1;
     }
     if (p->cur_ret_type == SW_TYPE_VOID && has_value) sw_die(line, "deinit cannot return a value");
     /* Effectful calls return a success tag followed by the ordinary payload.

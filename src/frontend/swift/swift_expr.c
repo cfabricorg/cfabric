@@ -423,7 +423,14 @@ SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *
     sw_init_class_fields(p, cd, obj, line);
     if (init) {
         SwVal status = sw_invoke_initializer(p, cd, init, obj, args, nargs, value_abi, line);
-        if (p->types[init->ret_type].kind == SW_T_EFFECT_RESULT) {
+        if (init->is_failable) {
+            uint16_t instance = sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), status.w[0], 0);
+            SwVal result = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, cd->type_id),
+                            .n = 2, .w = {status.w[0], instance}};
+            sw_owned_result(p, result, line);
+            return result;
+        }
+        if (init->ret_type >= 0 && p->types[init->ret_type].kind == SW_T_EFFECT_RESULT) {
             /* The initializer returns a success tag and Void. On failure
              * the partially constructed object must never escape. */
             int type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, cd->type_id);
@@ -490,7 +497,7 @@ void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line) {
     SwVal args[16];
     unsigned n = 0;
     SwFunc *init = sw_class_init_arguments(p, cd, args, &n, line);
-    if (init->is_convenience || init->is_generic)
+    if (init->is_convenience || init->is_generic || init->is_failable)
         sw_die(line, "expected delegation to a non-generic designated initializer");
     SwVal status = sw_invoke_initializer(p, cd, init, sw_read_slot(0), args, n, 1, line);
     unsigned mask = p->class_init_mask_slot;
@@ -504,7 +511,7 @@ void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line) {
 SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
     SwVal args[64];
     unsigned nargs = 0;
-    if (!cd->from_generic && sw_class_method_index(cd, "init") >= 0) {
+    if (!cd->from_generic && (cd->init.is_failable || sw_class_method_index(cd, "init") >= 0)) {
         SwFunc *chosen = sw_class_init_arguments(p, cd, args, &nargs, line);
         return sw_make_class_with_init(p, cd, chosen, args, nargs, line);
     }
