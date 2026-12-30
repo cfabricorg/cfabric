@@ -563,7 +563,7 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
                        : item->type == SW_TYPE_BOOL || sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET ||
                          p->types[item->type].kind == SW_T_VALUE_ARRAY ||
                          (sw_is_enum(p, item->type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))
-                           ? sw_typed_expr(p, item->type) : sw_expr(p, 6);
+                           ? sw_typed_expr(p, item->type) : sw_expr(p, sw_is_range(p, item->type) ? 1 : 6);
     if (p->types[item->type].kind == SW_T_SET || p->types[item->type].kind == SW_T_DICT)
         value = sw_convert(p, value, item->type, line);
     if (value.string_literal && (sw_is_struct(p, item->type) || p->types[item->type].kind == SW_T_CHARACTER))
@@ -1159,6 +1159,16 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             literal.kind = SW_INT;
             literal.value = sw_static_integer(p, owner, 6, 0);
             type = sw_integer_field_type(p, annotation, literal);
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_SYM && (!strcmp(look.t.text, "...") || !strcmp(look.t.text, "..<"))) {
+                type = sw_type_intern(p, SW_T_RANGE, SW_TYPE_INT, !strcmp(look.t.text, "..."));
+                p->lex = look;
+                sw_next(&p->lex);
+                (void)sw_static_integer(p, owner, 6, 0);
+                literal.kind = SW_STATIC_INIT;
+                literal.value = p->nstatic_lets;
+            }
         }
     } else if (!minus && literal.kind == SW_STR) {
         if (literal.interp) {

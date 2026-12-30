@@ -3658,6 +3658,16 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    rangestatic = r"""
+final class Preferences {
+    static let height = 14...32
+    static let indices = 0..<4
+}
+print(Preferences.height.lowerBound, Preferences.height.upperBound, Preferences.height.count)
+print(Preferences.height.contains(32), Preferences.indices.contains(4))
+"""
+    r = compiler("--lang=swift", "-e", rangestatic)
+    assert r.returncode == 0 and r.stdout == "14 32 19\ntrue false\n", (r.stdout, r.stderr)
     nestedalias = r"""
 struct DataTable {
     typealias Range = Util.LH
