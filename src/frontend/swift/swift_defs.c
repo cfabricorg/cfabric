@@ -8257,12 +8257,8 @@ static int sw_native_type(SwiftParser *p) {
     return SW_TYPE_INT;
 }
 
-/* The macOS UNAuthorizationStatus cases have consecutive NSInteger
- * values starting at zero. The ephemeral case is unavailable on macOS. */
-static void sw_appkit_flags(SwiftParser *p, const char *name, const char *const *members,
+static void sw_appkit_flags(SwiftParser *p, const char *source, const char *const *members,
                             int count, int shift, int line) {
-    char source[128];
-    snprintf(source, sizeof(source), "struct %s: Equatable { let rawValue: UInt }", name);
     SwLexer saved = p->lex;
     p->lex = (SwLexer){.line = 1, .src = source};
     sw_next(&p->lex);
@@ -8280,6 +8276,8 @@ static void sw_appkit_flags(SwiftParser *p, const char *name, const char *const 
     }
 }
 
+/* The macOS UNAuthorizationStatus cases have consecutive NSInteger
+ * values starting at zero. The ephemeral case is unavailable on macOS. */
 static void sw_import_notifications(SwiftParser *p) {
     if (p->imports_notifications) return;
     p->imports_notifications = 1;
@@ -8479,9 +8477,12 @@ int sw_native_decl(SwiftParser *p, int declare) {
                     "capsLock", "shift", "control", "option", "command", "numericPad",
                     "help", "function", "deviceIndependentFlagsMask"
                 };
-                sw_appkit_flags(p, "NSDragOperation", operations, 6, 0, saved.line);
-                sw_appkit_flags(p, "NSEventPhase", phases, 6, 0, saved.line);
-                sw_appkit_flags(p, "NSEventModifierFlags", modifiers, 9, 16, saved.line);
+                sw_appkit_flags(p, "struct NSDragOperation: Equatable { let rawValue: UInt }",
+                                operations, 6, 0, saved.line);
+                sw_appkit_flags(p, "struct NSEventPhase: Equatable { let rawValue: UInt }",
+                                phases, 6, 0, saved.line);
+                sw_appkit_flags(p, "struct NSEventModifierFlags: Equatable { let rawValue: UInt }",
+                                modifiers, 9, 16, saved.line);
                 p->lex = saved;
             }
             p->imports_foundation = 1;
