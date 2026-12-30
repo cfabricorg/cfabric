@@ -2340,6 +2340,23 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         *dest = token;
         return SW_TYPE_STRING;
     } else if (token.kind == SW_ID) {
+        if (!parameter && sw_enum_find(p, token.text)) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                sw_next(&look);
+                SwToken member = look.t;
+                sw_next(&look);
+                if (member.kind == SW_ID && strcmp(look.t.text, "(") && strcmp(look.t.text, ".")) {
+                    int owner = sw_enum_find(p, token.text)->type_id;
+                    if (annotated && type != owner) sw_die(token.line, "field initializer type mismatch");
+                    member.kind = SW_ENUM_DEFAULT;
+                    if (declare) *dest = member;
+                    p->lex = look;
+                    return owner;
+                }
+            }
+        }
         inferred = parameter ? sw_parse_type(p) : sw_stored_type(p, &sd->deferred[i], sd->fields[i].name);
         if (parameter && inferred == type && p->types[type].kind == SW_T_DATA) {
             sw_expect_sym(p, "(");

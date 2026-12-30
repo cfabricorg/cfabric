@@ -12538,6 +12538,14 @@ print(tree == Node(children: ["a": leaf]), tree != leaf)
 
 
 def check_enum_defaults():
+    enumfield = r"""
+enum Kind { case other, initial }
+struct Options { var kind = Kind.initial }
+let opts = Options()
+print(opts.kind == .initial)
+"""
+    r = compiler("--lang=swift", "-e", enumfield)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
     source = """struct Goal {
     enum Status: String { case paused, active }
     var status: Status = .active
