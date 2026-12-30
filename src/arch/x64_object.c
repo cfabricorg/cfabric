@@ -26,8 +26,9 @@
 typedef struct {
     uint32_t off;        /* code offset in merged code */
     uint8_t  space;      /* 0 code, 1 data, 2 string, 3 extern, 4 TLS sym */
-    uint8_t  is_var, call, jmp, raw, tls, literal;
+    uint8_t  is_var, call, jmp, raw, tls, literal, abs64;
     uint32_t target;     /* resolved offset, import index or TLS sym index */
+    int64_t  addend;
     char    *name;
 } X64Ref;
 
@@ -348,12 +349,13 @@ static int x64_snapshot_unit(X64Agg *agg) {
     }
 
     for (size_t i = 0; i < cf_object_ref_count(); i++) {
-        uint32_t off, target; enum CfObjectTarget kind; unsigned reg;
-        cf_object_ref_get(i, &off, &kind, &target, &reg);
+        uint32_t off, target; enum CfObjectTarget kind; unsigned reg; int64_t addend;
+        cf_object_ref_get_ex(i, &off, &kind, &target, &reg, &addend);
         (void)reg;
         X64Ref rec;
         memset(&rec, 0, sizeof(rec));
         rec.off = code_base + off;
+        rec.addend = addend;
         switch (kind) {
         case CF_OBJ_CORE:
             rec.space = 0;
@@ -376,6 +378,44 @@ static int x64_snapshot_unit(X64Agg *agg) {
             rec.is_var = ef->is_var ? 1 : 0;
             break;
         }
+        case CF_OBJ_CORE_ABS64: {
+            /* Absolute 64-bit function address is an ELF-image-only form for
+             * now; keep Mach-O object snapshots rejecting it as before. */
+            if (cf_target_darwin() || target >= g_cf.core_count) {
+                free(xd.buf); free(xd.ptrs); return 1;
+            }
+            rec.abs64 = 1;
+            if (g_cf.cores[target].is_defined) {
+                rec.space = 0;
+                rec.target = code_base + g_cf.cores[target].jit_offset;
+                break;
+            }
+            const char *nm = g_cf.cores[target].name;
+            uint32_t xe = UINT32_MAX;
+            for (uint32_t k = 0; k < g_cf.extern_count; k++)
+                if (!strcmp(x64_extern_name(&g_cf.externs[k]), nm)) { xe = k; break; }
+            if (xe == UINT32_MAX) { free(xd.buf); free(xd.ptrs); return 1; }
+            rec.space = 3;
+            rec.name = x64strdup(nm);
+            rec.is_var = g_cf.externs[xe].is_var ? 1 : 0;
+            break;
+        }
+        case CF_OBJ_GLOBAL_ABS64:
+            if (cf_target_darwin()) { free(xd.buf); free(xd.ptrs); return 1; }
+            rec.abs64 = 1;
+            rec.space = 1;
+            rec.target = data_base + target;
+            break;
+        case CF_OBJ_EXTERN_ABS64:
+            if (cf_target_darwin() || target >= g_cf.extern_count) {
+                free(xd.buf); free(xd.ptrs); return 1;
+            }
+            rec.abs64 = 1;
+            rec.space = 3;
+            rec.literal = g_cf.externs[target].asm_label != 0;
+            rec.name = x64strdup(x64_extern_name(&g_cf.externs[target]));
+            rec.is_var = g_cf.externs[target].is_var ? 1 : 0;
+            break;
         case CF_OBJ_PLT_EXTERN:
             if (target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
             rec.space = 3;
@@ -658,7 +698,8 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
         uint64_t off64 = x64rd64(X64_SH(i) + 24);
         uint64_t size64 = x64rd64(X64_SH(i) + 32);
         uint64_t align = x64rd64(X64_SH(i) + 48);
-        if (size64 > UINT32_MAX || off64 + size64 > fsize) {
+        uint32_t shtype = x64rd32(X64_SH(i) + 4);
+        if (size64 > UINT32_MAX || (shtype != 8u && off64 + size64 > fsize)) {
             fprintf(stderr, "cfabric: truncated ELF object '%s'\n", path);
             free(sec_kind); free(sec_base); free(file); return 1;
         }
@@ -918,6 +959,36 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             }
             if (kind == CF_OSEC_TEXT && type == R_X86_64_TLSDESC_CALL)
                 continue; /* marker on call *(%rax); the descriptor is already loaded */
+            if (kind == CF_OSEC_TEXT && type == 1) {
+                /* R_X86_64_64: a link-time absolute address in an imm64. */
+                if (sec_base[tgt] == UINT32_MAX ||
+                    sec_base[tgt] + (uint32_t)r_offset + 8u > agg->code_len) {
+                    fprintf(stderr, "cfabric: bad absolute text relocation in '%s'\n", path);
+                    free(sec_kind); free(sec_base); free(objs); free(file); return 1;
+                }
+                X64ObjSym *as = &objs[symidx];
+                X64Ref ref;
+                memset(&ref, 0, sizeof(ref));
+                ref.off = sec_base[tgt] + (uint32_t)r_offset;
+                ref.abs64 = 1;
+                ref.addend = r_addend;
+                if (shndx == 0) {
+                    ref.space = 3;
+                    ref.name = x64strdup(as->name);
+                    ref.is_var = as->is_var;
+                } else if (shndx < shnum && sec_kind[shndx] &&
+                           as->space != 4 && as->space != 5 && as->space != 6) {
+                    ref.space = as->space;
+                    ref.target = as->off;
+                } else {
+                    fprintf(stderr, "cfabric: unsupported absolute relocation symbol '%s' in '%s'\n",
+                            as->name, path);
+                    free(sec_kind); free(sec_base); free(objs); free(file); return 1;
+                }
+                agg->refs = x64grow(agg->refs, &agg->ref_cap, agg->nref + 1, sizeof(*agg->refs));
+                agg->refs[agg->nref++] = ref;
+                continue;
+            }
             if (kind == CF_OSEC_TEXT) {
                 if (type != 2 && type != 4 && type != 9 && type != 41 && type != 42) {
                     fprintf(stderr, "cfabric: unsupported relocation type %u in '%s'\n", type, path);
@@ -1553,6 +1624,20 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     for (uint32_t i = 0; i < agg->nref; i++) {
         X64Ref *r = &agg->refs[i];
         if (r->tls) continue;
+        if (r->abs64) {
+            if (r->off + 8 > agg->code_len) continue;
+            uint64_t target_va;
+            if (r->space == 0) target_va = text_va + r->target;
+            else if (r->space == 1) target_va = data_va + r->target;
+            else if (r->space == 2) target_va = const_va + r->target;
+            else {
+                fprintf(stderr, "cfabric: absolute extern reference '%s' is not supported in x86-64 ELF\n",
+                        r->name ? r->name : "?");
+                return 1;
+            }
+            x64put64(file + text_off + r->off, target_va + (uint64_t)r->addend);
+            continue;
+        }
         if (r->raw) {
             if (r->off + 4 > agg->code_len) continue;
             uint64_t target_va;
