@@ -677,6 +677,15 @@ def check(tmp):
                                    capture_output=True, timeout=10)
                 assert (r.returncode, r.stdout == baseline, r.stderr) == (0, True, b""), (flags, jobs)
                 count += 1
+    # Exercise both range readers on each host, including a long record
+    # spanning multiple ranges and an unterminated final record.
+    for mode in ("0", "1"):
+        for flags in (["-c"], ["-n"]):
+            expected = subprocess.check_output([search, "-j", "1", *flags, "hit", "parts"], cwd=ranges)
+            got = subprocess.check_output([search, "-j", "3", *flags, "hit", "parts"], cwd=ranges,
+                                          env=dict(os.environ, CFPERL_MMAP=mode), timeout=10)
+            assert got == expected, (mode, flags)
+            count += 1
     # A range can flush several times. No later range may interleave its
     # bytes, even while the next block already knows its first line number.
     (ranges / "dense").write_bytes((b"x\ny\n" * 100 + b"\n") * 5400 + b"x")

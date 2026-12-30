@@ -1448,13 +1448,17 @@ static int parallel_lines(V limit, int fd, int probe,
         return count_lines(0, fd, probe, scan, ctx, invert, counter, out);
     /* Share read-only pages across workers. Keep the buffered path for
      * filesystems that cannot map regular files. */
+    const char *mode = getenv("CFPERL_MMAP");
     void *map = MAP_FAILED;
 ) "#ifdef __APPLE__\n" MPL_C(
-    /* For short-lived count scans on Darwin, faults and teardown
-     * cost more than reusing a bounded pread buffer per worker. */
-    if (out)
+    /* Mapping and faulting a file for a single pass costs more on
+     * Darwin than reusing a bounded pread buffer per worker. */
+    int use_map = 0;
+) "#else\n" MPL_C(
+    int use_map = 1;
 ) "#endif\n" MPL_C(
-        map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (mode && (mode[0] == '0' || mode[0] == '1') && !mode[1]) use_map = mode[0] == '1';
+    if (use_map) map = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (probe) {
         char sample[8192];
         if (map == MAP_FAILED && !cf_read_at(fd, sample, sizeof(sample), 0))

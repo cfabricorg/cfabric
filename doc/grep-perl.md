@@ -450,9 +450,10 @@ ahead without giving hundreds of files the same allowance.
 For a private regular file of at least 2 MiB on 64-bit Linux or macOS,
 the native loop can use up to one worker per whole MiB, including the
 calling thread. The binary probe runs once. Workers share the open
-descriptor and immutable pattern. On Linux and for printing on macOS
-they scan the same read-only mapping. For counts on macOS and when
-mapping fails they use `pread` with a reusable buffer per worker.
+descriptor and immutable pattern. Linux defaults to a shared read-only
+mapping. macOS defaults to `pread` with a reusable buffer per worker.
+Set `CFPERL_MMAP=1` to request mapping or `CFPERL_MMAP=0` to force
+buffered reads. A failed mapping falls back to buffered reads.
 For printing with three workers the assignments are `0,3,6…`, `1,4,7…` and
 `2,5,8…`. The file needs to remain stable during the scan.
 

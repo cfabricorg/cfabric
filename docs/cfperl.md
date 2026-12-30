@@ -308,10 +308,10 @@ Limits below two, files smaller than 2 MiB and nonregular inputs keep
 the serial reader. The binary probe runs once before workers share a
 compiled pattern. Use this on files that remain stable during the scan.
 
-Linux workers share a read-only mapping, as do macOS workers printing
-matches. For counts on macOS and whenever mapping fails, each worker
-uses `pread` with its own buffer. Truncating a mapped file can cause
-SIGBUS. Use `-j 1` for files that may shrink.
+Linux workers share a read-only mapping by default. On macOS, each worker
+uses `pread` with its own buffer. Set `CFPERL_MMAP=1` to request mapping
+or `CFPERL_MMAP=0` to force buffered reads on either system. Failed mappings
+fall back to `pread`. Truncating a mapped file can cause SIGBUS.
 For counts, each worker claims another 512 KiB range as soon as it finishes.
 For ordered printing, each of N workers reads every Nth 1 MiB range.
 Boundaries advance through the next newline, so even a record spanning
