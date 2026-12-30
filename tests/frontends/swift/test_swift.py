@@ -12760,6 +12760,17 @@ print(ws.remaining(removing: ids))
 
 
 def check_discardable_result():
+    mutating = r"""
+public struct Cell {
+    var payload = 0
+    mutating public func setPayload(_ code: Int) { self.payload = code }
+}
+var cell = Cell()
+cell.setPayload(42)
+print(cell.payload)
+"""
+    r = compiler("--lang=swift", "-e", mutating)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     source = """struct Workspace {
     private(set) var selected: Int
     @discardableResult

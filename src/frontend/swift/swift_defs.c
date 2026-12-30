@@ -2703,6 +2703,7 @@ static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
         is_mutating = 1;
         sw_next(&p->lex);
+        sw_access_modifier(p);
         if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")))
             sw_die(p->lex.t.line, "expected 'func' after 'mutating' in struct '%s'", sd->name);
     }
@@ -8703,6 +8704,7 @@ void sw_struct_functions(SwiftParser *p) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
             is_mutating = 1;
             sw_next(&p->lex);
+            sw_access_modifier(p);
         }
         if (!is_mutating && p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
