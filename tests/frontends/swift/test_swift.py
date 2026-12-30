@@ -6298,7 +6298,18 @@ let base = Trace.start
 let end = DispatchTime.now().uptimeNanoseconds
 print(base > 0, end >= base, Trace.start == base)
 """
+    staticregex = r"""
+import Foundation
+final class Links {
+    static let scheme = #"https?"#
+    static let prefix = try? NSRegularExpression(pattern: scheme + #"://(\w+)"#)
+    static let invalid = try? NSRegularExpression(pattern: "[")
+}
+print(Links.prefix!.numberOfCaptureGroups, Links.invalid == nil)
+print(Links.prefix!.pattern)
+"""
     cases = [
+        ("staticregex", staticregex, "1 true\nhttps?://(\\w+)\n"),
         ("timealias", timealias, "true true true\n"),
         ("alert", alert, "Open link? Check the destination\n1001 false true\n"),
         ("textview", textview, "true\n"),

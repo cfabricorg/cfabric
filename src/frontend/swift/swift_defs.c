@@ -981,7 +981,17 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         /* A bare sibling reference uses the same deferred type lookup as
          * Owner.member, including forward references and cycle detection. */
         SwStaticLet *number = sw_static_let(p, owner, literal.text);
-        if (sw_dispatch_uptime_expr(p)) {
+        if (p->imports_foundation && cf_target_darwin() && !strcmp(literal.text, "try") &&
+            look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
+            p->lex = look;
+            sw_next(&p->lex);
+            sw_expect_word(p, "NSRegularExpression");
+            int regex = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSRegularExpression"));
+            if (annotation >= 0 && annotation != regex) sw_die(literal.line, "static regex type mismatch");
+            annotation = regex;
+            sw_skip_parameters(p);
+            bare = 1;
+        } else if (sw_dispatch_uptime_expr(p)) {
             int nanos = sw_type_intern(p, SW_T_UINT64, 0, 0);
             if (annotation >= 0 && annotation != nanos) sw_die(literal.line, "uptimeNanoseconds requires UInt64");
             annotation = nanos;
