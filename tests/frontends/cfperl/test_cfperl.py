@@ -757,7 +757,8 @@ def check(tmp):
     (ranges / "modes").write_bytes(b"\n".join(rows))
     for options, pat in [(["-F"], "["), (["-F"], "ab"), (["-F"], "AbC["),
                          (["-F"], "xxxxxxxx"), (["-F"], "abc."), (["-F"], "C\n"),
-                         (["-F"], ""), (["-i"], "AbC"), (["-i"], "^abc$"),
+                         (["-F"], ""), (["-i"], "aB"), (["-i"], r"c\["), (["-i"], "xXxXxXxX"),
+                         (["-i"], "AbC"), (["-i"], "^abc$"),
                          (["-i"], "x"), (["-i"], r"abc\["), (["-i"], "ABC_"), (["-i"], "abc" * 30),
                          (["-i"], "a[bB]c"), ([], "[0-9]+"), ([], "x"), ([], ".")]:
         regex = re.compile(re.escape(pat.encode()) if "-F" in options else pat.encode(),

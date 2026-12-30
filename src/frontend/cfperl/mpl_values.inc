@@ -1568,16 +1568,30 @@ static V count_short_anchored(const char *p, const char *end, CfReLiteral *lit, 
 /* Probe at candidate starts so the same loads give
  * the LF mask. Only verified words can select a line. Keep the
  * last seven bytes readable for unaligned eight-byte comparisons. */
-static V count_short(const char *p, const char *end, CfReLiteral *lit, int invert) {
+static V count_short(const char *p, const char *end, Pattern *cache, int invert) {
+    CfReLiteral *lit = &cache->lit;
+    int fold = cache->mode == MATCH_FOLD;
     size_t len = lit->len, right = lit->probe_b;
     unsigned a = (unsigned char)lit->text[0], b = (unsigned char)lit->text[right];
     uint64_t expected = 0, mask = UINT64_MAX >> (64-8*len);
-    memcpy(&expected, lit->text, len);
+    unsigned x = 255, y = 255;
+    if (fold) {
+        /* The line mask needs the first stream at offset zero, even
+         * when the ordinary search would probe two interior bytes. */
+        x = cf_re_ascii_letter(a) ? 0xdf : 0xff;
+        y = cache->mask_b;
+        a &= x;
+        b &= y;
+        mask = cache->mask;
+        expected = cache->word;
+    } else memcpy(&expected, lit->text, len);
     uint64_t valid = UINT64_MAX >> 1, pending = 0, flip = -(uint64_t)invert;
     V hits = 0;
     while (end-p >= 71) {
         uint64_t lf;
-        uint64_t candidates = __builtin_cf_pair_lines64(p, p+right, a, b, &lf) & valid;
+        uint64_t candidates = fold ? __builtin_cf_masked_pair_lines64(p, p+right, a, b, x, y, &lf)
+                                   : __builtin_cf_pair_lines64(p, p+right, a, b, &lf);
+        candidates &= valid;
         lf &= valid;
         uint64_t matches = candidates;
         if (len > 2 && candidates) {
@@ -1606,7 +1620,8 @@ static V count_short(const char *p, const char *end, CfReLiteral *lit, int inver
         hits += !invert;
         p = finish_match(0, p, p, end);
     }
-    V tail = count_literal(p, end, lit->text, len, lit->probe_a, right, 0);
+    V tail = fold ? count_folded(cache, p, end, 0)
+                  : count_literal(p, end, lit->text, len, lit->probe_a, right, 0);
     if (invert) tail = count_lf(p, end) + (p < end && end[-1] != 10) - tail;
     return hits + tail;
 }
@@ -1654,9 +1669,13 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
         if (!lit->len && lit->anchored && lit->end)
             return count_class(p, end, 0, 255, 0, 0, !invert, out);
     }
-    if (cache->literal && cache->mode != MATCH_FOLD && !lit->anchored && !lit->end) {
+    if (cache->literal && !lit->anchored && !lit->end) {
         if (invert && lit->len == 1) return count_class(p, end, (unsigned char)*lit->text, 0, 0, 0, 1, out);
-        if (!out && lit->len >= 2 && lit->len <= 8) return count_short(p, end, lit, invert);
+        /* Longer folded searches can use two interior probes when
+         * they do not need a line count for inversion. */
+        if (!out && lit->len >= 2 && lit->len <= 8 &&
+            (cache->mode != MATCH_FOLD || lit->len == 2 || invert))
+            return count_short(p, end, cache, invert);
     }
 ) "#endif\n" MPL_C(
     if (invert && !out)

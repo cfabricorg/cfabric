@@ -3332,10 +3332,11 @@ static ExprVal synth_scan_mask64(uint32_t line, enum ByteScan mode) {
 /* Return the first matching lane or the input width. PAIR_LINES64
  * returns all matching lanes and stores the first stream's LF mask.
  * Both pointers must address the full 16 or 64 readable bytes. */
-enum PairSearch { PAIR_FIRST16, PAIR_FIRST64, PAIR_MASKED64, PAIR_LINES64 };
+enum PairSearch { PAIR_FIRST16, PAIR_FIRST64, PAIR_MASKED64, PAIR_LINES64, PAIR_MASKED_LINES64 };
 static ExprVal synth_pair_search(uint32_t line, enum PairSearch mode) {
-    bool bulk = mode != PAIR_FIRST16, masked = mode == PAIR_MASKED64;
-    bool lines = mode == PAIR_LINES64;
+    bool bulk = mode != PAIR_FIRST16;
+    bool masked = mode == PAIR_MASKED64 || mode == PAIR_MASKED_LINES64;
+    bool lines = mode == PAIR_LINES64 || mode == PAIR_MASKED_LINES64;
     bool arm = g_cf.target_arch == ARCH_ARM64;
     if ((!arm && g_cf.target_arch != ARCH_X64) || (g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP)))
         cf_die((int)line, "byte pair search requires ARM64 or x86-64");
@@ -3354,7 +3355,7 @@ static ExprVal synth_pair_search(uint32_t line, enum PairSearch mode) {
         /* VSPLAT.16B reads just the low byte of an integer. */
         bytes[n++] = ty_is_float(x.type) ? coerce_wire(x.wire, x.type, make_type(TY_U8)) : x.wire;
         bytes[n++] = ty_is_float(y.type) ? coerce_wire(y.wire, y.type, make_type(TY_U8)) : y.wire;
-    } while (!lines && n < 8 && peek_kind() == TOK_COMMA);
+    } while (n < (lines ? (masked ? 4 : 2) : 8) && peek_kind() == TOK_COMMA);
     uint16_t dest = WIRE_NONE, newline = WIRE_NONE, lf[4];
     if (lines) {
         if (!arm || g_cf.no_simd) cf_die((int)line, "pair line mask requires ARM64 SIMD");
@@ -3923,6 +3924,8 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         return synth_pair_search(line, PAIR_FIRST64);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_masked_pair64")))
         return synth_pair_search(line, PAIR_MASKED64);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_masked_pair_lines64")))
+        return synth_pair_search(line, PAIR_MASKED_LINES64);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_pair_lines64")))
         return synth_pair_search(line, PAIR_LINES64);
     if (cf_str_eq(name, CF_STR_LIT("sqrt")) || cf_str_eq(name, CF_STR_LIT("sqrtf"))) {

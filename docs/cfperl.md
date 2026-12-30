@@ -344,7 +344,10 @@ For an unanchored ASCII case-insensitive literal, two precomputed byte
 masks clear the case bit only at letter positions. NEON or SSE compares
 64 candidate starts per window. On little-endian targets, literals up
 to eight bytes can then be checked with one masked word load. Neither
-step needs a lowercased copy of the input.
+step needs a lowercased copy of the input. ARM64 count mode builds a
+newline mask from the original bytes before folding for two-byte literals
+and inverted searches of up to eight bytes. This counts multiple hits on
+one line once and avoids a second pass for inverted counts.
 
 For plain searches and `-n`, a single worker can print directly. The
 scanner recognizes `chomp($s); print $prefix, $s, "\n";` with an optional
