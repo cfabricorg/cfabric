@@ -6027,7 +6027,8 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             }
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, "<") && !sw_after_type_arguments(&look))
                 sw_die(line, "unterminated generic field type");
-            if (look.t.kind == SW_SYM && (!strcmp(look.t.text, "?") || !strcmp(look.t.text, "??"))) {
+            if (look.t.kind == SW_SYM && (!strcmp(look.t.text, "?") || !strcmp(look.t.text, "!") ||
+                                         !strcmp(look.t.text, "??"))) {
                 sw_next(&look);
                 if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
                     SwLexer value = look;

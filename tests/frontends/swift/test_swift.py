@@ -5683,6 +5683,20 @@ print(ref.empty())
 """
         r = compiler("--lang=swift", "-e", unowned_box)
         assert r.returncode == 0 and r.stdout == "false\nreleased\ntrue\n", (r.stdout, r.stderr)
+        forward_unowned = r"""
+final class Line {
+    unowned(unsafe) var terminal: Terminal! = nil
+}
+final class Terminal { let number = 42 }
+let line = Line()
+print(line.terminal == nil)
+let owner = Terminal()
+line.terminal = owner
+print(line.terminal!.number)
+line.terminal = nil
+"""
+        r = compiler("--lang=swift", "-e", forward_unowned)
+        assert r.returncode == 0 and r.stdout == "true\n42\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)
