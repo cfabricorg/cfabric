@@ -100,8 +100,12 @@ The first command works without CUDA. Execution requires an NVIDIA GPU and the L
 The example launches two blocks of 64 threads. Every thread takes part in its
 warp reduction and the block barrier. Only global thread zero writes the scalar
 return value, here the sum of 33 through 64. Use output pointers for array results.
-Grid and block sizes are one-dimensional. Use a bounds check for partial arrays
-and keep barriers outside divergent branches.
+The built-in launcher uses one-dimensional grids and blocks. A driver
+launching an exported void kernel can add grid dimensions Y and Z while
+keeping blocks one-dimensional. Read the slice coordinates with
+`cf_cuda_block_y()` and `cf_cuda_block_z()`. The X index restarts at
+zero in each slice, so include slice offsets in output addresses.
+Use a bounds check for partial arrays and keep barriers outside divergent branches.
 
 ### Device operations
 
@@ -112,7 +116,7 @@ and the matrix operations below.
 
 | Operation | Device interface |
 | --- | --- |
-| Indexing | `__cf_tid()` is the global index. `cf_cuda_thread()`, `cf_cuda_block()`, `cf_cuda_block_size()`, `cf_cuda_grid_size()` and `cf_cuda_lane()` read the corresponding hardware registers. |
+| Indexing | `__cf_tid()` is the global X index. `cf_cuda_thread()`, `cf_cuda_block()`, `cf_cuda_block_size()` and `cf_cuda_grid_size()` read X coordinates and extents. `cf_cuda_lane()` reads the warp lane. |
 | Block communication | `cf_cuda_shared_bytes(n)` requests a constant 1–16384 bytes per block. `cf_cuda_shared()` requests 16 KiB. All calls alias one 16-byte-aligned area sized to the largest request in the kernel or its helpers. `cf_cuda_barrier()` synchronizes the block. |
 | Warp communication | `cf_cuda_shuffle_down`, `cf_cuda_shuffle_xor`, `cf_cuda_warp_sum` and `cf_cuda_warp_max` operate on FP32 values. All 32 lanes must participate. Each lane receives the reduction. |
 | FP32 math | `cf_cuda_rsqrt`, `cf_cuda_exp2` and `cf_cuda_log2` use approximate hardware instructions. The same accuracy caveat applies to `expf`, `exp2f`, `logf`, `log2f`, `sinf`, `cosf` and `tanhf`. |

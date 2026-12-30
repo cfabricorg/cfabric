@@ -302,6 +302,8 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
     if (!count) {
         const char *special = !strcmp(name, "thread") ? "tid.x" :
                               !strcmp(name, "block") ? "ctaid.x" :
+                              !strcmp(name, "block_y") ? "ctaid.y" :
+                              !strcmp(name, "block_z") ? "ctaid.z" :
                               !strcmp(name, "block_size") ? "ntid.x" :
                               !strcmp(name, "grid_size") ? "nctaid.x" :
                               !strcmp(name, "lane") ? "laneid" : NULL;

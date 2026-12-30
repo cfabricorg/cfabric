@@ -6,6 +6,11 @@ import tempfile
 
 CF = Path(__file__).resolve().parents[3] / "cfabric"
 cases = {
+    "grid_slices": ("""#include "cf_cuda.h"
+        void slices(unsigned *out) {
+            unsigned y = cf_cuda_block_y(), z = cf_cuda_block_z();
+            out[(z*3+y)*64+__cf_tid()] = 10000*z+100*y+cf_cuda_thread();
+        }""", ["%ctaid.x", "%ctaid.y", "%ctaid.z", "%tid.x"]),
     "math": ("""#include <math.h>
         float f(float x) { return expf(x) + logf(x) + tanhf(x); }""",
         ["ex2.approx.f32", "lg2.approx.f32", "tanh.approx.f32"]),

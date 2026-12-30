@@ -1,10 +1,14 @@
 #ifndef CF_CUDA_H
 #define CF_CUDA_H
 
-/* CFabric CUDA device intrinsics. Launch one-dimensional blocks and grids. */
+/* Use one-dimensional blocks. __cf_tid and the original block and grid
+ * intrinsics address X within a slice of a caller-managed CUDA grid. */
 extern unsigned long long __cf_tid(void);
 extern unsigned cf_cuda_thread(void);
 extern unsigned cf_cuda_block(void);
+#define CF_CUDA_HAS_GRID_YZ 1
+extern unsigned cf_cuda_block_y(void);
+extern unsigned cf_cuda_block_z(void);
 extern unsigned cf_cuda_block_size(void);
 extern unsigned cf_cuda_grid_size(void);
 extern unsigned cf_cuda_lane(void);
