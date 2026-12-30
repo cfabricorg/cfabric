@@ -7,6 +7,7 @@ ChapelOptions chapel_options;
 #include "cfabric_ir.h"
 #include "analysis.h"
 #include "diag.h"
+#include "driver.h"
 
 #if CF_FRONTEND_FAB
 #include "fab/fab.h"
@@ -323,6 +324,10 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
                    cf_frontend_name(language),
                    cf_driver_stage_name(stop_stage));
     }
+    if ((language == CF_LANG_C || language == CF_LANG_CPP) && path &&
+        cf_driver_filter_active() &&
+        cf_driver_unit_filter_rejects(path, path))
+        return;
     if (CF_DEBUG) CF_DEBUG->generated = language != CF_LANG_C;
     switch (language) {
 #if CF_FRONTEND_HOLYC
@@ -338,7 +343,16 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
             cf_diag_set_context(cf_driver_should_stop(CF_STAGE_LOWER)
                                     ? "lower" : "check",
                                 path, NULL);
+            cf_driver_trace_event(cf_driver_should_stop(CF_STAGE_LOWER)
+                                      ? "lower-start" : "check-start",
+                                  path, path, NULL);
             int rc = cf_analyze_c(source);
+            cf_driver_trace_event(cf_driver_should_stop(CF_STAGE_LOWER)
+                                      ? "lower-done" : "check-done",
+                                  path, path, NULL);
+            cf_driver_probe_event(cf_driver_should_stop(CF_STAGE_LOWER)
+                                      ? "lower" : "check",
+                                  path, path, NULL);
             cf_diag_clear_context();
             cf_micro_diag_clear_source();
             if (rc != 0) cf_die(0, "C frontend analysis failed");

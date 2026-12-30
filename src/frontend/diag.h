@@ -19,9 +19,17 @@ typedef struct {
     const char *symbol;
 } CfDiagContext;
 
+typedef struct {
+    const char *lang;
+    const char *path;
+    const char *source;
+} CfDiagSourceContext;
+
 void cf_micro_diag_set_source(const char *lang, const char *path,
                               const char *source);
 void cf_micro_diag_clear_source(void);
+void cf_diag_source_get(CfDiagSourceContext *out);
+void cf_diag_source_restore(const CfDiagSourceContext *in);
 void cf_micro_diag_error_at(int line, int column, const char *fmt, ...)
     __attribute__((noreturn));
 void cf_micro_diag_v_error_at(int line, int column, const char *fmt,

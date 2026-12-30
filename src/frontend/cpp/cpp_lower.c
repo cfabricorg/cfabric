@@ -1,5 +1,6 @@
 /* C++ lowering: CppTU AST -> netlist IR (direct, per docs/cpp.md). */
 #include "cpp.h"
+#include "driver.h"
 #include "cf_str.h"
 #include "frontend/diag.h"
 #include "frontend/driver.h"
@@ -23573,6 +23574,8 @@ void cpp_compile_pipeline(const char *source, const char *path) {
     CppTU tu;
     TU = &tu; /* parse-time template instantiation uses the lowerer's TU */
     cpp_parse_tu(path, &tu);
+    cf_driver_trace_event("parse", path, path, NULL);
+    cf_driver_probe_event("parse", path, path, NULL);
     if (cf_driver_should_stop(CF_STAGE_PARSE)) {
         cf_diag_clear_context();
         cf_micro_diag_clear_source();
@@ -23581,7 +23584,10 @@ void cpp_compile_pipeline(const char *source, const char *path) {
     int64_t parsed = cf_now_ns();
     bool stop_check = cf_driver_should_stop(CF_STAGE_CHECK);
     cf_diag_set_context(stop_check ? "check" : "lower", path, NULL);
+    cf_driver_trace_event(stop_check ? "check-start" : "lower-start", path, path, NULL);
     cpp_lower_tu(&tu, path);
+    cf_driver_trace_event(stop_check ? "check-done" : "lower-done", path, path, NULL);
+    cf_driver_probe_event(stop_check ? "check" : "lower", path, path, NULL);
     if (stop_check || cf_driver_should_stop(CF_STAGE_LOWER)) {
         cf_diag_clear_context();
         cf_micro_diag_clear_source();

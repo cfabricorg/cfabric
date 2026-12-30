@@ -3,8 +3,11 @@
 For frontend-development checks, `./cfabric --check-only file.cpp` or
 `cfpkg check --diag-format=jsonl --stop-after=check` stops after frontend
 validation before backend code generation; `--stop-after=parse` stops after
-the C++ parser. See [`frontend-development.md`](frontend-development.md) for
-the shared stage/diagnostic contract and current C++ limitations.
+the C++ parser. `--filter-file`/`--filter-unit` can skip nonmatching C++
+translation units before parsing, and `--trace-unit`/`--probe-unit`/`--probe-file`
+emit opt-in stage events. See [`frontend-development.md`](frontend-development.md)
+for the shared stage/diagnostic contract (including the still-pending split of
+C++ semantic validation from IR lowering) and current C++ limitations.
 
 CFabric's C++ frontend (`--lang=cpp`, `.cpp/.cc/.cxx`) is a **direct
 netlist-IR** frontend in `src/frontend/cpp/` (own lexer, parser and semantic

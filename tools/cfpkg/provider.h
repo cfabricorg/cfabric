@@ -86,6 +86,9 @@ typedef struct CfPkgBuildRequest {
     int max_errors;
     int recover_check;
     int check_no_cache;
+    const char *trace_unit;
+    const char *probe_unit;
+    const char *probe_file;
     /* Optional per-crate check cache integration (Rust provider). */
     const char *const *trusted_crates;
     size_t trusted_crate_count;
@@ -124,6 +127,14 @@ void cfpkg_provider_registry_reset(void);
  * Returns 0 on success. Returns -1 for invalid arguments, duplicate language
  * ids, or a full registry. */
 int cfpkg_provider_register(const CfPkgProvider *provider);
+
+/* Append shared frontend-development check flags (--stop-after, --diag-format,
+ * filters, recovery/error budget) to a provider command line. Returns the new
+ * argv count. max_errors_buf stores the --max-errors value when needed. */
+size_t cfpkg_append_check_flags(char **argv, size_t argc,
+                                const CfPkgBuildRequest *request,
+                                char *max_errors_buf,
+                                size_t max_errors_buf_size);
 
 /* Look up a provider by language id; NULL when unknown. */
 const CfPkgProvider *cfpkg_provider_find(const char *language);

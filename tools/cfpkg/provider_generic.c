@@ -15,39 +15,6 @@ static int validate(const CfPkgManifest *manifest, int test_mode, char *error, s
     return 0;
 }
 
-static size_t append_check_flags(char **argv, size_t argc,
-                                 const CfPkgBuildRequest *request,
-                                 char *max_errors_buf,
-                                 size_t max_errors_buf_size) {
-    if (request->check_stop_after && request->check_stop_after[0]) {
-        argv[argc++] = (char *)"--stop-after";
-        argv[argc++] = (char *)request->check_stop_after;
-    }
-    if (request->diag_format && request->diag_format[0]) {
-        argv[argc++] = (char *)"--diag-format";
-        argv[argc++] = (char *)request->diag_format;
-    }
-    if (request->filter_file && request->filter_file[0]) {
-        argv[argc++] = (char *)"--filter-file";
-        argv[argc++] = (char *)request->filter_file;
-    }
-    if (request->filter_unit && request->filter_unit[0]) {
-        argv[argc++] = (char *)"--filter-unit";
-        argv[argc++] = (char *)request->filter_unit;
-    }
-    if (request->filter_symbol && request->filter_symbol[0]) {
-        argv[argc++] = (char *)"--filter-symbol";
-        argv[argc++] = (char *)request->filter_symbol;
-    }
-    if (request->max_errors > 1 && max_errors_buf && max_errors_buf_size) {
-        snprintf(max_errors_buf, max_errors_buf_size, "%d", request->max_errors);
-        argv[argc++] = (char *)"--max-errors";
-        argv[argc++] = max_errors_buf;
-    }
-    if (request->recover_check) argv[argc++] = (char *)"--recover-check";
-    return argc;
-}
-
 static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
     const char *lang = r->manifest->language;
     const char *backend = r->target && r->target->backend ? r->target->backend : "native";
@@ -115,7 +82,7 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
     for (size_t i = 0; i < tf; i++) argv[n++] = r->target->flags[i];
     char max_errors_arg[32];
     max_errors_arg[0] = '\0';
-    n = append_check_flags(argv, n, r, max_errors_arg, sizeof(max_errors_arg));
+    n = cfpkg_append_check_flags(argv, n, r, max_errors_arg, sizeof(max_errors_arg));
 #ifdef __APPLE__
     /* Check cross-language symbols with a real link in a private directory. */
     char dir[] = "/tmp/cfpkg-check.XXXXXX", binary[sizeof(dir) + 8];

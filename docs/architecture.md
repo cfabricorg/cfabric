@@ -84,8 +84,9 @@ The front end has three lowering rules worth calling out:
   excerpt/caret, while opt-in `--diag-format=jsonl` emits structured records
   carrying language, phase, unit, symbol, path, line, column, and message.
   The shared driver provides `--check-only`, `--stop-after=<stage>`,
-  file/unit/symbol filters, and `--frontend-info`; frontends advertise only the
-  stages they can actually stop after. See
+  file/unit/symbol filters, Rust recovery/error budgets, opt-in stage
+  trace/probe hooks, and `--frontend-info`; frontends advertise only the stages
+  they can actually stop after. See
   [`frontend-development.md`](frontend-development.md) for the full workflow
   and extension checklist. The Swift frontend is split into
   lexer/types/generics/lowering/expressions/aggregates/statements/definitions/

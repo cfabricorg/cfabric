@@ -1133,6 +1133,9 @@ typedef struct {
     bool negative;
     RsTypeKind argument;
     const char *method_prefix;
+    const char *source_path;
+    const char *source;
+    int module_id;
     RsSpan span;
 } RsTraitImpl;
 
@@ -1468,6 +1471,8 @@ void rs_set_part(int index, int count);
 void rs_activate_struct_instance(RsModule *mod, int sid);
 void rs_activate_enum_instance(RsModule *mod, int eid);
 void rs_activate_struct_instance_force(RsModule *mod, int sid);
+bool rs_fn_filter_matches(const RsModule *mod, const RsFn *fn);
+bool rs_const_filter_matches(const RsConstDef *cd);
 void rs_infer_assoc_bound_params(RsModule *mod, const RsTypeParam *tps,
                                    size_t n, RsTypeKind *types, int *sids);
 int rs_prepare_assoc_generic_call(RsModule *mod,

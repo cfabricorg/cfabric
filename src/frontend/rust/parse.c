@@ -16823,6 +16823,13 @@ static void push_trait_impl(RsModule *mod, RsTraitImpl ti) {
                 s_parse_module_id, (int)ti.trait_len, ti.trait_name,
                 (int)ti.type_len, ti.type_name ? ti.type_name : "(null)",
                 ti.is_template, ti.span.line);
+    if (!ti.source_path && s_parse_module_id >= 0 &&
+        s_parse_module_id < s_mg.module_count) {
+        const RsMgModule *m = &s_mg.modules[s_parse_module_id];
+        ti.source_path = m->path;
+        ti.source = m->source;
+        ti.module_id = s_parse_module_id;
+    }
     if (mod->trait_impl_count == mod->trait_impl_cap) {
         size_t ncap = mod->trait_impl_cap ? mod->trait_impl_cap * 2 : 8;
         mod->trait_impls = (RsTraitImpl *)realloc(mod->trait_impls, ncap * sizeof(RsTraitImpl));

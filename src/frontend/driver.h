@@ -55,8 +55,19 @@ bool cf_driver_effective_stop_stage(CfStage *out);
  * effective stop stage is CF_STAGE_CHECK (semantic checking, before lowering). */
 bool cf_driver_should_stop(CfStage stage);
 bool cf_driver_json_diag(void);
+bool cf_driver_recover_check(void);
+int cf_driver_max_errors(void);
 bool cf_driver_filter_active(void);
 bool cf_driver_match(const char *unit, const char *path, const char *symbol);
+/* True when a file/unit should be skipped before parsing/checking.  Symbol
+ * filters cannot reject a translation unit because symbols live inside it. */
+bool cf_driver_unit_filter_rejects(const char *unit, const char *path);
+bool cf_driver_trace_active(const char *unit, const char *path);
+bool cf_driver_probe_active(const char *unit, const char *path);
+void cf_driver_trace_event(const char *stage, const char *unit,
+                           const char *path, const char *symbol);
+void cf_driver_probe_event(const char *stage, const char *unit,
+                           const char *path, const char *detail);
 void cf_driver_print_frontend_info(FILE *out);
 
 #endif /* CF_FRONTEND_DRIVER_H */

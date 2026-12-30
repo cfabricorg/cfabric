@@ -12,8 +12,8 @@ The shared contract lives in:
 - `src/frontend/frontend.h` / `src/frontend/frontend.c` — stage capabilities
 - `src/runtime.c` (`cf_die`) — JSONL hook for generic compiler errors
 - `src/main.c` — `--check-only` / `--stop-after` early-stop flow
-- `tools/cfpkg/provider.h` — check options forwarded to providers
-- `tools/cfpkg/provider_rust.c` / `provider_generic.c` — provider flag forwarding
+- `tools/cfpkg/provider.h` / `provider.c` — shared check-option forwarding
+- `tools/cfpkg/provider_rust.c` / `provider_generic.c` — provider build integration
 
 ## User-facing commands
 
@@ -24,6 +24,8 @@ cfabric --check-only --diag-format=jsonl file.rs
 cfabric --check-only --lang=cpp file.cpp
 cfabric --stop-after=parse file.rs
 cfabric --stop-after=check --filter-file=src/main.rs --filter-symbol=main file.rs
+cfabric --check-only --recover-check --max-errors=3 file.rs
+cfabric --check-only --trace-unit=app --probe-unit=app file.rs
 cfabric --frontend-info
 ```
 
@@ -34,10 +36,13 @@ Options:
 | `--check-only` | Stop after frontend semantic checking; do not lower to backend codegen, emit, or link |
 | `--stop-after=parse\|resolve\|check\|lower\|codegen\|emit` | Stop after the named stage, where supported by the selected frontend |
 | `--diag-format=human\|jsonl` | Human-readable diagnostics (default) or one JSON object per line |
-| `--filter-file=<substr>` | Restrict top-level checking to matching source paths |
-| `--filter-unit=<substr>` | Restrict top-level checking to matching units/crates/projects |
+| `--filter-file=<substr>` | Restrict checking to matching source paths; C/C++ TUs are skipped before parsing |
+| `--filter-unit=<substr>` | Restrict checking to matching units/crates/projects; C/C++ TUs may match by path |
 | `--filter-symbol=<substr>` | Restrict top-level checking to matching functions/constants/symbols |
-| `--max-errors=<n>` | Reserved for recovery mode; currently abort-on-first-error remains the default |
+| `--recover-check` | Collect recoverable Rust semantic errors at top-level function/constant boundaries instead of aborting on the first |
+| `--max-errors=<n>` | Error budget in recovery mode; the next error aborts through the normal fatal diagnostic path |
+| `--trace-unit=<substr>` | Emit opt-in stage trace lines for matching units/paths |
+| `--probe-unit=<substr>` / `--probe-file=<substr>` | Emit opt-in probe lines at checked stage boundaries for matching units/files |
 | `--frontend-info` | Print one JSON object per enabled frontend with supported stages |
 
 `--check-only` and `--stop-after` return without writing an object or
@@ -55,6 +60,7 @@ cfpkg check --diag-format=jsonl
 cfpkg check --diag-format=jsonl --stop-after=check
 cfpkg check --file src/main.rs --symbol main
 cfpkg check --unit app --diag-format=jsonl
+cfpkg check --recover-check --max-errors=3 --diag-format=jsonl
 cfpkg check --no-cache --diag-format=jsonl
 ```
 
@@ -65,8 +71,10 @@ cfpkg check --no-cache --diag-format=jsonl
 | `--symbol <name>` | Forwarded as `--filter-symbol` |
 | `--stop-after <stage>` | Forwarded as `--stop-after <stage>` |
 | `--diag-format <fmt>` | Forwarded as `--diag-format <fmt>` |
-| `--max-errors <n>` | Forwarded to cfabric; recovery is not enabled yet |
-| `--recover-check` | Accepted for future recovery support; currently does not collect multiple errors |
+| `--max-errors <n>` | Forwarded to cfabric for recovery error budgeting |
+| `--recover-check` | Forwarded to cfabric; Rust checker collects multiple independent semantic errors |
+| `--trace-unit <substr>` | Forwarded as `--trace-unit` |
+| `--probe-unit <substr>` / `--probe-file <substr>` | Forwarded to cfabric probe hooks |
 | `--no-cache` | Disables cfpkg caches for this run (`CFPKG_NO_CACHE=1`) and bypasses fingerprint reuse |
 
 When any frontend-development check option is used, cfpkg does not reuse or
@@ -158,72 +166,89 @@ For structured diagnostics beyond fatal first-error reporting, use
 
 ## Current implementation details and limitations
 
-- **Rust:** `rust_compile_pipeline()` checks `cf_driver_should_stop()` after
-  each real stage. `--check-only` runs parse, mono/resolution, check, borrow
-  checking, and folding, then stops before `rs_lower_module()` and
-  `cf_codegen()`. Filters apply to top-level checked functions and constants;
-  recursive callees needed by matching roots are still followed. Existing
-  trusted-crate check-cache behavior is preserved when no development filter
-  or stop option is active.
+- **Rust checking and filtering:** `rust_compile_pipeline()` checks
+  `cf_driver_should_stop()` after each real stage. `--check-only` runs parse,
+  mono/resolution, check, borrow checking, and folding, then stops before
+  `rs_lower_module()` and `cf_codegen()`. Filters apply to top-level
+  functions/constants, consumer-function passes, trait-impl validation, borrow
+  checking, and folding; recursive callees needed by matching roots are still
+  followed. Filtered or development checks bypass the Rust trusted-crate check
+  cache and fingerprint reuse, so they never record a partial check as a full
+  success. Parsing/module loading still walks the input graph before semantic
+  filtering.
+- **Rust recovery:** `--recover-check` installs `setjmp` recovery boundaries at
+  top-level function and constant checks. Recoverable semantic errors are
+  emitted immediately through `cf_diag_emit()` (human or JSONL), the failed
+  item is skipped, diagnostic/source/suppression state is restored, and checking
+  continues with the next independent item. `--max-errors` bounds the collected
+  errors; exhausting the budget makes the next error abort through the normal
+  fatal path. Abort-on-first-error remains the default, parser/parse-time
+  errors stay fatal, and cascade suppression across items that depend on a
+  failed item is still conservative/future work.
+- **Source mapping:** Rust checker, constant checker, and borrow checker save
+  and restore source path/text and JSONL phase/unit/symbol context around each
+  item. Monomorphized copies inherit template source metadata, and synthetic
+  core-prelude temporaries use the originating argument expression span instead
+  of a synthetic prelude span. Full macro-expansion origin chains and
+  expansion-definition notes in diagnostics are still incomplete.
 - **C:** check-only calls the existing C analysis pipeline, which lexes,
-  preprocesses, and synthesizes/validates without backend codegen. C diagnostics
-  currently have line but not column information.
+  preprocesses, and synthesizes/validates without backend codegen. With
+  `--filter-file` or `--filter-unit`, nonmatching C translation units are
+  skipped before analysis. C diagnostics currently have line but not column
+  information for the legacy path.
 - **C++:** parse stop is a true parser boundary. Check/lower stop before backend
   codegen, but the current frontend lowering pass still performs semantic
   validation while lowering; a future split should introduce a standalone
-  semantic-check entry before lowering.
+  semantic-check entry before lowering. Nonmatching C++ TUs are skipped before
+  parsing when file/unit filters are active.
 - **C#:** only the legacy `micro_csharp` emitter exists today and advertises
   only `emit`. A real C# frontend should register parse/resolve/check/lower/
   codegen stages and follow the extension checklist below.
-- **Recovery:** the driver parses `--max-errors` and `--recover-check`, but
-  current behavior remains abort-on-first-error. Recovery belongs at
-  declaration/function boundaries in semantic phases, never as parser-wide
-  recovery.
-- **Caching:** cfpkg's trusted dependency check cache is still Rust-specific.
+- **Caching:** cfpkg's trusted dependency check cache remains Rust-specific.
+  Development/filtered check options already disable cache reuse and writes.
   A future generic unit cache should key by frontend binary hash, stage/flags,
-  source/generated inputs, transitive dependencies, and depfiles from C/C++ or
-  C#.
-- **Probe/trace:** `trace_unit`, `probe_unit`, and `probe_file` are present in
-  `CfDriverOptions` as extension points. Rust traces are gated behind
-  `CF_RUST_TRACE`; generic probe/trace wiring is planned.
-- **Filtering scope:** Rust filtering currently selects top-level functions and
-  constants in the checker. Trait/impl checks, borrow checking, folding, and
-  module/crate parsing can still inspect code outside the filter. C/C++
-  filtering at unit selection time is not wired yet.
-- **Macro/synthetic source mapping:** macro-expanded and core-prelude-generated
-  statements can retain synthetic concatenated lines or temp-variable spans
-  rather than pointing to the original macro call/token. This is a known
-  diagnostic-quality gap.
+  source/generated inputs, transitive dependencies, and dependency files from
+  C/C++ headers or C# project/generated sources.
+- **Probe/trace:** generic `--trace-unit`, `--probe-unit`, and `--probe-file`
+  hooks emit opt-in lines such as
+  `cfabric: trace stage=check-start unit=app path=...` and
+  `cfabric: probe stage=check unit=app path=...` at stage boundaries for Rust,
+  C, and C++. Rust's legacy `CF_RUST_TRACE` env variable remains supported for
+  compatibility. `--dump-after` and per-expression trace hooks are still
+  future work.
+- **cfpkg provider helpers:** `cfpkg_append_check_flags()` is centralized in
+  `tools/cfpkg/provider.c` and shared by the Rust and generic providers. A
+  generic multi-unit check-plan interface for C++/C# providers is still future
+  work.
+- **Macro/synthetic source mapping:** macro-expanded statements can still carry
+  expanded-buffer line/column spans rather than full invocation/definition
+  origin metadata. Function-level paths and synthetic prelude temporaries are
+  improved, but full expansion-origin notes remain a known diagnostic-quality
+  gap.
 
 ## Known gaps and next improvements
 
-These are the current priorities for making the shared helpers more useful
+These are the remaining priorities for making the shared helpers more useful
 across Rust, C++, and C#:
 
-1. **Source mapping fidelity**
+1. **Richer source-origin diagnostics**
    - Preserve physical source spans and macro-expansion origins separately.
+   - Add expansion-origin/definition notes to human and JSONL diagnostics.
    - Map generated/synthetic statements back to the originating call expression
-     or macro argument token.
-   - Add expansion-origin notes to human and JSONL diagnostics.
-   - Propagate correct source metadata into closure, template, and
-     monomorphized copies.
+     or macro argument token wherever spans are currently flattened.
 
-2. **Rust multi-error recovery**
-   - Make `--recover-check` and `--max-errors=N` collect multiple semantic
-     errors instead of aborting on the first one.
-   - Recover only at top-level function/constant/declaration boundaries in
-     semantic phases.
-   - Never recover inside parser, macro-expansion, or module-loading state.
-   - Keep abort-on-first-error as the default and suppress cascade errors from
-     a failed declaration.
+2. **Recovery hardening**
+   - Suppress cascading errors from other items that only fail because an
+     earlier item failed to check.
+   - Extend item-boundary recovery to trait/impl validation where independent.
+   - Add tests ensuring failed items are never rechecked and state restoration
+     is complete across nested/recursive checks.
 
-3. **More aggressive filtering**
-   - Apply Rust filters to borrow checking, folding, trait/impl checks, and
-     consumer-function passes where safe.
-   - Skip unrelated C/C++ translation units during unit selection and parsing
-     rather than only suppressing codegen.
-   - Ensure filtered/development checks never update normal fingerprint or
-     trusted-check cache state.
+3. **Provider and unit planning**
+   - Add a generic multi-unit check-plan interface for C++/C# providers and
+     select units in cfpkg before spawning cfabric.
+   - Continue filtering earlier in Rust/parser-adjacent work where resolution
+     permits without changing dependency semantics.
 
 4. **True C++ semantic-check boundary**
    - Split semantic validation from IR lowering so `cfpp --check-only` /
@@ -231,33 +256,17 @@ across Rust, C++, and C#:
    - Today C++ check/lower stops before backend codegen, after frontend
      validation/lowering.
 
-5. **Generic probe/trace hooks**
-   - Wire `--probe-unit`, `--probe-file`, `--trace-unit`, and `--dump-after`
-     into frontends.
-   - Replace Rust-specific trace environment variables with shared trace hooks
-     (keeping old names as compatibility aliases during transition).
-
-6. **Generalized check cache**
+5. **Generalized check cache**
    - Move from Rust trusted-crate status to unit-based fingerprints plus
      dependency files.
    - Track C++ header dependencies and C# project/generated-source dependencies.
    - Keep development/filter checks isolated from normal cache entries.
 
-7. **Shared cfpkg provider helpers**
-   - Centralize `append_check_flags()` in shared provider code rather than
-     duplicating it in `provider_rust.c` and `provider_generic.c`.
-   - Add a generic multi-unit check-plan interface for future C++/C# providers.
-
-8. **Benchmarks**
-   - Record full check vs `--check-only` vs `--stop-after=parse` on ripgrep and
-     a multi-TU C++ project.
+6. **Benchmarks**
+   - Record full check vs `--check-only` vs `--stop-after=parse` on a real
+     dependency graph and a multi-TU C++ project.
    - Measure filtered/incremental runs and verify normal compile performance is
      unchanged.
-
-Recommended implementation order for immediate Rust/ripgrep work:
-**diagnostic source mapping → Rust recovery boundaries → aggressive filtering**,
-then C++ filtering/semantic boundary, generic tracing/probe hooks, cache
-generalization, and benchmarks.
 
 ## Extending to a new frontend or improving one
 
@@ -281,8 +290,8 @@ generalization, and benchmarks.
    - Use `cf_micro_diag_error_at()` where the frontend already has
      `path:line:column` + source state; it keeps human formatting and produces
      JSONL automatically.
-   - Use `cf_diag_emit()` for non-fatal/structured diagnostics as recovery is
-     added.
+   - Use `cf_diag_emit()` for non-fatal/structured diagnostics (the Rust
+     recovery path is the current reference).
    - Keep source metadata on generated/monomorphized/closure functions so
      diagnostics point at the right location.
 
@@ -299,9 +308,8 @@ generalization, and benchmarks.
      `check_stop_after`, `diag_format`, `filter_file`, `filter_unit`,
      `filter_symbol`, `max_errors`, `recover_check`, `check_no_cache`.
    - New providers should append the corresponding cfabric flags when
-     `request->check_only` is set (the Rust and generic providers have
-     `append_check_flags()` helpers as examples; consider centralizing this
-     helper in `provider.c` when adding more providers).
+     `request->check_only` is set using the shared
+     `cfpkg_append_check_flags()` helper in `provider.c`.
    - Use `--check-only` for real frontend-only checks. Do not silently fall
      back to `--emit-only` for a frontend that claims check-only support.
    - For multi-unit providers (future C++/C# plans), select units first and
@@ -312,9 +320,12 @@ generalization, and benchmarks.
    - Add a Rust/C/C++ fixture to `tests/cfpkg/test_cfpkg.py` or a dedicated
      frontend test suite.
    - Cover: JSONL schema, `--stop-after` stages, no output artifact on
-     check-only, symbol/file/unit filters, unsupported-stage errors, and
+     check-only, symbol/file/unit filters, recovery/error budgets, source path
+     restoration, opt-in trace/probe hooks, unsupported-stage errors, and
      provider pass-through.
-   - `test_frontend_check_driver_options` is the current reference test.
+   - `test_frontend_check_driver_options` and
+     `test_frontend_helper_recovery_filtering_source_trace` are the current
+     reference tests.
 
 ## Development loop and inspection
 

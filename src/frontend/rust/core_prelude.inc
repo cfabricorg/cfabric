@@ -785,7 +785,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         RsExpr *blk = cp_unit(arena, core_tok.span);
         blk->type = RS_TY_INFER;
         rs_block_push(arena, &blk->u.if_expr.then_blk,
-                      cp_let_stmt(arena, old_name, dst, core_tok.span));
+                      cp_let_stmt(arena, old_name, dst, dst->span));
         rs_block_push(arena, &blk->u.if_expr.then_blk,
                       cp_assign_from_expr(arena, dst, zero, core_tok.span));
         blk->u.if_expr.then_blk.tail = cp_var_expr(arena, old_name, core_tok.span);
@@ -833,7 +833,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     if (is_mem && RS_STR_EQ(fn_tok.text, fn_tok.text_len, "forget") && a) {
         RsExpr *blk = cp_unit(arena, core_tok.span);
         rs_block_push(arena, &blk->u.if_expr.then_blk,
-                      cp_let_stmt(arena, cp_temp_name(arena, "fg"), a, core_tok.span));
+                      cp_let_stmt(arena, cp_temp_name(arena, "fg"), a, a->span));
         return blk;
     }
     if (is_mem && RS_STR_EQ(fn_tok.text, fn_tok.text_len, "replace") && a && b) {
@@ -846,7 +846,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         RsExpr *blk = cp_unit(arena, core_tok.span);
         blk->type = RS_TY_INFER;
         rs_block_push(arena, &blk->u.if_expr.then_blk,
-                      cp_let_stmt(arena, old_name, place, core_tok.span));
+                      cp_let_stmt(arena, old_name, place, a->span));
         rs_block_push(arena, &blk->u.if_expr.then_blk,
                       cp_assign_from_expr(arena, place, b, core_tok.span));
         RsExpr *old_ref = cp_var_expr(arena, old_name, core_tok.span);
@@ -861,7 +861,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         const char *tmp_name = cp_temp_name(arena, "swp");
         RsExpr *blk = cp_unit(arena, core_tok.span);
         rs_block_push(arena, &blk->u.if_expr.then_blk,
-                      cp_let_stmt(arena, tmp_name, lhs, core_tok.span));
+                      cp_let_stmt(arena, tmp_name, lhs, lhs->span));
         rs_block_push(arena, &blk->u.if_expr.then_blk,
                       cp_assign_from_expr(arena, lhs, rhs, core_tok.span));
         rs_block_push(arena, &blk->u.if_expr.then_blk,

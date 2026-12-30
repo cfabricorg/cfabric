@@ -167,6 +167,14 @@ bool cf_driver_json_diag(void) {
     return s_driver_opts.diag_format == CF_DIAG_FORMAT_JSONL;
 }
 
+bool cf_driver_recover_check(void) {
+    return s_driver_opts.recover_check;
+}
+
+int cf_driver_max_errors(void) {
+    return s_driver_opts.max_errors > 0 ? s_driver_opts.max_errors : 1;
+}
+
 bool cf_driver_filter_active(void) {
     return s_driver_opts.filter_file || s_driver_opts.filter_unit ||
            s_driver_opts.filter_symbol;
@@ -189,6 +197,52 @@ bool cf_driver_match(const char *unit, const char *path, const char *symbol) {
         !contains_ci(symbol, s_driver_opts.filter_symbol))
         return false;
     return true;
+}
+
+bool cf_driver_unit_filter_rejects(const char *unit, const char *path) {
+    if (s_driver_opts.filter_file &&
+        (!path || !contains_ci(path, s_driver_opts.filter_file)))
+        return true;
+    if (s_driver_opts.filter_unit &&
+        !(unit && contains_ci(unit, s_driver_opts.filter_unit)) &&
+        !(path && contains_ci(path, s_driver_opts.filter_unit)))
+        return true;
+    return false;
+}
+
+bool cf_driver_trace_active(const char *unit, const char *path) {
+    if (!s_driver_opts.trace_unit) return false;
+    return (unit && contains_ci(unit, s_driver_opts.trace_unit)) ||
+           (path && contains_ci(path, s_driver_opts.trace_unit));
+}
+
+bool cf_driver_probe_active(const char *unit, const char *path) {
+    if (s_driver_opts.probe_unit &&
+        ((unit && contains_ci(unit, s_driver_opts.probe_unit)) ||
+         (path && contains_ci(path, s_driver_opts.probe_unit))))
+        return true;
+    if (s_driver_opts.probe_file &&
+        path && contains_ci(path, s_driver_opts.probe_file))
+        return true;
+    return false;
+}
+
+void cf_driver_trace_event(const char *stage, const char *unit,
+                           const char *path, const char *symbol) {
+    if (!cf_driver_trace_active(unit, path)) return;
+    fprintf(stderr, "cfabric: trace stage=%s unit=%s path=%s",
+            stage ? stage : "", unit ? unit : "", path ? path : "");
+    if (symbol && *symbol) fprintf(stderr, " symbol=%s", symbol);
+    fputc('\n', stderr);
+}
+
+void cf_driver_probe_event(const char *stage, const char *unit,
+                           const char *path, const char *detail) {
+    if (!cf_driver_probe_active(unit, path)) return;
+    fprintf(stderr, "cfabric: probe stage=%s unit=%s path=%s",
+            stage ? stage : "", unit ? unit : "", path ? path : "");
+    if (detail && *detail) fprintf(stderr, " detail=%s", detail);
+    fputc('\n', stderr);
 }
 
 void cf_driver_print_frontend_info(FILE *out) {

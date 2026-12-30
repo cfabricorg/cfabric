@@ -539,6 +539,14 @@ static RsStmt *clone_stmt(RsArena *arena, const RsStmt *s) {
 
 
 
+        d->u.ret_expr = rs_clone_expr(arena, s->u.ret_expr);
+
+
+
+        break;
+
+
+
     case RS_STMT_CONTINUE:
 
 
@@ -1124,6 +1132,18 @@ RsExpr *rs_clone_expr(RsArena *arena, const RsExpr *e) {
 
 
         d->u.try_expr.expr = rs_clone_expr(arena, e->u.try_expr.expr);
+
+
+
+        break;
+
+
+
+    case RS_EXPR_AWAIT:
+
+
+
+        d->u.await_expr.expr = rs_clone_expr(arena, e->u.await_expr.expr);
 
 
 

@@ -289,39 +289,6 @@ static size_t append_compile_flags(char **argv, size_t argc,
     return argc;
 }
 
-static size_t append_check_flags(char **argv, size_t argc,
-                                 const CfPkgBuildRequest *request,
-                                 char *max_errors_buf,
-                                 size_t max_errors_buf_size) {
-    if (request->check_stop_after && request->check_stop_after[0]) {
-        argv[argc++] = (char *)"--stop-after";
-        argv[argc++] = (char *)request->check_stop_after;
-    }
-    if (request->diag_format && request->diag_format[0]) {
-        argv[argc++] = (char *)"--diag-format";
-        argv[argc++] = (char *)request->diag_format;
-    }
-    if (request->filter_file && request->filter_file[0]) {
-        argv[argc++] = (char *)"--filter-file";
-        argv[argc++] = (char *)request->filter_file;
-    }
-    if (request->filter_unit && request->filter_unit[0]) {
-        argv[argc++] = (char *)"--filter-unit";
-        argv[argc++] = (char *)request->filter_unit;
-    }
-    if (request->filter_symbol && request->filter_symbol[0]) {
-        argv[argc++] = (char *)"--filter-symbol";
-        argv[argc++] = (char *)request->filter_symbol;
-    }
-    if (request->max_errors > 1 && max_errors_buf && max_errors_buf_size) {
-        snprintf(max_errors_buf, max_errors_buf_size, "%d", request->max_errors);
-        argv[argc++] = (char *)"--max-errors";
-        argv[argc++] = max_errors_buf;
-    }
-    if (request->recover_check) argv[argc++] = (char *)"--recover-check";
-    return argc;
-}
-
 static int rust_cache_disabled(void) {
     const char *value = getenv("CFPKG_NO_CACHE");
     return value && *value && strcmp(value, "0") != 0;
@@ -855,7 +822,7 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
     }
     char max_errors_arg[32];
     max_errors_arg[0] = '\0';
-    argc = append_check_flags(argv, argc, request, max_errors_arg,
+    argc = cfpkg_append_check_flags(argv, argc, request, max_errors_arg,
                               sizeof(max_errors_arg));
     if (test_mode) argv[argc++] = (char *)"--rust-test";
     if (request->check_only) {

@@ -1,5 +1,6 @@
 #include "provider.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static const struct {
@@ -76,4 +77,50 @@ size_t cfpkg_provider_count(void) {
 
 const CfPkgProvider *cfpkg_provider_at(size_t index) {
     return index < registry_count ? registry[index] : NULL;
+}
+
+size_t cfpkg_append_check_flags(char **argv, size_t argc,
+                                const CfPkgBuildRequest *request,
+                                char *max_errors_buf,
+                                size_t max_errors_buf_size) {
+    if (!request || !argv) return argc;
+    if (request->check_stop_after && request->check_stop_after[0]) {
+        argv[argc++] = (char *)"--stop-after";
+        argv[argc++] = (char *)request->check_stop_after;
+    }
+    if (request->diag_format && request->diag_format[0]) {
+        argv[argc++] = (char *)"--diag-format";
+        argv[argc++] = (char *)request->diag_format;
+    }
+    if (request->filter_file && request->filter_file[0]) {
+        argv[argc++] = (char *)"--filter-file";
+        argv[argc++] = (char *)request->filter_file;
+    }
+    if (request->filter_unit && request->filter_unit[0]) {
+        argv[argc++] = (char *)"--filter-unit";
+        argv[argc++] = (char *)request->filter_unit;
+    }
+    if (request->filter_symbol && request->filter_symbol[0]) {
+        argv[argc++] = (char *)"--filter-symbol";
+        argv[argc++] = (char *)request->filter_symbol;
+    }
+    if (request->max_errors > 1 && max_errors_buf && max_errors_buf_size) {
+        snprintf(max_errors_buf, max_errors_buf_size, "%d", request->max_errors);
+        argv[argc++] = (char *)"--max-errors";
+        argv[argc++] = max_errors_buf;
+    }
+    if (request->recover_check) argv[argc++] = (char *)"--recover-check";
+    if (request->trace_unit && request->trace_unit[0]) {
+        argv[argc++] = (char *)"--trace-unit";
+        argv[argc++] = (char *)request->trace_unit;
+    }
+    if (request->probe_unit && request->probe_unit[0]) {
+        argv[argc++] = (char *)"--probe-unit";
+        argv[argc++] = (char *)request->probe_unit;
+    }
+    if (request->probe_file && request->probe_file[0]) {
+        argv[argc++] = (char *)"--probe-file";
+        argv[argc++] = (char *)request->probe_file;
+    }
+    return argc;
 }

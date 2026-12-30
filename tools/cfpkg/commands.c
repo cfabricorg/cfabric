@@ -206,6 +206,9 @@ static const char *const check_help =
     "  --diag-format <fmt>     Diagnostic format: human (default) or jsonl\n"
     "  --max-errors <n>        Maximum diagnostics before stopping\n"
     "  --recover-check         Continue after recoverable semantic errors (opt-in)\n"
+    "  --trace-unit <substr>   Emit opt-in stage trace lines for matching units\n"
+    "  --probe-unit <substr>   Emit opt-in stage probe lines for matching units\n"
+    "  --probe-file <substr>   Emit opt-in stage probe lines for matching files\n"
     "  --no-cache              Disable cfpkg check/object cache for this run\n"
     "  -h, --help              Show this help\n";
 
@@ -688,6 +691,9 @@ typedef struct {
     int max_errors;
     int recover_check;
     int no_cache;
+    const char *trace_unit;
+    const char *probe_unit;
+    const char *probe_file;
     char max_errors_arg[32];
     int test_list;
     int test_no_run;
@@ -836,7 +842,9 @@ static int parse_build_options(int argc, char **argv, int run_mode,
         }
         if (!strcmp(arg, "--unit") || !strcmp(arg, "--file") ||
             !strcmp(arg, "--symbol") || !strcmp(arg, "--stop-after") ||
-            !strcmp(arg, "--diag-format") || !strcmp(arg, "--max-errors")) {
+            !strcmp(arg, "--diag-format") || !strcmp(arg, "--max-errors") ||
+            !strcmp(arg, "--trace-unit") || !strcmp(arg, "--probe-unit") ||
+            !strcmp(arg, "--probe-file")) {
             const char *value = i + 1 < argc ? argv[i + 1] : NULL;
             if (!value || !*value) {
                 return option_error(error, error_size, "%s requires a value", arg);
@@ -852,6 +860,12 @@ static int parse_build_options(int argc, char **argv, int run_mode,
                 opts->stop_after = value;
             } else if (!strcmp(arg, "--diag-format")) {
                 opts->diag_format = value;
+            } else if (!strcmp(arg, "--trace-unit")) {
+                opts->trace_unit = value;
+            } else if (!strcmp(arg, "--probe-unit")) {
+                opts->probe_unit = value;
+            } else if (!strcmp(arg, "--probe-file")) {
+                opts->probe_file = value;
             } else {
                 char *end = NULL;
                 long n = strtol(value, &end, 10);
@@ -892,6 +906,9 @@ static int parse_build_options(int argc, char **argv, int run_mode,
             opts->max_errors = (int)n;
             continue;
         }
+        if (!strncmp(arg, "--trace-unit=", 13)) { opts->trace_unit = arg + 13; continue; }
+        if (!strncmp(arg, "--probe-unit=", 13)) { opts->probe_unit = arg + 13; continue; }
+        if (!strncmp(arg, "--probe-file=", 13)) { opts->probe_file = arg + 13; continue; }
         if (!strncmp(arg, "--features=", 11)) {
             if (!arg[11])
                 return option_error(error, error_size,
@@ -6002,6 +6019,7 @@ static int build_has_check_dev_options(const BuildOptions *opts) {
     return opts && (opts->unit || opts->stop_after || opts->diag_format ||
                     opts->filter_file || opts->filter_symbol ||
                     opts->max_errors > 1 || opts->recover_check ||
+                    opts->trace_unit || opts->probe_unit || opts->probe_file ||
                     opts->no_cache);
 }
 
@@ -6281,6 +6299,9 @@ static int do_build(LoadedPackage *pkg,
         request.filter_symbol = opts->filter_symbol;
         request.max_errors = opts->max_errors;
         request.recover_check = opts->recover_check;
+        request.trace_unit = opts->trace_unit;
+        request.probe_unit = opts->probe_unit;
+        request.probe_file = opts->probe_file;
         request.check_no_cache = opts->no_cache;
     }
     { const char *we = getenv("CFPKG_WATCH"); request.watch = spec->watch || (we && *we && strcmp(we, "0") != 0); }

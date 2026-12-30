@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "diag.h"
+#include "driver.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -988,6 +989,35 @@ static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume) {
 }
 
 static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
+    CfDiagSourceContext saved_source;
+    cf_diag_source_get(&saved_source);
+    if (fn->source_path && fn->source)
+        cf_micro_diag_set_source("rust", fn->source_path, fn->source);
+    CfDiagContext saved_diag_ctx;
+    char *diag_unit = NULL;
+    char *diag_symbol = NULL;
+    bool diag_json = cf_driver_json_diag();
+    if (diag_json) {
+        cf_diag_context_get(&saved_diag_ctx);
+        int ci = fn->module_id >= 0 ? rs_module_crate_index(fn->module_id) : -1;
+        if (ci >= 0) {
+            size_t cl = 0;
+            const char *cn = rs_module_crate_name(ci, &cl);
+            if (cn) {
+                diag_unit = (char *)malloc(cl + 1);
+                if (diag_unit) {
+                    memcpy(diag_unit, cn, cl);
+                    diag_unit[cl] = '\0';
+                }
+            }
+        }
+        diag_symbol = (char *)malloc(fn->name_len + 1);
+        if (diag_symbol) {
+            memcpy(diag_symbol, fn->name, fn->name_len);
+            diag_symbol[fn->name_len] = '\0';
+        }
+        cf_diag_set_context("check", diag_unit, diag_symbol);
+    }
     s_borrow_fn = fn->name;
     s_borrow_cur_fn = (RsFn *)fn;
     RsBorrowCtx ctx;
@@ -1018,6 +1048,12 @@ static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
     }
 tail_ok:;
     borrow_block(&ctx, &fn->body, true);
+    if (diag_json) {
+        cf_diag_context_restore(&saved_diag_ctx);
+        free(diag_unit);
+        free(diag_symbol);
+    }
+    cf_diag_source_restore(&saved_source);
 }
 
 static bool borrow_is_closure_fn(const RsFn *fn) {
@@ -1034,6 +1070,8 @@ void rs_borrow_check_crate(RsModule *mod, int crate) {
             if (fn->type_param_count > 0) continue;
             if (!rs_module_crate_active(fn->module_id)) continue;
             if (rs_module_crate_index(fn->module_id) != crate) continue;
+            if (cf_driver_filter_active() && !rs_fn_filter_matches(mod, fn))
+                continue;
             borrow_check_fn(mod, fn);
         }
     }
@@ -1047,6 +1085,9 @@ void rs_borrow_check_module(RsModule *mod) {
             if (mod->fns[i].is_test && !mod->test_mode) continue;
             if (mod->fns[i].type_param_count > 0) continue;
             if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
+            if (cf_driver_filter_active() &&
+                !rs_fn_filter_matches(mod, &mod->fns[i]))
+                continue;
             borrow_check_fn(mod, &mod->fns[i]);
         }
     }

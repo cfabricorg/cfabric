@@ -2410,6 +2410,92 @@ def test_frontend_check_driver_options():
         assert "parse" in frontends["cpp"] and "check" in frontends["cpp"]
 
 
+def test_frontend_helper_recovery_filtering_source_trace():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = (
+            "const BAD: i32 = 1 + true;\n"
+            "fn first() { let x: i32 = true; }\n"
+            "fn second() { let y: bool = 1; }\n"
+            "fn moved() { let s = String::from(\"x\"); let a = s; let b = s; let _ = (a, b); }\n"
+            "fn main() -> i32 { 0 }\n"
+        )
+        write_project(root, simple_manifest("helperdemo"), source)
+        # Default checking still aborts on the first semantic error.
+        res = run(["check", "--diag-format=jsonl", "--stop-after=check"], cwd=root)
+        assert res.returncode != 0, res.stderr
+        first_records = [json.loads(line) for line in res.stderr.splitlines()
+                         if line.startswith("{")]
+        assert len(first_records) == 1, first_records
+        # Recovery collects independent top-level function/const errors.
+        res = run(["check", "--recover-check", "--max-errors=3",
+                   "--diag-format=jsonl", "--stop-after=check"], cwd=root)
+        assert res.returncode != 0, res.stderr
+        records = [json.loads(line) for line in res.stderr.splitlines()
+                   if line.startswith("{")]
+        symbols = {rec.get("symbol") for rec in records}
+        assert {"BAD", "first", "second"} <= symbols, records
+        assert all(rec.get("path") == str(root / "src/main.rs") for rec in records), records
+        # Filtered checks skip unrelated check and borrow work.
+        res = run(["check", "--diag-format=jsonl", "--symbol=main",
+                   "--stop-after=check", "--trace-unit=helperdemo",
+                   "--probe-unit=helperdemo"], cwd=root)
+        assert res.returncode == 0, res.stderr
+        assert "cfabric: trace stage=check-start" in res.stderr, res.stderr
+        assert "cfabric: probe stage=check" in res.stderr, res.stderr
+
+        # Multi-file recovery restores each function's real source path.
+        modroot = root / "modsrc"
+        modroot.mkdir()
+        (modroot / "main.rs").write_text(
+            "mod a;\nmod b;\nfn main() -> i32 { let _ = a::one(); let _ = b::two(); 0 }\n")
+        (modroot / "a.rs").write_text("pub fn one() { let x: i32 = true; }\n")
+        (modroot / "b.rs").write_text("pub fn two() { let y: bool = 1; }\n")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--recover-check", "--max-errors=2",
+             "--diag-format=jsonl", str(modroot / "main.rs")],
+            capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+        mod_records = [json.loads(line) for line in res.stderr.splitlines()
+                       if line.startswith("{")]
+        assert len(mod_records) == 2, mod_records
+        assert {Path(rec["path"]).name for rec in mod_records} == {"a.rs", "b.rs"}, mod_records
+        assert all(rec["line"] == 1 for rec in mod_records), mod_records
+
+        # Generic trace/probe hooks are opt-in and stage-scoped.
+        trace_file = root / "probe_demo.rs"
+        trace_file.write_text("fn main() -> i32 { 0 }\n")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--trace-unit=probe_demo",
+             "--probe-unit=probe_demo", str(trace_file)],
+            capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        assert "cfabric: trace stage=parse" in res.stderr, res.stderr
+        assert "cfabric: probe stage=check" in res.stderr, res.stderr
+
+        # C/C++ unit filtering skips nonmatching TUs before frontend analysis.
+        cfile = root / "cfilter.c"
+        cfile.write_text("int broken(void) { return missing_name; }\n")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--lang=c", "--filter-file=other.c",
+             str(cfile)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--lang=c", "--filter-file=cfilter.c",
+             str(cfile)], capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+        cppfile = root / "cfilter.cpp"
+        cppfile.write_text("int broken() { return missing_name; }\n")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--lang=cpp", "--filter-file=other.cpp",
+             str(cppfile)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--lang=cpp", "--filter-file=cfilter.cpp",
+             str(cppfile)], capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+
+
 def test_test_artifact_isolation():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

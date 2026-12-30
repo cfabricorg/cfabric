@@ -28,6 +28,20 @@ void cf_micro_diag_clear_source(void) {
     s_diag_source = NULL;
 }
 
+void cf_diag_source_get(CfDiagSourceContext *out) {
+    if (!out) return;
+    out->lang = s_diag_lang;
+    out->path = g_cf.diagnostic_file;
+    out->source = s_diag_source;
+}
+
+void cf_diag_source_restore(const CfDiagSourceContext *in) {
+    if (!in) return;
+    s_diag_lang = in->lang;
+    s_diag_source = in->source;
+    g_cf.diagnostic_file = in->path;
+}
+
 void cf_diag_set_context(const char *phase, const char *unit,
                          const char *symbol) {
     s_diag_phase = phase;

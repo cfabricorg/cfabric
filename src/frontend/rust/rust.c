@@ -89,6 +89,8 @@ void rust_compile_pipeline(const char *source, const char *path) {
         fflush(stdout);
     }
     if (tr9 && *tr9) { fprintf(stderr, "TRACE parse-done\n"); fflush(stderr); }
+    cf_driver_trace_event("parse", path, path, NULL);
+    cf_driver_probe_event("parse", path, path, NULL);
     if (cf_driver_should_stop(CF_STAGE_PARSE)) {
         rust_check_cleanup(&mod);
         return;
@@ -111,11 +113,28 @@ void rust_compile_pipeline(const char *source, const char *path) {
         for (int ci = 0; ci < crate_count; ci++) {
             int crate = rs_module_crate_order(ci);
             if (crate < 0 || rs_crate_trusted(crate)) continue;
+            size_t cnlen = 0;
+            const char *cn = rs_module_crate_name(crate, &cnlen);
+            char cname[128];
+            if (cn) snprintf(cname, sizeof(cname), "%.*s",
+                             (int)(cnlen < 127 ? cnlen : 127), cn);
+            else cname[0] = '\0';
+            cf_driver_trace_event("check-start", cname[0] ? cname : path, path, NULL);
             rs_check_crate(&mod, crate);
+            cf_driver_trace_event("check-done", cname[0] ? cname : path, path, NULL);
+            cf_driver_trace_event("borrow-start", cname[0] ? cname : path, path, NULL);
             rs_borrow_check_crate(&mod, crate);
+            cf_driver_trace_event("borrow-done", cname[0] ? cname : path, path, NULL);
+            cf_driver_trace_event("fold-start", cname[0] ? cname : path, path, NULL);
             rs_fold_crate(&mod, crate);
+            cf_driver_trace_event("fold-done", cname[0] ? cname : path, path, NULL);
+            cf_driver_probe_event("check", cname[0] ? cname : path, path, NULL);
             if (!cf_driver_filter_active())
                 rs_report_crate_done(crate);
+        }
+        if (cf_diag_error_count() > 0) {
+            rust_check_cleanup(&mod);
+            exit(1);
         }
         if (stop_check) {
             rust_check_cleanup(&mod);
@@ -132,9 +151,32 @@ void rust_compile_pipeline(const char *source, const char *path) {
         cf_codegen(start, checked, cf_now_ns());
         return;
     }
+    char root_unit[128];
+    root_unit[0] = '\0';
+    {
+        int rci = rs_module_crate_index(0);
+        if (rci >= 0) {
+            size_t rcl = 0;
+            const char *rcn = rs_module_crate_name(rci, &rcl);
+            if (rcn) snprintf(root_unit, sizeof(root_unit), "%.*s",
+                              (int)(rcl < 127 ? rcl : 127), rcn);
+        }
+    }
+    const char *trace_unit = root_unit[0] ? root_unit : path;
+    cf_driver_trace_event("check-start", trace_unit, path, NULL);
     rs_check_module(&mod);
+    cf_driver_trace_event("check-done", trace_unit, path, NULL);
+    cf_driver_probe_event("check", trace_unit, path, NULL);
+    cf_driver_trace_event("borrow-start", trace_unit, path, NULL);
     rs_borrow_check_module(&mod);
+    cf_driver_trace_event("borrow-done", trace_unit, path, NULL);
+    cf_driver_trace_event("fold-start", trace_unit, path, NULL);
     rs_fold_module(&mod);
+    cf_driver_trace_event("fold-done", trace_unit, path, NULL);
+    if (cf_diag_error_count() > 0) {
+        rust_check_cleanup(&mod);
+        exit(1);
+    }
     if (stop_check) {
         rust_check_cleanup(&mod);
         return;
@@ -147,7 +189,9 @@ void rust_compile_pipeline(const char *source, const char *path) {
     g_cf.diagnostic_file = path;
     const char *meta_out = getenv("CF_RUST_META_OUT");
     if (meta_out && *meta_out) rs_emit_crate_metadata(&mod, meta_out);
+    cf_driver_trace_event("lower-start", path, path, NULL);
     rs_lower_module(&mod, path);
+    cf_driver_trace_event("lower-done", path, path, NULL);
     rs_module_free(&mod);
     cf_micro_diag_clear_source();
     if (cf_driver_should_stop(CF_STAGE_LOWER)) {
