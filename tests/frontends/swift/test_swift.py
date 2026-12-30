@@ -5648,7 +5648,21 @@ enum Test {
 }
 Test.run()
 """
+    colors = r"""
+import AppKit
+final class Palette {
+    var changes = 0
+    var foreground: NSColor = .textColor { didSet { changes = changes + 1 } }
+    var background: NSColor = .textBackgroundColor
+    var selected = NSColor(srgbRed: 0, green: 166.0 / 255.0, blue: 178.0 / 255.0, alpha: 1.0)
+    var ink: NSColor = .black
+}
+let palette = Palette()
+palette.foreground = NSColor.white
+print(palette.changes, palette.foreground.alphaComponent == 1, palette.selected.greenComponent > 0.6, palette.ink.alphaComponent == 1)
+"""
     cases = [
+        ("colors", colors, "1 true true true\n"),
         ("lifecycle", lifecycle, "15 true true\n"),
         ("inherited", inherited, "5 5 30\n3\n"),
         ("effect", effect, "true\n"),

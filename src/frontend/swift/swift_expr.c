@@ -3860,6 +3860,7 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
             sw_next(&member);
             if (member.t.kind == SW_ID && !strcmp(member.t.text, "zero")) return sw_geometry_zero(p, base);
         }
+        if (p->types[base].kind == SW_T_NS_COLOR) return sw_color_constant(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_ATTRIBUTE_KEY) return sw_attribute_key(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_COCOA_CODE) return sw_cocoa_error_code(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_URL_ERROR_CODE) return sw_url_error_code(p, p->lex.t.line);

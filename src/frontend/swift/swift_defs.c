@@ -6510,6 +6510,17 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
+    } else if (cd && p->imports_appkit &&
+               ((p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "NSColor")) ||
+                (type >= 0 && p->types[type].kind == SW_T_NS_COLOR && !strcmp(p->lex.t.text, ".")))) {
+        inferred = sw_named_type(p, "NSColor");
+        if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+        if (sw_accept_sym(p, ".")) {
+            if (p->lex.t.kind != SW_ID) sw_die(line, "expected NSColor member");
+            sw_next(&p->lex);
+        } else sw_skip_parameters(p);
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+        cd->field_core[fi] = g_cf.core_count++;
     } else if (cd && p->imports_appkit && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "NSFont")) {
         int font = sw_named_type(p, "NSFont");
         for (;;) {

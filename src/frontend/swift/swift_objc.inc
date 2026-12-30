@@ -4571,9 +4571,36 @@ static SwVal sw_event_member(SwiftParser *p, SwVal v, const char *field, int lin
     return result;
 }
 
+static SwVal sw_color_constant(SwiftParser *p, int line) {
+    sw_expect_sym(p, ".");
+    static const char *const names[] = {"textColor", "textBackgroundColor", "selectedTextColor",
+        "selectedTextBackgroundColor", "black", "white", "clear", "red", "green", "blue", "gray"};
+    const char *selector = NULL;
+    char buffer[48];
+    for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) {
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, names[i])) continue;
+        snprintf(buffer, sizeof(buffer), "%s%s", names[i], strstr(names[i], "Color") ? "" : "Color");
+        selector = buffer;
+        break;
+    }
+    if (!selector) sw_die(line, "unsupported NSColor member '%s'", p->lex.t.text);
+    sw_next(&p->lex);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSColor");
+    uint16_t obj = sw_objc_send(p, "NSColor", selector, cls, NULL, 0);
+    sw_require_objc(obj, line);
+    sw_objc_reference(p, obj, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_named_type(p, "NSColor"), .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
 static SwVal sw_appkit_factory(SwiftParser *p, const char *name, int line) {
     int font = !strcmp(name, "NSFont");
     sw_next(&p->lex);
+    if (!font && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) return sw_color_constant(p, line);
     if (font && sw_accept_sym(p, "(")) {
         sw_foundation_label(p, "name");
         SwVal family = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
