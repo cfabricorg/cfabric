@@ -1001,8 +1001,20 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
                     ref.name = x64strdup(as->name);
                     ref.is_var = as->is_var;
                 } else if (shndx < shnum && sec_kind[shndx] &&
-                           as->space != 4 && as->space != 5 && as->space != 6) {
-                    ref.space = as->space;
+                           (as->space == 0 || as->space == 1 || as->space == 2 ||
+                            as->space == 4)) {
+                    if (as->space == 4) {
+                        int sk = sec_kind[shndx];
+                        if (sk == CF_OSEC_TEXT) ref.space = 0;
+                        else if (sk == CF_OSEC_RO) ref.space = 2;
+                        else if (sk == CF_OSEC_DATA || sk == CF_OSEC_BSS) ref.space = 1;
+                        else {
+                            fprintf(stderr, "cfabric: unsupported absolute relocation section in '%s'\n", path);
+                            free(sec_kind); free(sec_base); free(objs); free(file); return 1;
+                        }
+                    } else {
+                        ref.space = as->space;
+                    }
                     ref.target = as->off;
                 } else {
                     fprintf(stderr, "cfabric: unsupported absolute relocation symbol '%s' in '%s'\n",
