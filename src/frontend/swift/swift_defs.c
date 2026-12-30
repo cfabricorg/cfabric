@@ -6377,6 +6377,14 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         return type;
     }
     if (cd && fi == SW_MAX_CLASS_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
+    if (cd && sw_is_struct(p, type) && p->structs[p->types[type].ref].is_tuple &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+        cd->field_core[fi] = g_cf.core_count++;
+        cd->default_mask |= UINT64_C(1) << fi;
+        sw_skip_parameters(p);
+        return type;
+    }
     if (cd && type >= 0 && (p->types[type].kind == SW_T_CALLBACK || p->types[type].kind == SW_T_MAIN_CALLBACK) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");

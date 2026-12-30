@@ -12976,6 +12976,18 @@ print(a.active)
 
 
 def check_field_defaults():
+    tuplefield = r"""
+final class Grid {
+    var size: (columns: Int, rows: Int) = (0, 0)
+    var color: (index: UInt8, label: String) = (index: 42, label: "ink")
+}
+let first = Grid()
+let second = Grid()
+first.size = (80, 24)
+print(first.size.columns, first.size.rows, second.size.rows, first.color.index, first.color.label)
+"""
+    r = compiler("--lang=swift", "-e", tuplefield)
+    assert r.returncode == 0 and r.stdout == "80 24 0 42 ink\n", (r.stdout, r.stderr)
     fields = "; ".join(f"var f{i} = {i}" for i in range(64))
     r = compiler("--lang=swift", "-e", f"struct Wide {{ {fields} }}; print(Wide(f63: 77).f63)")
     assert r.returncode == 0 and r.stdout == "77\n", (r.stdout, r.stderr)
