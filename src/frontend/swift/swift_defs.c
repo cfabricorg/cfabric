@@ -929,7 +929,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     if (minus) sw_negative_literal(p, annotation);
     SwToken literal = p->lex.t;
     if (unsafe_var && literal.kind != SW_STR)
-        sw_die(member.line, "expected a string literal for nonisolated(unsafe) static var");
+        sw_die(member.line, "nonisolated(unsafe) requires a static constant or string variable");
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
     int raw_map = 0, bare = 0, stored_closure = 0;
