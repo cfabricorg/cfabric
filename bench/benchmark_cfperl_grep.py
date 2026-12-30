@@ -24,6 +24,14 @@ PATTERNS = [
     ('Prefix control', '^static '),
     ('Keyword alternatives', '(return|break|continue)[ ;]'),
 ]
+MODE_PATTERNS = [
+    ('Fixed string', 'return', ['-F']),
+    ('Folded literal', 'return', ['-i']),
+    ('Inverted literal', 'return', ['-v']),
+    ('Inverted folded literal', 'return', ['-v', '-i']),
+    ('Inverted digits', '[0-9]+', ['-v']),
+    ('Short alternatives', '(if|while|for)', []),
+]
 DENSE_PATTERNS = [
     ('Common letter', 'e'),
     ('Space', ' '),
@@ -141,7 +149,7 @@ def large_file(work):
     return size, records
 
 
-def commands(work, single, pattern, output="count", builds=None, large=False):
+def commands(work, single, pattern, output="count", builds=None, large=False, options=()):
     if single:
         for name, setup, read, test in (
             ("count", "", "<$fh>", f"/{pattern}/"),
@@ -167,7 +175,7 @@ def commands(work, single, pattern, output="count", builds=None, large=False):
         }
     flags = {"count": ["-c"], "lines": [], "numbered": ["-n"]}[output]
     if large:
-        args = [*flags, pattern, "large.txt"]
+        args = [*flags, *options, pattern, "large.txt"]
         return {
             "rg": ["rg", "--no-config", "-H", *args],
             "bgrep": ["bgrep", "--no-config", "-H", *args],
@@ -220,6 +228,8 @@ def main():
     output.add_argument("--numbers", dest="output", action="store_const", const="numbered",
                         help="time printing numbered matches")
     parser.set_defaults(output="count")
+    parser.add_argument("--modes", action="store_true",
+                        help="include fixed, case-insensitive, inverted and short alternative searches on --large-file")
     parser.add_argument("--dense", action="store_true",
                         help="include single bytes, character ranges and dot")
     parser.add_argument("--separators", action="store_true",
@@ -233,6 +243,8 @@ def main():
     lines = args.output != "count"
     if lines and args.single:
         parser.error("--single only counts matches, use --large-file to print them")
+    if args.modes and not args.large_file:
+        parser.error("--modes requires --large-file")
     if args.runs < 1:
         parser.error("--runs must be positive")
     with tempfile.TemporaryDirectory() as tmp:
@@ -262,8 +274,11 @@ def main():
             patterns.extend(EXTRA_PATTERNS)
         if args.single:
             patterns.extend([("Regex symbols", "cf_re_[a-z]+"), ("Closing parenthesis", r"\)$")])
-        for label, pattern in patterns:
-            cmds = commands(work, args.single, pattern, args.output, builds, args.large_file)
+        cases = [(label, pattern, []) for label, pattern in patterns]
+        if args.modes:
+            cases.extend(MODE_PATTERNS)
+        for label, pattern, options in cases:
+            cmds = commands(work, args.single, pattern, args.output, builds, args.large_file, options)
             names = [name for name, cmd in cmds.items() if cmd[0].startswith("./") or shutil.which(cmd[0])]
             timings = {name: [] for name in names}
             resources = {name: [] for name in names}

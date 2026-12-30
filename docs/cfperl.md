@@ -405,6 +405,8 @@ file. Add `--lines` or `--numbers` to check byte-for-byte output order
 and `--memory` to report CPU use and peak RSS. Add `--separators` for
 fourteen searches covering identifiers, decimals, assignments, words and
 field accesses with a character class on one or both sides of a literal.
+Add `--modes` to `--large-file` for `-F`, `-i`, `-v`, combined `-v -i`,
+inverted digit counts and short alternatives.
 Use `--dense` to compare common and rare single bytes, character ranges
 and dot against the same controls.
 The large-file results divide median wall time by the number of input
