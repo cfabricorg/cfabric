@@ -1680,6 +1680,16 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, SW_T_KEY_PATH, root, value);
             resolved = 1;
         }
+        if (!resolved && p->imports_foundation && !strcmp(name, "NSMapTable") && !sw_gen_type_find(p, name)) {
+            sw_expect_sym(p, "<");
+            sw_expect_word(p, "AnyObject");
+            sw_expect_sym(p, ",");
+            int value = sw_parse_type(p);
+            if (!sw_objc_kind(p->types[value].kind)) sw_die(line, "NSMapTable requires Objective-C values");
+            sw_expect_sym(p, ">");
+            t = sw_type_intern(p, SW_T_MAP_TABLE, 0, value);
+            resolved = 1;
+        }
         int lanes = resolved ? 0 : sw_float_vector_width(p, name);
         if (lanes) {
             t = sw_float_vector_type(p, lanes, line);
@@ -1865,6 +1875,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
     else if (ty->kind == SW_T_NS_REGEX) snprintf(out, cap, "NSRegularExpression");
     else if (ty->kind == SW_T_FILE_MANAGER) snprintf(out, cap, "FileManager");
+    else if (ty->kind == SW_T_MAP_TABLE) snprintf(out, cap, "NSMapTable");
     else if (ty->kind == SW_T_LOGGER) snprintf(out, cap, "Logger");
     else if (ty->kind == SW_T_MTK_LOADER) snprintf(out, cap, "MTKTextureLoader");
     else if (ty->kind == SW_T_MTL_DEVICE) snprintf(out, cap, "MTLDevice");

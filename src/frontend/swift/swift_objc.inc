@@ -3946,6 +3946,53 @@ void sw_texture_descriptor_set(SwiftParser *p, SwVal target, const char *field, 
     sw_objc_send(p, "MTLTextureDescriptor", usage ? "setUsage:" : "setStorageMode:", target.w[0], &arg, 1);
 }
 
+static SwVal sw_map_table_init(SwiftParser *p, int line) {
+    int type = sw_parse_type(p);
+    sw_expect_sym(p, "(");
+    uint16_t args[3];
+    for (int i = 0; i < 2; i++) {
+        if (i) sw_expect_sym(p, ",");
+        sw_foundation_label(p, i ? "valueOptions" : "keyOptions");
+        sw_expect_sym(p, ".");
+        int weak = !strcmp(p->lex.t.text, "weakMemory");
+        sw_expect_word(p, weak ? "weakMemory" : "strongMemory");
+        args[i] = sw_const(weak ? 5 : 0);
+    }
+    sw_expect_sym(p, ")");
+    args[2] = sw_const(0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSMapTable");
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    obj = sw_objc_send(p, "NSMapTable", "initWithKeyOptions:valueOptions:capacity:", obj, args, 3);
+    SwVal result = {.type = type, .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_map_table_member(SwiftParser *p, SwVal table, const char *field, int line) {
+    int set = !strcmp(field, "setObject"), remove = !strcmp(field, "removeObject");
+    if (!set && !remove && strcmp(field, "object")) sw_die(line, "unsupported NSMapTable member '%s'", field);
+    int type = p->types[table.type].inner;
+    sw_expect_sym(p, "(");
+    uint16_t args[2];
+    if (set) {
+        args[0] = sw_convert(p, sw_expr(p, 1), type, line).w[0];
+        sw_expect_sym(p, ",");
+    }
+    sw_foundation_label(p, "forKey");
+    SwVal key = sw_expr(p, 1);
+    if (key.type < 0 || !sw_objc_kind(p->types[key.type].kind)) sw_die(line, "expected Objective-C key");
+    args[set] = key.w[0];
+    sw_expect_sym(p, ")");
+    const char *selector = set ? "setObject:forKey:" : remove ? "removeObjectForKey:" : "objectForKey:";
+    uint16_t obj = sw_objc_send(p, NULL, selector, table.w[0], args, set + 1);
+    if (set || remove) return sw_void_value();
+    sw_objc_reference(p, obj, 1);
+    SwVal result = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2,
+                    .w = {sw_compare(CC_NE, obj, sw_const(0)), obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
 static SwVal sw_mtk_loader(SwiftParser *p, int line) {
     sw_next(&p->lex);
     sw_expect_sym(p, "(");

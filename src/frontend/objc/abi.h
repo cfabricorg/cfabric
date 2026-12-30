@@ -94,6 +94,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"processIdentifier", NULL, 'i', "", false},
         {"initWithURL:statusCode:HTTPVersion:headerFields:", NULL, '@', "@q@@", false},
         {"dataForKey:", NULL, '@', "@", false},
+        {"initWithKeyOptions:valueOptions:capacity:", "NSMapTable", '@', "QQQ", false},
         {"removeObjectForKey:", NULL, 'v', "@", false},
         {"dictionaryForKey:", NULL, '@', "@", false},
         {"setBool:forKey:", NULL, 'v', "B@", false},

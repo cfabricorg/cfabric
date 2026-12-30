@@ -5110,6 +5110,32 @@ print(Profile.enabled, Profile.off)
         for flag, expected in (("1", "true false\n"), ("0", "false true\n")):
             env = dict(os.environ, SWIFTTERM_PROFILE=flag)
             assert subprocess.check_output([exe], text=True, env=env, timeout=15) == expected
+        cache = r"""
+import Foundation
+import Metal
+final class Cache {
+    let textures = NSMapTable<AnyObject, MTLTexture>(keyOptions: .weakMemory, valueOptions: .strongMemory)
+}
+if let gpu = MTLCreateSystemDefaultDevice() {
+    let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)
+    let cache = Cache()
+    if let texture = gpu.makeTexture(descriptor: descriptor) {
+        print(cache.textures.object(forKey: descriptor) == nil)
+        cache.textures.setObject(texture, forKey: descriptor)
+        if let found = cache.textures.object(forKey: descriptor) {
+            print(found.width, found.height)
+        }
+        cache.textures.removeObject(forKey: descriptor)
+        print(cache.textures.object(forKey: descriptor) == nil)
+    }
+} else { print("unavailable") }
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", cache)
+        assert r.returncode == 0, r.stderr
+        output = subprocess.check_output([exe], text=True, timeout=15)
+        assert output in ("unavailable\n", "true\n16 8\ntrue\n"), output
+        r = compiler("--lang=swift", "-e", cache.replace("forKey: descriptor", "forKey: 3"))
+        assert r.returncode != 0 and "Objective-C key" in r.stderr, r.stderr
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

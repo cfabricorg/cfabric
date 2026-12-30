@@ -4867,6 +4867,8 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_os && !strcmp(tok.text, "Logger") && !sw_find_var(p, tok.text))
             return sw_logger_init(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "NSMapTable") && !sw_gen_type_find(p, tok.text))
+            return sw_map_table_init(p, line);
         if (p->imports_metalkit && !strcmp(tok.text, "MTKTextureLoader"))
             return sw_mtk_loader(p, line);
         if (p->imports_metal && (!strcmp(tok.text, "MTLCreateSystemDefaultDevice") ||
@@ -7772,6 +7774,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_MANAGER) {
             v = sw_file_manager_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_MAP_TABLE) {
+            v = sw_map_table_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_LOGGER) {

@@ -1509,6 +1509,7 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
         for (int i = 0; i < gt->ntypes; i++)
             if (!strcmp(token.text, gt->tnames[i])) return sw_parse_type(p);
     }
+    if (p->imports_foundation && !strcmp(token.text, "NSMapTable")) return sw_parse_type(p);
     if (sw_float_vector_width(p, token.text)) return sw_parse_type(p);
     int template_alias = 0;
     if (look.t.kind == SW_SYM && !strcmp(look.t.text, "<"))
@@ -6035,10 +6036,9 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
-    } else if (cd && p->imports_foundation && cf_target_darwin() &&
-               p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "DispatchQueue")) {
-        inferred = sw_type_intern(p, SW_T_QUEUE, 0, 0);
-        sw_next(&p->lex);
+    } else if (cd && p->imports_foundation && cf_target_darwin() && p->lex.t.kind == SW_ID &&
+               (!strcmp(p->lex.t.text, "DispatchQueue") || !strcmp(p->lex.t.text, "NSMapTable"))) {
+        inferred = sw_parse_type(p);
         sw_skip_parameters(p);
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
         cd->field_core[fi] = g_cf.core_count++;
