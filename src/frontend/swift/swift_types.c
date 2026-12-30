@@ -1528,7 +1528,7 @@ int sw_parse_base_type(SwiftParser *p) {
             (void)sw_thrown_type(p, line);
         }
         int effects = (async ? SW_ASYNC : 0) | (throwing ? SW_THROWS : 0);
-        if (byref || attributed || effects || !n || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
+        if (byref || attributed || effects || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
             sw_expect_sym(p, "->");
             int result;
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Void")) {
@@ -1553,7 +1553,8 @@ int sw_parse_base_type(SwiftParser *p) {
                     if (sw_is_param(p, parts[i]))
                         sw_die(line, "tuple with a generic type parameter is not in the S8a subset");
             }
-            t = n == 1 ? parts[0] : sw_tuple_type(p, parts, labels, n, line);
+            t = !n ? sw_type_intern(p, SW_T_UNIT, 0, 0) :
+                n == 1 ? parts[0] : sw_tuple_type(p, parts, labels, n, line);
         }
     } else {
         if (p->lex.t.kind != SW_ID)

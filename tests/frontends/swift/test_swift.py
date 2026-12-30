@@ -11682,6 +11682,14 @@ print(Prefix.marker == "💡")
 
 
 def check_tuple_labels():
+    unit_callback = r"""
+typealias Handler = (Int) -> ()
+func announce(_ value: Int) { print(value) }
+func fire(_ handler: Handler) { handler(42) }
+fire(announce)
+"""
+    r = compiler("--lang=swift", "-e", unit_callback)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     wide = r"""
 struct Storage {
     var values: (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)
