@@ -5679,7 +5679,36 @@ enum Test {
 }
 Test.run()
 """
+    events = r"""
+import AppKit
+class Input: NSView {
+    var count = 0
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func keyDown(with event: NSEvent) { count = Int(event.keyCode) }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { return event.keyCode == 42 }
+}
+final class Terminal: Input {
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func keyDown(with event: NSEvent) {
+        super.keyDown(with: event)
+        count = count + 1
+    }
+}
+enum Test {
+    @MainActor static func run() {
+        let input = Terminal(frame: CGRect.zero)
+        let view: NSView = input
+        let event = NSEvent.keyEvent(with: .keyDown, location: CGPoint(x: 0, y: 0), modifierFlags: [], timestamp: 1.0, windowNumber: 0, context: nil, characters: "A", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 42)!
+        view.keyDown(with: event)
+        print(input.count, view.performKeyEquivalent(with: event))
+    }
+}
+Test.run()
+"""
     cases = [
+        ("events", events, "43 true\n"),
         ("ideinit", ideinit, "ready\n42\n"),
         ("colors", colors, "1 true true true\n"),
         ("lifecycle", lifecycle, "15 true true\n"),

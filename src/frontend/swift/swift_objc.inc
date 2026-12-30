@@ -3178,12 +3178,29 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
     "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "hitTest", "viewDidChangeBackingProperties",
     "setFrameSize", "layout", "draw", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
-    "viewDidChangeEffectiveAppearance", "viewWillDraw"
+    "viewDidChangeEffectiveAppearance", "viewWillDraw",
+        "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
+        "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
+        "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent"
 };
+
+static const char *sw_view_selector(int i) {
+    static const char *const events[] = {
+        "keyDown:", "keyUp:", "flagsChanged:", "cursorUpdate:", "mouseDown:", "mouseUp:", "mouseEntered:",
+        "mouseExited:", "mouseDragged:", "mouseMoved:", "rightMouseDown:", "rightMouseUp:", "rightMouseDragged:",
+        "otherMouseDown:", "otherMouseUp:", "otherMouseDragged:", "scrollWheel:", "pressureChangeWithEvent:",
+        "quickLookWithEvent:", "performKeyEquivalent:"
+    };
+    if (i >= SW_VIEW_KEY_DOWN) return events[i - SW_VIEW_KEY_DOWN];
+    if (i == SW_VIEW_SIZE) return "setFrameSize:";
+    if (i == SW_VIEW_HIT) return "hitTest:";
+    if (i == SW_VIEW_DRAW) return "drawRect:";
+    return sw_view_names[i];
+}
 
 static int sw_view_update_name(const char *field) {
     for (int i = SW_VIEW_BACKING; i < SW_VIEW_OVERRIDE_COUNT; i++)
-        if (!strcmp(field, sw_view_names[i])) return 1;
+        if (!strcmp(field, sw_view_names[i])) return i;
     return 0;
 }
 
@@ -3191,7 +3208,9 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     unsigned id = cd->view_overrides[kind];
     SwFunc *method = &cd->methods[sw_class_method_index(cd, sw_view_names[kind])];
     int dimensions = kind == SW_VIEW_DRAW ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_HIT) ? 2 : 0;
-    IPCore *core = sw_url_entry(p, id, dimensions + 2, kind >= SW_VIEW_BACKING ? TY_VOID : TY_I64);
+    int event = kind >= SW_VIEW_KEY_DOWN;
+    int unit = kind >= SW_VIEW_BACKING && kind != SW_VIEW_PERFORM_KEY_EQUIVALENT;
+    IPCore *core = sw_url_entry(p, id, dimensions + event + 2, unit ? TY_VOID : TY_I64);
     snprintf(core->name, sizeof(core->name), "__swift_view_%u", id);
     uint16_t args[5] = {sw_view_state(p, cd, sw_read_slot(0))};
     if (dimensions) {
@@ -3202,14 +3221,15 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
             args[1 + i] = sw_double_bits(p, value, 0);
         }
     }
-    uint16_t result = sw_call_raw(p, method->core, args, dimensions + 1, method->body_line);
+    if (event) args[1] = sw_read_slot(2);
+    uint16_t result = sw_call_raw(p, method->core, args, dimensions + event + 1, method->body_line);
     if (kind == SW_VIEW_HIT) {
         SwVal hit = sw_take_call_result(p, result, method->ret_type, NULL, 0);
         result = sw_node(OP_MUX, FLAG_PURE, 0, hit.w[1], sw_const(0), hit.w[0], 0);
     }
     if (kind == SW_VIEW_LAYER || kind == SW_VIEW_HIT)
         result = sw_objc_send(p, NULL, "autorelease", result, NULL, 0);
-    sw_node(OP_RET, 0, 0, kind >= SW_VIEW_BACKING ? WIRE_NONE : result, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_RET, 0, 0, unit ? WIRE_NONE : result, WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
     sw_batch_boundary();
 }
@@ -4363,10 +4383,11 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
     for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
         unsigned id = cd->view_overrides[i];
         if (!id) continue;
-        uint16_t selector = sw_objc_lookup(p, "sel_registerName", i == SW_VIEW_SIZE ? "setFrameSize:" : i == SW_VIEW_HIT ? "hitTest:" :
-                                           i == SW_VIEW_DRAW ? "drawRect:" : sw_view_names[i]);
+        uint16_t selector = sw_objc_lookup(p, "sel_registerName", sw_view_selector(i));
         uint16_t fn = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
-        uint16_t override[] = {cls, selector, fn, sw_url_cstring(encodings[i] ? encodings[i] : "v@:")};
+        const char *signature = i == SW_VIEW_PERFORM_KEY_EQUIVALENT ? "B@:@" :
+                                i >= SW_VIEW_KEY_DOWN ? "v@:@" : encodings[i] ? encodings[i] : "v@:";
+        uint16_t override[] = {cls, selector, fn, sw_url_cstring(signature)};
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), override, 4), line);
     }
     uint16_t method[] = {cls, sw_objc_lookup(p, "sel_registerName", "dealloc"), imp, sw_url_cstring("v@:")};
@@ -4445,9 +4466,16 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
     int resize = !strcmp(field, "setFrameSize");
     int draw = !strcmp(field, "draw");
     int dimensions = draw ? 4 : resize ? 2 : 0;
-    const char *selector = draw ? "drawRect:" : resize ? "setFrameSize:" : field;
+    int kind = sw_view_update_name(field);
+    int event = kind >= SW_VIEW_KEY_DOWN;
+    int boolean = kind == SW_VIEW_PERFORM_KEY_EQUIVALENT;
+    const char *selector = sw_view_selector(kind);
     sw_expect_sym(p, "(");
-    uint16_t args[6];
+    uint16_t args[6], result;
+    if (event) {
+        sw_foundation_label(p, "with");
+        args[2] = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "NSEvent"), line).w[0];
+    }
     if (dimensions) {
         int type = sw_named_type(p, draw ? "CGRect" : "CGSize");
         SwVal geometry = sw_convert(p, sw_typed_expr(p, type), type, line);
@@ -4460,8 +4488,10 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, obj, 0);
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, cls, 8);
         args[1] = sw_objc_lookup(p, "sel_registerName", selector);
-        sw_call_import(p, cf_objc_extern("objc_msgSendSuper", 'v', draw ? "*@dddd" : resize ? "*@dd" : "*@"), args, dimensions + 2);
-    } else sw_objc_send(p, "NSView", selector, obj, args + 2, dimensions);
+        const char *abi = event ? "*@@" : draw ? "*@dddd" : resize ? "*@dd" : "*@";
+        result = sw_call_import(p, cf_objc_extern("objc_msgSendSuper", boolean ? 'B' : 'v', abi), args, dimensions + event + 2);
+    } else result = sw_objc_send(p, "NSView", selector, obj, args + 2, dimensions + event);
+    if (boolean) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result, 1, true)}};
     return sw_void_value();
 }
 
