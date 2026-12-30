@@ -2296,10 +2296,17 @@ int sw_class_field_index(SwClass *cd, const char *name) {
 
 
 
-int sw_class_method_index(SwClass *cd, const char *name) {
-    for (int i = 0; i < cd->nmethods; i++)
-        if (!cd->methods[i].unavailable && !strcmp(cd->methods[i].name, name)) return i;
+int sw_class_member_index(SwClass *cd, const char *name, int getter) {
+    for (int i = 0; i < cd->nmethods; i++) {
+        SwFunc *m = &cd->methods[i];
+        if (!m->unavailable && m->is_getter == getter && !strcmp(m->name, name)) return i;
+    }
     return -1;
+}
+
+int sw_class_method_index(SwClass *cd, const char *name) {
+    int index = sw_class_member_index(cd, name, 1);
+    return index >= 0 ? index : sw_class_member_index(cd, name, 0);
 }
 
 

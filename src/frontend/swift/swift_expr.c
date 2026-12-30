@@ -6131,8 +6131,8 @@ SwVal sw_primary(SwiftParser *p) {
                 int fi = sw_class_field_index(cd, tok.text);
                 if (fi >= 0 && sw_callable_field(p, cd->fields[fi].type))
                     return sw_class_load_field(p, cd, fi, sw_read_slot(self->slots[0]), line);
-                int mi = sw_class_method_index(cd, tok.text);
-                if (mi >= 0 && !cd->methods[mi].is_getter)
+                int mi = sw_class_member_index(cd, tok.text, 0);
+                if (mi >= 0)
                     return sw_class_call_method(p, cd, &cd->methods[mi], sw_read_slot(self->slots[0]), line);
             }
             SwGeneric *g = NULL;
@@ -9531,6 +9531,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 continue;
             }
             int mi = sw_class_method_index(cd, field);
+            if (mi >= 0 && cd->methods[mi].is_getter && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                int method = sw_class_member_index(cd, field, 0);
+                if (method >= 0) mi = method;
+            }
             if (mi < 0 && (cd->nsobject || cd->view_dealloc) && (!strcmp(field, "responds") || !strcmp(field, "performSelector"))) {
                 uint16_t receiver = v.w[0];
                 if (cd->view_dealloc) {

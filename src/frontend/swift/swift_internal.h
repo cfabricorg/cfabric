@@ -1066,6 +1066,7 @@ void sw_compile_unit(const char *source, const char *path);
 int sw_struct_setter_visible(SwiftParser *p, SwStruct *sd, int fi, int line);
 int sw_class_setter_visible(SwiftParser *p, SwClass *cd, int fi, int line);
 int sw_class_field_index(SwClass *cd, const char *name);
+int sw_class_member_index(SwClass *cd, const char *name, int getter);
 int sw_class_method_index(SwClass *cd, const char *name);
 SwActor *sw_actor_find(SwiftParser *p, const char *name);
 SwVal sw_actor_isolated_field(SwiftParser *p, SwVar *self, int fi, int line);

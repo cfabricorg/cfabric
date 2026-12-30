@@ -4741,6 +4741,9 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
                                      m->body_line, m, labels, 1);
         p->inout_allowed = allowed;
         m->inout_mask = p->sig_inout_mask;
+        if (!initializer && !nparams && (sw_class_member_index(cd, m->name, 1) >= 0 ||
+                                         sw_class_field_index(cd, m->name) >= 0))
+            sw_die(m->body_line, "duplicate method '%s'", m->name);
         for (int j = initializer ? -1 : 0; j < i; j++) {
             SwFunc *other = j < 0 ? &cd->init : &cd->methods[j];
             char (*prior)[48] = j < 0 ? cd->init_labels : cd->method_labels[j];
@@ -6966,7 +6969,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             char fname[48];
             cf_str_copy(fname, sizeof(fname), p->lex.t.text);
             sw_next(&p->lex);
-            if (sw_class_field_index(cd, fname) >= 0 || sw_class_method_index(cd, fname) >= 0)
+            if (sw_class_field_index(cd, fname) >= 0 || sw_class_member_index(cd, fname, 1) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
             char more[SW_MAX_CLASS_FIELDS][48];
             int count = sw_field_group(p, more, SW_MAX_CLASS_FIELDS - cd->nfields, fline);
@@ -7030,6 +7033,8 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
+            if (sw_class_member_index(cd, fname, 0) >= 0)
+                sw_die(fline, "stored field '%s' conflicts with a method", fname);
             if (extension) sw_die(fline, "stored properties are not allowed in class extensions");
             if (cd->nfields == SW_MAX_CLASS_FIELDS)
                 sw_die(fline, "too many fields in class '%s'", cd->name);
@@ -7089,9 +7094,8 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             char mname[48];
             cf_str_copy(mname, sizeof(mname), p->lex.t.text);
             sw_next(&p->lex);
-            int prior = sw_class_method_index(cd, mname);
-            if (prior >= 0 && cd->methods[prior].is_getter)
-                sw_die(mline, "duplicate method '%s'", mname);
+            if (sw_class_field_index(cd, mname) >= 0) sw_die(mline, "method '%s' conflicts with a stored field", mname);
+            int prior = sw_class_member_index(cd, mname, 0);
             if (prior >= 0) cd->methods[prior].overloaded = 1;
             sw_reserve_class_method(cd, mline);
             SwFunc *method = &cd->methods[cd->nmethods++];

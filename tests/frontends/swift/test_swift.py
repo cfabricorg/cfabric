@@ -6593,6 +6593,19 @@ print(Limits().model, Limits(model: 3).model, Limits().calls, turns)
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
 def check_getter_callback():
+    grid = r"""
+final class Grid {
+    func gridSize(for width: Int) -> Int { return width / 2 }
+    var gridSize: Int { gridSize(for: 80) }
+    var rows: Int { rows(for: 12) }
+    func rows(for height: Int) -> Int { return height / 3 }
+    func total() -> Int { return gridSize * rows }
+}
+let grid = Grid()
+print(grid.gridSize, grid.gridSize(for: 10), grid.rows, grid.rows(for: 6), grid.total())
+"""
+    r = compiler("--lang=swift", "-e", grid)
+    assert r.returncode == 0 and r.stdout == "40 5 4 2 160\n", (r.stdout, r.stderr)
     source = r"""struct Listing {
     let item: ProcessInfo
     func line(describe: (ProcessInfo) -> String = \.summaryLine) -> String {
