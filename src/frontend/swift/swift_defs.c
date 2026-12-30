@@ -637,8 +637,10 @@ static int sw_static_numeric_tuple(SwiftParser *p, int line) {
         sw_tuple_label(p, labels, count);
         if (!labels[count][0]) break;
         (void)sw_accept_sym(p, "-");
-        if (p->lex.t.kind != SW_INT && p->lex.t.kind != SW_DOUBLE)
+        if (p->lex.t.kind != SW_INT && p->lex.t.kind != SW_DOUBLE) {
+            if (!count) break; /* Parenthesized arithmetic starts with a name or another '('. */
             sw_die(line, "expected numeric literal in static tuple");
+        }
         types[count] = p->lex.t.kind == SW_INT ? SW_TYPE_INT : SW_TYPE_DOUBLE;
         sw_next(&p->lex);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "as")) {
@@ -652,25 +654,26 @@ static int sw_static_numeric_tuple(SwiftParser *p, int line) {
     return -1;
 }
 
-/* Like sw_static_integer, leave the lexer on the final operand. Keep
- * unsigned arithmetic separate so masks can use all 64 bits. */
-static uint64_t sw_static_u64(SwiftParser *p, int owner, int min_prec) {
+/* Keep the lexer on the final operand. Use raw bits for shifts and
+ * bitwise operators, and check arithmetic in the declared integer type. */
+static uint64_t sw_static_integer(SwiftParser *p, int owner, int min_prec, int uns) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
     uint64_t lhs;
     if (sw_accept_sym(p, "(")) {
-        lhs = sw_static_u64(p, owner, 6);
+        lhs = sw_static_integer(p, owner, 6, uns);
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")")) sw_die(line, "expected ')'");
     } else if (p->lex.t.kind == SW_ID) {
         SwStaticLet *item = sw_static_let(p, owner, p->lex.t.text);
         if (!item || item->init_core || item->main_actor || item->type < 0 ||
-            p->types[item->type].kind != SW_T_UINT64)
-            sw_die(line, "expected a static UInt64 constant");
+            (uns ? p->types[item->type].kind != SW_T_UINT64 : item->type != SW_TYPE_INT))
+            sw_die(line, "expected a static integer constant of the same type");
         lhs = item->literal.value;
     } else {
-        if (p->lex.t.kind != SW_INT && p->lex.t.kind != SW_UINT)
-            sw_die(line, "expected UInt64 literal");
+        if (!uns && sw_accept_sym(p, "-")) sw_negative_literal(p, SW_TYPE_INT);
+        if (p->lex.t.kind != SW_INT && !(uns && p->lex.t.kind == SW_UINT))
+            sw_die(line, "expected integer literal in static expression");
         lhs = p->lex.t.value;
     }
     int shifted = 0;
@@ -687,11 +690,28 @@ static uint64_t sw_static_u64(SwiftParser *p, int owner, int min_prec) {
         if (shift) look.pos++;
         p->lex = look;
         sw_next(&p->lex);
-        uint64_t rhs = sw_static_u64(p, owner, prec + 1);
+        uint64_t rhs = sw_static_integer(p, owner, prec + 1, uns);
         int overflow = 0;
-        switch (op) {
-        case '<': lhs = rhs >= 64 ? 0 : lhs << rhs; break;
-        case '>': lhs = rhs >= 64 ? 0 : lhs >> rhs; break;
+        if (shift) {
+            if (!uns && (int64_t)rhs < 0) {
+                op = op == '<' ? '>' : '<';
+                rhs = 0 - rhs;
+            }
+            if (op == '<') lhs = rhs >= 64 ? 0 : lhs << rhs;
+            else if (uns) lhs = rhs >= 64 ? 0 : lhs >> rhs;
+            else lhs = (int64_t)lhs >> (rhs >= 64 ? 63 : rhs);
+        } else if (!uns && strchr("+-*/%", op)) {
+            int64_t a = (int64_t)lhs, b = (int64_t)rhs, result;
+            if (op == '+') overflow = __builtin_add_overflow(a, b, &result);
+            else if (op == '-') overflow = __builtin_sub_overflow(a, b, &result);
+            else if (op == '*') overflow = __builtin_mul_overflow(a, b, &result);
+            else {
+                if (!b) sw_die(line, "division by zero in static expression");
+                if (a == INT64_MIN && b == -1) sw_die(line, "overflow in static expression");
+                result = op == '/' ? a / b : a % b;
+            }
+            lhs = result;
+        } else switch (op) {
         case '+': overflow = __builtin_add_overflow(lhs, rhs, &lhs); break;
         case '-': overflow = __builtin_sub_overflow(lhs, rhs, &lhs); break;
         case '*': overflow = __builtin_mul_overflow(lhs, rhs, &lhs); break;
@@ -703,43 +723,6 @@ static uint64_t sw_static_u64(SwiftParser *p, int owner, int min_prec) {
             lhs = op == '/' ? lhs / rhs : lhs % rhs;
             break;
         default: sw_die(line, "unsupported static operator");
-        }
-        if (overflow) sw_die(line, "overflow in static expression");
-    }
-    sw_nest_leave(p);
-    return lhs;
-}
-
-static int64_t sw_static_integer(SwiftParser *p, int min_prec) {
-    int line = p->lex.t.line;
-    sw_nest_enter(p, line);
-    int64_t lhs;
-    if (sw_accept_sym(p, "(")) {
-        lhs = sw_static_integer(p, 6);
-        sw_next(&p->lex);
-        if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")")) sw_die(line, "expected ')'");
-    } else {
-        if (sw_accept_sym(p, "-")) sw_negative_literal(p, SW_TYPE_INT);
-        if (p->lex.t.kind != SW_INT) sw_die(line, "expected integer literal in static expression");
-        lhs = p->lex.t.value;
-    }
-    for (;;) {
-        SwLexer look = p->lex;
-        sw_next(&look);
-        int prec = look.t.kind == SW_SYM ? sw_precedence(look.t.text) : 0;
-        if (prec < min_prec || prec > 7) break;
-        char op = look.t.text[0];
-        p->lex = look;
-        sw_next(&p->lex);
-        int64_t rhs = sw_static_integer(p, prec + 1);
-        int overflow = 0;
-        if (op == '+') overflow = __builtin_add_overflow(lhs, rhs, &lhs);
-        else if (op == '-') overflow = __builtin_sub_overflow(lhs, rhs, &lhs);
-        else if (op == '*') overflow = __builtin_mul_overflow(lhs, rhs, &lhs);
-        else {
-            if (!rhs) sw_die(line, "division by zero in static expression");
-            if (lhs == INT64_MIN && rhs == -1) sw_die(line, "overflow in static expression");
-            lhs = op == '/' ? lhs / rhs : lhs % rhs;
         }
         if (overflow) sw_die(line, "overflow in static expression");
     }
@@ -1039,11 +1022,11 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         if (annotation >= 0 && p->types[annotation].kind == SW_T_UINT64 && !minus) {
             type = annotation;
             literal.kind = SW_UINT;
-            literal.value = sw_static_u64(p, owner, 6);
+            literal.value = sw_static_integer(p, owner, 6, 1);
         } else {
             if (literal.kind == SW_UINT) sw_die(literal.line, "integer literal is too large for Int");
             literal.kind = SW_INT;
-            literal.value = sw_static_integer(p, 6);
+            literal.value = sw_static_integer(p, owner, 6, 0);
             type = sw_integer_field_type(p, annotation, literal);
         }
     } else if (!minus && literal.kind == SW_STR) {

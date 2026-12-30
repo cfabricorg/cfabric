@@ -3389,6 +3389,18 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    intmask = r"""
+enum Cache {
+    static let size = 1 << 10
+    static let mask = (size - 1) & 0x7f
+    static let negative = (-8) >> 2
+    static let large = 1 << 64
+    static let end = 1 << 63
+}
+print(Cache.size, Cache.mask, Cache.negative, Cache.large, Cache.end == Int.min)
+"""
+    r = compiler("--lang=swift", "-e", intmask)
+    assert r.returncode == 0 and r.stdout == "1024 127 -2 0 true\n", (r.stdout, r.stderr)
     mask = r"""
 struct Packed {
     static let offset: UInt64 = 61
