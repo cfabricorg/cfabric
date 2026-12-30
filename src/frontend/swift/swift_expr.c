@@ -3760,11 +3760,24 @@ static SwVal sw_attribute_key(SwiftParser *p, int line) {
     return value;
 }
 
+static SwVal sw_geometry_zero(SwiftParser *p, int type) {
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "zero");
+    SwVal value = {.type = type, .n = sw_type_nvals(p, type)};
+    for (int i = 0; i < value.n; i++) value.w[i] = sw_const(0);
+    return value;
+}
+
 SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (type >= 0 && p->types[type].kind == SW_T_DATE && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_date_init(p, p->lex.t.line);
     if (type >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         int base = sw_is_optional(p, type) ? p->types[type].inner : type;
+        if (sw_geometry_type(p, base)) {
+            SwLexer member = p->lex;
+            sw_next(&member);
+            if (member.t.kind == SW_ID && !strcmp(member.t.text, "zero")) return sw_geometry_zero(p, base);
+        }
         if (p->types[base].kind == SW_T_ATTRIBUTE_KEY) return sw_attribute_key(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_COCOA_CODE) return sw_cocoa_error_code(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_URL_ERROR_CODE) return sw_url_error_code(p, p->lex.t.line);
@@ -4967,6 +4980,21 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->imports_foundation && cf_target_darwin() && (!strcmp(tok.text, "NSKeyedArchiver") ||
             !strcmp(tok.text, "NSKeyedUnarchiver")) && !sw_find_var(p, tok.text))
             return sw_coder_init(p, tok.text, line);
+        if (p->imports_graphics && (tok.text[0] == 'C' || tok.text[0] == 'N') && !sw_find_var(p, tok.text)) {
+            int geometry = sw_named_type(p, tok.text);
+            if (sw_geometry_type(p, geometry)) {
+                SwLexer look = p->lex;
+                sw_next(&look);
+                if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                    SwLexer member = look;
+                    sw_next(&member);
+                    if (member.t.kind == SW_ID && !strcmp(member.t.text, "zero")) {
+                        p->lex = look;
+                        return sw_geometry_zero(p, geometry);
+                    }
+                }
+            }
+        }
         if (p->imports_appkit && !strcmp(tok.text, "NSView") && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             return sw_view_init(p, line);

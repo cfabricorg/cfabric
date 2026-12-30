@@ -286,6 +286,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && !strcmp(name, "TimeInterval")) return SW_TYPE_DOUBLE;
     if (p->imports_quartzcore && !strcmp(name, "CALayer")) return sw_type_intern(p, SW_T_CA_LAYER, 0, 0);
     if (p->imports_quartzcore && !strcmp(name, "CAMetalLayer")) return sw_type_intern(p, SW_T_CA_LAYER, 1, 0);
+    if (p->imports_appkit && !strcmp(name, "NSPoint")) return sw_named_type(p, "CGPoint");
+    if (p->imports_appkit && !strcmp(name, "NSRect")) return sw_named_type(p, "CGRect");
     if (p->imports_appkit && !strcmp(name, "NSSize")) return sw_named_type(p, "CGSize");
     if (p->imports_appkit && !strcmp(name, "NSView")) return sw_type_intern(p, SW_T_NS_VIEW, 0, 0);
     if (p->imports_foundation && cf_target_darwin()) {
@@ -852,6 +854,12 @@ int64_t sw_integer_bound(SwiftParser *p, int type, int maximum) {
     default: sw_die(p->lex.line, "expected integer type");
     }
     return 0;
+}
+
+int sw_geometry_type(SwiftParser *p, int type) {
+    if (!p->imports_graphics || !sw_is_struct(p, type)) return 0;
+    const char *name = p->structs[p->types[type].ref].name;
+    return !strcmp(name, "CGPoint") || !strcmp(name, "CGSize") || !strcmp(name, "CGRect");
 }
 
 int sw_fixed_integer(SwiftParser *p, int type) {

@@ -5548,6 +5548,19 @@ print(Shape.bounds.minX == -200.971, Shape.bounds.maxY == 1845.66)
 """
         r = compiler("--lang=swift", "-e", bounds)
         assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
+        geometry = r"""
+import AppKit
+final class Progress {
+    var bounds: CGRect = .zero
+    var size: NSSize = .zero
+}
+let view = Progress()
+let rect = CGRect(origin: .zero, size: .zero)
+let point: NSPoint = .zero
+print(view.bounds == rect, view.size == CGSize.zero, point == CGPoint.zero)
+"""
+        r = compiler("--lang=swift", "-e", geometry)
+        assert r.returncode == 0 and r.stdout == "true true true\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

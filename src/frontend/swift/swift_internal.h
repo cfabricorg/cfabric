@@ -1307,6 +1307,7 @@ typedef struct SwCatch {
 void sw_propagate(SwiftParser *p, uint16_t status, int line);
 void sw_catch_jump(SwiftParser *p, uint16_t status, int line);
 int64_t sw_integer_bound(SwiftParser *p, int type, int maximum);
+int sw_geometry_type(SwiftParser *p, int type);
 int sw_fixed_integer(SwiftParser *p, int type);
 int sw_is_error(SwiftParser *p, int type);
 void sw_error_match(SwiftParser *p, uint16_t status, int type, uint32_t next);

@@ -6118,6 +6118,11 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         if (ac) ac->has_default[fi] = 1;
         return type;
     }
+    if (!ac && sw_geometry_type(p, type) && sw_accept_sym(p, ".")) {
+        sw_expect_word(p, "zero");
+        if (cd) cd->default_mask |= UINT64_C(1) << fi;
+        return type;
+    }
     if (!ac && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
         if (!sw_is_optional(p, type)) sw_die(line, "nil requires an optional field type");
         sw_next(&p->lex);
