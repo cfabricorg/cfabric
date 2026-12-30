@@ -4948,7 +4948,7 @@ static void sw_inherit_view(SwiftParser *p, SwClass *cd) {
         cd->fields[j] = base->fields[i];
         cd->did_set[j] = base->did_set[i];
         cd->field_off[j] = base->field_off[i];
-        cd->default_mask |= UINT64_C(1) << j;
+        sw_default_field(cd, j);
     }
     int own = cd->nmethods;
     for (int i = 0; i < base->nmethods; i++) {
@@ -6363,11 +6363,11 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
                     if (value.t.kind == SW_ID && !strcmp(value.t.text, "nil")) {
                         look = value;
                         sw_next(&look);
-                        cd->default_mask |= UINT64_C(1) << fi;
+                        sw_default_field(cd, fi);
                     }
                 }
                 if (!is_let && (look.t.kind != SW_SYM || strcmp(look.t.text, "{")))
-                    cd->default_mask |= UINT64_C(1) << fi;
+                    sw_default_field(cd, fi);
             } else if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
                 SwLexer init = look;
                 sw_next(&init);
@@ -6376,7 +6376,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
                     if (init.t.kind != SW_ID) sw_die(line, "expected enum case");
                     sw_next(&init);
                     look = init;
-                    cd->default_mask |= UINT64_C(1) << fi;
+                    sw_default_field(cd, fi);
                 }
             }
             if (look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
@@ -6416,7 +6416,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             sw_defer_reference_field(p, ac ? &ac->deferred_fields[fi] : &cd->deferred_fields[fi], ac ? NULL : &annotation)) {
             if (ac) ac->has_default[fi] = 1;
             else if (strcmp(cd->deferred_fields[fi].t.text, ":") || (tuple && !is_let))
-                cd->default_mask |= UINT64_C(1) << fi;
+                sw_default_field(cd, fi);
             return SW_TYPE_INVALID;
         }
         type = sw_parse_type(p);
@@ -6430,7 +6430,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
         cd->field_core[fi] = g_cf.core_count++;
-        cd->default_mask |= UINT64_C(1) << fi;
+        sw_default_field(cd, fi);
         sw_skip_parameters(p);
         return type;
     }
@@ -6438,7 +6438,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
         cd->field_core[fi] = g_cf.core_count++;
-        cd->default_mask |= UINT64_C(1) << fi;
+        sw_default_field(cd, fi);
         sw_skip_block(p);
         return type;
     }
@@ -6448,7 +6448,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         if (sw_collection_expression(p, line)) {
             if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
             cd->field_core[fi] = g_cf.core_count++;
-            cd->default_mask |= UINT64_C(1) << fi;
+            sw_default_field(cd, fi);
             return type;
         }
     }
@@ -6456,31 +6456,31 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
                       p->types[type].kind == SW_T_SET) && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, "]");
         if (ac) ac->has_default[fi] = 1;
-        if (cd) cd->default_mask |= UINT64_C(1) << fi;
+        if (cd) sw_default_field(cd, fi);
         return type;
     }
     if (type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, ":");
         sw_expect_sym(p, "]");
-        if (cd) cd->default_mask |= UINT64_C(1) << fi;
+        if (cd) sw_default_field(cd, fi);
         if (ac) ac->has_default[fi] = 1;
         return type;
     }
     if (!ac && sw_geometry_type(p, type) && sw_accept_sym(p, ".")) {
         sw_expect_word(p, "zero");
-        if (cd) cd->default_mask |= UINT64_C(1) << fi;
+        if (cd) sw_default_field(cd, fi);
         return type;
     }
     if (!ac && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
         if (!sw_is_optional(p, type)) sw_die(line, "nil requires an optional field type");
         sw_next(&p->lex);
-        if (cd) cd->default_mask |= UINT64_C(1) << fi;
+        if (cd) sw_default_field(cd, fi);
         return type;
     }
     int singleton = ac ? -1 : sw_native_singleton_type(p);
     if (singleton >= 0) {
         if (type >= 0 && type != singleton) sw_die(line, "class field initializer type mismatch");
-        if (cd) cd->default_mask |= UINT64_C(1) << fi;
+        if (cd) sw_default_field(cd, fi);
         return singleton;
     }
     int inferred;
@@ -6621,14 +6621,14 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
                 if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
                 cd->field_core[fi] = g_cf.core_count++;
             }
-            cd->default_mask |= UINT64_C(1) << fi;
+            sw_default_field(cd, fi);
             return type;
         }
         cd->deferred_fields[fi] = start;
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") && !sw_after_type_arguments(&p->lex))
             sw_die(line, "unterminated type arguments in field initializer");
         sw_skip_parameters(p);
-        cd->default_mask |= UINT64_C(1) << fi;
+        sw_default_field(cd, fi);
         return type;
     } else {
         sw_die(line, "unsupported %s field initializer", ac ? "actor" : "class");
@@ -6638,7 +6638,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         ac->has_default[fi] = 1;
         ac->defaults[fi] = value;
     } else if (cd) {
-        cd->default_mask |= UINT64_C(1) << fi;
+        sw_default_field(cd, fi);
         cd->defaults[fi] = value;
     }
     return inferred;
@@ -6977,8 +6977,10 @@ void sw_class_def(SwiftParser *p) {
     }
     sw_class_members(p, cd, 0);
     if (cd->view_parent_name[0] && !cd->has_init) sw_die(line, "Swift view subclass requires an explicit initializer");
-    if (!cd->has_init && cd->default_mask != (cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1))
-        sw_die(line, "class '%s' requires an explicit init", cd->name);
+    if (!cd->has_init) {
+        for (int i = 0; i < cd->nfields; i++)
+            if (!sw_field_has_default(cd, i)) sw_die(line, "class '%s' requires an explicit init", cd->name);
+    }
 }
 
 static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
@@ -7118,7 +7120,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             cd->fields[fi].is_weak = weak == 1;
             cd->fields[fi].unsafe_unowned = weak == 2;
             cd->fields[fi].nonisolated = cd->main_actor && !isolated;
-            if (!is_let && sw_is_optional(p, ftype)) cd->default_mask |= UINT64_C(1) << fi;
+            if (!is_let && sw_is_optional(p, ftype)) sw_default_field(cd, fi);
             cd->fields[fi].private_set = setter == SW_SET_PRIVATE;
             if (setter == SW_SET_FILE) cd->fields[fi].setter_file = sw_source_file(fline);
             cd->deferred_fields[fi].t.line = fline;
@@ -7129,7 +7131,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                 cd->fields[next] = cd->fields[fi];
                 strcpy(cd->fields[next].name, more[j]);
                 cd->deferred_fields[next].t.line = fline;
-                if (cd->default_mask & (UINT64_C(1) << fi)) cd->default_mask |= UINT64_C(1) << next;
+                if (sw_field_has_default(cd, fi)) sw_default_field(cd, next);
             }
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
@@ -8634,8 +8636,13 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     p->class_init_mask_slot = 0;
     if (p->class_init_core && cd->deinit.name[0] &&
         (f->is_failable || (f->ret_type >= 0 && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT))) {
+        /* Allocate adjacent words before emitting any initialization code.
+         * Even an empty class needs the failure-cleanup marker. */
+        int words = cd->nfields ? (cd->nfields + 63) / 64 : 1;
         p->class_init_mask_slot = sw_new_slot(core);
-        sw_write_slot(p->class_init_mask_slot, sw_const(cd->default_mask));
+        for (int i = 1; i < words; i++) (void)sw_new_slot(core);
+        for (int i = 0; i < words; i++)
+            sw_write_slot(p->class_init_mask_slot + i, sw_const(cd->default_mask[i]));
     }
     if (cd->view_dealloc && p->class_init_core) {
         if (f->is_convenience || f->is_generic || nparams != 1 ||
@@ -8771,7 +8778,7 @@ void sw_class_functions(SwiftParser *p) {
             int fi = sw_class_field_index(cd, field.text);
             if (fi >= 0 && cd->field_core[fi]) {
                 sw_emit_field_expression(p, cd->field_core[fi], cd->fields[fi].type, field.line);
-            } else if (fi >= 0 && sw_is_actor(p, cd->fields[fi].type) && (cd->default_mask & (UINT64_C(1) << fi))) {
+            } else if (fi >= 0 && sw_is_actor(p, cd->fields[fi].type) && sw_field_has_default(cd, fi)) {
                 if (sw_accept_sym(p, ":")) (void)sw_parse_type(p);
                 sw_expect_sym(p, "=");
                 sw_next(&p->lex);

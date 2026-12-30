@@ -460,7 +460,7 @@ typedef struct {
     int total_nvals;
     int field_off[SW_MAX_CLASS_FIELDS];
     SwField fields[SW_MAX_CLASS_FIELDS];
-    uint64_t default_mask;
+    uint64_t default_mask[(SW_MAX_CLASS_FIELDS + 63) / 64];
     unsigned field_core[SW_MAX_CLASS_FIELDS];
     unsigned did_set[SW_MAX_CLASS_FIELDS];
     int64_t defaults[SW_MAX_CLASS_FIELDS];
@@ -484,6 +484,19 @@ typedef struct {
     char alias_names[SW_MAX_TYPEALIASES][48];
     int alias_types[SW_MAX_TYPEALIASES];
 } SwClass;
+
+static inline void sw_default_field(SwClass *cd, int i) {
+    cd->default_mask[i / 64] |= UINT64_C(1) << (i % 64);
+}
+
+static inline int sw_field_has_default(const SwClass *cd, int i) {
+    return (cd->default_mask[i / 64] >> (i % 64)) & 1;
+}
+
+static inline uint64_t sw_field_mask(const SwClass *cd, int word) {
+    int bits = cd->nfields - word * 64;
+    return bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+}
 
 
 typedef struct {

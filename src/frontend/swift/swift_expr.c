@@ -329,7 +329,7 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
 
 static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int line) {
     for (int i = 0; i < cd->nfields - cd->inherited_fields; i++) {
-        if (!(cd->default_mask & (UINT64_C(1) << i))) continue;
+        if (!sw_field_has_default(cd, i)) continue;
         /* The zero-filled object already contains the empty (base, count) pair. */
         if (!cd->field_core[i] && p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
         SwTKind kind = p->types[cd->fields[i].type].kind;
@@ -541,7 +541,7 @@ void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line) {
     p->class_init_mask_slot = 0;
     (void)sw_effect_result(p, status, mode, line);
     p->class_init_mask_slot = mask;
-    if (mask) sw_write_slot(mask, sw_const(cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1));
+    if (mask) for (int i = 0; i * 64 < cd->nfields; i++) sw_write_slot(mask + i, sw_const(sw_field_mask(cd, i)));
     (void)sw_accept_sym(p, ";");
 }
 
@@ -6344,7 +6344,7 @@ SwVal sw_primary(SwiftParser *p) {
                     SwVal field = sw_class_load_field(p, cd, fi, obj, line);
                     if (p->class_init_core == p->core) field.class_observer = 0;
                     field.lv_mem = !cd->fields[fi].is_let ||
-                        (p->core == p->class_init_core && !(cd->default_mask & (UINT64_C(1) << fi)) &&
+                        (p->core == p->class_init_core && !sw_field_has_default(cd, fi) &&
                          p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="));
                     field.lv_base = obj;
                     field.lv_byte_off = cd->field_off[fi] * 8;

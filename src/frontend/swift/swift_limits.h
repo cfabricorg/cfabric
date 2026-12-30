@@ -4,7 +4,7 @@
 /* Fixed storage bounds of the direct-IR Swift subset. Keeping them in one
  * place makes every limiter and generated check use the same numbers. */
 #define SW_MAX_FIELDS 16
-#define SW_MAX_CLASS_FIELDS 64
+#define SW_MAX_CLASS_FIELDS 256
 /* Keep ordinary tuples and class layouts independent of record arity.
  * Wide values can exceed the direct call ABI and travel indirectly. */
 #define SW_MAX_WIRES 768

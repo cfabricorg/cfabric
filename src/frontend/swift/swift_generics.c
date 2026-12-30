@@ -716,7 +716,7 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
             if (gt->fields[i].default_kind) {
                 if (gt->fields[i].default_kind == SW_ID && !sw_is_optional(p, ft))
                     sw_die(line, "nil requires an optional field '%s'", gt->fields[i].name);
-                cd->default_mask |= UINT64_C(1) << fi;
+                sw_default_field(cd, fi);
             }
             cd->field_off[fi] = off;
             off += fn;

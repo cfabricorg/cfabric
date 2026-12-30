@@ -2626,6 +2626,27 @@ test()
 
 
 def check_class_deinit():
+    wideclass = r"""
+final class Wide {
+""" + "".join(f"    var f{i} = {i}\n" for i in range(130)) + r"""
+    let tail: Int
+    init?(_ mode: Int) {
+        if mode == 0 { return nil }
+        self.tail = 42
+        if mode == 1 { return nil }
+    }
+    deinit { print("released", tail) }
+}
+func run() {
+    print(Wide(0) == nil)
+    print(Wide(1) == nil)
+    let w = Wide(2)!
+    print(w.f63, w.f64, w.f127, w.f128, w.f129, w.tail)
+}
+run()
+"""
+    r = compiler("--lang=swift", "-e", wideclass)
+    assert r.returncode == 0 and r.stdout == "true\nreleased 42\ntrue\n63 64 127 128 129 42\nreleased 42\n", (r.stdout, r.stderr)
     identity = r"""
 final class Window { let width = 8 }
 let first = Window()
