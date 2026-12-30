@@ -1,0 +1,5 @@
+name = "rust-formatter-methods"
+language = "rust"
+mode = "lower"
+source = "formatter_methods.rs"
+expect_exit = 0

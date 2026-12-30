@@ -1,0 +1,5 @@
+name = "rust-try-into-array"
+language = "rust"
+mode = "lower"
+source = "try_into_array.rs"
+expect_exit = 0

@@ -1,0 +1,5 @@
+name = "rust-take-string-bytes"
+language = "rust"
+mode = "check"
+source = "take_string_bytes.rs"
+expect_exit = 0

@@ -12832,6 +12832,25 @@ if (!list->count &&
             }
         }
     }
+    if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+        (size_t)a.type.id < l->mod->struct_count &&
+        memmem(l->mod->structs[a.type.id].name,
+               l->mod->structs[a.type.id].name_len, "Formatter", 9)) {
+        const char *fmn = e->u.method_call.name;
+        size_t fml = e->u.method_call.name_len;
+        if (list->count == 0 &&
+            (named(fmn, fml, "alternate") ||
+             named(fmn, fml, "sign_plus") ||
+             named(fmn, fml, "sign_minus") ||
+             named(fmn, fml, "debug_lower_hex") ||
+             named(fmn, fml, "debug_upper_hex")))
+            return value(scalar(RS_TY_BOOL), num(0));
+        if (list->count == 0 && (named(fmn, fml, "width") ||
+                                 named(fmn, fml, "precision")))
+            return default_value(l, expr_type(e));
+        if (list->count == 0 && named(fmn, fml, "fill"))
+            return value(scalar(RS_TY_CHAR), num(' '));
+    }
     if (a.type.kind == RS_TY_STRUCT)
         cf_micro_diag_error_at(e->span.line, e->span.col,
                                "unsupported method '%.*s' on struct '%.*s' (id=%d)",

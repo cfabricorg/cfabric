@@ -187,6 +187,7 @@ static size_t s_type_alias_count = 0;
 static size_t s_local_alias_base = (size_t)-1;
 static bool is_builtin_trait_name(const char *name, size_t len);
 static const char *s_impl_self_name = NULL;
+static bool s_parse_impl_ref_mut = false;
 static bool s_impl_header_self_ok = false;
 static int s_parse_unsafe_depth = 0;
 static const char *s_impl_trait_name = NULL;
@@ -241,6 +242,7 @@ typedef struct {
     int module_id;
     bool active;
     int ref_prefix_depth;
+    bool ref_target_mut;
 } RsGenericImplTpl;
 static RsGenericImplTpl s_generic_impls[8192];
 static size_t s_generic_impl_count = 0;
@@ -4592,6 +4594,10 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                     if (out_struct_id) *out_struct_id = -1;
                     return prim_builtin;
                 }
+                if (RS_STR_EQ(res.mangled, res.mlen, "ExitCode")) {
+                    if (out_struct_id) *out_struct_id = -1;
+                    return RS_TY_I32;
+                }
                 if (RS_STR_EQ(res.mangled, res.mlen, "str") ||
                     RS_STR_EQ(res.mangled, res.mlen, "OsStr") ||
                     RS_STR_EQ(res.mangled, res.mlen, "Path")) {
@@ -7214,6 +7220,24 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
             break;
         }
     }
+    if (path->count == 2 && cur(p)->kind == RS_TOK_LPAREN &&
+        RS_STR_EQ(path->segs[0], path->lens[0], "ExitCode") &&
+        RS_STR_EQ(path->segs[1], path->lens[1], "from")) {
+        advance(p);
+        RsExpr *ea = NULL;
+        if (cur(p)->kind != RS_TOK_RPAREN) ea = parse_expr(p);
+        while (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN)
+            (void)parse_expr(p);
+        expect(p, RS_TOK_RPAREN);
+        if (!ea) ea = rs_new_expr(&p->mod->arena, RS_EXPR_INT, span);
+        RsExpr *cast = rs_new_expr(&p->mod->arena, RS_EXPR_CAST, span);
+        cast->u.cast.expr = ea;
+        cast->u.cast.target = RS_TY_I32;
+        cast->u.cast.target_struct_id = -1;
+        cast->type = RS_TY_I32;
+        cast->struct_id = -1;
+        return cast;
+    }
     if (path->count == 2) {
         RsTypeKind pty0 = rs_parse_type_name(path->segs[0], path->lens[0]);
         if (pty0 != RS_TY_INFER) {
@@ -7971,6 +7995,27 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
                 e->struct_id = -1;
                 return e;
+            }
+            if (cur(p)->kind == RS_TOK_LPAREN &&
+                path->count == 1 && full.mangled &&
+                (RS_STR_EQ(full.mangled, full.mlen, "__cf_cmp_min") ||
+                 RS_STR_EQ(full.mangled, full.mlen, "__cf_cmp_max"))) {
+                bool is_min = RS_STR_EQ(full.mangled, full.mlen, "__cf_cmp_min");
+                advance(p);
+                RsExpr *ma = NULL, *mb = NULL;
+                if (cur(p)->kind != RS_TOK_RPAREN) {
+                    ma = parse_expr(p);
+                    if (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN)
+                        mb = parse_expr(p);
+                    while (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN)
+                        (void)parse_expr(p);
+                }
+                expect(p, RS_TOK_RPAREN);
+                if (ma && mb) return cp_cmp_minmax(p, span, ma, mb, is_min);
+                RsExpr *de = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+                de->type = RS_TY_INFER;
+                de->struct_id = -1;
+                return de;
             }
             if (cur(p)->kind == RS_TOK_LPAREN) {
                 advance(p);
@@ -8761,6 +8806,41 @@ finish_path_tail:
     return e;
 }
 static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
+    /* Nested/local generic function turbofish: `call::<F>(...)`.  The
+     * nested function is bound in the closure-alias table under its local
+     * name, just like the non-turbofish finish_path_expr fast path. */
+    if (base->count == 1 &&
+        !parse_local_shadowed(base->segs[0], base->lens[0])) {
+        const RsClosureAlias *ca = find_closure_alias(base->segs[0],
+                                                      base->lens[0]);
+        if (ca && ca->nested_predeclared) {
+            RsTypeKind fargs[8];
+            int fsids[8];
+            size_t fcargs[8] = {0};
+            size_t fac = 0;
+            if (cur(p)->kind == RS_TOK_LT)
+                fac = parse_type_arg_list(p, fargs, fsids, fcargs);
+            RsExpr *fe = NULL;
+            if (cur(p)->kind == RS_TOK_LPAREN) {
+                advance(p);
+                fe = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+                fe->u.call.name = ca->fn_name;
+                fe->u.call.name_len = ca->fn_len;
+                parse_call_args_list(p, &fe->u.call.args);
+            } else {
+                fe = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
+                fe->u.var.name = ca->fn_name;
+                fe->u.var.len = ca->fn_len;
+                fe->struct_id = -1;
+            }
+            fe->explicit_type_count = fac < 8 ? fac : 8;
+            for (size_t i = 0; i < fe->explicit_type_count; i++) {
+                fe->explicit_types[i] = fargs[i];
+                fe->explicit_sids[i] = fsids[i];
+            }
+            return fe;
+        }
+    }
     MgPath local_resolved;
     bool try_local_import = base->count >= 2 ||
         (base->count == 1 &&
@@ -8785,6 +8865,73 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
             }
             base = &local_resolved;
             break;
+        }
+    }
+    /* Imported aliases to core/std::mem type intrinsics, e.g.
+     * `use core::mem::size_of as s; s::<T>()`.  Direct
+     * `core::mem::size_of::<T>()` is handled by try_parse_core_prelude. */
+    if (base->count == 3 && cur(p)->kind == RS_TOK_LT &&
+        (RS_STR_EQ(base->segs[0], base->lens[0], "core") ||
+         RS_STR_EQ(base->segs[0], base->lens[0], "std")) &&
+        RS_STR_EQ(base->segs[1], base->lens[1], "mem")) {
+        const char *in = base->segs[2];
+        size_t inl = base->lens[2];
+        bool is_sz = RS_STR_EQ(in, inl, "size_of");
+        bool is_al = RS_STR_EQ(in, inl, "align_of") ||
+                     RS_STR_EQ(in, inl, "min_align_of") ||
+                     RS_STR_EQ(in, inl, "max_align_of");
+        bool is_nd = RS_STR_EQ(in, inl, "needs_drop");
+        if (is_sz || is_al || is_nd) {
+            expect(p, RS_TOK_LT);
+            int tsid = -1, tesid = -1;
+            RsTypeKind tety = RS_TY_INFER;
+            size_t talen = 0;
+            RsTypeKind tty = parse_type_full(p, &tsid, &tety, &tesid, &talen);
+            expect(p, RS_TOK_GT);
+            expect(p, RS_TOK_LPAREN);
+            expect(p, RS_TOK_RPAREN);
+            if (is_sz) {
+                RsExpr *sz = rs_new_expr(&p->mod->arena, RS_EXPR_SIZEOF, span);
+                sz->type = RS_TY_USIZE;
+                sz->struct_id = tsid;
+                sz->u.sizeof_elem = tety;
+                sz->elem_type = tty;
+                sz->elem_struct_id = tesid;
+                sz->array_len = talen;
+                if (tty == RS_TY_ARRAY && s_last_array_len_param_idx >= 0)
+                    sz->array_len_param1 = (size_t)s_last_array_len_param_idx + 1;
+                return sz;
+            }
+            if (is_al) {
+                RsExpr *al = rs_new_expr(&p->mod->arena, RS_EXPR_ALIGNOF, span);
+                al->type = RS_TY_USIZE;
+                al->struct_id = tsid;
+                al->u.sizeof_elem = tety;
+                al->elem_type = tty;
+                al->elem_struct_id = tesid;
+                al->array_len = talen;
+                if (tty == RS_TY_ARRAY && s_last_array_len_param_idx >= 0)
+                    al->array_len_param1 = (size_t)s_last_array_len_param_idx + 1;
+                return al;
+            }
+            RsExpr *nd = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, span);
+            nd->type = RS_TY_BOOL;
+            nd->u.bool_val = false;
+            if (tty == RS_TY_STRUCT && tsid >= 0) {
+                const RsStructDef *sd = &p->mod->structs[tsid];
+                char dname[160];
+                snprintf(dname, sizeof(dname), "%.*s__drop",
+                         (int)sd->name_len, sd->name);
+                for (size_t i = 0; i < p->mod->fn_count; i++) {
+                    const RsFn *f = &p->mod->fns[i];
+                    if (f->name_len == strlen(dname) &&
+                        !memcmp(f->name, dname, f->name_len)) {
+                        nd->u.bool_val = true;
+                        break;
+                    }
+                }
+            }
+            return nd;
         }
     }
     char raw[256];
@@ -10932,7 +11079,7 @@ bool saved_nobb = s_no_binary_after_block;
             RsExpr *b = parse_expr(p);
             (void)match(p, RS_TOK_COMMA);
             expect(p, RS_TOK_RPAREN);
-            RsExpr *dst = cp_unwrap_borrow(a);
+            RsExpr *dst = cp_unwrap_borrow(arena, a);
             const char *old_name = cp_temp_name(arena, "old");
             RsExpr *blk = cp_unit(arena, tok.span);
             blk->type = RS_TY_INFER;
@@ -10964,8 +11111,8 @@ bool saved_nobb = s_no_binary_after_block;
             RsExpr *b = parse_expr(p);
             (void)match(p, RS_TOK_COMMA);
             expect(p, RS_TOK_RPAREN);
-            RsExpr *da = cp_unwrap_borrow(a);
-            RsExpr *db = cp_unwrap_borrow(b);
+            RsExpr *da = cp_unwrap_borrow(arena, a);
+            RsExpr *db = cp_unwrap_borrow(arena, b);
             const char *tmp_name = cp_temp_name(arena, "swap_tmp");
             RsExpr *blk = cp_unit(arena, tok.span);
             blk->type = RS_TY_INFER;
@@ -14356,7 +14503,6 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 src_let->u.let_s.elem_type = RS_TY_INFER;
                 src_let->u.let_s.elem_struct_id = -1;
                 src_let->u.let_s.init = start_e;
-                rs_block_push(&p->mod->arena, blk, src_let);
                 char *ibuf = (char *)rs_alloc(&p->mod->arena, 32);
                 int ilen = snprintf(ibuf, 32, "_rs_fi_%zu", ++s_closure_seq);
                 s->u.for_s.var = ibuf;
@@ -14435,7 +14581,13 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     rs_block_push(&p->mod->arena, &nb, parsed_body.items[bi]);
                 nb.tail = parsed_body.tail;
                 s->u.for_s.body = nb;
-                rs_block_push(&p->mod->arena, blk, s);
+                /* Scope the synthetic iterator binding to the loop so its
+                 * borrow of the iterable ends with the loop. */
+                RsStmt *scope = rs_new_stmt(&p->mod->arena, RS_STMT_BLOCK, tok.span);
+                memset(&scope->u.block_s, 0, sizeof(scope->u.block_s));
+                rs_block_push(&p->mod->arena, &scope->u.block_s, src_let);
+                rs_block_push(&p->mod->arena, &scope->u.block_s, s);
+                rs_block_push(&p->mod->arena, blk, scope);
                 continue;
             }
             if (!simple_var)
@@ -17705,6 +17857,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     RsTypeKind ref_target_args[8];
     int ref_target_arg_sids[8];
     int ref_target_depth = 0;
+    bool ref_target_mut = false;
     (void)impl_tp_count;
     MgPath first_path;
     parse_qualified_name(p, &first_path);
@@ -18031,6 +18184,9 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
             s_active_tps = saved_rtps;
             s_active_tp_count = saved_rtpc;
             s_active_subst = saved_rsubst;
+            if (tty9 == RS_TY_PTR && tsid9 >= 0 &&
+                (size_t)tsid9 < p->mod->ptr_count)
+                ref_target_mut = p->mod->ptrs[tsid9].is_mut;
             /* Follow the pointer chain to the base type. */
             unsigned ref_depth = 0;
             RsTypeKind bkind = tty9;
@@ -18219,6 +18375,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
                                                    ? (size_t)pi : 0;
                 }
                 tpl->ref_prefix_depth = ref_target_depth;
+                tpl->ref_target_mut = ref_target_mut;
                 tpl->body_start = *p;
                 tpl->module_id = s_parse_module_id;
                 tpl->active = false;
@@ -18774,7 +18931,10 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
         }
     }
     size_t fn_before = p->mod->fn_count;
+    bool saved_impl_ref_mut = s_parse_impl_ref_mut;
+    s_parse_impl_ref_mut = ref_target_mut;
     parse_impl_body(p, tname_ptr, tname_len);
+    s_parse_impl_ref_mut = saved_impl_ref_mut;
     if (impl_tp_count > 0) {
         for (size_t fi = fn_before; fi < p->mod->fn_count; fi++)
             p->mod->fns[fi].generic_impl_body = true;
@@ -20194,7 +20354,10 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
         size_t saved_impl_trait_len = s_impl_trait_len;
         s_impl_trait_name = tpl->trait_name;
         s_impl_trait_len = tpl->trait_len;
+        bool saved_impl_ref_mut = s_parse_impl_ref_mut;
+        s_parse_impl_ref_mut = tpl->ref_target_mut;
         parse_impl_body(&ip, use_inst_name, use_inst_len);
+        s_parse_impl_ref_mut = saved_impl_ref_mut;
         /* The reparse already substituted the concrete type arguments:
          * these are concrete fns, not templates, so name lookup must
          * find them (find_fn skips generic templates). */
@@ -21866,6 +22029,10 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                                            "unknown impl type '%.*s'",
                                            (int)prefix_len, prefix);
                 }
+                if (prefix && prefix_len > 9 &&
+                    memcmp(prefix, "__cf_ref", 8) == 0 &&
+                    s_parse_impl_ref_mut)
+                    is_mut = true;
                 if (match(p, RS_TOK_COLON)) {
                     /* Keep the receiver name bound to the impl type, but
                      * recognize Pin<&mut Self>/&mut Self as mutable receivers. */

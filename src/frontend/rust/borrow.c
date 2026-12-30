@@ -645,7 +645,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         RsExpr *recv = e->u.method_call.receiver;
         bool is_ref = e->u.method_call.recv_is_ref;
         bool need_mut = is_ref && e->callee && e->callee->params[0].is_mut;
-        if (need_mut && recv->kind == RS_EXPR_VAR) {
+        if (need_mut && recv->kind == RS_EXPR_VAR && !recv->rvalue_temp) {
             bool recv_mut_ptr = (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
                                  (size_t)recv->struct_id < ctx->mod->ptr_count &&
                                  ctx->mod->ptrs[recv->struct_id].is_mut);

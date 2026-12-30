@@ -56,6 +56,22 @@ void cf_diag_clear_context(void);
 void cf_diag_context_get(CfDiagContext *out);
 void cf_diag_context_restore(const CfDiagContext *in);
 
+/* Scoped source + context helper for frontends. Saves all current diagnostic
+ * attribution, installs the supplied language/path/source and phase/unit/symbol
+ * (nullable fields retain source defaults where appropriate), and restores the
+ * previous attribution on leave. Use this around per-function/TU lowering or
+ * codegen work so diagnostics never inherit a stale frontend unit/path. */
+typedef struct {
+    CfDiagContext context;
+    CfDiagSourceContext source;
+} CfDiagScope;
+
+void cf_diag_scope_enter(CfDiagScope *scope, const char *lang,
+                         const char *path, const char *source,
+                         const char *phase, const char *unit,
+                         const char *symbol);
+void cf_diag_scope_leave(CfDiagScope *scope);
+
 /* Emit a structured diagnostic immediately.  In human mode this is rendered
  * on stderr; in JSONL mode it writes one JSON object per line. */
 void cf_diag_emit(CfDiagSeverity severity, const char *phase,

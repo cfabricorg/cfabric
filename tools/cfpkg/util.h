@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 /* Longest path cfpkg builds in a fixed buffer.  Paths longer than this are
  * rejected instead of sizing a stack frame from user input. */
@@ -49,6 +50,12 @@ char *cfpkg_find_cfabric(const char *override_path, const char *argv0,
 /* Runs argv[0] with inherited stdio and returns its exit status (128+signal
  * when killed), or -1 if the process could not be started. */
 int cfpkg_run_process(char *const argv[]);
+
+/* Print argv as a safely single-quoted shell command. Used by command tracing
+ * (CFPKG_TRACE_COMMANDS=1) and failure diagnostics so any frontend build can
+ * be reproduced outside cfpkg. */
+void cfpkg_print_command(FILE *out, char *const argv[]);
+int cfpkg_trace_commands_enabled(void);
 
 /* Runs argv[0] capturing its stdout into a malloc'd NUL-terminated buffer
  * (stderr stays inherited). Returns the exit status or -1 on tool failure. */

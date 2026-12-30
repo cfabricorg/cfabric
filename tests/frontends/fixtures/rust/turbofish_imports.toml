@@ -1,0 +1,5 @@
+name = "rust-turbofish-imports"
+language = "rust"
+mode = "check"
+source = "turbofish_imports.rs"
+expect_exit = 0

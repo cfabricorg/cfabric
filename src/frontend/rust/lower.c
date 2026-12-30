@@ -823,6 +823,32 @@ static Value zero_value(Lower *l, Type t);
 #define ITER_FLAG_INCLUSIVE 64
 #define ITER_FLAG_LINES 128
 
+static void lower_fn_diag_scope_enter(CfDiagScope *scope, const RsFn *fn,
+                                      const char *fallback_path) {
+    char unit[160];
+    char sym[512];
+    unit[0] = '\0';
+    sym[0] = '\0';
+    int ci = fn->module_id >= 0 ? rs_module_crate_index(fn->module_id) : -1;
+    if (ci >= 0) {
+        size_t cl = 0;
+        const char *cn = rs_module_crate_name(ci, &cl);
+        if (cn) {
+            size_t n = cl < sizeof(unit) - 1 ? cl : sizeof(unit) - 1;
+            memcpy(unit, cn, n);
+            unit[n] = '\0';
+        }
+    }
+    size_t sl = fn->name_len < sizeof(sym) - 1 ? fn->name_len : sizeof(sym) - 1;
+    if (sl && fn->name) memcpy(sym, fn->name, sl);
+    sym[sl] = '\0';
+    const char *path = fn->source_path ? fn->source_path : fallback_path;
+    cf_diag_scope_enter(scope, "rust", path,
+                        fn->source ? fn->source : NULL,
+                        "lower", unit[0] ? unit : NULL,
+                        sym[0] ? sym : NULL);
+}
+
 #include "lower_numeric.inc"
 #include "lower_calls.inc"
 #include "lower_iter.inc"
@@ -4620,7 +4646,10 @@ void rs_lower_module(RsModule *mod, const char *path) {
         if (fn->is_test && !mod->test_mode) continue;
         if (fn->type_param_count > 0) continue;
         if (!reachable[i]) continue;
+        CfDiagScope dscope;
+        lower_fn_diag_scope_enter(&dscope, fn, path);
         unsigned id = declare_function(&l, fn, path);
+        cf_diag_scope_leave(&dscope);
         l.fn_core[i] = (int)id;
     }
     for (size_t i = 0; i < mod->fn_count; i++) {
@@ -4629,7 +4658,10 @@ void rs_lower_module(RsModule *mod, const char *path) {
         if (mod->fns[i].is_test && !mod->test_mode) continue;
         if (mod->fns[i].type_param_count > 0) continue;
         if (!reachable[i]) continue;
+        CfDiagScope dscope;
+        lower_fn_diag_scope_enter(&dscope, &mod->fns[i], path);
         lower_function(&l, (unsigned)i);
+        cf_diag_scope_leave(&dscope);
     }
     if (mod->test_mode) {
         unsigned id = g_cf.core_count++;

@@ -1,0 +1,10 @@
+name = "rust-lower-context"
+language = "rust"
+mode = "lower"
+source = "main.rs"
+jsonl = true
+expect_exit = 1
+[expect]
+jsonl_contains = [
+  {language = "rust", phase = "lower", symbol_contains = "wrong_array", path_contains = "b.rs", message_contains = "incompatible aggregate types"},
+]

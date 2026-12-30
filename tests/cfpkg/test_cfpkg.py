@@ -2410,6 +2410,120 @@ def test_frontend_check_driver_options():
         assert "parse" in frontends["cpp"] and "check" in frontends["cpp"]
 
 
+def test_frontend_loop_tool_and_diagnostics():
+    tool = ROOT / "tools" / "frontend_loop.py"
+    assert tool.is_file(), tool
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        bad = root / "bad.rs"
+        bad.write_text(
+            "fn one() { let x: i32 = true; }\n"
+            "fn two() { let y: bool = 1; }\n"
+            "fn main() -> i32 { 0 }\n")
+        artifacts = root / "artifacts"
+        res = subprocess.run(
+            [sys.executable, str(tool), "diagnose", str(bad), "--lang", "rust",
+             "--max-errors=3", "--artifacts-dir", str(artifacts)],
+            capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+        assert "unique diagnostics: 2" in res.stdout, res.stdout
+        assert "mismatched types: expected i32, found bool" in res.stdout, res.stdout
+        assert (artifacts / "command.txt").is_file()
+        assert "--stop-after=check" in (artifacts / "command.txt").read_text()
+        assert (artifacts / "output.log").is_file()
+        assert (artifacts / "diagnostics.jsonl").is_file()
+        diag_records = [json.loads(line) for line in
+                        (artifacts / "diagnostics.jsonl").read_text().splitlines()
+                        if line.strip()]
+        assert {rec["symbol"] for rec in diag_records} == {"one", "two"}, diag_records
+
+        # Lower-stage attribution uses the failing function's real module path,
+        # symbol and phase instead of the root file's stale context.
+        modroot = root / "lowerctx"
+        modroot.mkdir()
+        (modroot / "main.rs").write_text(
+            "mod b;\nfn main() -> i32 { b::wrong_array([0, 0]); 0 }\n")
+        (modroot / "b.rs").write_text(
+            "pub fn take4(_x: [u8; 4]) {}\n"
+            "pub fn wrong_array(x: [u8; 2]) { take4(x); }\n")
+        attrs = root / "lower-artifacts"
+        res = subprocess.run(
+            [sys.executable, str(tool), "diagnose",
+             "--project-dir", str(modroot), "main.rs", "--lang", "rust",
+             "--stage", "lower", "--no-recover-check", "--artifacts-dir", str(attrs)],
+            capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+        recs = [json.loads(line) for line in
+                (attrs / "diagnostics.jsonl").read_text().splitlines()
+                if line.strip()]
+        assert len(recs) == 1, recs
+        rec = recs[0]
+        assert rec["phase"] == "lower", rec
+        assert Path(rec["path"]).name == "b.rs", rec
+        assert "wrong_array" in rec["symbol"], rec
+        assert "incompatible aggregate types" in rec["message"], rec
+        assert "b.rs" in res.stdout, res.stdout
+
+        # Repro/compile produce a focused single-file command and artifact.
+        compile_art = root / "compile-art"
+        obj = root / "bad.o"
+        res = subprocess.run(
+            [sys.executable, str(tool), "repro", str(bad), "--lang", "rust",
+             "--mode", "compile", "--output", str(obj)],
+            capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        assert "-c -o" in res.stdout and str(bad) in res.stdout, res.stdout
+        res = subprocess.run(
+            [sys.executable, str(tool), "compile",
+             "--project-dir", str(root), str(bad), "--lang", "rust",
+             "--output", str(obj), "--artifacts-dir", str(compile_art)],
+            capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+        assert (compile_art / "compile-command.txt").is_file()
+        assert (compile_art / "diagnostics.jsonl").is_file()
+
+        # Generic fixture runner handles check/lower/run fixtures.
+        fixture_dir = ROOT / "tests/frontends/fixtures"
+        res = subprocess.run(
+            [sys.executable, str(tool), "fixture", "run",
+             str(fixture_dir / "rust/lower_context/case.toml"),
+             str(fixture_dir / "rust/exitcode_run.toml"),
+             str(fixture_dir / "c/check_ok.toml")],
+            capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert "3 passed, 0 failed" in res.stdout, res.stdout
+
+        # Generic reducer preserves the requested diagnostic signature.
+        reduced = root / "bad.reduced.rs"
+        res = subprocess.run(
+            [sys.executable, str(tool), "reduce", str(bad), "--lang", "rust",
+             "--mode", "check", "--signature", "mismatched types: expected i32",
+             "--output", str(reduced), "--time-budget", "10"],
+            capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert reduced.is_file(), res.stdout
+        assert len(reduced.read_text().splitlines()) < len(bad.read_text().splitlines())
+
+        # cfpkg command tracing and failure diagnostics expose the exact
+        # reproducible cfabric invocation for each build command.
+        proj = root / "traceproj"
+        proj.mkdir()
+        (proj / "cfpkg.toml").write_text(
+            '[package]\nname = "traceproj"\nversion = "0.1.0"\n'
+            'language = "rust"\nkind = "bin"\n')
+        (proj / "src").mkdir()
+        (proj / "src/main.rs").write_text(
+            "fn main() -> i32 { let x: i32 = true; 0 }\n")
+        env = dict(os.environ, CFPKG_TRACE_COMMANDS="1",
+                   CFPKG_HOME=str(ROOT / "build" / "cfpkg-home"))
+        res = subprocess.run([str(CFPKG), "build"], cwd=proj,
+                             capture_output=True, text=True, env=env)
+        assert res.returncode != 0, res.stdout + res.stderr
+        assert "cfpkg: exec:" in res.stderr, res.stderr
+        assert "cfpkg: failing command" in res.stderr, res.stderr
+        assert str(CFABRIC) in res.stderr, res.stderr
+
+
 def test_frontend_helper_recovery_filtering_source_trace():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -7243,6 +7357,7 @@ def main():
         test_feature_query,
         test_check_features,
         test_frontend_check_driver_options,
+        test_frontend_loop_tool_and_diagnostics,
         test_test_artifact_isolation,
         test_python_test_discovery,
         test_large_test_listing,

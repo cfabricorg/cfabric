@@ -145,6 +145,28 @@ void cf_diag_context_restore(const CfDiagContext *in) {
     s_diag_symbol = in->symbol;
 }
 
+void cf_diag_scope_enter(CfDiagScope *scope, const char *lang,
+                         const char *path, const char *source,
+                         const char *phase, const char *unit,
+                         const char *symbol) {
+    if (!scope) return;
+    cf_diag_context_get(&scope->context);
+    cf_diag_source_get(&scope->source);
+    if (lang || path || source) {
+        if (!lang) lang = scope->source.lang;
+        if (!path) path = scope->source.path;
+        if (!source) source = scope->source.source;
+        cf_micro_diag_set_source(lang, path, source);
+    }
+    cf_diag_set_context(phase, unit, symbol);
+}
+
+void cf_diag_scope_leave(CfDiagScope *scope) {
+    if (!scope) return;
+    cf_diag_context_restore(&scope->context);
+    cf_diag_source_restore(&scope->source);
+}
+
 static void json_string(FILE *out, const char *text) {
     if (!text) {
         fputs("null", out);

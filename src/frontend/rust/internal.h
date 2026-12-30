@@ -442,6 +442,10 @@ struct RsExpr {
     bool binding_mut;
     bool binding_ref;
     bool unsafe_block;
+    /* Expression is a temporary produced by a call (possibly an opaque
+     * external wrapper collapsed to its argument); a &mut method on it does
+     * not require the underlying binding to be declared mutable. */
+    bool rvalue_temp;
     RsExprKind kind;
     RsSpan span;
     const char *label;

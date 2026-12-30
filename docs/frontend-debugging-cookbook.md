@@ -45,6 +45,88 @@ Use this progression when a failure is unclear:
 - Trace/probe and resolution tracing are silent unless explicitly enabled.
 - Exit status is nonzero when a fatal error or recovered semantic error remains.
 
+## General frontend loop tool (Rust, C, C++, Swift, C#, ...)
+
+`tools/frontend_loop.py` wraps the shared stage/filter/JSONL contract so the
+same diagnose/reproduce/fixture loop works for any frontend:
+
+```sh
+# Batch check diagnostics, group unique signatures, save artifacts
+python3 tools/frontend_loop.py diagnose --project-dir /path/to/project \
+  --lang rust --stage check --recover-check --max-errors=20
+
+# Print the exact focused cfabric command for one crate/unit
+python3 tools/frontend_loop.py repro --project-dir /path/to/project \
+  --unit regex_automata --mode compile
+
+# Run a focused object compile and parse/save its diagnostics
+python3 tools/frontend_loop.py compile --project-dir /path/to/project \
+  --unit regex_automata
+
+# Run reusable fixtures (check, lower, or run mode)
+python3 tools/frontend_loop.py fixture run tests/frontends/fixtures/rust tests/frontends/fixtures/c
+
+# Line-based delta reduction preserving one diagnostic signature
+python3 tools/frontend_loop.py reduce failing.rs --lang rust --mode check \
+  --signature "mismatched types: expected i32" --time-budget 30
+```
+
+Behavior:
+
+- `diagnose` uses the requested shared stage (`--stage check|lower|...`),
+  forwards filters/recovery/JSONL options, groups diagnostics by language,
+  phase, unit, symbol, path, and normalized message, and prints source
+  excerpts. Artifacts (`command.txt`, `output.log`, `diagnostics.jsonl`) are
+  written under `--artifacts-dir` or `target/frontend-loop/<timestamp>-...`.
+- For Rust projects with a crate graph (`target/cfg/rust-crates.txt` by
+  default), `--unit <crate>` selects that crate's source and `repro --mode
+  compile` emits a single-crate `cfabric ... -c -o ...` command. For other
+  frontends pass the source file directly; the same stages and filters apply.
+- `compile` runs that focused command with `CFPKG_TRACE_COMMANDS` context and
+  saves the exact command, output, and JSONL diagnostics.
+- `fixture run` discovers `.toml` fixture descriptors (see below), supports
+  `check`/`lower`/`compile` and `run` modes, and works across frontends.
+- `reduce` repeatedly removes line chunks while the selected command still
+  fails with the required `--signature` substring, bounded by
+  `--time-budget`.
+- `repro`/`compile` require an explicit source for non-Rust frontends when no
+  Rust crate graph is present.
+
+### Fixture format
+
+```toml
+name = "rust-lower-context"
+language = "rust"
+mode = "lower"          # check | lower | compile | run
+source = "main.rs"
+expect_exit = 1
+jsonl = true
+recover_check = false   # optional
+max_errors = 2          # optional
+[expect]
+jsonl_contains = [
+  {phase = "lower", symbol_contains = "wrong_array", path_contains = "b.rs",
+   message_contains = "incompatible aggregate types"},
+]
+```
+
+Supported expectations:
+
+- `expect_exit` — process exit (for `run`, the executed binary's exit)
+- `expect_build_exit` — expected build exit for `run` fixtures
+- `expect.contains` / `expect.not_contains` — combined output substrings
+- `expect.stdout_contains` — stdout substrings (run mode)
+- `expect.jsonl_contains` — partial JSONL record matches; fields ending in
+  `_contains` perform substring matching (for example `path_contains`,
+  `symbol_contains`, `message_contains`)
+
+### Reproducing cfpkg build commands
+
+Set `CFPKG_TRACE_COMMANDS=1` to print every process command cfpkg spawns.
+Even without it, a failing process prints the exact failing command (for
+example the per-crate `cfabric ... -c -o <object> ...` invocation), so a build
+failure can be rerun directly without replaying the whole package build.
+
 ## Rust: fast iteration
 
 ### 1. Check one package/root without codegen
@@ -323,7 +405,8 @@ numbers in `frontend-development.md` as absolute.
 ## Workflow for fixing a Rust frontend failure
 
 1. **Reproduce with the smallest useful scope**
-   - Start with direct `cfabric --check-only --stop-after=check --diag-format=jsonl`.
+   - Start with `python3 tools/frontend_loop.py diagnose ...` or direct
+     `cfabric --check-only --stop-after=check --diag-format=jsonl`.
    - Narrow with `--filter-file` / `--filter-symbol` / `--filter-unit`.
    - Add `--recover-check --max-errors=3` if you need independent failures.
 
@@ -339,6 +422,9 @@ numbers in `frontend-development.md` as absolute.
    - Create a small standalone `.rs` file (or small C/C++ file).
    - Keep only the failing method/field/generic/trait interaction.
    - Verify it fails with the same trace decision before fixing.
+
+   - Save the reduced case as a fixture under `tests/frontends/fixtures/<language>/`
+     and run `tools/frontend_loop.py fixture run ...` after the fix.
 
 4. **Fix the generic frontend path**
    - Avoid crate/ripgrep-specific special cases.
@@ -373,7 +459,10 @@ Use the shared layers instead of adding frontend-specific plumbing:
 | Save/restore source context | `cf_diag_source_get()` / `cf_diag_source_restore()` |
 | Recovery frame | `CfRecoveryFrame`, `cf_recovery_begin/end/try_error()` |
 | Resolution tracing | `cf_driver_trace_resolution_enabled()` / `cf_driver_trace_resolution()` |
+| Scoped diagnostic attribution | `CfDiagScope`, `cf_diag_scope_enter/leave()` in `src/frontend/diag.h` |
+| Shared frontend loop script | `tools/frontend_loop.py` (diagnose/repro/compile/fixture/reduce) |
 | cfpkg check flag forwarding | `cfpkg_append_check_flags()` in `tools/cfpkg/provider.c` |
+| cfpkg command tracing | `CFPKG_TRACE_COMMANDS=1` in `tools/cfpkg/util.c` |
 
 When adding trace points, pass stable NUL-terminated copies of sliced names
 (Rust token slices are often not NUL-terminated). Gate noisy per-node trace

@@ -104,8 +104,21 @@ static RsStmt *cp_assign_from_expr(RsArena *arena, RsExpr *target,
     return st;
 }
 
-static RsExpr *cp_unwrap_borrow(RsExpr *e) {
-    return (e && e->kind == RS_EXPR_BORROW) ? e->u.borrow.expr : e;
+static RsExpr *cp_unwrap_borrow(RsArena *arena, RsExpr *e) {
+    while (e && e->kind == RS_EXPR_IF &&
+           e->u.if_expr.then_blk.count == 0 &&
+           e->u.if_expr.then_blk.tail != NULL &&
+           !e->u.if_expr.has_else)
+        e = e->u.if_expr.then_blk.tail;
+    if (!e) return e;
+    if (e->kind == RS_EXPR_BORROW) return e->u.borrow.expr;
+    /* `mem::take(ref_param)` / `mem::replace(ref_param, ..)`: a non-borrow
+     * argument of `&mut T` type must be dereferenced to form the place. */
+    RsExpr *d = rs_new_expr(arena, RS_EXPR_UNARY, e->span);
+    d->u.unary.op = RS_UN_DEREF;
+    d->u.unary.operand = e;
+    d->struct_id = -1;
+    return d;
 }
 
 /* `offset_of!(Type, field[.field|.index]...)`, after the `!`. */
@@ -756,8 +769,14 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
 
     if (cur(p)->kind != RS_TOK_LPAREN) {
         RsExpr *ve = rs_new_expr(arena, RS_EXPR_VAR, core_tok.span);
-        ve->u.var.name = fn_tok.text;
-        ve->u.var.len = fn_tok.text_len;
+        if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "path") &&
+            RS_STR_EQ(fn_tok.text, fn_tok.text_len, "is_separator")) {
+            ve->u.var.name = "__cf_path_is_separator";
+            ve->u.var.len = 22;
+        } else {
+            ve->u.var.name = fn_tok.text;
+            ve->u.var.len = fn_tok.text_len;
+        }
         ve->struct_id = -1;
         ve->type = RS_TY_INFER;
         return ve;
@@ -777,11 +796,11 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     expect(p, RS_TOK_RPAREN);
 
     if (is_mem && RS_STR_EQ(fn_tok.text, fn_tok.text_len, "take") && a) {
-        RsExpr *dst = cp_unwrap_borrow(a);
+        RsExpr *dst = cp_unwrap_borrow(arena, a);
         const char *old_name = cp_temp_name(arena, "take");
-        RsExpr *zero = rs_new_expr(arena, RS_EXPR_INT, core_tok.span);
+        RsExpr *zero = rs_new_expr(arena, RS_EXPR_DEFAULT, core_tok.span);
         zero->type = RS_TY_INFER;
-        zero->u.int_lit.val = 0;
+        zero->struct_id = -1;
         RsExpr *blk = cp_unit(arena, core_tok.span);
         blk->type = RS_TY_INFER;
         rs_block_push(arena, &blk->u.if_expr.then_blk,
@@ -837,7 +856,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return blk;
     }
     if (is_mem && RS_STR_EQ(fn_tok.text, fn_tok.text_len, "replace") && a && b) {
-        RsExpr *dst = cp_unwrap_borrow(a);
+        RsExpr *dst = cp_unwrap_borrow(arena, a);
         RsExpr *place = rs_new_expr(arena, RS_EXPR_UNARY, core_tok.span);
         place->u.unary.op = RS_UN_DEREF;
         place->u.unary.operand = dst;
@@ -856,8 +875,8 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return blk;
     }
     if (is_mem && RS_STR_EQ(fn_tok.text, fn_tok.text_len, "swap") && a && b) {
-        RsExpr *lhs = cp_unwrap_borrow(a);
-        RsExpr *rhs = cp_unwrap_borrow(b);
+        RsExpr *lhs = cp_unwrap_borrow(arena, a);
+        RsExpr *rhs = cp_unwrap_borrow(arena, b);
         const char *tmp_name = cp_temp_name(arena, "swp");
         RsExpr *blk = cp_unit(arena, core_tok.span);
         rs_block_push(arena, &blk->u.if_expr.then_blk,
@@ -1044,7 +1063,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return call;
     }
     (void)mod_tok;
-    if (a) return a;
+    if (a) { a->rvalue_temp = true; return a; }
     RsExpr *blk = cp_unit(arena, core_tok.span);
     blk->type = RS_TY_INFER;
     return blk;
@@ -1092,7 +1111,7 @@ static RsExpr *try_parse_alloc_prelude(RsParser *p, RsTok alloc_tok) {
         return call;
     }
     (void)mod_tok;
-    if (a) return a;
+    if (a) { a->rvalue_temp = true; return a; }
     RsExpr *blk = cp_unit(arena, alloc_tok.span);
     blk->type = RS_TY_INFER;
     return blk;

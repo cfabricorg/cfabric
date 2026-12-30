@@ -2679,6 +2679,14 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
             kind = RS_MG_ITEM_BUILTIN;
             mangled = "__cf_path_is_separator";
             mlen = 22;
+        } else if (mg_text_eq(orig, orig_len, "min")) {
+            kind = RS_MG_ITEM_BUILTIN;
+            mangled = "__cf_cmp_min";
+            mlen = 12;
+        } else if (mg_text_eq(orig, orig_len, "max")) {
+            kind = RS_MG_ITEM_BUILTIN;
+            mangled = "__cf_cmp_max";
+            mlen = 12;
         }
     }
     for (int i = 0; i < s_mg.item_count; i++) {

@@ -1,0 +1,5 @@
+name = "rust-for-iter-borrow"
+language = "rust"
+mode = "check"
+source = "for_iter_borrow.rs"
+expect_exit = 0

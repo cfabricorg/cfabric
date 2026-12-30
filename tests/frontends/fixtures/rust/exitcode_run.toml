@@ -1,0 +1,6 @@
+name = "rust-exitcode-run"
+language = "rust"
+mode = "run"
+source = "exitcode_run.rs"
+expect_exit = 7
+expect_build_exit = 0

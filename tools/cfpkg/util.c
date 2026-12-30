@@ -2,8 +2,10 @@
 
 #include "util.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1022,7 +1024,62 @@ char *cfpkg_find_cfabric(const char *override_path, const char *argv0,
     return NULL;
 }
 
+int cfpkg_trace_commands_enabled(void) {
+    const char *v = getenv("CFPKG_TRACE_COMMANDS");
+    return v && *v && strcmp(v, "0") != 0;
+}
+
+static void print_shell_quoted(FILE *out, const char *arg) {
+    if (!arg) {
+        fputs("''", out);
+        return;
+    }
+    bool safe = *arg != '\0';
+    for (const char *p = arg; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (!(isalnum(c) || strchr("_-./+:=,@%", c))) {
+            safe = false;
+            break;
+        }
+    }
+    if (safe) {
+        fputs(arg, out);
+        return;
+    }
+    fputc('\'', out);
+    for (const char *p = arg; *p; p++) {
+        if (*p == '\'') fputs("'\\''", out);
+        else fputc(*p, out);
+    }
+    fputc('\'', out);
+}
+
+void cfpkg_print_command(FILE *out, char *const argv[]) {
+    if (!out || !argv) return;
+    for (size_t i = 0; argv[i]; i++) {
+        if (i) fputc(' ', out);
+        print_shell_quoted(out, argv[i]);
+    }
+}
+
+static void cfpkg_report_process_command(char *const argv[], int rc,
+                                         const char *kind) {
+    if (!argv || !argv[0]) return;
+    if (kind) {
+        fprintf(stderr, "cfpkg: %s (exit %d): ", kind, rc);
+        cfpkg_print_command(stderr, argv);
+        fputc('\n', stderr);
+    }
+}
+
 int cfpkg_run_process(char *const argv[]) {
+    bool trace = cfpkg_trace_commands_enabled();
+    if (trace) {
+        fputs("cfpkg: exec: ", stderr);
+        cfpkg_print_command(stderr, argv);
+        fputc('\n', stderr);
+        fflush(stderr);
+    }
 #ifdef _WIN32
     intptr_t rc = _spawnvp(P_WAIT, argv[0], argv);
     if (rc < 0) {
@@ -1030,6 +1087,8 @@ int cfpkg_run_process(char *const argv[]) {
                 strerror(errno));
         return 127;
     }
+    if (rc != 0)
+        cfpkg_report_process_command(argv, (int)rc, "failing command");
     return (int)rc;
 #else
     pid_t pid = fork();
@@ -1050,9 +1109,12 @@ int cfpkg_run_process(char *const argv[]) {
         fprintf(stderr, "cfpkg: error: wait failed: %s\n", strerror(errno));
         return -1;
     }
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return 1;
+    int rc = WIFEXITED(status) ? WEXITSTATUS(status)
+             : WIFSIGNALED(status) ? 128 + WTERMSIG(status)
+             : 1;
+    if (rc != 0)
+        cfpkg_report_process_command(argv, rc, "failing command");
+    return rc;
 #endif
 }
 

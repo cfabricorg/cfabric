@@ -18,6 +18,7 @@ The shared contract lives in:
 - `tools/cfpkg/provider.h` / `provider.c` — shared check-option forwarding
 - `tools/cfpkg/provider_rust.c` / `provider_generic.c` — provider build integration
 - `tools/bench_frontend_check.py` — staged-check benchmark harness
+- `tools/frontend_loop.py` — shared diagnose/repro/compile/fixture/reduce loop for all frontends
 
 ## User-facing commands
 
@@ -245,6 +246,14 @@ as before.
   A future generic unit cache should key by frontend binary hash, stage/flags,
   source/generated inputs, transitive dependencies, and dependency files from
   C/C++ headers or C# project/generated sources.
+- **Scoped diagnostic attribution:** `CfDiagScope` /
+  `cf_diag_scope_enter()` / `cf_diag_scope_leave()` in `diag.h` save and restore
+  source path/source-map plus phase/unit/symbol context. Frontends should use
+  it around each unit/function/TU in parse, check, lower, and codegen so errors
+  never inherit stale crate/module context.
+- **Command reproduction:** `CFPKG_TRACE_COMMANDS=1` prints every process
+  command cfpkg spawns, including exact per-object `cfabric` invocations; a
+  failing process also prints the failing command automatically.
 - **Resolution tracing:** `--trace-resolution` (or `CF_TRACE_RESOLUTION=1`)
   emits focused line-oriented lookup events for method, function, associated-
   item, and field/autoderef resolution, including receiver type, generic-impl

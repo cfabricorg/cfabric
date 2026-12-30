@@ -1,0 +1,5 @@
+name = "c-check-ok"
+language = "c"
+mode = "check"
+source = "check_ok.c"
+expect_exit = 0

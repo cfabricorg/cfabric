@@ -1,0 +1,13 @@
+name = "rust-recover-multi"
+language = "rust"
+mode = "check"
+source = "recover_multi.rs"
+recover_check = true
+max_errors = 2
+jsonl = true
+expect_exit = 1
+[expect]
+jsonl_contains = [
+  {language = "rust", phase = "check", symbol = "one"},
+  {language = "rust", phase = "check", symbol = "two"},
+]
