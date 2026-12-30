@@ -268,6 +268,12 @@ iteration, subscripting, count, emptiness and start and end indices.
 Assigning a mutable stored field through a local array subscript copies
 the array storage, preserving earlier values and slices.
 
+For unmanaged value arrays and slices, `.span` provides a zero-based
+`Span<T>` with count and indexed reads. This uses the compiler's existing
+slice storage. Swift's full nonescapable lifetime checking is incomplete.
+Floating-point `rounded` accepts a `FloatingPointRoundingRule` parameter
+and supports all six rules.
+
 Free and static functions may end in one variadic parameter without
 defaults or overloads. Calls accept up to 16 total arguments and pack
 the variadic tail into an array, including optional and tuple elements.
@@ -334,7 +340,7 @@ runs the object. The broader framework tests live in
 
 * AppKit support includes NSApplication, NSColor and NSFont, including
   failable named font lookup. Swift classes can directly subclass NSView,
-  NSVisualEffectView, NSScroller, NSTextView and NSButton. Buttons support
+  NSVisualEffectView, NSScroller, NSSplitView, NSTextView and NSButton. Buttons support
   a Swift `didSet` observer on `isEnabled`. Views expose `bounds` and `frame`
   and can register cursor rectangles with `addCursorRect`. Windows can
   invalidate these rectangles. Supported callbacks include
@@ -347,8 +353,16 @@ runs the object. The broader framework tests live in
   Swift-defined view, forward frame and coder initializers, and override
   supported AppKit callbacks. If neither class defines an initializer,
   frame construction initializes stored defaults in both classes.
-  Views support `didSet` on `isHidden` and an optional event argument to
-  `acceptsFirstMouse(for:)`. General Swift virtual methods on views are unsupported.
+  Views support `didSet` on `frame` and `isHidden`, an optional event argument to
+  `acceptsFirstMouse(for:)` and method overrides across Swift view subclasses.
+  Computed `@objc` Bool and Double properties can expose getters and setters
+  to Objective-C. Construct the view from Swift to run Swift field defaults.
+  Direct Objective-C allocation can leave these fields zero-initialized.
+* NSWindow subclasses support buffered windows, style masks, levels,
+  event delivery, first responder changes and frame constraints. NSSplitView
+  subclasses can customize divider drawing, color and thickness. Selected
+  drag callbacks use NSDraggingInfo and NSDragOperation. NSPasteboard
+  supports string access and type selection on named and unique boards.
 * Swift subclasses of NSWindowController can call `super.init(window:)`.
   NSViewController subclasses can call `super.init(nibName: nil, bundle: nil)`,
   assign `view` in `loadView()` and override `viewDidAppear()`. These controller
@@ -364,9 +378,13 @@ runs the object. The broader framework tests live in
   and select-all callbacks accept an optional sender. A menu item sender
   supports a conditional cast to NSMenuItem and reading its tag. NSAlert
   supports message text, informative text and synchronous modal responses.
-* CoreGraphics includes CGPoint, CGSize and CGRect. CoreText includes font
-  registration, font sizes, color glyph traits and font table queries.
-  Foundation includes Bundle and selected attributed string operations.
+* CoreGraphics includes CGPoint, CGSize and CGRect. The current AppKit
+  graphics context exposes a CGContext for saving and restoring drawing
+  state and setting antialiasing. NSImage supports drawing focus and
+  NSBezierPath supports line segments, rectangles, dashes, fill and stroke.
+  CoreText includes font registration, font sizes, color glyph traits and
+  font table queries. Foundation includes Bundle, custom NSAttributedString
+  keys, attributed string comparison and mutable attribute removal by NSRange.
 * QuartzCore includes CATransaction, CALayer and CAMetalLayer operations.
   CoreVideo includes display link creation, display selection and start/stop.
   Display link output callbacks still require compiler work.
@@ -724,7 +742,10 @@ On native macOS, `Process` uses NSTask. Arguments are passed individually.
 A `Pipe` can connect process streams to `FileHandle` endpoints. Reading
 `availableData` copies the bytes into Swift storage. Dispatch serial queues
 and timer sources support creation, timer resume and cancellation. Timer
-scheduling and event delivery are unsupported.
+scheduling and event delivery are unsupported. Native DispatchWorkItem
+supports `perform()`, `cancel()` and `isCancelled`. The Darwin `winsize`
+value supports zero initialization and four UInt16 fields. Passing its
+address to C still requires a compatible native memory layout.
 
 On native macOS, `FileManager.default` supports `fileExists(atPath:)`
 and `currentDirectoryPath`. `NSRegularExpression` supports throwing
@@ -890,6 +911,13 @@ S2 additions:
   stored class/struct fields and dispatched through the same tag switch.
   Read-only requirements also accept computed getters on structs, classes
   and enums, including getters that determine an associated type.
+  Protocol calls and witnesses use argument labels to distinguish methods
+  with the same name and arity. Read-only properties introduced solely in
+  a protocol extension dispatch statically through the protocol type.
+  A concrete type can shadow such a property.
+  Class extensions can add nested types and convenience initializers
+  that delegate to explicit initializers. Struct extension initializers
+  preserve the synthesized memberwise initializer.
   Mutating struct/enum concrete methods return updated `self` plus the result
   through the return buffer; mutating protocol calls and protocol property
   setters rebox struct/enum existentials so copies keep their old value, while
@@ -1336,8 +1364,8 @@ S2 additions:
   spelling without Swift's module-qualified reflection prefix.
 
 Flattened values including optional tags are limited to 768 words. Concrete
-structs allow 64 fields and enums allow 128 cases. Classes allow up to
-256 fields and 1,024 methods, subject to the overall compiler limits.
+structs allow 64 fields and enums allow 128 cases. The compiler accepts up to
+256 classes with 256 fields and 1,024 methods each, subject to the overall compiler limits.
 Native struct and enum
 methods pass individual receivers or arguments wider than 127 words by
 address and copy them into private callee slots. This also applies to
