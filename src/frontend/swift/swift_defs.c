@@ -7151,6 +7151,15 @@ static int sw_declaration_metadata(SwiftParser *p) {
         sw_next(&look);
         if (look.t.kind != SW_ID || strcmp(look.t.text, "deprecated")) return 0;
         sw_next(&look);
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, ",")) {
+            sw_next(&look);
+            if (look.t.kind != SW_ID || strcmp(look.t.text, "message")) return 0;
+            sw_next(&look);
+            if (look.t.kind != SW_SYM || strcmp(look.t.text, ":")) return 0;
+            sw_next(&look);
+            if (look.t.kind != SW_STR || look.t.interp) return 0;
+            sw_next(&look);
+        }
         if (look.t.kind != SW_SYM || strcmp(look.t.text, ")")) return 0;
         sw_next(&look);
         p->lex = look;

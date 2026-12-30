@@ -1433,6 +1433,7 @@ print(available(.denied), available(.authorized), available(.provisional))
 
 def check_main_actor_class():
     delegate = """protocol OpenLink {
+    @available(*, deprecated, message: "Use open(request:)")
     @MainActor static func open(_ value: Int) -> Int
 }
 enum Delegate {}
