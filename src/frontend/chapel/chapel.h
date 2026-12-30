@@ -23,7 +23,7 @@ typedef struct {
     const char *profile_ptx;
     /* Check the buffer ABI before executing a tuning candidate. */
     bool tuning, tuning_batch, packed_features, packed_weights;
-    bool mma_scalar_loads;
+    bool mma_scalar_loads, wmma;
     int argc;
     char **argv;
 } ChapelOptions;

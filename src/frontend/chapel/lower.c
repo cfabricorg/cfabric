@@ -1981,7 +1981,7 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
         }
     }
     if (g_cf.target_arch == ARCH_HIP && !structured.code &&
-        (options->row_lanes || options->token_tile || options->schedule))
+        (options->row_lanes || options->token_tile || options->schedule || options->wmma))
         cf_die(0, "HIP scheduling requires a dense batched projection");
     g_cf.structured_grid_body = structured.code;
     cf_compile_pipeline(p.code);

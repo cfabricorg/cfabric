@@ -301,6 +301,20 @@ class Chapel(unittest.TestCase):
             self.assertEqual("__uint_as_float" in src, fmt == "BF16")
             self.assertNotIn("switch (pc)", src)
 
+    def test_hip_wmma(self):
+        opts = ["--gpu=hip", "--gpu-auto-loop", "--gpu-wmma"]
+        for fmt, name in (("FP16", "f16"), ("BF16", "bf16")):
+            result = run(*opts, "-sinputFormat="+fmt, "-sweightFormat="+fmt, EXAMPLES/"project_batch.chpl")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"__builtin_amdgcn_wmma_f32_16x16x16_{name}_w32", result.stdout)
+            self.assertIn("token+parity+2*j", result.stdout)
+            self.assertIn("!((rows|batch|cols)&15)", result.stdout)
+            self.assertIn("__shfl_down", result.stdout)
+        for flags in ([], ["-sinputFormat=FP16"], ["--gpu-schedule=auto"]):
+            result = run(*opts, *flags, EXAMPLES/"project_batch.chpl")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--gpu-wmma", result.stderr)
+
     def test_hip_tiles(self):
         opts = ["--gpu=hip", "--gpu-auto-loop"]
         for n in (4, 8, 16):
