@@ -6751,6 +6751,7 @@ void sw_class_def(SwiftParser *p) {
                 sw_die(line, "NSView subclasses require Apple Silicon");
             cd->main_actor = 1;
             if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many NSView subclasses");
+            cd->view_base = base;
             cd->view_dealloc = g_cf.core_count++;
             p->has_deinit = 1;
         }

@@ -3154,7 +3154,7 @@ static uint16_t sw_view_state(SwiftParser *p, SwClass *cd, uint16_t obj) {
 }
 
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
-    "makeBackingLayer", "isOpaque", "hitTest", "viewDidChangeBackingProperties", "setFrameSize", "layout", "draw"
+    "makeBackingLayer", "isOpaque", "hitTest", "viewDidChangeBackingProperties", "setFrameSize", "layout", "draw", "resetCursorRects"
 };
 
 static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
@@ -3184,13 +3184,17 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     sw_batch_boundary();
 }
 
+static uint16_t sw_view_parent(SwiftParser *p, SwClass *cd) {
+    return sw_objc_lookup(p, "objc_getClass", p->types[cd->view_base].ref ? "NSVisualEffectView" : "NSView");
+}
+
 static void sw_emit_view_dealloc(SwiftParser *p, SwClass *cd) {
     IPCore *core = sw_url_entry(p, cd->view_dealloc, 2, TY_VOID);
     snprintf(core->name, sizeof(core->name), "__swift_view_dealloc_%u", cd->view_dealloc);
     uint16_t obj = sw_read_slot(0);
     uint16_t state = sw_view_state(p, cd, obj);
     sw_call_raw(p, cd->deinit.core, &state, 1, cd->init.body_line);
-    uint16_t parent = sw_objc_lookup(p, "objc_getClass", "NSView");
+    uint16_t parent = sw_view_parent(p, cd);
     uint16_t super = sw_stack_buffer(p, 16);
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), super, WIRE_NONE, obj, 0);
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), super, WIRE_NONE, parent, 8);
@@ -4303,7 +4307,7 @@ uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
     char name[96], encoding[32];
     snprintf(name, sizeof(name), "CFabricView_%d_%s", cd->type_id, cd->name);
     snprintf(encoding, sizeof(encoding), "[%dQ]", cd->total_nvals);
-    uint16_t parent = sw_objc_lookup(p, "objc_getClass", "NSView");
+    uint16_t parent = sw_view_parent(p, cd);
     uint16_t args[] = {parent, sw_url_cstring(name), sw_const(0)};
     cls = sw_call_import(p, cf_objc_extern("objc_allocateClassPair", '@', "@*Q"), args, 3);
     sw_require_objc(cls, line);
@@ -4311,7 +4315,7 @@ uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
                        sw_const(3), sw_url_cstring(encoding)};
     sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
     uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->view_dealloc);
-    const char *encodings[] = {"@@:", "B@:", "@@:{CGPoint=dd}", "v@:", "v@:{CGSize=dd}", "v@:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}"};
+    const char *encodings[] = {"@@:", "B@:", "@@:{CGPoint=dd}", "v@:", "v@:{CGSize=dd}", "v@:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}", "v@:"};
     for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
         unsigned id = cd->view_overrides[i];
         if (!id) continue;
@@ -4362,7 +4366,7 @@ void sw_view_super_init(SwiftParser *p, int coder, int line) {
     sw_require_objc(sw_compare(CC_EQ, obj, result), line);
 }
 
-static SwVal sw_view_init(SwiftParser *p, int line) {
+static SwVal sw_view_init(SwiftParser *p, const char *name, int line) {
     sw_view_isolation(p, line);
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "frame");
@@ -4370,12 +4374,12 @@ static SwVal sw_view_init(SwiftParser *p, int line) {
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
-    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSView");
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
     uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
     obj = sw_view_frame(p, obj, frame, line);
     sw_require_objc(obj, line);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-    SwVal result = {.type = sw_named_type(p, "NSView"), .n = 1, .w = {obj}};
+    SwVal result = {.type = sw_named_type(p, name), .n = 1, .w = {obj}};
     sw_owned_result(p, result, line);
     return result;
 }
@@ -4394,7 +4398,7 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
     }
     sw_expect_sym(p, ")");
     if (parent) {
-        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSView");
+        uint16_t cls = sw_view_parent(p, &p->classes[p->types[p->type_scope].ref]);
         args[0] = sw_stack_buffer(p, 16);
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, obj, 0);
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, cls, 8);
@@ -4407,7 +4411,7 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
 static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int line) {
     sw_view_isolation(p, line);
     if (!strcmp(field, "setFrameSize") || !strcmp(field, "viewDidChangeBackingProperties") ||
-        !strcmp(field, "layout") || !strcmp(field, "draw"))
+        !strcmp(field, "layout") || !strcmp(field, "draw") || !strcmp(field, "resetCursorRects"))
         return sw_view_update(p, obj, field, 0, line);
     if (!strcmp(field, "makeBackingLayer") && p->imports_quartzcore) {
         sw_expect_sym(p, "(");

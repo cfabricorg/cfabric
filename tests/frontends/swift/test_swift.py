@@ -6062,6 +6062,30 @@ print(fonts.font.pointSize == 8, missing == nil)
 """
         r = compiler("--lang=swift", "-e", named_font)
         assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
+        effect = r"""
+import AppKit
+final class Caret: NSVisualEffectView {
+    var matched = false
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        matched = true
+    }
+}
+enum Test {
+    @MainActor static func run() {
+        let caret = Caret(frame: CGRect.zero)
+        let effect: NSVisualEffectView = caret
+        let view: NSView = effect
+        view.resetCursorRects()
+        print(caret.matched)
+    }
+}
+Test.run()
+"""
+        r = compiler("--lang=swift", "-e", effect)
+        assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

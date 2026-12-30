@@ -293,6 +293,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_appkit && !strcmp(name, "NSPoint")) return sw_named_type(p, "CGPoint");
     if (p->imports_appkit && !strcmp(name, "NSRect")) return sw_named_type(p, "CGRect");
     if (p->imports_appkit && !strcmp(name, "NSSize")) return sw_named_type(p, "CGSize");
+    if (p->imports_appkit && !strcmp(name, "NSVisualEffectView")) return sw_type_intern(p, SW_T_NS_VIEW, 1, 0);
     if (p->imports_appkit && !strcmp(name, "NSView")) return sw_type_intern(p, SW_T_NS_VIEW, 0, 0);
     if (p->imports_foundation && cf_target_darwin()) {
         if (!strcmp(name, "NSCoder")) return sw_type_intern(p, SW_T_NS_CODER, 0, 0);
@@ -931,11 +932,12 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         return sw_convert(p, sw_collect_view(p, v, line), want, line);
     if (v.type >= 0) {
         SwType src = p->types[v.type];
-        if (wt->kind == SW_T_NS_VIEW && src.kind == SW_T_CLASS && p->classes[src.ref].view_dealloc) {
+        if (wt->kind == SW_T_NS_VIEW && src.kind == SW_T_CLASS && p->classes[src.ref].view_dealloc &&
+            (!wt->ref || want == p->classes[src.ref].view_base)) {
             uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
             return (SwVal){.type = want, .n = 1, .w = {native}};
         }
-        if ((wt->kind == SW_T_NS_CODER || wt->kind == SW_T_CA_LAYER) && !wt->ref && src.kind == wt->kind) {
+        if ((wt->kind == SW_T_NS_VIEW || wt->kind == SW_T_NS_CODER || wt->kind == SW_T_CA_LAYER) && !wt->ref && src.kind == wt->kind) {
             v.type = want;
             return v;
         }
@@ -2026,7 +2028,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_NS_CODER)
         snprintf(out, cap, "%s", ty->ref == 1 ? "NSKeyedArchiver" : ty->ref == 2 ? "NSKeyedUnarchiver" : "NSCoder");
     else if (ty->kind == SW_T_CA_LAYER) snprintf(out, cap, "%s", ty->ref ? "CAMetalLayer" : "CALayer");
-    else if (ty->kind == SW_T_NS_VIEW) snprintf(out, cap, "NSView");
+    else if (ty->kind == SW_T_NS_VIEW) snprintf(out, cap, "%s", ty->ref ? "NSVisualEffectView" : "NSView");
     else if (ty->kind == SW_T_ATTRIBUTED_STRING) snprintf(out, cap, "NSAttributedString");
     else if (ty->kind == SW_T_ATTRIBUTE_KEY) snprintf(out, cap, "NSAttributedString.Key");
     else if (ty->kind == SW_T_USER_INFO_KEY) snprintf(out, cap, "CodingUserInfoKey");

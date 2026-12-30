@@ -4917,7 +4917,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ".");
             SwToken method = p->lex.t;
             if (strcmp(method.text, "setFrameSize") && strcmp(method.text, "viewDidChangeBackingProperties") &&
-                strcmp(method.text, "layout") && strcmp(method.text, "draw"))
+                strcmp(method.text, "layout") && strcmp(method.text, "draw") && strcmp(method.text, "resetCursorRects"))
                 sw_die(line, "unsupported NSView superclass method '%s'", method.text);
             sw_next(&p->lex);
             uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
@@ -5028,9 +5028,9 @@ SwVal sw_primary(SwiftParser *p) {
                 }
             }
         }
-        if (p->imports_appkit && !strcmp(tok.text, "NSView") && !sw_find_var(p, tok.text)) {
+        if (p->imports_appkit && (!strcmp(tok.text, "NSView") || !strcmp(tok.text, "NSVisualEffectView")) && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
-            return sw_view_init(p, line);
+            return sw_view_init(p, tok.text, line);
         }
         if (p->imports_appkit && (!strcmp(tok.text, "NSColor") || !strcmp(tok.text, "NSFont")) &&
             !sw_find_var(p, tok.text)) return sw_appkit_factory(p, tok.text, line);
