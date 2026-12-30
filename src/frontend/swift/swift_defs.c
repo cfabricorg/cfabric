@@ -1975,6 +1975,25 @@ static int sw_actor_default_index(SwiftParser *p, int type, SwToken token) {
     return -1;
 }
 
+/* Nonempty collections are checked by the expression parser after all
+ * element types are known. Leave [] and [:] to the empty default path. */
+static int sw_collection_expression(SwiftParser *p, int line) {
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind == SW_SYM && (!strcmp(look.t.text, "]") || !strcmp(look.t.text, ":"))) return 0;
+    int depth = 1;
+    while (depth) {
+        if (look.t.kind == SW_EOF) sw_die(line, "unterminated collection initializer");
+        if (look.t.kind == SW_SYM) {
+            if (!strcmp(look.t.text, "[")) depth++;
+            if (!strcmp(look.t.text, "]")) depth--;
+        }
+        sw_next(&look);
+    }
+    p->lex = look;
+    return 1;
+}
+
 /* A constructor default is evaluated for each omitted argument. Record
  * its name here so a class declared later can be resolved during layout. */
 static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, SwInitializer *parameter) {
@@ -2120,6 +2139,13 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         }
         inferred = type;
     } else if (token.kind == SW_SYM && !strcmp(token.text, "[")) {
+        if (!parameter && declare && annotated && sw_collection_expression(p, token.line)) {
+            if (g_cf.core_count >= MAX_CORES) sw_die(token.line, "too many field initializers");
+            token.kind = SW_FIELD_INIT;
+            token.value = g_cf.core_count++;
+            *dest = token;
+            return type;
+        }
         sw_next(&p->lex);
         if (sw_accept_sym(p, ":")) {
             if (!annotated || !(type < 0 ? sd->deferred[i].dict_key >= 0 : p->types[type].kind == SW_T_DICT))
@@ -6231,19 +6257,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     if (cd && type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY ||
                             p->types[type].kind == SW_T_SET || p->types[type].kind == SW_T_DICT) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
-        SwLexer look = p->lex;
-        sw_next(&look);
-        if (look.t.kind != SW_SYM || (strcmp(look.t.text, "]") && strcmp(look.t.text, ":"))) {
-            int depth = 1;
-            while (depth) {
-                if (look.t.kind == SW_EOF) sw_die(line, "unterminated collection initializer");
-                if (look.t.kind == SW_SYM) {
-                    if (!strcmp(look.t.text, "[")) depth++;
-                    if (!strcmp(look.t.text, "]")) depth--;
-                }
-                sw_next(&look);
-            }
-            p->lex = look;
+        if (sw_collection_expression(p, line)) {
             if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
             cd->field_core[fi] = g_cf.core_count++;
             cd->default_mask |= UINT64_C(1) << fi;

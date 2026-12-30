@@ -3930,7 +3930,8 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
         return sw_contextual_literal(p, target, 1);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
-        (sw_fixed_integer(p, p->types[type].inner) || p->types[type].inner == SW_TYPE_FLOAT || sw_is_struct(p, p->types[type].inner) ||
+        (sw_is_optional(p, p->types[type].inner) || sw_fixed_integer(p, p->types[type].inner) ||
+         p->types[type].inner == SW_TYPE_FLOAT || sw_is_struct(p, p->types[type].inner) ||
          p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type, 1);
     if (target >= 0 && p->types[target].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&

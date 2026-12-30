@@ -3389,6 +3389,19 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    atoms = r"""
+struct State {
+    var map: [Int?] = [nil, 42]
+    var codes: [Int] = [1, 2]
+}
+let state = State()
+print(state.map.count, state.map[0] == nil, state.map[1]!, state.codes[1])
+struct AtomMap { var values: [(any Sendable)?] = [nil] }
+let map = AtomMap()
+print(map.values.count, map.values[0] == nil)
+"""
+    r = compiler("--lang=swift", "-e", atoms)
+    assert r.returncode == 0 and r.stdout == "2 true 42 2\n1 true\n", (r.stdout, r.stderr)
     groupstruct = r"""
 struct Pair {
     enum Color { case black, white }
