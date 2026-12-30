@@ -67,6 +67,13 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"fontWithName:size:", "NSFont", '@', "@d", false},
         {"pointSize", NULL, 'd', "", false},
         {"fontName", NULL, '@', "", false},
+        {"currentEvent", "NSApplication", '@', "", false},
+        {"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
+         "NSEvent", '@', "QddQdq@@@BS", false},
+        {"keyCode", "NSEvent", 'S', "", false},
+        {"isARepeat", "NSEvent", 'B', "", false},
+        {"characters", "NSEvent", '@', "", false},
+        {"charactersIgnoringModifiers", "NSEvent", '@', "", false},
         {"sharedApplication", "NSApplication", '@', "", false},
         {"isActive", NULL, 'B', "", false},
         {"setActivationPolicy:", NULL, 'B', "q", false},
@@ -426,6 +433,7 @@ static inline CType cf_objc_type(char code) {
     case '*': return (CType){.base = TY_I8, .ptr_depth = 1};
     case 'B': return (CType){.base = TY_U8};
     case 'i': return (CType){.base = TY_I32};
+    case 'S': return (CType){.base = TY_U16};
     case 'I': return (CType){.base = TY_U32};
     case 'f': return (CType){.base = TY_F32};
     case 'q': return (CType){.base = TY_I64};

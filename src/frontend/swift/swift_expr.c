@@ -5047,6 +5047,8 @@ SwVal sw_primary(SwiftParser *p) {
                 }
             }
         }
+        if (p->imports_appkit && !strcmp(tok.text, "NSEvent") && !sw_find_var(p, tok.text))
+            return sw_key_event(p, line);
         if (p->imports_appkit && (!strcmp(tok.text, "NSView") || !strcmp(tok.text, "NSVisualEffectView")) && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             return sw_view_init(p, tok.text, line);
@@ -7975,6 +7977,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_CODER) {
             v = sw_coder_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_EVENT) {
+            v = sw_event_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_VIEW) {

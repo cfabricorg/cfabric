@@ -9,9 +9,9 @@ static uint16_t sw_objc_lookup(SwiftParser *p, const char *symbol, const char *n
 static uint16_t sw_objc_send(SwiftParser *p, const char *cls, const char *selector,
                              uint16_t receiver, const uint16_t *params, unsigned count) {
     const CfObjcMethod *method = cf_objc_method(selector, cls);
-    if (!method || strlen(method->arguments) != count || count > 6)
+    if (!method || strlen(method->arguments) != count || count > MAX_CALL_ARGS - 2)
         sw_die(p->lex.t.line, "invalid Objective-C binding for '%s'", selector);
-    uint16_t args[8] = {receiver, sw_objc_lookup(p, "sel_registerName", selector)};
+    uint16_t args[MAX_CALL_ARGS] = {receiver, sw_objc_lookup(p, "sel_registerName", selector)};
     for (unsigned i = 0; i < count; i++) args[2 + i] = params[i];
     return sw_call_import(p, cf_objc_dispatch(method), args, (uint8_t)(2 + count));
 }
@@ -380,9 +380,21 @@ static SwVal sw_notification_add(SwiftParser *p, uint16_t center, int line) {
     return sw_objc_throwing_unit(p, ok, line);
 }
 
+static SwVal sw_event_optional(SwiftParser *p, uint16_t obj, int line) {
+    int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSEvent"));
+    SwVal result = {.type = type, .n = 2, .w = {sw_compare(CC_NE, obj, sw_const(0)), obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
 static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
     if (p->types[v.type].kind == SW_T_NS_APPLICATION) {
         uint16_t result;
+        if (!strcmp(field, "currentEvent")) {
+            uint16_t obj = sw_objc_send(p, "NSApplication", field, v.w[0], NULL, 0);
+            sw_objc_reference(p, obj, 1);
+            return sw_event_optional(p, obj, line);
+        }
         if (!strcmp(field, "isActive")) {
             result = sw_objc_send(p, NULL, field, v.w[0], NULL, 0);
         } else if (!strcmp(field, "setActivationPolicy")) {
@@ -470,6 +482,7 @@ static SwVal sw_nsstring_copy(SwiftParser *p, uint16_t object, int type, int lin
                             sw_const(p->string_limit), WIRE_NONE, 0);
     uint32_t ok = cf_new_label(line);
     uint32_t fail = cf_new_label(line);
+    if (sw_is_optional(p, type)) sw_node(OP_BRZ, 0, 0, object, WIRE_NONE, WIRE_NONE, ok);
     sw_node(OP_BRZ, 0, 0, bytes, WIRE_NONE, WIRE_NONE, fail);
     sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, ok);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
@@ -477,6 +490,8 @@ static SwVal sw_nsstring_copy(SwiftParser *p, uint16_t object, int type, int lin
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
     uint16_t dst = sw_glob_addr(sw_string_alloc_site(p, p->string_limit, "NSString result", line));
     sw_unpack_bytes(p, dst, bytes, len, line);
+    if (sw_is_optional(p, type))
+        return (SwVal){.type = type, .n = 3, .w = {sw_compare(CC_NE, object, sw_const(0)), dst, len}};
     return (SwVal){.type = type, .n = 2, .w = {dst, len}};
 }
 
@@ -4448,6 +4463,77 @@ static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int
     int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSView"));
     SwVal result = {.type = type, .n = 2, .w = {sw_compare(CC_NE, hit, sw_const(0)), hit}};
     sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_key_event(SwiftParser *p, int line) {
+    sw_next(&p->lex);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "keyEvent");
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "with");
+    sw_expect_sym(p, ".");
+    int down = !strcmp(p->lex.t.text, "keyDown");
+    sw_expect_word(p, down ? "keyDown" : "keyUp");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "location");
+    int point = sw_named_type(p, "CGPoint");
+    SwVal pos = sw_convert(p, sw_typed_expr(p, point), point, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "modifierFlags");
+    sw_expect_sym(p, "[");
+    sw_expect_sym(p, "]");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "timestamp");
+    SwVal time = sw_convert(p, sw_typed_expr(p, SW_TYPE_DOUBLE), SW_TYPE_DOUBLE, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "windowNumber");
+    SwVal window = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "context");
+    sw_expect_word(p, "nil");
+    SwVal chars[2];
+    for (int i = 0; i < 2; i++) {
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, i ? "charactersIgnoringModifiers" : "characters");
+        chars[i] = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    }
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "isARepeat");
+    SwVal repeat = sw_convert(p, sw_expr(p, 1), SW_TYPE_BOOL, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "keyCode");
+    int type = sw_named_type(p, "UInt16");
+    SwVal code = sw_convert(p, sw_typed_expr(p, type), type, line);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSEvent");
+    uint16_t args[] = {sw_const(down ? 10 : 11), sw_double_bits(p, pos.w[0], 1), sw_double_bits(p, pos.w[1], 1),
+                       sw_const(0), sw_double_bits(p, time.w[0], 1), window.w[0], sw_const(0),
+                       sw_nsstring_object(p, chars[0], line), sw_nsstring_object(p, chars[1], line), repeat.w[0], code.w[0]};
+    uint16_t obj = sw_objc_send(p, "NSEvent", "keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:", cls, args, 11);
+    sw_objc_reference(p, obj, 1);
+    sw_objc_reference(p, args[7], 0);
+    sw_objc_reference(p, args[8], 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return sw_event_optional(p, obj, line);
+}
+
+static SwVal sw_event_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (!strcmp(field, "keyCode") || !strcmp(field, "isARepeat")) {
+        int key = !strcmp(field, "keyCode");
+        uint16_t raw = sw_objc_send(p, "NSEvent", field, v.w[0], NULL, 0);
+        return (SwVal){.type = key ? sw_named_type(p, "UInt16") : SW_TYPE_BOOL,
+                       .n = 1, .w = {sw_actor_norm(raw, key ? 16 : 1, true)}};
+    }
+    if (strcmp(field, "characters") && strcmp(field, "charactersIgnoringModifiers"))
+        sw_die(line, "unsupported NSEvent member '%s'", field);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t str = sw_objc_send(p, "NSEvent", field, v.w[0], NULL, 0);
+    int type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING);
+    SwVal result = sw_nsstring_copy(p, str, type, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     return result;
 }
 

@@ -6120,6 +6120,16 @@ print(route(51), route(76), route(0), UInt16(kVK_LeftArrow), kVK_UpArrow)
 """
         r = compiler("--lang=swift", "-e", carbon)
         assert r.returncode == 0 and r.stdout == "1 2 0 123 126\n", (r.stdout, r.stderr)
+        keyevent = r"""
+import AppKit
+let event = NSEvent.keyEvent(with: .keyDown, location: CGPoint(x: 2, y: 3), modifierFlags: [], timestamp: 1.0, windowNumber: 0, context: nil, characters: "A", charactersIgnoringModifiers: "a", isARepeat: true, keyCode: 42)!
+func check(_ event: NSEvent) {
+    print(event.keyCode, event.isARepeat, event.characters ?? "-", event.charactersIgnoringModifiers ?? "-")
+}
+check(event)
+"""
+        r = compiler("--lang=swift", "-e", keyevent)
+        assert r.returncode == 0 and r.stdout == "42 true A a\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

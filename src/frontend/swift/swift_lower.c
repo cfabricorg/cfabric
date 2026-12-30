@@ -706,12 +706,15 @@ uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t n
     uint8_t integer_index = 0, float_index = 0;
     for (uint8_t i = 0; i < nparams; i++) {
         int fp = 0;
+        unsigned size = 8;
         if (i < fn->num_params) {
             CType t = g_cf.param_types[fn->param_offset + i];
             fp = sw_import_fp_flags(t);
+            /* Darwin packs fixed arguments at their native width on the stack. */
+            if (!ty_is_ptr_or_arr(t) && !ty_is_struct(t)) size = cf_type_size(t);
         }
         uint16_t an = sw_node(OP_ARG, fp, fp ? float_index++ : integer_index++,
-                              args[i], WIRE_NONE, WIRE_NONE, fp & FLAG_F32 ? 4 : 8);
+                              args[i], WIRE_NONE, WIRE_NONE, size);
         g_cf.nodes[an].next = UINT16_MAX;
     }
     int fp = sw_import_fp_flags(fn->ret_type);
