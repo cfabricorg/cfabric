@@ -409,7 +409,7 @@ the caller's responsibility.
 The [projection](../examples/chapel/project.chpl) takes row-major weights
 and a contiguous feature vector. The common C, Fab and Chapel lowering
 recognizes FP32 and FP64 dot products with a loop-invariant signed 64-bit
-row offset. Native SIMD handles the tail in scalar order. ARM64 projection
+row offset. By default native SIMD handles the tail in scalar order. ARM64 projection
 rows with a variable width and separate inputs use four FP32 accumulators
 or eight with packed weights. A sum of squares consumes a single input stream. Use
 `CF_SIMD_DEBUG=1`, `--netlist` and a `--no-simd` control to inspect the choice.
@@ -420,7 +420,45 @@ FP32 word. In `sum += x[i] * __builtin_cfabric_bf16(w[i]);` the ARM64 and
 x64 paths can widen eight weights from a single 16-byte load with no FP32
 scratch row. Use `__has_builtin(__builtin_cfabric_bf16)` to guard the
 extension. The IEEE half counterpart is `__builtin_cfabric_fp16` on ARM64,
-CUDA and Metal. Chapel exposes both through typed extern declarations.
+x64 v3/v4 objects, HIP, CUDA and Metal. Chapel exposes both through
+typed extern declarations.
+
+### Choosing a CPU projection kernel
+
+The following settings are opt-in. Vector reductions can change FP32
+rounding. Use `--no-simd` as a scalar control. Target settings describe
+the machine that will run the object. They do not probe that machine.
+
+| Build setting | Effect |
+|---|---|
+| `CF_SIMD_DOT_TAIL=1` | Handle remaining full vectors before the scalar tail. Packed weights require at least eight accessible elements. |
+| `CF_SIMD_DOT_ROWS=4` | Share FP32 input loads across four output rows of the dense Chapel projection. Overlap, leftover rows and small extents use the ordinary loop. Disabled with CPU parallel dispatch. |
+| `CF_X64_CPU=v3` | Request AVX, FMA, BMI2, ABM and F16C for hosted x64 output. Add `CF_X64_VEC8=1` for eight-wide FP32 vectors. |
+| `CF_X64_CPU=v4` | Also use a 16-lane AVX-512 FP32 dot with masked final loads for eligible runtime widths. |
+| `CF_ARM64_CPU=sve` or `sve2` | Use a vector-length-independent SVE FP32 dot on a compatible ARM64 destination. Both settings use the same SVE instructions. |
+
+The predicated paths target signed 32-bit runtime bounds with 64-bit
+indices. They replace the ordinary single-row loop. The four-row path
+uses its own vector loop. Compare variants separately before combining
+settings. Never run a specialized object on an incompatible CPU.
+
+```sh
+CF_SIMD_DOT_ROWS=4 ./cfabric -c examples/chapel/project.chpl -o /tmp/project.o
+cc -O3 -DPROJECT_TAILS bench/chapel_project.c /tmp/project.o -o /tmp/project
+/tmp/project
+```
+
+The tail probe checks widths 0 through 65. Repeat the compile without
+the environment variable for the baseline. These local ARM64 medians
+in microseconds came from five alternating runs of the FP32 probe with
+256 calls per sample at the short widths and 24 at 1024 columns.
+
+| Rows × columns | Default | Vector tails | Four rows |
+|---|---:|---:|---:|
+| 1024 × 15 | 4.598 | 3.320 | 1.547 |
+| 1024 × 31 | 6.027 | 4.484 | 2.410 |
+| 1024 × 32 | 2.633 | 2.641 | 2.164 |
+| 1024 × 1024 | 86.083 | 86.125 | 79.708 |
 
 For the backward pass, the native ARM64 and x64 vectorizers can update
 one contiguous FP32 or FP64 destination from up to four scaled rows.
@@ -2246,15 +2284,55 @@ cc -O2 -DPROJECT_CUDA -DPROJECT_BF16 -Iinclude bench/chapel_project.c -L. -lcfab
 /tmp/project-bf16 /tmp/project-bf16.ptx
 ```
 
+### Additional GPU schedules
+
+* CUDA vector projections accept `--gpu-row-lanes=4`, `8` or `16` instead
+  of `--gpu-schedule`. Launch full warps with enough threads for
+  `rows * lanes`. Partial blocks use independent threads. These variants
+  are separate from the existing tuning profile format.
+* CUDA batched projections accept `--gpu-async-tiles` together with
+  `--gpu-tensor-cores=packed`. Use the same packed weights and launch
+  geometry. Two scratch pages require 8192 bytes per block. The pipeline
+  requires aligned activation pairs, at least 32 columns and at most
+  256 threads per block. Other shapes retain the synchronous path.
+* In the MLX adapter, pass `cooperative="tune"` to `compile_kernel` for
+  a dense tiled projection. It checks outputs, times seven batches of
+  eight launches and caches the choice by input shapes on the returned
+  function. Read `launch.timings_us` and `launch.schedules` for results.
+  The first call synchronizes the device. Candidates include one thread
+  per row and SIMD groups with 2, 4, 8 or 16 rows per tile. Enable
+  `simdgroup_matrix=True` to include eligible matrix fragments on
+  supported hardware. Standalone Metal callers can define
+  `CFABRIC_ROW_TILE` and use the same divisor for the launch grid.
+
 ### HIP dense projections
 
 Run `./cfabric --gpu=hip --gpu-auto-loop examples/chapel/project_batch.chpl -o batch.hip`.
-For a direct row-major dot assignment with FP32 inputs, FP32 or BF16
+For a direct row-major dot assignment with FP32 inputs, FP32, FP16 or BF16
 weights and FP32 output, each group of 32 lanes owns one output row.
 The group reuses each weight across up to four tokens. A block size
 indivisible by 32 selects one thread per row. Use a one-dimensional
 grid with 128 threads and ceil(rows/4) blocks as a starting point.
 The shuffle tree can round differently from a serial sum.
+
+Use `--gpu-schedule=auto` to choose 1, 8, 16 or 32 lanes according to
+the column count. Force `thread` or `warp`, or use `--gpu-row-lanes=4`,
+`8` or `16` instead. Set `--gpu-token-tile=1`, `2`, `4` or `8` to vary
+weight reuse. The structured kernel keeps supported bias, scaling,
+activation and residual operations in the same dispatch.
+
+For RDNA3 wave32, try the following direct matrix grid with matching
+packed inputs and no scalar epilogue.
+
+```sh
+./cfabric --gpu=hip --gpu-auto-loop --gpu-wmma -sinputFormat=FP16 -sweightFormat=FP16 examples/chapel/project_batch.chpl -o batch.hip
+```
+
+Both operands may also be BF16. The generated kernel selects WMMA on
+gfx1100 through gfx1103 with full waves and positive dimensions divisible
+by 16. Other shapes use the packed shuffle path. The fragment layout
+follows [AMD’s RDNA3 WMMA guide](https://gpuopen.com/learn/wmma_on_rdna3/).
+Hardware validation is pending.
 
 The generated `cf_k_0` entry retains the HIP argument buffer ABI.
 When embedding this source in a HIP translation unit, a wrapper can
@@ -2267,10 +2345,11 @@ of blocks and call `cf_chapel_grid_at(args, blockIdx.x - first_block)`.
 Cover every row with the initial grid for each matrix, as the stride
 still uses the full dispatch size. All lanes in a block use the same matrix.
 
-### Native Radeon RX 6800 code objects
+### Native Radeon gfx1030 through gfx1036 code objects
 
 `./cfabric --gpu=gfx1030 --gpu-auto-loop examples/chapel/project_batch.chpl -o batch.hsaco`
-emits a little-endian HSA v4 ELF directly. This experimental target accepts
+emits a little-endian HSA v4 ELF directly. Select the matching gfx1030
+through gfx1036 target to set both the machine flag and target metadata. This experimental target accepts
 the six-parameter FP32 input, BF16 weights, FP32 output, int32 rows, columns
 and batch signature, with the direct dense dot assignment. Other grids
 fail compilation. The HIP source target remains separate.
