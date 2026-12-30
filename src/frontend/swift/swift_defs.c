@@ -1944,6 +1944,28 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
     sw_contextual_number(&p->lex.t, type);
     if (negative) sw_negative_literal(p, type);
     SwToken token = p->lex.t;
+    /* A field may read a property of a static value from a later file.
+     * Replay the expression after collecting its owner and member types. */
+    if (!parameter && declare && annotated && token.kind == SW_ID) {
+        SwLexer look = p->lex;
+        int members = 0;
+        sw_next(&look);
+        while (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+            sw_next(&look);
+            if (look.t.kind != SW_ID) break;
+            members++;
+            sw_next(&look);
+        }
+        if (members >= 2 && (look.t.kind == SW_ID || !strcmp(look.t.text, ";") ||
+                            !strcmp(look.t.text, "}") || !strcmp(look.t.text, "@"))) {
+            if (g_cf.core_count >= MAX_CORES) sw_die(token.line, "too many field initializers");
+            token.kind = SW_FIELD_INIT;
+            token.value = g_cf.core_count++;
+            *dest = token;
+            p->lex = look;
+            return type;
+        }
+    }
     SwStaticLet *binding = token.kind == SW_ID ? sw_qualified_default(p, sd) : NULL;
     int qualified = binding != NULL;
     if (!binding && parameter && token.kind == SW_ID)

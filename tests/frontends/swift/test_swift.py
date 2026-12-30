@@ -3340,6 +3340,18 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    options = """struct Frame {
+    var maximumBidiParagraphRows: Int = TerminalOptions.default.maximumBidiParagraphRows
+}
+struct TerminalOptions {
+    let maximumBidiParagraphRows: Int
+    static let `default` = TerminalOptions(maximumBidiParagraphRows: 500)
+}
+print(Frame().maximumBidiParagraphRows, Frame(maximumBidiParagraphRows: 24).maximumBidiParagraphRows)
+"""
+    r = compiler("--lang=swift", "-e", options)
+    assert r.returncode == 0 and r.stdout == "500 24\n", (r.stdout, r.stderr)
+
     source = r"""struct Owner {
     static let source = Payload(n: 42)
     let implicit = Self.source
