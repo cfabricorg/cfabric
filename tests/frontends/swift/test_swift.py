@@ -6399,7 +6399,21 @@ final class Links {
 print(Links.prefix!.numberOfCaptureGroups, Links.invalid == nil)
 print(Links.prefix!.pattern)
 """
+    families = r"""
+import Foundation
+@MainActor
+enum Fonts {
+    private(set) static var families: [String] = []
+    static func register() {
+        families = ["Regular", "Bold"]
+    }
+}
+print(Fonts.families.count)
+Fonts.register()
+print(Fonts.families.count, Fonts.families[1])
+"""
     cases = [
+        ("families", families, "0\n2 Bold\n"),
         ("staticregex", staticregex, "1 true\nhttps?://(\\w+)\n"),
         ("timealias", timealias, "true true true\n"),
         ("alert", alert, "Open link? Check the destination\n1001 false true\n"),

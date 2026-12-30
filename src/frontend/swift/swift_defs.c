@@ -768,7 +768,7 @@ static int sw_static_transform_suffix(SwiftParser *p) {
 
 /* Empty collections have a zero base and count. Main actor isolation
  * serializes updates to this shared storage. */
-static int sw_static_dictionary(SwiftParser *p, int owner, int declare) {
+static int sw_static_collection(SwiftParser *p, int owner, int declare) {
     if (!p->in_main_actor || (g_cf.cli_flags & CLI_VERILOG) ||
         p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")) return 0;
     SwLexer start = p->lex;
@@ -790,14 +790,15 @@ static int sw_static_dictionary(SwiftParser *p, int owner, int declare) {
     }
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "=")) { p->lex = start; return 0; }
     int type = sw_parse_type(p);
-    if (p->types[type].kind != SW_T_DICT) sw_die(member.line, "expected a static dictionary");
+    int dict = p->types[type].kind == SW_T_DICT;
+    if (!dict && p->types[type].kind != SW_T_VALUE_ARRAY) sw_die(member.line, "expected a static collection");
     sw_expect_sym(p, "=");
     sw_expect_sym(p, "[");
-    sw_expect_sym(p, ":");
+    if (dict) sw_expect_sym(p, ":");
     sw_expect_sym(p, "]");
     (void)sw_accept_sym(p, ";");
     if (declare) {
-        if (sw_static_let(p, owner, member.text)) sw_die(member.line, "duplicate static dictionary '%s'", member.text);
+        if (sw_static_let(p, owner, member.text)) sw_die(member.line, "duplicate static collection '%s'", member.text);
         if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(member.line, "too many static members");
         SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
         item->owner = owner;
@@ -840,14 +841,14 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         int saved = p->in_main_actor;
         unsigned first = p->func_count;
         p->in_main_actor = 1;
-        if (!sw_static_dictionary(p, owner, declare)) sw_static_function(p, owner, name, declare);
+        if (!sw_static_collection(p, owner, declare)) sw_static_function(p, owner, name, declare);
         if (declare && p->func_count > first) p->funcs[first].main_actor = 1;
         p->in_main_actor = saved;
         return 1;
     }
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static")) return 0;
     sw_next(&p->lex);
-    if (sw_static_dictionary(p, owner, declare)) return 1;
+    if (sw_static_collection(p, owner, declare)) return 1;
     if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var"))) {
         sw_static_function(p, owner, name, declare);
         return 1;
@@ -1504,7 +1505,19 @@ void sw_enum_def(SwiftParser *p) {
     sw_parse_enum_def(p, 0);
 }
 
-static void sw_enum_access(SwiftParser *p, int declare) {
+static int sw_enum_access(SwiftParser *p, int declare) {
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "private")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (!strcmp(look.t.text, "(")) {
+            p->lex = look;
+            sw_expect_sym(p, "(");
+            sw_expect_word(p, "set");
+            sw_expect_sym(p, ")");
+            if (strcmp(p->lex.t.text, "static")) sw_die(p->lex.line, "expected static var");
+            return 1;
+        }
+    }
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
         SwLexer saved = p->lex;
         sw_next(&p->lex);
@@ -1513,12 +1526,13 @@ static void sw_enum_access(SwiftParser *p, int declare) {
             sw_access_modifier(p);
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
                 if (declare) p->main_actor_enum = 1;
-                return;
+                return 0;
             }
         }
         p->lex = saved;
     }
     sw_access_modifier(p);
+    return 0;
 }
 
 static int sw_enum_static(SwiftParser *p, SwEnum *en, int declare) {
@@ -1540,7 +1554,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
     p->type_scope = en->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        sw_enum_access(p, 1);
+        int private_set = sw_enum_access(p, 1);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
@@ -1552,7 +1566,15 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             continue;
         }
         if (sw_nested_class(p, 1)) continue;
-        if (sw_enum_static(p, en, 1)) continue;
+        int before = p->nstatic_lets;
+        if (sw_enum_static(p, en, 1)) {
+            if (private_set) {
+                if (before == p->nstatic_lets || !p->static_lets[before].mutable_storage)
+                    sw_die(line, "private(set) requires a stored static variable");
+                p->static_lets[before].private_set = 1;
+            }
+            continue;
+        }
         if (sw_enum_getter(p, en, 1)) continue;
         if (!extension && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             sw_declare_initializer(p, &en->initializers, line);
