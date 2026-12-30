@@ -3658,6 +3658,17 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    palette = r"""
+enum Color: String, CaseIterable {
+    case red, green, blue
+}
+final class Editor {
+    static let palette: [Color?] = [nil] + Color.allCases
+}
+print(Editor.palette.count, Editor.palette[0] == nil, Editor.palette[2] == .green)
+"""
+    r = compiler("--lang=swift", "-e", palette)
+    assert r.returncode == 0 and r.stdout == "4 true true\n", (r.stdout, r.stderr)
     staticpath = r"""
 struct Command {
     nonisolated(unsafe) static var path = "/usr/local/bin"

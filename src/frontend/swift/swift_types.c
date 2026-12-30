@@ -1012,6 +1012,9 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
             int target = dict ? sw_dict_type(p, SW_TYPE_STRING, want, line) : sw_array_type(p, want, line);
             v = sw_convert_collection(p, v, target, NULL, line);
         } else if ((array && wt->kind == SW_T_VALUE_ARRAY) || (dict && wt->kind == SW_T_DICT && wt->ref == src.ref)) {
+            if (src.kind == SW_T_VALUE_ARRAY && sw_is_optional(p, wt->inner) &&
+                p->types[wt->inner].inner == src.inner && !sw_managed_type(p, want))
+                return sw_convert_collection(p, v, want, NULL, line);
             if (p->types[wt->inner].kind == SW_T_ANY || (array && sw_is_protocol(p, wt->inner) && !sw_managed_type(p, want)))
                 return sw_convert_collection(p, v, want, NULL, line);
         }

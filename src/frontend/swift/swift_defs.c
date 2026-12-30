@@ -1285,6 +1285,10 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
                 int array_call = !strcmp(p->lex.t.text, "Array");
                 sw_next(&p->lex);
                 if (array_call) sw_skip_parameters(p);
+                else if (sw_accept_sym(p, ".")) {
+                    if (p->lex.t.kind != SW_ID) sw_die(literal.line, "expected static array member");
+                    sw_next(&p->lex);
+                }
                 bare = 1;
             }
         }
