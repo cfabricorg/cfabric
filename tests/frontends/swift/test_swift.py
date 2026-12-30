@@ -6107,6 +6107,19 @@ Test.run()
 """
         r = compiler("--lang=swift", "-e", vaction)
         assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
+        carbon = r"""
+import Carbon.HIToolbox
+func route(_ code: UInt16) -> Int {
+    switch Int(code) {
+    case kVK_Delete: return 1
+    case kVK_ANSI_KeypadEnter: return 2
+    default: return 0
+    }
+}
+print(route(51), route(76), route(0), UInt16(kVK_LeftArrow), kVK_UpArrow)
+"""
+        r = compiler("--lang=swift", "-e", carbon)
+        assert r.returncode == 0 and r.stdout == "1 2 0 123 126\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

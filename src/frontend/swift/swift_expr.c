@@ -4734,6 +4734,25 @@ SwVal sw_primary(SwiftParser *p) {
         }
         return (SwVal){.type = a.type, .n = 2, .w = {start, size}};
     }
+    if (p->imports_hitoolbox && tok.kind == SW_ID && !strncmp(tok.text, "kVK_", 4) &&
+        !sw_find_var(p, tok.text) && !sw_func(p, tok.text)) {
+        static const struct { const char *name; int code; } keys[] = {
+            {"kVK_ANSI_Keypad0", 82}, {"kVK_ANSI_Keypad1", 83}, {"kVK_ANSI_Keypad2", 84},
+            {"kVK_ANSI_Keypad3", 85}, {"kVK_ANSI_Keypad4", 86}, {"kVK_ANSI_Keypad5", 87},
+            {"kVK_ANSI_Keypad6", 88}, {"kVK_ANSI_Keypad7", 89}, {"kVK_ANSI_Keypad8", 91},
+            {"kVK_ANSI_Keypad9", 92}, {"kVK_ANSI_KeypadClear", 71}, {"kVK_ANSI_KeypadDecimal", 65},
+            {"kVK_ANSI_KeypadDivide", 75}, {"kVK_ANSI_KeypadEnter", 76}, {"kVK_ANSI_KeypadEquals", 81},
+            {"kVK_ANSI_KeypadMinus", 78}, {"kVK_ANSI_KeypadMultiply", 67}, {"kVK_ANSI_KeypadPlus", 69},
+            {"kVK_Delete", 51}, {"kVK_DownArrow", 125}, {"kVK_Escape", 53},
+            {"kVK_LeftArrow", 123}, {"kVK_Return", 36}, {"kVK_RightArrow", 124},
+            {"kVK_Space", 49}, {"kVK_Tab", 48}, {"kVK_UpArrow", 126},
+        };
+        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+            if (strcmp(keys[i].name, tok.text)) continue;
+            sw_next(&p->lex);
+            return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(keys[i].code)}};
+        }
+    }
     SwVal posix;
     if (tok.kind == SW_ID && sw_posix_primary(p, tok.text, &posix, line)) return posix;
     if (p->stat_type && tok.kind == SW_ID && !strcmp(tok.text, "stat") && !sw_find_var(p, tok.text)) {

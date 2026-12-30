@@ -7715,7 +7715,14 @@ int sw_native_decl(SwiftParser *p, int declare) {
         if (p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "expected a module name after 'import'");
         const char *module = p->lex.t.text;
-        if (cf_target_darwin() && !strcmp(module, "os")) {
+        if (cf_target_darwin() && !strcmp(module, "Carbon") && !scoped) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "HIToolbox"))
+                sw_die(p->lex.t.line, "expected Carbon.HIToolbox");
+            p->imports_hitoolbox = 1;
+        }
+        else if (cf_target_darwin() && !strcmp(module, "os")) {
             p->imports_os = p->has_deinit = 1;
             SwLexer look = p->lex;
             sw_next(&look);
