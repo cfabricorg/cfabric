@@ -3389,6 +3389,16 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    layout = r"""
+enum Layout {
+    static let wordWidth = MemoryLayout<UInt64>.size
+}
+print(Layout.wordWidth, MemoryLayout<Int32>.size, MemoryLayout<UInt8>.stride)
+print(MemoryLayout<SIMD16<UInt8>>.size, MemoryLayout<SIMD2<Float>>.stride)
+print(MemoryLayout<UnsafeMutableRawPointer?>.stride)
+"""
+    r = compiler("--lang=swift", "-e", layout)
+    assert r.returncode == 0 and r.stdout == "8 4 1\n16 8\n8\n", (r.stdout, r.stderr)
     byte_vector = r"""
 enum Scan {
     private typealias Bytes = SIMD16<UInt8>

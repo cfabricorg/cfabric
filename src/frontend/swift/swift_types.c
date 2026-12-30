@@ -1226,6 +1226,37 @@ void sw_tuple_label(SwiftParser *p, char labels[][48], int index) {
     sw_next(&p->lex);
 }
 
+/* Swift ABI sizes, independent of the number of internal value wires.
+ * Only accept types whose size and stride are identical. */
+int sw_memory_layout(SwiftParser *p, int line) {
+    sw_expect_sym(p, "<");
+    int type = sw_parse_type(p);
+    sw_expect_sym(p, ">");
+    sw_expect_sym(p, ".");
+    if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "size") && strcmp(p->lex.t.text, "stride")))
+        sw_die(line, "expected MemoryLayout size or stride");
+    sw_next(&p->lex);
+    switch (p->types[type].kind) {
+    case SW_T_BOOL: case SW_T_UINT8: return 1;
+    case SW_T_UINT16: return 2;
+    case SW_T_INT32: case SW_T_UINT32: case SW_T_FLOAT: return 4;
+    case SW_T_INT64: case SW_T_UINT64: case SW_T_DOUBLE: return 8;
+    case SW_T_INT: case SW_T_RAW_POINTER: return cf_target_ilp32() ? 4 : 8;
+    case SW_T_OPTIONAL:
+        if (p->types[p->types[type].inner].kind == SW_T_RAW_POINTER) return cf_target_ilp32() ? 4 : 8;
+        break;
+    case SW_T_STRUCT: {
+        const char *name = p->structs[p->types[type].ref].name;
+        if (!strcmp(name, "SIMD2<Float>")) return 8;
+        if (!strcmp(name, "SIMD4<Float>") || !strcmp(name, "SIMD16<UInt8>")) return 16;
+        break;
+    }
+    default: break;
+    }
+    sw_die(line, "unsupported Swift MemoryLayout type");
+    return 0;
+}
+
 int sw_simd_width(SwiftParser *p, const char *name) {
     int width = !strcmp(name, "SIMD2") ? 2 : !strcmp(name, "SIMD4") ? 4 : !strcmp(name, "SIMD16") ? 16 : 0;
     return width && !sw_gen_type_find(p, name) && sw_named_type(p, name) < 0 ? width : 0;

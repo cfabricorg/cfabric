@@ -5836,6 +5836,11 @@ SwVal sw_primary(SwiftParser *p) {
             }
             sw_qualify_type(p, tok.text, sizeof(tok.text));
         }
+        if (!strcmp(tok.text, "MemoryLayout") && !sw_find_var(p, tok.text) &&
+            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") && !sw_gen_type_find(p, tok.text)) {
+            int size = sw_memory_layout(p, line);
+            return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(size)}};
+        }
         int lanes = sw_simd_width(p, tok.text);
         if (lanes && !sw_find_var(p, tok.text)) {
             int type = sw_simd_type(p, lanes, line);

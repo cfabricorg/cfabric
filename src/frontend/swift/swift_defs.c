@@ -811,6 +811,13 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
     int raw_map = 0, bare = 0, stored_closure = 0;
+    if (!minus && literal.kind == SW_ID && !strcmp(literal.text, "MemoryLayout") &&
+        !sw_gen_type_find(p, literal.text)) {
+        sw_next(&p->lex);
+        literal.value = sw_memory_layout(p, literal.line);
+        literal.kind = SW_INT;
+        bare = 1;
+    }
     int failable_url = 0;
     if (p->imports_foundation && literal.kind == SW_ID && !strcmp(literal.text, "URL")) {
         SwLexer look = p->lex;
@@ -948,6 +955,8 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
         type = concat ? concat : sw_array_type(p, SW_TYPE_STRING, literal.line);
+    } else if (bare && literal.kind == SW_INT) {
+        type = SW_TYPE_INT;
     } else if (bare || map_source[0]) {
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
