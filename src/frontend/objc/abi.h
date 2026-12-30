@@ -221,6 +221,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"setArgument:atIndex:", NULL, 'v', "*q", false},
         {"invokeWithTarget:", NULL, 'v', "@", false},
         {"getReturnValue:", NULL, 'v', "*", false},
+        {"initWithString:attributes:", "NSAttributedString", '@', "@@", false},
         {"initWithString:", NULL, '@', "@", false},
         {"replaceCharactersInRange:withString:", NULL, 'v', "QQ@", false},
         {"alloc", "NSMutableString", '@', "", false},

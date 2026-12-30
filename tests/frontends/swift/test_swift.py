@@ -5191,6 +5191,15 @@ print(run.attributes[font] ?? 0, run.attributes[.foregroundColor] ?? 0)
 """
         r = compiler("--lang=swift", "-e", attributes)
         assert r.returncode == 0 and r.stdout == "true NSColor\n13 42\n", (r.stdout, r.stderr)
+        attributed = r"""
+import AppKit
+let font = NSFont.systemFont(ofSize: 13)
+let text = NSAttributedString(string: "A😀", attributes: [.font: font, .foregroundColor: NSColor(white: 0.5, alpha: 1)])
+let empty = NSAttributedString(string: "")
+print(text.string, text.length, empty.length)
+"""
+        r = compiler("--lang=swift", "-e", attributed)
+        assert r.returncode == 0 and r.stdout == "A😀 3 0\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

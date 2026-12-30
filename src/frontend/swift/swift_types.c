@@ -284,6 +284,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && !strcmp(name, "Date"))
         return sw_type_intern(p, SW_T_DATE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "TimeInterval")) return SW_TYPE_DOUBLE;
+    if (p->imports_foundation && !strcmp(name, "NSAttributedString")) return sw_type_intern(p, SW_T_ATTRIBUTED_STRING, 0, 0);
     if (p->imports_foundation && !strcmp(name, "CodingUserInfoKey"))
         return sw_type_intern(p, SW_T_USER_INFO_KEY, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UUID"))
@@ -1925,6 +1926,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_RANGE) snprintf(out, cap, "%sRange<%s>", ty->inner ? "Closed" : "",
                                              ty->ref == SW_TYPE_DOUBLE ? "Double" : ty->ref == SW_TYPE_FLOAT ? "Float" :
                                              ty->ref == SW_TYPE_INT ? "Int" : p->types[ty->ref].kind == SW_T_UINT32 ? "UInt32" : "String.Index");
+    else if (ty->kind == SW_T_ATTRIBUTED_STRING) snprintf(out, cap, "NSAttributedString");
     else if (ty->kind == SW_T_ATTRIBUTE_KEY) snprintf(out, cap, "NSAttributedString.Key");
     else if (ty->kind == SW_T_USER_INFO_KEY) snprintf(out, cap, "CodingUserInfoKey");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");

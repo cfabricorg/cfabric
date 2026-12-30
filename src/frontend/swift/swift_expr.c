@@ -4901,9 +4901,11 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_logger_init(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "NSAttributedString")) {
             sw_next(&p->lex);
-            sw_expect_sym(p, ".");
-            sw_expect_word(p, "Key");
-            return sw_attribute_key(p, line);
+            if (sw_accept_sym(p, ".")) {
+                sw_expect_word(p, "Key");
+                return sw_attribute_key(p, line);
+            }
+            return sw_attributed_string(p, line);
         }
         if (p->imports_foundation && !strcmp(tok.text, "NSMapTable") && !sw_gen_type_find(p, tok.text))
             return sw_map_table_init(p, line);
@@ -7812,6 +7814,16 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_MANAGER) {
             v = sw_file_manager_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_ATTRIBUTED_STRING) {
+            if (!strcmp(field, "length")) {
+                uint16_t n = sw_objc_send(p, NULL, "length", v.w[0], NULL, 0);
+                v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {n}};
+            } else if (!strcmp(field, "string")) {
+                uint16_t string = sw_objc_send(p, NULL, "string", v.w[0], NULL, 0);
+                v = sw_nsstring_copy(p, string, SW_TYPE_STRING, line);
+            } else sw_die(line, "unknown NSAttributedString member '%s'", field);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_MAP_TABLE) {

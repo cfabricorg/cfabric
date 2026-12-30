@@ -3946,6 +3946,46 @@ void sw_texture_descriptor_set(SwiftParser *p, SwVal target, const char *field, 
     sw_objc_send(p, "MTLTextureDescriptor", usage ? "setUsage:" : "setStorageMode:", target.w[0], &arg, 1);
 }
 
+static SwVal sw_attributed_string(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "string");
+    SwVal text = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t dict = sw_const(0);
+    if (sw_accept_sym(p, ",")) {
+        sw_foundation_label(p, "attributes");
+        if (sw_accept_sym(p, "[")) {
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSMutableDictionary");
+            dict = sw_objc_send(p, "NSMutableDictionary", "dictionary", cls, NULL, 0);
+            int key_type = sw_type_intern(p, SW_T_ATTRIBUTE_KEY, 0, 0);
+            if (!sw_accept_sym(p, ":")) {
+                do {
+                    SwVal key = sw_convert(p, sw_typed_expr(p, key_type), key_type, line);
+                    sw_expect_sym(p, ":");
+                    SwVal value = sw_expr(p, 1);
+                    if (value.type < 0 || !sw_objc_kind(p->types[value.type].kind))
+                        sw_die(line, "expected Objective-C attribute value");
+                    key.type = SW_TYPE_STRING;
+                    uint16_t pair[] = {value.w[0], sw_nsstring_object(p, key, line)};
+                    sw_objc_send(p, NULL, "setObject:forKey:", dict, pair, 2);
+                    sw_objc_reference(p, pair[1], 0);
+                } while (sw_accept_sym(p, ",") && strcmp(p->lex.t.text, "]"));
+            }
+            sw_expect_sym(p, "]");
+        } else sw_expect_word(p, "nil");
+    }
+    sw_expect_sym(p, ")");
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSAttributedString");
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    uint16_t args[] = {sw_nsstring_object(p, text, line), dict};
+    obj = sw_objc_send(p, "NSAttributedString", "initWithString:attributes:", obj, args, 2);
+    sw_objc_reference(p, args[0], 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_named_type(p, "NSAttributedString"), .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
 static SwVal sw_map_table_init(SwiftParser *p, int line) {
     int type = sw_parse_type(p);
     sw_expect_sym(p, "(");
