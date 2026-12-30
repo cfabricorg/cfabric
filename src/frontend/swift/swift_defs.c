@@ -1155,7 +1155,7 @@ static int sw_enum_getter(SwiftParser *p, SwEnum *en, int declare) {
     if (p->lex.pos == annotation.pos) type = sw_parse_type(p);
     int mi = sw_enum_method_index(en, name.text);
     if (declare) {
-        if (mi >= 0 || ((en->string_raw || en->double_raw) && !strcmp(name.text, "rawValue")) ||
+        if (mi >= 0 || ((en->string_raw || en->double_raw || en->integer_raw) && !strcmp(name.text, "rawValue")) ||
             (en->coding_key && (!strcmp(name.text, "stringValue") || !strcmp(name.text, "intValue"))))
             sw_die(name.line, "duplicate member '%s'", name.text);
         if (en->nmethods == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
@@ -1301,7 +1301,11 @@ static void sw_parse_enum_def(SwiftParser *p, int local) {
             en->double_raw = 1;
             sw_next(&p->lex);
         }
-        if ((!en->string_raw && !en->double_raw) || sw_accept_sym(p, ","))
+        else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Int")) {
+            en->integer_raw = 1;
+            sw_next(&p->lex);
+        }
+        if ((!en->string_raw && !en->double_raw && !en->integer_raw) || sw_accept_sym(p, ","))
             sw_parse_proto_list(p, en->protos, &en->nproto, "enum", en->name, line);
     }
     if (owner && p->types[p->type_scope].kind == SW_T_STRUCT && en->coding_key &&
@@ -1405,7 +1409,20 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             memset(ec, 0, sizeof(*ec));
             ec->value = en->ncases;
             snprintf(ec->name, sizeof(ec->name), "%s", cname);
-            if (en->double_raw) {
+            if (en->integer_raw) {
+                if (sw_accept_sym(p, "=")) {
+                    if (sw_accept_sym(p, "-")) sw_negative_literal(p, SW_TYPE_INT);
+                    if (p->lex.t.kind != SW_INT) sw_die(cline, "expected integer raw value");
+                    ec->raw_bits = p->lex.t.value;
+                    sw_next(&p->lex);
+                } else if (en->ncases) {
+                    int64_t previous = en->cases[en->ncases - 1].raw_bits;
+                    if (previous == INT64_MAX) sw_die(cline, "enum raw value overflows Int");
+                    ec->raw_bits = previous + 1;
+                }
+                for (int i = 0; i < en->ncases; i++)
+                    if (ec->raw_bits == en->cases[i].raw_bits) sw_die(cline, "duplicate enum raw value");
+            } else if (en->double_raw) {
                 sw_expect_sym(p, "=");
                 int negative = sw_accept_sym(p, "-");
                 sw_contextual_number(&p->lex.t, SW_TYPE_DOUBLE);
@@ -1439,7 +1456,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
                         sw_die(cline, "duplicate enum raw value");
             }
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
-                if (en->string_raw || en->double_raw) sw_die(cline, "raw enum cases cannot have payloads");
+                if (en->string_raw || en->double_raw || en->integer_raw) sw_die(cline, "raw enum cases cannot have payloads");
                 sw_next(&p->lex);
                 while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
                     if (ec->nfields == SW_MAX_FIELDS)
@@ -7156,13 +7173,12 @@ static void sw_import_notifications(SwiftParser *p) {
     p->imports_notifications = 1;
     SwLexer saved = p->lex;
     p->lex = (SwLexer){.line = saved.line,
-        .src = "enum UNAuthorizationStatus { case notDetermined, denied, authorized, provisional } "
+        .src = "enum UNAuthorizationStatus: Int { case notDetermined, denied, authorized, provisional } "
                "struct UNNotificationContent { let title: String; let userInfo: [String: Any] } "
                "struct UNNotificationRequest { let identifier: String; let content: UNNotificationContent } "
                "struct UNNotification { let request: UNNotificationRequest }"};
     sw_next(&p->lex);
     sw_enum_def(p);
-    p->enums[p->enum_count - 1].integer_raw = 1;
     while (p->lex.t.kind == SW_ID) sw_struct_def(p);
     p->lex = saved;
 }
@@ -7293,14 +7309,12 @@ int sw_native_decl(SwiftParser *p, int declare) {
                 p->imports_metal = p->imports_foundation = p->has_deinit = 1;
                 SwLexer saved = p->lex;
                 p->lex = (SwLexer){.line = saved.line, .src =
-                    "enum MTLPixelFormat { case r8Unorm, bgra8Unorm, rgba8Unorm }"};
+                    "enum MTLPixelFormat: Int { case r8Unorm = 10, bgra8Unorm = 80, rgba8Unorm = 70 }"};
                 sw_next(&p->lex);
                 sw_enum_def(p);
                 SwEnum *format = &p->enums[p->enum_count - 1];
-                format->integer_raw = 1;
-                format->cases[0].value = 10;
-                format->cases[1].value = 80;
-                format->cases[2].value = 70;
+                for (int i = 0; i < format->ncases; i++)
+                    format->cases[i].value = (int)format->cases[i].raw_bits;
                 p->lex = saved;
             }
         }
@@ -8478,7 +8492,7 @@ void sw_enum_functions(SwiftParser *p) {
                 if (p->lex.t.kind != SW_ID) sw_die(line, "expected enum case name");
                 sw_next(&p->lex);
                 if (sw_accept_sym(p, "=")) {
-                    if (en->double_raw) (void)sw_accept_sym(p, "-");
+                    if (en->double_raw || en->integer_raw) (void)sw_accept_sym(p, "-");
                     sw_next(&p->lex);
                 } else if (sw_accept_sym(p, "(")) {
                     int depth = 1;

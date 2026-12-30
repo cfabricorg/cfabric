@@ -2508,14 +2508,14 @@ static SwEnum *sw_coding_keys(SwiftParser *p, const SwToken *name) {
 }
 
 /* Keep dense case tags for switch and CaseIterable. */
-static SwVal sw_enum_raw_double(SwEnum *en, SwVal value) {
+static SwVal sw_enum_raw_number(SwEnum *en, SwVal value) {
     uint16_t bits = sw_const(0);
     for (int i = 0; i < en->ncases; i++) {
         SwEnumCase *ec = &en->cases[i];
         uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0], sw_const(ec->value), WIRE_NONE, 0);
         bits = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(ec->raw_bits), bits, match, 0);
     }
-    return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {bits}};
+    return (SwVal){.type = en->integer_raw ? SW_TYPE_INT : SW_TYPE_DOUBLE, .n = 1, .w = {bits}};
 }
 
 static SwVal sw_raw_enum_init(SwiftParser *p, SwEnum *en, int line) {
@@ -2526,7 +2526,7 @@ static SwVal sw_raw_enum_init(SwiftParser *p, SwEnum *en, int line) {
         sw_die(line, "expected rawValue: for enum initializer");
     sw_next(&p->lex);
     sw_expect_sym(p, ":");
-    SwVal key = sw_convert(p, sw_expr(p, 1), integer ? SW_TYPE_INT : en->double_raw ? SW_TYPE_DOUBLE : SW_TYPE_STRING, line);
+    SwVal key = sw_convert(p, sw_expr(p, 1), (integer || en->integer_raw) ? SW_TYPE_INT : en->double_raw ? SW_TYPE_DOUBLE : SW_TYPE_STRING, line);
     sw_expect_sym(p, ")");
     int type = sw_type_intern(p, SW_T_OPTIONAL, 0, en->type_id);
     SwVal result = sw_optional_none(p, type, line);
@@ -2534,8 +2534,8 @@ static SwVal sw_raw_enum_init(SwiftParser *p, SwEnum *en, int line) {
     for (int i = 0; i < en->ncases; i++) {
         SwEnumCase *ec = &en->cases[i];
         uint16_t match;
-        if (en->double_raw) {
-            match = sw_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, key.w[0], sw_const(ec->raw_bits), WIRE_NONE, 0);
+        if (en->double_raw || en->integer_raw) {
+            match = sw_node(en->integer_raw ? OP_CMP : OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, key.w[0], sw_const(ec->raw_bits), WIRE_NONE, 0);
         } else {
             SwVal text = sw_string_value(p, ec->raw, ec->raw_len, line);
             match = sw_string_compare(p, key, text, "==", line).w[0];
@@ -5898,12 +5898,12 @@ SwVal sw_primary(SwiftParser *p) {
                 SwLexer args = p->lex;
                 sw_next(&args);
                 for (SwInitializer *init = en->initializers; init; init = init->next) {
-                    if ((en->string_raw || en->double_raw) && !sw_init_matches(args, init, NULL)) continue;
+                    if ((en->string_raw || en->double_raw || en->integer_raw) && !sw_init_matches(args, init, NULL)) continue;
                     p->lex = args;
                     return sw_explicit_init(p, en->type_id, 0, line);
                 }
             }
-            if (en && (en->string_raw || en->double_raw)) return sw_raw_enum_init(p, en, line);
+            if (en && (en->string_raw || en->double_raw || en->integer_raw)) return sw_raw_enum_init(p, en, line);
         }
         /* Actor initializer: Counter(1) */
         SwActor *ctor_actor = sw_actor_find(p, tok.text);
@@ -6118,8 +6118,8 @@ SwVal sw_primary(SwiftParser *p) {
             }
             if (self && sw_is_enum(p, self->type)) {
                 SwEnum *en = &p->enums[p->types[self->type].ref];
-                if (en->double_raw && !strcmp(tok.text, "rawValue"))
-                    return sw_enum_raw_double(en, sw_read_var(p, self));
+                if ((en->double_raw || en->integer_raw) && !strcmp(tok.text, "rawValue"))
+                    return sw_enum_raw_number(en, sw_read_var(p, self));
                 if (en->string_raw && !strcmp(tok.text, "rawValue"))
                     return sw_enum_raw_string(p, sw_read_var(p, self), line);
                 int mi = sw_enum_method_index(en, tok.text);
@@ -9459,12 +9459,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (sw_is_enum(p, v.type)) {
             SwEnum *en = &p->enums[p->types[v.type].ref];
-            if (en->double_raw && !strcmp(field, "rawValue")) {
-                v = sw_enum_raw_double(en, v);
-                continue;
-            }
-            if (en->integer_raw && !strcmp(field, "rawValue")) {
-                v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[0]}};
+            if ((en->double_raw || en->integer_raw) && !strcmp(field, "rawValue")) {
+                v = sw_enum_raw_number(en, v);
                 continue;
             }
             if (en->string_raw && (!strcmp(field, "rawValue") ||

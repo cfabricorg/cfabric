@@ -3818,6 +3818,19 @@ print(try await item.change("saved"))
 
 
 def check_static_enum():
+    events = """enum Event: Int, CaseIterable, Sendable {
+    case start = 0, bell = 2, next, other = -5
+    fileprivate var mask: UInt32 { UInt32(1) << UInt32(rawValue) }
+}
+print(Event.bell.rawValue, Event.next.rawValue, Event.other.rawValue, Event.allCases.count)
+print(Event(rawValue: 1) == nil, Event(rawValue: -5) == .other, Event.bell.mask == 4)
+"""
+    r = compiler("--lang=swift", "-e", events)
+    assert r.returncode == 0 and r.stdout == "2 3 -5 4\ntrue true true\n", (r.stdout, r.stderr)
+    for invalid in ("case a = 1, b = 1", "case a = 9223372036854775807, b", "case a(Int)"):
+        r = compiler("--lang=swift", "-e", "enum E: Int { " + invalid + " }")
+        assert r.returncode != 0, invalid
+
     source = r"""enum Value: Equatable {
     case object([String: Value])
     case string(String)
