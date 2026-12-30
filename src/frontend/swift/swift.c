@@ -70,6 +70,7 @@ void sw_compile_unit(const char *source, const char *path) {
     }
     SwiftParser *p_ptr = pp;
     #define p (*p_ptr)
+    for (int i = 0; i < p.protocol_count; i++) free(p.protocols[i].methods);
     for (int i = 0; i < p.class_count; i++) {
         free(classes[i].methods);
         free(classes[i].method_labels);

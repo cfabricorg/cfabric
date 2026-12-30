@@ -487,8 +487,8 @@ typedef struct {
     char name[48];
     int type_id;
     int nmethods;
-    SwFunc methods[SW_MAX_PROTO_METHODS];
-    int signature_end[SW_MAX_PROTO_METHODS];
+    SwFunc *methods;
+    int signature_end[SW_MAX_PROTO_INSTANCE_METHODS];
     int main_actor, class_only;
     SwInitializer *init_requirements;
     int nstatic_requirements;

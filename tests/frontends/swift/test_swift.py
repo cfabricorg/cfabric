@@ -3217,6 +3217,13 @@ def check_class_capacity():
     assert r.returncode != 0 and "too many classes" in r.stderr, r.stderr
 
 def check_protocol_capacity():
+    requirements = "".join(f"func event{i}() -> Int\n" for i in range(12))
+    methods = "".join(f"func event{i}() -> Int {{ return {i} }}\n" for i in range(12))
+    delegate = (f"protocol Delegate {{ {requirements} }}\nstruct Handler: Delegate {{ {methods} }}\n"
+                "func last(_ value: any Delegate) -> Int { return value.event11() }\nprint(last(Handler()))")
+    r = compiler("--lang=swift", "-e", delegate)
+    assert r.returncode == 0 and r.stdout == "11\n", (r.stdout, r.stderr)
+
     source = "".join(f"protocol P{i} {{}}\n" for i in range(255))
     source += "protocol Last: P254 { func answer() -> Int }\n"
     r = compiler("--lang=swift", "-e", source +

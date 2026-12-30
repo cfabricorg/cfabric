@@ -3709,6 +3709,17 @@ static void sw_assoc_constraint(SwProtocol *pr, int slot, int proto, int line) {
     pr->assoc_proto[slot][pr->assoc_count[slot]++] = proto;
 }
 
+/* Allocate on first use and keep requirement addresses stable through
+ * inheritance resolution and extension matching. */
+static void sw_reserve_protocol_method(SwProtocol *pr, int line) {
+    if (pr->nmethods >= SW_MAX_PROTO_INSTANCE_METHODS)
+        sw_die(line, "too many methods in protocol '%s'", pr->name);
+    if (!pr->methods) {
+        pr->methods = calloc(SW_MAX_PROTO_INSTANCE_METHODS, sizeof(*pr->methods));
+        if (!pr->methods) sw_die(line, "out of memory allocating protocol methods");
+    }
+}
+
 static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
     if (pr->resolution == 2) return;
     if (pr->resolution == 1) sw_die(pr->decl_line, "protocol inheritance cycle at '%s'", pr->name);
@@ -3798,8 +3809,7 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
                 if (m->has_default) *prev = *m;
                 continue;
             }
-            if (pr->nmethods == SW_MAX_PROTO_METHODS)
-                sw_die(pr->decl_line, "too many inherited protocol methods");
+            sw_reserve_protocol_method(pr, pr->decl_line);
             pr->methods[pr->nmethods++] = *m;
         }
     }
@@ -5098,8 +5108,7 @@ void sw_protocol_def(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (pr->nmethods == SW_MAX_PROTO_METHODS)
-                sw_die(mline, "too many methods in protocol '%s'", pr->name);
+            sw_reserve_protocol_method(pr, mline);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
                 if (isolated) sw_die(mline, "isolated generic protocol requirements are unsupported");
                 int mi = pr->nmethods++;
@@ -5622,8 +5631,7 @@ static void sw_declare_extension(SwiftParser *p, int index) {
         int flat = sw_default_signature(p, pr, req, params, ptypes, &nparams, &ret_type, mline);
         mi = sw_methods_find(pr->methods, pr->nmethods, mname, (int)nparams);
         if (mi < 0) {
-            if (pr->nmethods == SW_MAX_PROTO_METHODS)
-                sw_die(mline, "too many methods in protocol '%s'", pr->name);
+            sw_reserve_protocol_method(pr, mline);
             req = &pr->methods[pr->nmethods++];
             sw_store_callable(req, mname, 0, params, ptypes, nparams, ret_type, flat);
             req->extension_only = 1;
