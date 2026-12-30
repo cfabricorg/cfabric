@@ -43,6 +43,7 @@ Options:
 | `--max-errors=<n>` | Maximum diagnostics to collect; default is `20` when `--recover-check` is active without an explicit budget, otherwise `1` |
 | `--trace-unit=<substr>` | Emit opt-in stage trace lines for matching units/paths |
 | `--probe-unit=<substr>` / `--probe-file=<substr>` | Emit opt-in probe lines at checked stage boundaries for matching units/files |
+| `--trace-resolution` | Trace method/function/associated-item resolution, generic-impl activation, and builtin fallbacks (filter with `CF_TRACE_RESOLUTION_MATCH=<substr>`) |
 | `--frontend-info` | Print one JSON object per enabled frontend with supported stages |
 
 `--check-only` and `--stop-after` return without writing an object or
@@ -75,6 +76,7 @@ cfpkg check --no-cache --diag-format=jsonl
 | `--recover-check` | Forwarded to cfabric; Rust checker collects multiple independent semantic errors |
 | `--trace-unit <substr>` | Forwarded as `--trace-unit` |
 | `--probe-unit <substr>` / `--probe-file <substr>` | Forwarded to cfabric probe hooks |
+| `--trace-resolution` | Forwarded as `--trace-resolution` |
 | `--no-cache` | Disables cfpkg caches for this run (`CFPKG_NO_CACHE=1`) and bypasses fingerprint reuse |
 
 When any frontend-development check option is used, cfpkg does not reuse or
@@ -239,6 +241,13 @@ as before.
   A future generic unit cache should key by frontend binary hash, stage/flags,
   source/generated inputs, transitive dependencies, and dependency files from
   C/C++ headers or C# project/generated sources.
+- **Resolution tracing:** `--trace-resolution` (or `CF_TRACE_RESOLUTION=1`)
+  emits focused line-oriented lookup events for method, function, and
+  associated-item resolution, including receiver type, generic-impl
+  activation/skip reasons, arity matches, and builtin fallback decisions. Set
+  `CF_TRACE_RESOLUTION_MATCH=<substr>` to narrow output to matching symbols,
+  receivers, or details. The shared API is
+  `cf_driver_trace_resolution_enabled()` / `cf_driver_trace_resolution()`.
 - **Probe/trace:** generic `--trace-unit`, `--probe-unit`, and `--probe-file`
   hooks emit opt-in lines such as
   `cfabric: trace stage=check-start unit=app path=...` and
@@ -332,6 +341,9 @@ across Rust, C++, and C#:
    - If the frontend expands/rewrites source text, register an expanded-source
      line map with `cf_diag_register_source_map()` so diagnostics map back to
      original lines without per-diagnostic special cases.
+   - Use `cf_driver_trace_resolution()` for opt-in symbol/method resolution and
+     generic-instantiation decisions instead of temporary environment-gated
+     `fprintf` blocks.
 
 4. **Install recovery at semantic item boundaries**
    - Use `CfRecoveryFrame` + `cf_recovery_begin()` / `setjmp(frame.env)` /

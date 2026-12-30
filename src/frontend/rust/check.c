@@ -210,6 +210,30 @@ static const RsFn *find_overloaded_assoc_fn(RsModule *mod,
     return best;
 }
 
+static const RsFn *find_assoc_fn_by_arity(const RsModule *mod,
+                                          const char *type_name, size_t type_len,
+                                          const char *member, size_t member_len,
+                                          size_t argc, const RsFn *skip) {
+    const RsFn *fallback = NULL;
+    for (size_t fi = 0; fi < mod->fn_count; fi++) {
+        const RsFn *cf = &mod->fns[fi];
+        if (cf == skip || cf->type_param_count > 0) continue;
+        if (cf->param_count != argc) continue;
+        if (cf->name_len <= type_len + 2 + member_len) continue;
+        if (memcmp(cf->name, type_name, type_len) != 0 ||
+            cf->name[type_len] != '_' || cf->name[type_len + 1] != '_')
+            continue;
+        if (cf->name[cf->name_len - member_len - 2] != '_' ||
+            cf->name[cf->name_len - member_len - 1] != '_' ||
+            memcmp(cf->name + cf->name_len - member_len, member, member_len) != 0)
+            continue;
+        if (cf->impl_trait_name && cf->impl_trait_len > 0)
+            return cf;
+        if (!fallback) fallback = cf;
+    }
+    return fallback;
+}
+
 static const RsFn *find_fn(const RsModule *mod, const char *name, size_t len) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
@@ -6379,6 +6403,89 @@ static void resolve_trait_call(RsCheckCtx *ctx, RsExpr *e) {
 
 /* Keep the two large parts of expression checking in separate functions
  * so each fits the per-function node limit when self-hosting. */
+static bool rs_name_is_atomic_primitive(const char *name, size_t len) {
+    if (!name || !len) return false;
+    const CfStr base = type_base_name(name, len);
+    static const char *const names[] = {
+        "AtomicBool", "AtomicI8", "AtomicI16", "AtomicI32", "AtomicI64",
+        "AtomicIsize", "AtomicU8", "AtomicU16", "AtomicU32", "AtomicU64",
+        "AtomicUsize", "AtomicPtr"
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (cf_str_eq(base, cf_str_cstr(names[i]))) return true;
+    return false;
+}
+
+static void rs_trace_type_desc(const RsModule *mod, RsTypeKind ty, int sid,
+                               char *buf, size_t cap) {
+    if (!buf || !cap) return;
+    if (ty == RS_TY_PTR && sid >= 0 && (size_t)sid < mod->ptr_count) {
+        const RsPtrDef *pd = &mod->ptrs[sid];
+        char inner[192];
+        rs_trace_type_desc(mod, pd->elem_type, pd->elem_struct_id, inner, sizeof(inner));
+        snprintf(buf, cap, "%s%s", pd->is_mut ? "&mut " : "&", inner);
+    } else if (ty == RS_TY_STRUCT && sid >= 0 &&
+               (size_t)sid < mod->struct_count) {
+        snprintf(buf, cap, "%.*s",
+                 (int)(mod->structs[sid].name_len < cap - 1 ? mod->structs[sid].name_len : cap - 1),
+                 mod->structs[sid].name);
+    } else if (ty == RS_TY_ENUM && sid >= 0 &&
+               (size_t)sid < mod->enum_count) {
+        snprintf(buf, cap, "%.*s",
+                 (int)(mod->enums[sid].name_len < cap - 1 ? mod->enums[sid].name_len : cap - 1),
+                 mod->enums[sid].name);
+    } else if (ty == RS_TY_SLICE && sid >= 0 && (size_t)sid < mod->slice_count) {
+        const RsSliceDef *sd = &mod->slices[sid];
+        char inner[128];
+        rs_trace_type_desc(mod, sd->elem_type, sd->elem_struct_id, inner, sizeof(inner));
+        snprintf(buf, cap, "%s[%s]", sd->is_mut ? "&mut " : "&", inner);
+    } else {
+        snprintf(buf, cap, "%s", rs_type_name(ty));
+    }
+}
+
+static const char *rs_trace_copy(char *buf, size_t cap,
+                                 const char *src, size_t len) {
+    if (!buf || !cap) return "";
+    if (!src) { buf[0] = '\0'; return buf; }
+    size_t n = len < cap - 1 ? len : cap - 1;
+    memcpy(buf, src, n);
+    buf[n] = '\0';
+    return buf;
+}
+
+static bool rs_receiver_has_atomic_pointee(const RsModule *mod, const RsExpr *recv) {
+    if (!recv || recv->type != RS_TY_PTR || recv->struct_id < 0 ||
+        (size_t)recv->struct_id >= mod->ptr_count)
+        return false;
+    const RsPtrDef *pd = &mod->ptrs[recv->struct_id];
+    if (pd->elem_type >= RS_TY_BOOL && pd->elem_type <= RS_TY_F64)
+        return true;
+    if (pd->elem_type == RS_TY_STRUCT && pd->elem_struct_id >= 0 &&
+        (size_t)pd->elem_struct_id < mod->struct_count) {
+        const RsStructDef *sd = &mod->structs[pd->elem_struct_id];
+        if (sd->is_instance || sd->type_param_count > 0) return false;
+        return rs_name_is_atomic_primitive(sd->name, sd->name_len);
+    }
+    return false;
+}
+
+static bool rs_ptr_pointee_struct_instance(const RsModule *mod,
+                                           const RsExpr *recv,
+                                           int *out_sid) {
+    if (!recv || recv->type != RS_TY_PTR || recv->struct_id < 0 ||
+        (size_t)recv->struct_id >= mod->ptr_count)
+        return false;
+    const RsPtrDef *pd = &mod->ptrs[recv->struct_id];
+    if (pd->elem_type != RS_TY_STRUCT || pd->elem_struct_id < 0 ||
+        (size_t)pd->elem_struct_id >= mod->struct_count)
+        return false;
+    if (!mod->structs[pd->elem_struct_id].is_instance)
+        return false;
+    if (out_sid) *out_sid = pd->elem_struct_id;
+    return true;
+}
+
 static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
     switch (e->kind) {
     case RS_EXPR_INT:
@@ -7948,6 +8055,20 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                     fn = match;
                     RS_SHIM(RS_SHIM_CHECK_LOCAL_CALLABLE, e->span);
                 }
+            }
+        }
+        if (cf_driver_trace_resolution_enabled(e->u.call.name, NULL, NULL)) {
+            char tr_call[256], tr_target[256];
+            rs_trace_copy(tr_call, sizeof(tr_call), e->u.call.name, e->u.call.name_len);
+            if (fn) {
+                rs_trace_copy(tr_target, sizeof(tr_target), fn->name, fn->name_len);
+                cf_driver_trace_resolution(
+                    "rust", "function", "call", tr_call, "",
+                    fn->check_failed ? "found-failed" : "found", tr_target);
+            } else {
+                cf_driver_trace_resolution(
+                    "rust", "function", "call", tr_call, "",
+                    builtin_drop_call ? "builtin-drop" : "miss", "");
             }
         }
         if (fn) {
@@ -12483,6 +12604,26 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 fn = e->explicit_type_count > 0
                          ? find_fn_incl_generic(ctx->mod, mangled, flen)
                          : find_fn(ctx->mod, mangled, flen);
+            bool assoc_arity_fallback = false;
+            if (fn && fn->param_count != e->u.path.args.count) {
+                const RsFn *alt = find_assoc_fn_by_arity(
+                    ctx->mod, e->u.path.type_name, e->u.path.type_len,
+                    e->u.path.member, e->u.path.member_len,
+                    e->u.path.args.count, fn);
+                if (alt) { fn = alt; assoc_arity_fallback = true; }
+            }
+            {
+                char tr_member[192], tr_type[256], tr_fn[256];
+                rs_trace_copy(tr_member, sizeof(tr_member),
+                              e->u.path.member, e->u.path.member_len);
+                rs_trace_copy(tr_type, sizeof(tr_type),
+                              e->u.path.type_name, e->u.path.type_len);
+                rs_trace_copy(tr_fn, sizeof(tr_fn), fn ? fn->name : "", fn ? fn->name_len : 0);
+                if (fn && cf_driver_trace_resolution_enabled(tr_member, tr_type, NULL))
+                    cf_driver_trace_resolution(
+                        "rust", "assoc-fn", "lookup", tr_member, tr_type,
+                        assoc_arity_fallback ? "arity-match" : "found", tr_fn);
+            }
             if (fn && fn->type_param_count > 0 && e->explicit_type_count > 0) {
                 RsTypeKind gt5[8];
                 int gs5[8];
@@ -16316,6 +16457,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         const char *tname = NULL;
         size_t tlen = 0;
         RsExpr *recv = e->u.method_call.receiver;
+        char trace_recv[256];
+        char trace_name[256];
+        rs_trace_copy(trace_name, sizeof(trace_name),
+                      e->u.method_call.name, e->u.method_call.name_len);
+        rs_trace_type_desc(ctx->mod, recv ? recv->type : RS_TY_INFER,
+                           recv ? recv->struct_id : -1,
+                           trace_recv, sizeof(trace_recv));
+        cf_driver_trace_resolution("rust", "method", "lookup",
+                                   trace_name, trace_recv, "start", "");
         {
             const char *bmn = e->u.method_call.name;
             size_t bml = e->u.method_call.name_len;
@@ -16419,13 +16569,47 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                  ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_ENUM);
             bool ptr_has_real_method = ptr_agg_recv &&
                 find_receiver_method(ctx, recv, amn, aml) != NULL;
+            if (!ptr_has_real_method && ptr_recv) {
+                int psid9 = -1;
+                if (rs_ptr_pointee_struct_instance(ctx->mod, recv, &psid9)) {
+                    rs_activate_struct_instance_force(ctx->mod, psid9);
+                    ptr_has_real_method =
+                        find_receiver_method(ctx, recv, amn, aml) != NULL;
+                    if (cf_driver_trace_resolution_enabled(trace_name, trace_recv, NULL)) {
+                        char d[256];
+                        snprintf(d, sizeof(d), "struct=%.*s found=%d",
+                                 (int)ctx->mod->structs[psid9].name_len,
+                                 ctx->mod->structs[psid9].name,
+                                 ptr_has_real_method ? 1 : 0);
+                        cf_driver_trace_resolution("rust", "generic-impl",
+                                                   "activate", trace_name,
+                                                   trace_recv, "activate", d);
+                    }
+                }
+            }
             /* Dyn trait-object receivers dispatch below, even for
              * method names colliding with Cell/atomic intercepts. */
             bool ptr_dyn_recv = ptr_recv && recv->struct_id >= 0 &&
                 (size_t)recv->struct_id < ctx->mod->ptr_count &&
                 ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_DYN;
             bool atomic_recv = (ptr_recv && !ptr_has_real_method &&
-                                !ptr_dyn_recv) || scalar_recv;
+                                !ptr_dyn_recv &&
+                                rs_receiver_has_atomic_pointee(ctx->mod, recv)) ||
+                               scalar_recv;
+            bool atomic_name = RS_STR_EQ(amn, aml, "load") ||
+                               RS_STR_EQ(amn, aml, "store") ||
+                               RS_STR_EQ(amn, aml, "swap") ||
+                               RS_STR_EQ(amn, aml, "get") ||
+                               RS_STR_EQ(amn, aml, "get_mut") ||
+                               RS_STR_EQ(amn, aml, "compare_exchange") ||
+                               RS_STR_EQ(amn, aml, "compare_exchange_weak") ||
+                               (aml >= 5 && memcmp(amn, "fetch_", 6) == 0);
+            if (atomic_recv && atomic_name &&
+                cf_driver_trace_resolution_enabled(trace_name, trace_recv, NULL))
+                cf_driver_trace_resolution(
+                    "rust", "method", "dispatch", trace_name, trace_recv,
+                    "builtin-atomic",
+                    scalar_recv ? "scalar-receiver" : "pointer-pointee");
             if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
                 (size_t)recv->struct_id < ctx->mod->struct_count &&
                 ((RS_STR_EQ(amn, aml, "send")) ||
@@ -20023,6 +20207,24 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         size_t pac = e->u.method_call.args.count;
         bool ptr_has_real_method =
             find_receiver_method(ctx, recv, pmn, pml) != NULL;
+        if (!ptr_has_real_method) {
+            int psid8 = -1;
+            if (rs_ptr_pointee_struct_instance(ctx->mod, recv, &psid8)) {
+                rs_activate_struct_instance_force(ctx->mod, psid8);
+                ptr_has_real_method =
+                    find_receiver_method(ctx, recv, pmn, pml) != NULL;
+                if (cf_driver_trace_resolution_enabled(trace_name, trace_recv, NULL)) {
+                    char d[256];
+                    snprintf(d, sizeof(d), "struct=%.*s found=%d",
+                             (int)ctx->mod->structs[psid8].name_len,
+                             ctx->mod->structs[psid8].name,
+                             ptr_has_real_method ? 1 : 0);
+                    cf_driver_trace_resolution("rust", "generic-impl",
+                                               "dispatch", trace_name, trace_recv,
+                                               "activate", d);
+                }
+            }
+        }
             /* A fn-ptr receiver with a blanket (generic-impl) method must
              * reach generic resolution below, not the PTR fallback. */
             bool recv_fn_ptr_generic = recv->type == RS_TY_PTR &&
@@ -20033,6 +20235,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                          &e->u.method_call.args, true) != NULL;
         if (recv->type == RS_TY_PTR && !ptr_has_real_method &&
              !recv_fn_ptr_generic) {
+            if (cf_driver_trace_resolution_enabled(trace_name, trace_recv, NULL))
+                cf_driver_trace_resolution("rust", "method", "dispatch", trace_name,
+                                           trace_recv, "ptr-builtin-fallback",
+                                           "no receiver method found");
             RsTypeKind tgt_t = recv->elem_type;
             int tgt_sid = recv->elem_struct_id;
             if (recv->struct_id >= 0 &&
@@ -21662,6 +21868,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         e->u.method_call.recv_struct_id = recv->struct_id;
         e->u.method_call.recv_is_ref = fn->params[0].is_ref;
+        if (cf_driver_trace_resolution_enabled(trace_name, trace_recv, NULL)) {
+            char tr_fn[256];
+            rs_trace_copy(tr_fn, sizeof(tr_fn), fn->name, fn->name_len);
+            cf_driver_trace_resolution(
+                "rust", "method", "dispatch", trace_name,
+                trace_recv, fn->check_failed ? "found-failed" : "found",
+                tr_fn);
+        }
 
         e->callee = fn;
 

@@ -88,8 +88,9 @@ The front end has three lowering rules worth calling out:
   semantic checkers collect independent errors.
   The shared driver provides `--check-only`, `--stop-after=<stage>`,
   file/unit/symbol filters, Rust recovery/error budgets, opt-in stage
-  trace/probe hooks, and `--frontend-info`; frontends advertise only the stages
-  they can actually stop after. See
+  trace/probe hooks, focused resolution tracing (`--trace-resolution`), and
+  `--frontend-info`; frontends advertise only the stages they can actually
+  stop after. See
   [`frontend-development.md`](frontend-development.md) for the full workflow
   and extension checklist. The Swift frontend is split into
   lexer/types/generics/lowering/expressions/aggregates/statements/definitions/

@@ -2575,6 +2575,27 @@ def test_frontend_helper_recovery_filtering_source_trace():
                          if line.startswith("{")]
         assert {rec.get("symbol") for rec in super_records} == {"A", "B"}, super_records
 
+        # Focused resolution tracing shows method/function lookup decisions.
+        resolve_file = root / "resolve_trace.rs"
+        resolve_file.write_text(
+            "struct Foo;\n"
+            "impl Foo { fn bar(&self) -> i32 { 7 } }\n"
+            "fn helper() -> i32 { 3 }\n"
+            "fn main() -> i32 { let f = Foo; f.bar() + helper() }\n")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--trace-resolution", str(resolve_file)],
+            capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        assert "cfabric: resolve lang=rust kind=method phase=lookup symbol=bar receiver=Foo decision=start" in res.stderr, res.stderr
+        assert "cfabric: resolve lang=rust kind=method phase=dispatch symbol=bar receiver=Foo decision=found" in res.stderr, res.stderr
+        assert "cfabric: resolve lang=rust kind=function phase=call symbol=helper" in res.stderr, res.stderr
+        env_filtered = dict(os.environ, CF_TRACE_RESOLUTION_MATCH="no_such_symbol")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--trace-resolution", str(resolve_file)],
+            capture_output=True, text=True, env=env_filtered)
+        assert res.returncode == 0, res.stderr
+        assert "cfabric: resolve" not in res.stderr, res.stderr
+
         # Generic trace/probe hooks are opt-in and stage-scoped.
         trace_file = root / "probe_demo.rs"
         trace_file.write_text("fn main() -> i32 { 0 }\n")

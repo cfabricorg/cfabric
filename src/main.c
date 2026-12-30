@@ -484,6 +484,7 @@ static void print_usage(void) {
         "  --trace-unit=<text>    Emit stage trace events for matching units/paths\n"
         "  --probe-unit=<text>    Emit stage probe events for matching units\n"
         "  --probe-file=<text>    Emit stage probe events for matching files\n"
+        "  --trace-resolution     Trace method/function resolution and impl activation\n"
         "  --frontend-info        Print enabled frontend stage capabilities as JSONL\n"
         "  -E, --preprocess-only  Write preprocessed text to -o (or stdout) and stop\n"
         "  --build-py-ext         Build a Stable-ABI CPython extension from scalar functions (alias --py-build-ext)\n"

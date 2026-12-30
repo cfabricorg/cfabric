@@ -122,5 +122,7 @@ size_t cfpkg_append_check_flags(char **argv, size_t argc,
         argv[argc++] = (char *)"--probe-file";
         argv[argc++] = (char *)request->probe_file;
     }
+    if (request->trace_resolution)
+        argv[argc++] = (char *)"--trace-resolution";
     return argc;
 }

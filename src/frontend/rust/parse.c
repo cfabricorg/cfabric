@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "diag.h"
+#include "driver.h"
 #include "cfabric_ir.h"
 #include "policy.h"
 #include <ctype.h>
@@ -333,6 +334,31 @@ static void parse_impl(RsParser *p, bool is_unsafe);
 static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto);
 static void skip_impl_plus_bounds(RsParser *p);
 static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len);
+static void mg_trace_gimpl(RsModule *mod, int tpl_sid, const char *inst_name,
+                           size_t inst_len, const char *decision,
+                           const char *trait_name, size_t trait_len,
+                           const char *detail) {
+    if (!mod || tpl_sid < 0 || (size_t)tpl_sid >= mod->struct_count) return;
+    char inst[256], recv[256], det[256];
+    size_t inl = inst_len < sizeof(inst) - 1 ? inst_len : sizeof(inst) - 1;
+    memcpy(inst, inst_name, inl);
+    inst[inl] = '\0';
+    const char *rn = mod->structs[tpl_sid].name;
+    size_t rl = mod->structs[tpl_sid].name_len;
+    size_t rnlen = rl < sizeof(recv) - 1 ? rl : sizeof(recv) - 1;
+    memcpy(recv, rn, rnlen);
+    recv[rnlen] = '\0';
+    if (trait_name && trait_len) {
+        size_t tl = trait_len < sizeof(det) - 16 ? trait_len : sizeof(det) - 16;
+        int n = snprintf(det, sizeof(det), "trait=%.*s", (int)tl, trait_name);
+        if (n < 0) det[0] = '\0';
+    } else {
+        snprintf(det, sizeof(det), "%s", detail ? detail : "");
+    }
+    cf_driver_trace_resolution("rust", "generic-impl", "activate",
+                               inst, recv, decision, det);
+}
+
 static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_enum,
                                       const char *inst_name, size_t inst_len,
                                       const RsTypeKind *args,
@@ -19870,7 +19896,11 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
                     fmapped[pi] = true;
                 }
             }
-            if (match_failed) continue;
+            if (match_failed) {
+            mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, "skip",
+                           NULL, 0, "target pattern mismatch");
+            continue;
+        }
         } else {
             for (size_t k = 0; k < nfull && k < 8; k++) {
                 fargs[k] = args[k];
@@ -19907,6 +19937,8 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
             }
         }
         if (already_inst) {
+            mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, "skip",
+                           NULL, 0, "already instantiated");
             continue;
         }
         if (getenv("CF_TRACE_TYPE") &&
@@ -19950,7 +19982,11 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
                 break;
             }
         }
-        if (!plausible) continue;
+        if (!plausible) {
+            mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, "skip",
+                           NULL, 0, "bound or unresolved argument");
+            continue;
+        }
         bool has_infer = false;
         for (size_t k = 0; k < nfull; k++) {
             if (!tpl->tps[k].is_const && fargs[k] == RS_TY_INFER) {
@@ -19970,6 +20006,8 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
                 k->consts[ai] = fconsts[ai];
             }
         }
+        mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, "instantiate",
+                       tpl->trait_name, tpl->trait_len, "inherent");
         tpl->active = true;
         const RsTypeParam *saved_tps = s_active_tps;
         size_t saved_tp_count = s_active_tp_count;

@@ -89,6 +89,7 @@ typedef struct CfPkgBuildRequest {
     const char *trace_unit;
     const char *probe_unit;
     const char *probe_file;
+    int trace_resolution;
     /* Optional per-crate check cache integration (Rust provider). */
     const char *const *trusted_crates;
     size_t trusted_crate_count;

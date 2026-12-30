@@ -47,6 +47,7 @@ typedef struct {
     const char *trace_unit;
     const char *probe_unit;
     const char *probe_file;
+    bool trace_resolution;
 } CfDriverOptions;
 
 /* Process-wide options for the current frontend invocation. Defaults are
@@ -88,6 +89,16 @@ void cf_driver_trace_event(const char *stage, const char *unit,
                            const char *path, const char *symbol);
 void cf_driver_probe_event(const char *stage, const char *unit,
                            const char *path, const char *detail);
+/* Focused resolution tracing (method/function/associated-item lookup and
+ * generic-impl activation). Opt-in via --trace-resolution or
+ * CF_TRACE_RESOLUTION=1; CF_TRACE_RESOLUTION_MATCH=<substr> narrows output. */
+bool cf_driver_trace_resolution_enabled(const char *symbol,
+                                        const char *receiver,
+                                        const char *detail);
+void cf_driver_trace_resolution(const char *lang, const char *kind,
+                                const char *phase, const char *symbol,
+                                const char *receiver, const char *decision,
+                                const char *detail);
 void cf_driver_print_frontend_info(FILE *out);
 
 #endif /* CF_FRONTEND_DRIVER_H */

@@ -209,6 +209,7 @@ static const char *const check_help =
     "  --trace-unit <substr>   Emit opt-in stage trace lines for matching units\n"
     "  --probe-unit <substr>   Emit opt-in stage probe lines for matching units\n"
     "  --probe-file <substr>   Emit opt-in stage probe lines for matching files\n"
+    "  --trace-resolution      Trace method/function/associated-item resolution\n"
     "  --no-cache              Disable cfpkg check/object cache for this run\n"
     "  -h, --help              Show this help\n";
 
@@ -694,6 +695,7 @@ typedef struct {
     const char *trace_unit;
     const char *probe_unit;
     const char *probe_file;
+    int trace_resolution;
     char max_errors_arg[32];
     int test_list;
     int test_no_run;
@@ -838,6 +840,10 @@ static int parse_build_options(int argc, char **argv, int run_mode,
         }
         if (!strcmp(arg, "--recover-check")) {
             opts->recover_check = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--trace-resolution")) {
+            opts->trace_resolution = 1;
             continue;
         }
         if (!strcmp(arg, "--unit") || !strcmp(arg, "--file") ||
@@ -6020,7 +6026,7 @@ static int build_has_check_dev_options(const BuildOptions *opts) {
                     opts->filter_file || opts->filter_symbol ||
                     opts->max_errors > 1 || opts->recover_check ||
                     opts->trace_unit || opts->probe_unit || opts->probe_file ||
-                    opts->no_cache);
+                    opts->trace_resolution || opts->no_cache);
 }
 
 static int do_build(LoadedPackage *pkg,
@@ -6302,6 +6308,7 @@ static int do_build(LoadedPackage *pkg,
         request.trace_unit = opts->trace_unit;
         request.probe_unit = opts->probe_unit;
         request.probe_file = opts->probe_file;
+        request.trace_resolution = opts->trace_resolution;
         request.check_no_cache = opts->no_cache;
     }
     { const char *we = getenv("CFPKG_WATCH"); request.watch = spec->watch || (we && *we && strcmp(we, "0") != 0); }

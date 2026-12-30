@@ -18,7 +18,7 @@ python3 bench/bench_c_vs_rust.py     # C vs Rust four-way example matrix
 
 To build and test just the Rust frontend, run `make FRONTENDS=rust test-rust` in a clean checkout. This build excludes the C frontend and legacy micro-language translators.
 
-For fast frontend debugging, use `./cfabric --check-only --diag-format=jsonl file.rs` or `cfpkg check --diag-format=jsonl --stop-after=check`; compare staged-check timings with `python3 tools/bench_frontend_check.py`; add `--recover-check --max-errors=N` to collect independent top-level function/constant errors, or `--filter-file`/`--filter-unit`/`--filter-symbol` to narrow check/borrow/fold work. See [`frontend-development.md`](frontend-development.md) for stage controls, source-path restoration, macro-expansion line remapping, root-aware filters (including lazily checked closures/dependencies), trace/probe hooks, and the shared frontend diagnostic contract.
+For fast frontend debugging, use `./cfabric --check-only --diag-format=jsonl file.rs` or `cfpkg check --diag-format=jsonl --stop-after=check`; compare staged-check timings with `python3 tools/bench_frontend_check.py`; add `--recover-check --max-errors=N` to collect independent top-level function/constant errors, `--filter-file`/`--filter-unit`/`--filter-symbol` to narrow check/borrow/fold work, or `--trace-resolution` (with optional `CF_TRACE_RESOLUTION_MATCH=<substr>`) to inspect method/function resolution and generic-impl activation. See [`frontend-development.md`](frontend-development.md) for stage controls, source-path restoration, macro-expansion line remapping, root-aware filters (including lazily checked closures/dependencies), trace/probe hooks, and the shared frontend diagnostic contract.
 
 ## Specification Conformance
 

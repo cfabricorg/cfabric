@@ -138,6 +138,10 @@ bool cf_driver_parse_option(int argc, char **argv, int *index) {
     if (val) { s_driver_opts.probe_unit = val; return true; }
     val = need_value(argc, argv, index, arg, "--probe-file");
     if (val) { s_driver_opts.probe_file = val; return true; }
+    if (!strcmp(arg, "--trace-resolution")) {
+        s_driver_opts.trace_resolution = true;
+        return true;
+    }
     return false;
 }
 
@@ -294,6 +298,33 @@ void cf_driver_probe_event(const char *stage, const char *unit,
     if (!cf_driver_probe_active(unit, path)) return;
     fprintf(stderr, "cfabric: probe stage=%s unit=%s path=%s",
             stage ? stage : "", unit ? unit : "", path ? path : "");
+    if (detail && *detail) fprintf(stderr, " detail=%s", detail);
+    fputc('\n', stderr);
+}
+
+
+bool cf_driver_trace_resolution_enabled(const char *symbol,
+                                        const char *receiver,
+                                        const char *detail) {
+    const char *env = getenv("CF_TRACE_RESOLUTION");
+    if (!s_driver_opts.trace_resolution && !(env && *env && strcmp(env, "0")))
+        return false;
+    const char *match = getenv("CF_TRACE_RESOLUTION_MATCH");
+    if (!match || !*match) return true;
+    return (symbol && strstr(symbol, match)) ||
+           (receiver && strstr(receiver, match)) ||
+           (detail && strstr(detail, match));
+}
+
+void cf_driver_trace_resolution(const char *lang, const char *kind,
+                                const char *phase, const char *symbol,
+                                const char *receiver, const char *decision,
+                                const char *detail) {
+    if (!cf_driver_trace_resolution_enabled(symbol, receiver, detail)) return;
+    fprintf(stderr, "cfabric: resolve lang=%s kind=%s phase=%s symbol=%s receiver=%s decision=%s",
+            lang ? lang : "", kind ? kind : "", phase ? phase : "",
+            symbol ? symbol : "", receiver ? receiver : "",
+            decision ? decision : "");
     if (detail && *detail) fprintf(stderr, " detail=%s", detail);
     fputc('\n', stderr);
 }
