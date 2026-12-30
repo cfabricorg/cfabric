@@ -6461,6 +6461,29 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
                 cid = best_after >= 0 ? best_after : best_before;
             }
+            if (cid < 0 && ctx->fn && ctx->fn->module_id > 0) {
+                /* Items declared later in the module (for example a
+                 * `thread_local!` static whose declaration appears after a
+                 * function that uses it) were not registered yet when the
+                 * parser built this variable reference.  Resolve the exact
+                 * module-mangled item name as a same-module fallback. */
+                char mbuf[320];
+                int mn = snprintf(mbuf, sizeof(mbuf), "_rs_m%d__%.*s",
+                                  ctx->fn->module_id,
+                                  (int)e->u.var.len, e->u.var.name);
+                if (mn > 0 && (size_t)mn < sizeof(mbuf)) {
+                    for (size_t ci = 0; ci < ctx->mod->const_count; ci++) {
+                        const RsConstDef *cd = &ctx->mod->consts[ci];
+                        if (cd->local || cd->module_id != ctx->fn->module_id)
+                            continue;
+                        if (cd->name_len == (size_t)mn &&
+                            memcmp(cd->name, mbuf, (size_t)mn) == 0) {
+                            cid = (int)ci;
+                            break;
+                        }
+                    }
+                }
+            }
             if (cid >= 0) {
                 RsConstDef *cd = &ctx->mod->consts[cid];
                 check_const_once(ctx->mod, cd);

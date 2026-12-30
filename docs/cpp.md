@@ -1,5 +1,11 @@
 # C++ frontend
 
+For frontend-development checks, `./cfabric --check-only file.cpp` or
+`cfpkg check --diag-format=jsonl --stop-after=check` stops after frontend
+validation before backend code generation; `--stop-after=parse` stops after
+the C++ parser. See [`frontend-development.md`](frontend-development.md) for
+the shared stage/diagnostic contract and current C++ limitations.
+
 CFabric's C++ frontend (`--lang=cpp`, `.cpp/.cc/.cxx`) is a **direct
 netlist-IR** frontend in `src/frontend/cpp/` (own lexer, parser and semantic
 lowering to `src/ir/cfabric_ir.h`, following the Rust/Vala precedents) — it

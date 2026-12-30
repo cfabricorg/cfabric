@@ -18,6 +18,8 @@ python3 bench/bench_c_vs_rust.py     # C vs Rust four-way example matrix
 
 To build and test just the Rust frontend, run `make FRONTENDS=rust test-rust` in a clean checkout. This build excludes the C frontend and legacy micro-language translators.
 
+For fast frontend debugging, use `./cfabric --check-only --diag-format=jsonl file.rs` or `cfpkg check --diag-format=jsonl --stop-after=check`; see [`frontend-development.md`](frontend-development.md) for stage controls, filters, and the shared frontend diagnostic contract.
+
 ## Specification Conformance
 
 [`lccc-project/rust-spec-conformance`](https://github.com/lccc-project/rust-spec-conformance)

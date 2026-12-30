@@ -13367,6 +13367,20 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                                    "expected ';' or '{' after module name");
         }
         RsTok tok = *cur(p);
+        if (tok.kind == RS_TOK_CONST) {
+            RsLexer clx = p->lex;
+            rs_lex_next(&clx);
+            bool const_fn = clx.cur.kind == RS_TOK_FN;
+            if (clx.cur.kind == RS_TOK_ID && clx.cur.text_len == 6 &&
+                memcmp(clx.cur.text, "unsafe", 6) == 0) {
+                rs_lex_next(&clx);
+                if (clx.cur.kind == RS_TOK_FN) const_fn = true;
+            }
+            if (const_fn) {
+                advance(p);
+                tok = *cur(p);
+            }
+        }
         if (tok.kind == RS_TOK_PUB) {
             RsLexer plx = p->lex;
             rs_lex_next(&plx);

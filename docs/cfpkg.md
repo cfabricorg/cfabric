@@ -8,7 +8,10 @@ scripts, targets/profiles, foreign-project importers, dependency inspection,
 source archives, and binary installation.
 
 For a short guided tour, see
-[`doc/cfpkg-quickstart.md`](../doc/cfpkg-quickstart.md). The cfpkg regression
+[`doc/cfpkg-quickstart.md`](../doc/cfpkg-quickstart.md). For frontend
+development diagnostics, shared `--check-only`/`--stop-after` options, JSONL
+diagnostics, and provider extension guidance, see
+[`frontend-development.md`](frontend-development.md). The cfpkg regression
 suite (`make test-cfpkg`) currently runs **112 cfpkg integration tests** plus
 the native build-graph and formatter suites. `cfpkg help <command>` (or
 `cfpkg <command> --help`) is the authoritative reference for live options.

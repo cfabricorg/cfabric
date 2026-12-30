@@ -33,7 +33,9 @@ flowchart LR
 | `src/frontend/c/c_virtual_headers.c` | Virtual standard and system headers with declarations derived from the host ABI. |
 | `src/frontend/c/c_decl.c` | C declarations, typedefs, enums, and aggregate layout. |
 | `src/frontend/c/c_synth.c` | Translation-unit orchestration, symbol resolution, escape analysis, and expression and statement lowering into IR. |
-| `src/frontend/frontend.c` | Selects a first-class or micro frontend by path or explicit option, and exposes the tier/kind manifest. |
+| `src/frontend/frontend.c` | Selects a first-class or micro frontend by path or explicit option, exposes the tier/kind manifest, and reports stage capabilities through `cf_frontend_supports_stage()`. |
+| `src/frontend/driver.c` / `driver.h` | Shared frontend-development stage model (`parse`/`resolve`/`check`/`lower`/`codegen`/`emit`), `--check-only`/`--stop-after`, diagnostic format/filter options, and `--frontend-info`. |
+| `src/frontend/diag.c` / `diag.h` | Shared human and JSONL diagnostic sink with phase/unit/symbol/path/line/column context; preserves legacy `cf_micro_diag_*` and `cf_die` behavior by default. |
 | `src/frontend/vala/` | Tokenizes Vala and lowers typed statements, method receivers, and native calls to netlist IR. |
 | `src/ir/builder.c` `src/ir/types.c`, and `src/ir/codegen.c` | Shared IR state, pools, ABI type layout, optimization, and target dispatch. |
 | `src/ir/opt.c` | Multi-round optimizer: copy bypass, constant folding, unsigned pow2 & odd-multiplier (`*3/*5/*9`) SR, `num_locals`-bounded known-bits width-extension elimination, LVN & dominating Load-CSE, object/static non-aliasing Store-to-Load Forwarding, static BSS grouping & `addr_taken` analysis, SROA (`OP_STACK_ADDR` -> `FlopSlot`), LICM, DSP FMA/LEA fusion, selective multi-round inlining with integer + FP register-pressure guards + reachability-based dead static core pruning, sibling TCO, sliding-window global-addr hoisting (JIT/static-BSS), cold-exit outlining, CFG peepholes, and backwards worklist DCE. |
@@ -76,9 +78,16 @@ The front end has three lowering rules worth calling out:
   The block helpers are marked `keep_call` so one compact helper core is shared
   by every call site instead of re-expanding a copy loop per use, and they
   lower through the same netlist nodes on native, Wasm and RTL.
-- **Micro diagnostics** (`src/frontend/diag.c`): micro frontends share one
-  diagnostic path that preserves `path:line: language: message` and appends a
-  source excerpt (and optional column caret). The Swift frontend is split into
+- **Frontend diagnostics and staged checks** (`src/frontend/driver.c`,
+  `src/frontend/diag.c`): all frontends share one diagnostic path that
+  preserves the default `path:line: language: message` output with source
+  excerpt/caret, while opt-in `--diag-format=jsonl` emits structured records
+  carrying language, phase, unit, symbol, path, line, column, and message.
+  The shared driver provides `--check-only`, `--stop-after=<stage>`,
+  file/unit/symbol filters, and `--frontend-info`; frontends advertise only the
+  stages they can actually stop after. See
+  [`frontend-development.md`](frontend-development.md) for the full workflow
+  and extension checklist. The Swift frontend is split into
   lexer/types/generics/lowering/expressions/aggregates/statements/definitions/
   diagnostics modules under `src/frontend/swift/`; its limits live in one header
   and malformed/mutation fuzzing lives in `tests/fuzz/fuzz_micro.py`.
