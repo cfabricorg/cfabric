@@ -5937,7 +5937,43 @@ import AppKit
 }
 Cursors.run()
 """
+    flags = r"""
+import AppKit
+final class Keys {
+    var held: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
+}
+class Input: NSView {
+    var count = 0
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func keyDown(with event: NSEvent) { count = Int(event.keyCode) }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { return event.keyCode == 42 }
+}
+final class Terminal: Input {
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func keyDown(with event: NSEvent) {
+        super.keyDown(with: event)
+        count = count + 1
+    }
+}
+enum Test {
+    @MainActor static func run() {
+        let input = Terminal(frame: CGRect.zero)
+        let view: NSView = input
+        let event = NSEvent.keyEvent(with: .keyDown, location: CGPoint(x: 0, y: 0), modifierFlags: [.shift, .command], timestamp: 1.0, windowNumber: 0, context: nil, characters: "A", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 42)!
+        let flags: NSEvent.ModifierFlags = event.modifierFlags
+        let now = Keys().held()
+        print(flags.contains(.shift), flags.contains(.control), flags.rawValue)
+        print(NSEvent.ModifierFlags.command.rawValue, now == NSEvent.ModifierFlags(rawValue: now.rawValue))
+        view.keyDown(with: event)
+        print(input.count, view.performKeyEquivalent(with: event))
+    }
+}
+Test.run()
+"""
     cases = [
+        ("flags", flags, "true false 1179648\n1048576 true\n43 true\n"),
         ("cursor", cursor, "true true true\n"),
         ("optcolor", optcolor, "true 0\ntrue 1\n"),
         ("objproto", objproto, "true true\ntrue\ntrue true\n"),

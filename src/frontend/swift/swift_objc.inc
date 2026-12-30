@@ -4594,6 +4594,13 @@ static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int
 static SwVal sw_key_event(SwiftParser *p, int line) {
     sw_next(&p->lex);
     sw_expect_sym(p, ".");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "modifierFlags")) {
+        sw_next(&p->lex);
+        sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSEvent");
+        uint16_t raw = sw_objc_send(p, "NSEvent", "modifierFlags", cls, NULL, 0);
+        return sw_option_value(p, sw_named_type(p, "NSEventModifierFlags"), raw, line);
+    }
     sw_expect_word(p, "keyEvent");
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "with");
@@ -4606,8 +4613,8 @@ static SwVal sw_key_event(SwiftParser *p, int line) {
     SwVal pos = sw_convert(p, sw_typed_expr(p, point), point, line);
     sw_expect_sym(p, ",");
     sw_foundation_label(p, "modifierFlags");
-    sw_expect_sym(p, "[");
-    sw_expect_sym(p, "]");
+    int flags_type = sw_named_type(p, "NSEventModifierFlags");
+    SwVal flags = sw_typed_expr(p, flags_type);
     sw_expect_sym(p, ",");
     sw_foundation_label(p, "timestamp");
     SwVal time = sw_convert(p, sw_typed_expr(p, SW_TYPE_DOUBLE), SW_TYPE_DOUBLE, line);
@@ -4635,7 +4642,7 @@ static SwVal sw_key_event(SwiftParser *p, int line) {
     sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSEvent");
     uint16_t args[] = {sw_const(down ? 10 : 11), sw_double_bits(p, pos.w[0], 1), sw_double_bits(p, pos.w[1], 1),
-                       sw_const(0), sw_double_bits(p, time.w[0], 1), window.w[0], sw_const(0),
+                       flags.w[0], sw_double_bits(p, time.w[0], 1), window.w[0], sw_const(0),
                        sw_nsstring_object(p, chars[0], line), sw_nsstring_object(p, chars[1], line), repeat.w[0], code.w[0]};
     uint16_t obj = sw_objc_send(p, "NSEvent", "keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:", cls, args, 11);
     sw_objc_reference(p, obj, 1);
@@ -4646,6 +4653,10 @@ static SwVal sw_key_event(SwiftParser *p, int line) {
 }
 
 static SwVal sw_event_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (!strcmp(field, "modifierFlags")) {
+        uint16_t raw = sw_objc_send(p, "NSEvent", field, v.w[0], NULL, 0);
+        return sw_option_value(p, sw_named_type(p, "NSEventModifierFlags"), raw, line);
+    }
     if (!strcmp(field, "keyCode") || !strcmp(field, "isARepeat")) {
         int key = !strcmp(field, "keyCode");
         uint16_t raw = sw_objc_send(p, "NSEvent", field, v.w[0], NULL, 0);

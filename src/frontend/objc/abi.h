@@ -97,6 +97,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"zoomInCursor", "NSCursor", '@', "", false},
         {"zoomOutCursor", "NSCursor", '@', "", false},
         {"frameResizeCursorFromPosition:inDirections:", "NSCursor", '@', "QQ", false},
+        {"modifierFlags", "NSEvent", 'Q', "", false},
         {"viewDidChangeBackingProperties", "NSView", 'v', "", false},
         {"setFrameSize:", "NSView", 'v', "dd", false},
         {"drawRect:", "NSView", 'v', "dddd", false},

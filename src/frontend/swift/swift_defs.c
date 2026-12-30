@@ -8055,6 +8055,24 @@ int sw_native_decl(SwiftParser *p, int declare) {
                 sw_next(&p->lex);
                 sw_enum_def(p);
                 strcpy(p->enums[p->enum_count - 1].name, "NSScroller.Style");
+                p->lex = (SwLexer){.line = 1, .src =
+                    "struct NSEventModifierFlags: Equatable { let rawValue: UInt }"};
+                sw_next(&p->lex);
+                sw_struct_def(p);
+                SwStruct *flags = &p->structs[p->struct_count - 1];
+                flags->option_set = 1;
+                static const char *const names[] = {
+                    "capsLock", "shift", "control", "option", "command", "numericPad",
+                    "help", "function", "deviceIndependentFlagsMask"
+                };
+                for (int i = 0; i < 9; i++) {
+                    if (p->nstatic_lets >= SW_MAX_STATIC_LETS) sw_die(saved.line, "too many static constants");
+                    SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
+                    item->owner = item->type = flags->type_id;
+                    strcpy(item->name, names[i]);
+                    item->literal = (SwToken){.kind = SW_INT, .line = saved.line,
+                        .value = i == 8 ? 0xffff0000U : 1U << (16 + i)};
+                }
                 p->lex = saved;
             }
             p->imports_foundation = 1;

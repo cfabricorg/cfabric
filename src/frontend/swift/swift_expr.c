@@ -3576,6 +3576,8 @@ SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
 
 SwVal sw_option_value(SwiftParser *p, int type, uint16_t bits, int line) {
     SwStruct *sd = &p->structs[p->types[type].ref];
+    if (!sd->raw_init && sd->option_set && sd->nfields == 1 && !sd->initializers)
+        return (SwVal){.type = type, .n = 1, .w = {bits}};
     if (!sd->raw_init) sw_die(line, "missing OptionSet raw initializer");
     return sw_call_flat(p, sd->raw_init->core, &bits, 1, type, NULL, 0, line);
 }
@@ -5148,8 +5150,13 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             return sw_cursor_factory(p, line);
         }
-        if (p->imports_appkit && !strcmp(tok.text, "NSEvent") && !sw_find_var(p, tok.text))
-            return sw_key_event(p, line);
+        if (p->imports_appkit && !strcmp(tok.text, "NSEvent") && !sw_find_var(p, tok.text)) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (strcmp(look.t.text, ".")) sw_die(line, "expected NSEvent member");
+            sw_next(&look);
+            if (strcmp(look.t.text, "ModifierFlags")) return sw_key_event(p, line);
+        }
         if (p->imports_appkit && (!strcmp(tok.text, "NSView") || !strcmp(tok.text, "NSVisualEffectView") || !strcmp(tok.text, "NSScroller")) && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             return sw_view_init(p, tok.text, line);
