@@ -901,7 +901,10 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             sw_next(&look);
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":"))
                 annotation = sw_dict_type(p, SW_TYPE_STRING, SW_TYPE_STRING, literal.line);
-            else if (first.kind == SW_ID) {
+            else if (first.kind == SW_ID && look.t.kind == SW_SYM && !strcmp(look.t.text, ".") &&
+                     sw_is_enum(p, sw_named_type(p, first.text))) {
+                annotation = sw_array_type(p, sw_named_type(p, first.text), literal.line);
+            } else if (first.kind == SW_ID) {
                 SwStaticLet *ref = sw_static_let(p, owner, first.text);
                 if (!ref || ref->type != SW_TYPE_STRING || ref->init_core) {
                     cf_str_copy(inferred_member, sizeof(inferred_member), first.text);
@@ -917,8 +920,9 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         sw_next(&look);
         SwStaticLet *source = literal.kind == SW_ID ? sw_static_let(p, owner, literal.text) : NULL;
         if (look.t.kind == SW_SYM && !strcmp(look.t.text, "+") &&
-            (literal.kind == SW_STR || (source && source->type == SW_TYPE_STRING))) {
-            concat = 1;
+            (literal.kind == SW_STR || (source && source->type >= 0 &&
+             (source->type == SW_TYPE_STRING || p->types[source->type].kind == SW_T_VALUE_ARRAY)))) {
+            concat = source ? source->type : SW_TYPE_STRING;
             do {
                 sw_next(&look);
                 if (look.t.kind != SW_STR && look.t.kind != SW_ID)
@@ -943,7 +947,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     } else if (raw_map || concat) {
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
-        type = concat ? SW_TYPE_STRING : sw_array_type(p, SW_TYPE_STRING, literal.line);
+        type = concat ? concat : sw_array_type(p, SW_TYPE_STRING, literal.line);
     } else if (bare || map_source[0]) {
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
@@ -1062,6 +1066,15 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         SwLexer end = p->lex;
         sw_next(&p->lex);
         bare = sw_static_map_suffix(p);
+        if (!bare && type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY) {
+            while (sw_accept_sym(p, "+")) {
+                if (p->lex.t.kind != SW_ID) sw_die(literal.line, "expected array name after '+'");
+                int array_call = !strcmp(p->lex.t.text, "Array");
+                sw_next(&p->lex);
+                if (array_call) sw_skip_parameters(p);
+                bare = 1;
+            }
+        }
         if (!bare) p->lex = end;
     }
     /* Set.union preserves the base type, including a forward reference

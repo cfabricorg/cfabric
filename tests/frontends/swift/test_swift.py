@@ -1336,6 +1336,18 @@ print(n ?? 0)
 
 
 def check_static_array_map():
+    paths = """enum Renderer {
+    enum Segment { case move(x: Double) }
+    static let lower: [Segment] = [.move(x: 2.5), .move(x: 3.5)]
+    static let upper: [Segment] = [.move(x: 1.5)]
+    static let solid = lower + upper + lower
+    static let thin = [Segment.move(x: -1.5)] + upper + Array(lower.dropFirst())
+}
+print(Renderer.solid.count, Renderer.thin.count)
+"""
+    r = compiler("--lang=swift", "-e", paths)
+    assert r.returncode == 0 and r.stdout == "5 3\n", (r.stdout, r.stderr)
+
     source = """enum Tools {
     static let definitions: [Definition] = [Definition(name: "a", cost: 1), Definition(name: "b", cost: 3)]
     static let scoped = definitions.map { definition in
