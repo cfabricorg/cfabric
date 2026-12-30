@@ -1670,6 +1670,25 @@ void sw_parse_noop(SwiftParser *p, int type, int line) {
     p->pending_noop[type] = body;
 }
 
+/* Defer string-backed raw values until static members and globals are
+ * resolved. The emitted initializer still checks the result type. */
+static int sw_raw_string_default(SwiftParser *p) {
+    if (p->lex.t.kind != SW_ID) return 0;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    while (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+        sw_next(&look);
+        if (look.t.kind != SW_ID) break;
+        int raw = !strcmp(look.t.text, "rawValue");
+        sw_next(&look);
+        if (raw && !(look.t.kind == SW_SYM && !strcmp(look.t.text, "."))) {
+            p->lex = look;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int sw_locale_identifier_expr(SwiftParser *p) {
     SwLexer saved = p->lex;
     if (!p->imports_foundation || p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Locale")) return 0;
@@ -1881,7 +1900,8 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
             return annotated ? type : inferred;
         }
         if (inferred < 0) sw_die(token.line, "unresolved static field default");
-    } else if (!parameter && declare && sw_locale_identifier_expr(p)) {
+    } else if (!parameter && declare && (sw_locale_identifier_expr(p) ||
+               ((!annotated || type == SW_TYPE_STRING) && sw_raw_string_default(p)))) {
         if (annotated && type != SW_TYPE_STRING) sw_die(token.line, "field initializer type mismatch");
         if (g_cf.core_count >= MAX_CORES) sw_die(token.line, "too many field initializers");
         token.kind = SW_FIELD_INIT;

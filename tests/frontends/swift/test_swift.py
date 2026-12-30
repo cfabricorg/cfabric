@@ -4740,6 +4740,15 @@ import AppKit
 import CoreGraphics
 import CoreText
 import UniformTypeIdentifiers
+struct Attributes {
+    struct Key {
+        let rawValue: String
+        init(_ value: String) { self.rawValue = value }
+        static let font = Key("NSFont")
+    }
+}
+struct Names { let font = Attributes.Key.font.rawValue }
+print(Names().font)
 struct Message: Error, CustomStringConvertible {
     let description: String
     @MainActor init(_ text: String) { self.description = text }
@@ -4788,7 +4797,7 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
         assert r.returncode == 0, r.stderr
         for env, key in [({}, "fallback"), ({"CF_TERMINAL": "custom"}, "custom")]:
             output = subprocess.check_output([exe], text=True, env=env, timeout=15)
-            assert output.splitlines() == ["true 42 true", "ok true", "caught: ok", key + " true",
+            assert output.splitlines() == ["NSFont", "true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
         usage = r"""
