@@ -3028,6 +3028,21 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             p->vars[i].is_var = !strcmp(tok.text, "var");
         return;
     }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "fatalError") && !sw_find_var(p, tok.text)) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        sw_print_text(p, "Fatal error");
+        if (!sw_accept_sym(p, ")")) {
+            SwVal message = sw_typed_expr(p, SW_TYPE_STRING);
+            sw_expect_sym(p, ")");
+            if (message.type != SW_TYPE_STRING) sw_die(tok.line, "fatalError expects a String");
+            sw_print_text(p, ": ");
+            sw_print_value(p, message.type, message, tok.line);
+        }
+        sw_print_text(p, "\n");
+        sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        return;
+    }
     if (tok.kind == SW_ID && !strcmp(tok.text, "print")) {
         sw_next(&p->lex);
         sw_expect_sym(p, "(");

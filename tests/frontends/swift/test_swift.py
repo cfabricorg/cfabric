@@ -6465,7 +6465,21 @@ enum Test {
 }
 Test.run()
 """
+    controller = r"""
+import AppKit
+final class Settings: NSWindowController {
+    let count: Int
+    init(count: Int) {
+        self.count = count
+        super.init(window: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(count:)") }
+}
+let settings = Settings(count: 12)
+print(settings.count, settings.window == nil)
+"""
     cases = [
+        ("controller", controller, "12 true\n"),
         ("rectcheck", rectcheck, "true true true\n"),
         ("button", button, "true false 1\nfalse true 2\n"),
         ("families", families, "0\n2 Bold\n"),

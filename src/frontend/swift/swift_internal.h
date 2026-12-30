@@ -459,6 +459,7 @@ typedef struct {
     unsigned url_callbacks, redirect_core, view_dealloc;
     unsigned enabled_imp, enabled_observer;
     int view_base, view_parent, inherited_fields;
+    int window_controller;
     int swift_parent, has_children, class_tag, is_final;
     unsigned char method_override[SW_MAX_CLASS_METHODS], method_final[SW_MAX_CLASS_METHODS];
     char view_parent_name[48];

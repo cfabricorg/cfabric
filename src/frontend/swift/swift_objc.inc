@@ -3253,6 +3253,7 @@ static uint16_t sw_view_parent(SwiftParser *p, SwClass *cd) {
         SwClass *base = &p->classes[p->types[cd->view_parent].ref];
         return sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(base->objc_class_off), WIRE_NONE, WIRE_NONE, 0);
     }
+    if (cd->window_controller) return sw_objc_lookup(p, "objc_getClass", "NSWindowController");
     return sw_objc_lookup(p, "objc_getClass", sw_view_type_name(p->types[cd->view_base].ref));
 }
 
@@ -4520,13 +4521,19 @@ static void sw_native_view_init(SwiftParser *p, int coder, int line) {
     sw_expect_sym(p, ".");
     sw_expect_word(p, "init");
     sw_expect_sym(p, "(");
-    sw_foundation_label(p, coder ? "coder" : "frame");
+    int controller = p->classes[p->types[p->type_scope].ref].window_controller;
+    sw_foundation_label(p, controller ? "window" : coder ? "coder" : "frame");
     SwVal arg = sw_expr(p, 1);
     sw_expect_sym(p, ")");
     (void)sw_accept_sym(p, ";");
     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(0), WIRE_NONE, WIRE_NONE, 0);
     uint16_t result;
-    if (coder) {
+    if (controller) {
+        int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, "NSWindow"));
+        arg = sw_convert(p, arg, type, line);
+        uint16_t window = sw_node(OP_MUX, FLAG_PURE, 0, arg.w[1], sw_const(0), arg.w[0], 0);
+        result = sw_objc_send(p, "NSWindowController", "initWithWindow:", obj, &window, 1);
+    } else if (coder) {
         arg = sw_convert(p, arg, sw_named_type(p, "NSCoder"), line);
         result = sw_objc_send(p, "NSView", "initWithCoder:", obj, arg.w, 1);
         /* A nil Objective-C initializer has consumed its receiver. Return

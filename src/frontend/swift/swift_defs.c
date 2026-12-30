@@ -7040,6 +7040,7 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
         sw_next(&p->lex);
         sw_access_modifier(p);
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init")) {
+            if (cd->window_controller) sw_die(p->lex.t.line, "unsupported NSWindowController override");
             SwLexer look = p->lex;
             sw_next(&look);
             int i = 0;
@@ -7202,7 +7203,7 @@ static int sw_view_root(SwiftParser *p, const char *name) {
         if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView") || !strcmp(name, "NSScroller") || !strcmp(name, "NSTextView") || !strcmp(name, "NSButton"))
             return sw_named_type(p, name);
         SwClass *known = sw_class_find(p, name);
-        if (known) return known->view_dealloc ? known->view_base : -1;
+        if (known) return known->view_dealloc && !known->window_controller ? known->view_base : -1;
         int i = 0;
         while (i < p->view_header_count && strcmp(p->view_headers[i].name, name)) i++;
         if (i == p->view_header_count) break;
@@ -7255,12 +7256,13 @@ void sw_class_def(SwiftParser *p) {
                 base = root;
             }
         }
-        if (base >= 0 && p->types[base].kind == SW_T_NS_VIEW) {
+        cd->window_controller = p->imports_appkit && base < 0 && !strcmp(p->lex.t.text, "NSWindowController");
+        if (cd->window_controller || (base >= 0 && p->types[base].kind == SW_T_NS_VIEW)) {
             if (g_cf.target_arch != ARCH_ARM64 || (g_cf.cli_flags & CLI_VERILOG))
                 sw_die(line, "NSView subclasses require Apple Silicon");
             cd->main_actor = 1;
             if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many NSView subclasses");
-            cd->view_base = base;
+            cd->view_base = cd->window_controller ? 0 : base;
             cd->view_dealloc = g_cf.core_count++;
             p->has_deinit = 1;
         }
@@ -9016,7 +9018,17 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         for (int i = 0; i < words; i++)
             sw_write_slot(p->class_init_mask_slot + i, sw_const(cd->default_mask[i]));
     }
-    if (cd->view_dealloc && p->class_init_core) {
+    if (cd->window_controller && p->class_init_core) {
+        if (f->is_convenience || f->is_generic || p->types[f->ret_type].kind == SW_T_EFFECT_RESULT)
+            sw_die(line, "expected designated NSWindowController initializer");
+        if (f->is_failable) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (nparams != 1 || ptypes[0] != sw_named_type(p, "NSCoder") || strcmp(look.t.text, "fatalError"))
+                sw_die(line, "expected unsupported coder initializer to call fatalError");
+            sw_function_block(p, 0);
+        } else sw_subclass_block(p, cd, line);
+    } else if (cd->view_dealloc && p->class_init_core) {
         if (f->is_convenience || f->is_generic || nparams != 1 ||
             ptypes[0] != sw_named_type(p, f->is_failable ? "NSCoder" : "CGRect") ||
             p->types[f->ret_type].kind == SW_T_EFFECT_RESULT)
