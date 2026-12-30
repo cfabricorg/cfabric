@@ -1605,6 +1605,21 @@ print(settings.enabled(), UserDefaults.standard.bool(forKey: "cfabric.missing.te
 
 
 def check_forward_class_field():
+    source = """struct Wheel<Route> {
+    private(set) var remainder: Double = 0
+    private var route: Route?
+    mutating func reset() { self.remainder = 1.5 }
+}
+var wheel = Wheel<Int>()
+print(wheel.remainder == 0.0)
+wheel.reset()
+print(wheel.remainder == 1.5)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "wheel.remainder = 2.0")
+    assert r.returncode != 0 and "setter for 'remainder' is private" in r.stderr, r.stderr
+
     source = """struct Cache { var colors: (foreground: Color, background: Color)? }
 struct Color { let red: Int }
 let cache = Cache(colors: (foreground: Color(red: 17), background: Color(red: 20)))

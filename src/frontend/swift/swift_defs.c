@@ -588,7 +588,7 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
 /* Fold a literal sign before checking the contextual type. The magnitude
  * of Int.min is lexed as unsigned and must never be negated as int64_t. */
 /* Defaults are stored as literal bits, bypassing expression conversion. */
-static void sw_contextual_number(SwToken *token, int type) {
+void sw_contextual_number(SwToken *token, int type) {
     if (type != SW_TYPE_DOUBLE || (token->kind != SW_INT && token->kind != SW_UINT)) return;
     double number = token->kind == SW_UINT ? (double)(uint64_t)token->value : (double)token->value;
     memcpy(&token->value, &number, sizeof(number));
@@ -2396,8 +2396,7 @@ static void sw_did_set(SwiftParser *p, SwStruct *sd, int fi, int declare) {
 }
 
 /* Internal setters are writable throughout the current compilation unit. */
-enum { SW_SET_DEFAULT, SW_SET_PRIVATE, SW_SET_FILE, SW_SET_INTERNAL };
-static int sw_member_access(SwiftParser *p) {
+int sw_member_access(SwiftParser *p) {
     for (int i = 0; i < 2; i++) {
         if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "private") ||
                                        !strcmp(p->lex.t.text, "fileprivate") ||

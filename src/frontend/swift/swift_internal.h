@@ -186,7 +186,9 @@ typedef struct {
 typedef struct {
     char name[48];
     int ftype;
-    int is_let;
+    int is_let, private_set, setter_file;
+    int default_kind;
+    long long default_value;
     SwDeferredType deferred;
     SwSave application;
 } SwGenField;
@@ -1027,6 +1029,9 @@ SwStruct *sw_struct_find(SwiftParser *p, const char *name);
 SwEnum *sw_enum_find(SwiftParser *p, const char *name);
 SwClass *sw_class_find(SwiftParser *p, const char *name);
 SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name);
+enum { SW_SET_DEFAULT, SW_SET_PRIVATE, SW_SET_FILE, SW_SET_INTERNAL };
+int sw_member_access(SwiftParser *p);
+void sw_contextual_number(SwToken *token, int type);
 int sw_source_file(int line);
 int sw_source_owner(int line);
 int sw_import_kind(const char *name);

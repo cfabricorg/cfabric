@@ -566,6 +566,10 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                      gt->fields[i].name);
             sd->fields[fi].type = ft;
             sd->fields[fi].is_let = gt->fields[i].is_let;
+            sd->fields[fi].private_set = gt->fields[i].private_set;
+            sd->fields[fi].setter_file = gt->fields[i].setter_file;
+            sd->defaults[fi].kind = gt->fields[i].default_kind;
+            sd->defaults[fi].value = gt->fields[i].default_value;
             sd->field_off[fi] = off;
             off += fn;
         }
@@ -707,6 +711,8 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                      gt->fields[i].name);
             cd->fields[fi].type = ft;
             cd->fields[fi].is_let = gt->fields[i].is_let;
+            cd->fields[fi].private_set = gt->fields[i].private_set;
+            cd->fields[fi].setter_file = gt->fields[i].setter_file;
             cd->field_off[fi] = off;
             off += fn;
         }
@@ -1057,6 +1063,8 @@ SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt,
             if (idx < 0) idx = next_field;
             if (idx >= gt->nfields)
                 sw_die(p->lex.t.line, "too many arguments to '%s'", gt->name);
+            if (gt->fields[idx].is_let && gt->fields[idx].default_kind)
+                sw_die(line, "cannot override constant field '%s'", gt->fields[idx].name);
             next_field = idx + 1;
             args[idx] = sw_expr(p, 1);
             has[idx] = 1;
@@ -1066,7 +1074,8 @@ SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt,
     }
     sw_expect_sym(p, ")");
     for (int f = 0; f < gt->nfields; f++)
-        if (!has[f])
+        if (!has[f] && !gt->fields[f].default_kind &&
+            (gt->fields[f].is_let || !sw_is_optional(p, gt->fields[f].ftype)))
             sw_die(line, "missing field '%s' in '%s' initializer",
                    gt->fields[f].name, gt->name);
     int tid = explicit_tid;
@@ -1075,7 +1084,7 @@ SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt,
         int bound[SW_MAX_GEN_PARAMS];
         for (int k = 0; k < SW_MAX_GEN_PARAMS; k++) { types[k] = 0; bound[k] = 0; }
         for (int f = 0; f < gt->nfields; f++)
-            sw_infer_bind(p, gt->fields[f].ftype, args[f].type, bound, types,
+            if (has[f]) sw_infer_bind(p, gt->fields[f].ftype, args[f].type, bound, types,
                           gt->ntypes, gt->tnames, gt->name, line);
         for (int k = 0; k < gt->ntypes; k++)
             if (!bound[k])
@@ -1090,7 +1099,8 @@ SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt,
     out.type = sd->type_id;
     out.n = sd->total_nvals;
     for (int f = 0; f < sd->nfields; f++) {
-        SwVal cv = sw_convert(p, args[f], sd->fields[f].type, line);
+        SwVal cv = has[f] ? sw_convert(p, args[f], sd->fields[f].type, line)
+                          : sw_struct_default(p, sd, f, line);
         int fn = sw_type_nvals(p, sd->fields[f].type);
         if (cv.n != fn)
             sw_die(line, "struct field has the wrong shape");
@@ -1488,7 +1498,7 @@ static void sw_defer_template_method(SwiftParser *p, SwGenMethod *gm, int line) 
 void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        sw_access_modifier(p);
+        int setter = sw_member_access(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(gt->line, "unterminated generic type '%s'", gt->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -1726,6 +1736,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                 while (sw_accept_sym(p, "?") || sw_accept_sym(p, "!")) {}
             } else ftype = sw_stored_type(p, &field->deferred, fname);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+                if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
                 if (is_let) sw_die(fline, "computed property requires var");
                 if (gt->nmethods == (gt->kind == 1 ? SW_MAX_STRUCT_METHODS : SW_MAX_METHODS))
                     sw_die(fline, "too many generic type methods");
@@ -1753,6 +1764,17 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             snprintf(gt->fields[fi].name, sizeof(gt->fields[fi].name), "%s", fname);
             gt->fields[fi].ftype = ftype;
             gt->fields[fi].is_let = is_let;
+            field->private_set = setter == SW_SET_PRIVATE;
+            if (setter == SW_SET_FILE) field->setter_file = sw_source_file(fline);
+            if (gt->kind == 1 && sw_accept_sym(p, "=")) {
+                sw_contextual_number(&p->lex.t, ftype);
+                if (!((ftype == SW_TYPE_DOUBLE && p->lex.t.kind == SW_DOUBLE) ||
+                      (ftype == SW_TYPE_INT && p->lex.t.kind == SW_INT)))
+                    sw_die(fline, "expected a numeric literal matching the generic field type");
+                field->default_kind = p->lex.t.kind;
+                field->default_value = p->lex.t.value;
+                sw_next(&p->lex);
+            }
             (void)sw_accept_sym(p, ";");
             continue;
         }
@@ -2508,7 +2530,7 @@ void sw_resolve_generic_functions(SwiftParser *p) {
 
 
 int sw_emit_generic_type_pending(SwiftParser *p) {
-    int did = 0;
+    int did = 0, saved_scope = p->type_scope;
     int saved_gen = p->gen_active_generic;
     int saved_tpl = p->type_gen_active;
     int saved_types[SW_MAX_GEN_PARAMS];
@@ -2518,6 +2540,7 @@ int sw_emit_generic_type_pending(SwiftParser *p) {
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
         if (!sd->from_generic) continue;
+        p->type_scope = sd->type_id;
         if (sd->initializers && !g_cf.cores[sd->initializers->core].is_defined) {
             p->type_gen_active = sd->gen_tpl;
             memcpy(p->type_gen_active_types, sd->gen_types, sizeof(sd->gen_types));
@@ -2556,6 +2579,7 @@ int sw_emit_generic_type_pending(SwiftParser *p) {
     for (int i = 0; i < p->enum_count; i++) {
         SwEnum *en = &p->enums[i];
         if (!en->from_generic) continue;
+        p->type_scope = en->type_id;
         for (int mi = 0; mi < en->nmethods; mi++) {
             SwFunc *m = &en->methods[mi];
             if (m->is_emitted) continue;
@@ -2579,6 +2603,7 @@ int sw_emit_generic_type_pending(SwiftParser *p) {
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
         if (!cd->from_generic) continue;
+        p->type_scope = cd->type_id;
         SwFunc *lifecycle[] = {&cd->init, &cd->deinit};
         for (int k = 0; k < 2; k++) {
             SwFunc *m = lifecycle[k];
@@ -2621,6 +2646,7 @@ int sw_emit_generic_type_pending(SwiftParser *p) {
     p->type_gen_active = saved_tpl;
     for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
         p->type_gen_active_types[k] = saved_types[k];
+    p->type_scope = saved_scope;
     return did;
 }
 
