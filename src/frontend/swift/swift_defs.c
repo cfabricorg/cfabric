@@ -6710,6 +6710,23 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     }
     if (cd && fi == SW_MAX_CLASS_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
     if (!ac && type < 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+        /* Distinguish a literal of constructed values from [Element](). */
+        SwLexer first = p->lex;
+        sw_next(&first);
+        if (cd && first.t.kind == SW_ID) {
+            SwToken name = first.t;
+            sw_next(&first);
+            if (first.t.kind == SW_SYM && !strcmp(first.t.text, "(")) {
+                int elem = sw_named_type(p, name.text);
+                if (elem < 0) sw_die(line, "unknown array element constructor '%s'", name.text);
+                int array = sw_array_type(p, elem, line);
+                if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+                cd->field_core[fi] = g_cf.core_count++;
+                sw_collection_expression(p, line);
+                sw_default_field(cd, fi);
+                return array;
+            }
+        }
         int collection = sw_parse_type(p);
         SwLexer look = p->lex;
         sw_next(&look);

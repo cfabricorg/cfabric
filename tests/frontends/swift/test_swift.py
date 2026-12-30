@@ -6720,7 +6720,19 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    margin = r"""
+import QuartzCore
+final class Border {
+    let layers = [CALayer(), CALayer(), CALayer(), CALayer()]
+}
+let a = Border()
+let b = Border()
+let layer = a.layers[0]
+layer.contentsScale = 3
+print(a.layers.count, a.layers[0].contentsScale == 3, a.layers[1].contentsScale == 1, b.layers[0].contentsScale == 1)
+"""
     cases = [
+        ("margin", margin, "4 true true true\n"),
         ("didframe", didframe, "1 true true\n"),
         ("viewdispatch", viewdispatch, "false false\ntrue false\ntrue\n"),
         ("pbdrop", pbdrop, "false\ntrue true\n"),
