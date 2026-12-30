@@ -7145,7 +7145,17 @@ if let graphics = NSGraphicsContext.current {
 }
 canvas.unlockFocus()
 """
+    colorext = r"""
+import AppKit
+typealias TTColor = NSColor
+extension TTColor {
+    private var offset: Int { return 2 }
+    func adjusted(_ value: Int) -> Int { return self.offset + value }
+}
+print(NSColor.white.adjusted(40))
+"""
     cases = [
+        ("colorext", colorext, "42\n"),
         ("cgstate", cgstate, "painted\n"),
         ("objcprefs", objcprefs, "false true\ntrue true\n"),
         ("winsize", winsize, "0 0 0 0\n24 80 640 480\n"),

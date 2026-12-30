@@ -5892,6 +5892,15 @@ static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extensio
 
 int sw_builtin_extension(SwiftParser *p, const char *name) {
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
+    if (p->imports_appkit) {
+        if (!strcmp(name, "NSColor")) return sw_named_type(p, name);
+        for (int i = 0; i < p->module_alias_count; i++)
+            if (!strcmp(p->module_alias_names[i], name)) {
+                int type = p->module_alias_types[i];
+                if (type >= 0 && p->types[type].kind == SW_T_NS_COLOR) return type;
+                break;
+            }
+    }
     if (p->imports_foundation && (!strcmp(name, "UUID") || !strcmp(name, "CodingUserInfoKey") ||
                                   !strcmp(name, "URLSession")))
         return sw_named_type(p, name);
@@ -5907,13 +5916,13 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
         int file = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "fileprivate")
                    ? sw_source_file(p->lex.t.line) : 0;
         int restricted = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "private");
-        if (restricted && !concrete)
+        if (restricted && !concrete && kind != SW_T_NS_COLOR)
             sw_die(p->lex.t.line, "private built-in extension members are unsupported");
         sw_access_modifier(p);
         if (!file && !concrete && sw_static_member(p, owner_type, owner_name, declare)) continue;
         int mutating = concrete && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating");
         if (mutating) sw_next(&p->lex);
-        int getter = concrete && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var");
+        int getter = (concrete || kind == SW_T_NS_COLOR) && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var");
         if (getter || ((!file || concrete) && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func"))) {
             sw_next(&p->lex);
             SwToken method = p->lex.t;
@@ -5969,8 +5978,11 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
                 p->lex.t = m->body_tok;
                 char scoped[64];
                 snprintf(scoped, sizeof(scoped), "%s_%d", owner_name, i);
+                int outer = p->type_scope;
+                p->type_scope = owner_type;
                 sw_emit_value_callable(p, scoped, owner_type, m, m->pnames, m->ptypes,
                                        m->nparams, method.line, -1);
+                p->type_scope = outer;
             }
             (void)sw_accept_sym(p, ";");
             continue;
