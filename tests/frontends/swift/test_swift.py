@@ -6966,7 +6966,23 @@ entry.perform()
 let queue = TerminalCallbackQueue(label: "terminal")
 print(queue.label)
 """
+    winsize = r"""
+import Darwin
+protocol WindowDelegate {
+    func getWindowSize() -> winsize
+}
+struct Screen: WindowDelegate {
+    func getWindowSize() -> winsize {
+        return winsize(ws_row: 24, ws_col: 80, ws_xpixel: 640, ws_ypixel: 480)
+    }
+}
+var size = winsize()
+print(size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel)
+size = Screen().getWindowSize()
+print(size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel)
+"""
     cases = [
+        ("winsize", winsize, "0 0 0 0\n24 80 640 480\n"),
         ("workitem", workitem, "2 false\ntrue\nexecuted\nterminal\n"),
         ("bezier", bezier, "2 true 5 false\n"),
         ("winstyle", winstyle, "true true true\ntrue true\ntrue\n"),

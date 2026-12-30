@@ -192,6 +192,16 @@ void sw_compile_unit(const char *source, const char *path) {
         p.lex = saved;
     }
 #endif
+    if (cf_target_darwin() && (p.imports_foundation || p.imports_darwin) &&
+        strstr(source, "winsize") && !sw_struct_find(&p, "winsize")) {
+        SwLexer saved = p.lex;
+        p.lex = (SwLexer){.line = 1, .src =
+            "struct winsize { var ws_row: UInt16 = 0; var ws_col: UInt16 = 0; "
+            "var ws_xpixel: UInt16 = 0; var ws_ypixel: UInt16 = 0 }"};
+        sw_next(&p.lex);
+        sw_struct_def(&p);
+        p.lex = saved;
+    }
     if ((p.imports_foundation || p.imports_darwin) && strstr(source, "lstat") && !sw_struct_find(&p, "stat")) {
         SwLexer saved = p.lex;
         p.lex = (SwLexer){.line = 1, .src =
