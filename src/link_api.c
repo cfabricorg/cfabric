@@ -699,7 +699,8 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
     }
 
     cf_function_gc_end();
-    cf_load_runtime_libraries(libraries, 0);
+    /* CLI_HOSTED_OBJ enables batching here, not file output. */
+    if (!cf_target_windows()) cf_load_host_runtime_libraries(libraries, 0);
     if (cf_link_finalize() > 0) {
         free(vala_paths);
         cf_link_end();

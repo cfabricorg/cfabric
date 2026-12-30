@@ -9717,7 +9717,8 @@ def main():
             expect(run(CFABRIC, "--profile=gobject", templates, env=env), "Hi World 42 true 100%!\n")
             helpers = [fixture(directory, f"unit{i}.vala", f"int unit{i} () {{ return {i}; }}")
                        for i in range(3)]
-            expect(run(CFABRIC, "--link", "--jobs=2", source, *helpers, env=env), "ok:1\n")
+            for jobs in (1, 2):
+                expect(run(CFABRIC, "--link", f"--jobs={jobs}", source, *helpers, env=env), "ok:1\n")
             if hosted:
                 expect(run(CFABRIC, "-o", exe, gtype))
                 expect(run(exe), "gchararray GObject 1\n")
