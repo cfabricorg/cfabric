@@ -7562,11 +7562,14 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
         if (extension && (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "subscript") &&
              strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "typealias") &&
-             strcmp(p->lex.t.text, "struct") && strcmp(p->lex.t.text, "class") && strcmp(p->lex.t.text, "enum"))))
+             strcmp(p->lex.t.text, "struct") && strcmp(p->lex.t.text, "class") && strcmp(p->lex.t.text, "enum") &&
+             strcmp(p->lex.t.text, "convenience"))))
             sw_die(p->lex.line, "expected a method, computed property or nested type in class extension");
         int weak = sw_weak_property(p);
         int convenience = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience");
         if (convenience) {
+            if (extension && !cd->has_init)
+                sw_die(p->lex.line, "convenience initializer in extension requires an explicit designated initializer");
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init"))
                 sw_die(p->lex.line, "expected init after convenience");
@@ -9436,7 +9439,8 @@ void sw_class_functions(SwiftParser *p) {
             sw_next(&p->lex);
     }
     p->type_scope = cd->type_id;
-    int next_method = first_method, saw_init = 0;
+    /* Class extension initializers always follow the primary declaration. */
+    int next_method = first_method, saw_init = extension;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;

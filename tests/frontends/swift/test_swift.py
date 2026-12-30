@@ -2037,6 +2037,24 @@ print(item.status)
     assert r.returncode != 0 and "setter for 'status' is private" in r.stderr, r.stderr
 
 def check_class_enum():
+    convext = r"""
+final class Color {
+    let red: Int
+    init(red: Int) { self.red = red }
+}
+extension Color {
+    convenience init(channel: Int) {
+        let value = channel + 2
+        self.init(red: value)
+    }
+}
+extension Color {
+    convenience init(gray: Int) { self.init(red: gray) }
+}
+print(Color(channel: 40).red, Color(gray: 7).red, Color(red: 9).red)
+"""
+    r = compiler("--lang=swift", "-e", convext)
+    assert r.returncode == 0 and r.stdout == "42 7 9\n", (r.stdout, r.stderr)
     nestedimage = r"""
 protocol Image { var width: Int { get } }
 class TerminalView {}
