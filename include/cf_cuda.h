@@ -40,6 +40,9 @@ extern unsigned cf_cuda_load_stream_u32(const unsigned *p);
  * Low bits contain x[0]. Reinterpret individual lanes without conversion. */
 extern unsigned long long cf_cuda_load_f32x2(const float *x);
 extern float cf_cuda_uint_as_float(unsigned bits);
+/* Store two FP32 elements in order at an 8-byte aligned global address. */
+#define CF_CUDA_HAS_STORE_F32X2 1
+extern void cf_cuda_store_f32x2(float *x, float lo, float hi);
 
 /* Storage is raw IEEE half or bfloat16. Pack puts lo in bits 0..15. */
 extern unsigned short cf_cuda_to_f16(float x);

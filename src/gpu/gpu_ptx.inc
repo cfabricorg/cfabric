@@ -425,6 +425,13 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
         gpu_printf("  ld.global.b64 %%r%u, [%%r%u];\n", idx, args[0]);
         return true;
     }
+    if (count == 3 && !strcmp(name, "store_f32x2")) {
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n"
+                   "  cvt.u32.u64 %%t1, %%r%u;\n"
+                   "  st.global.v2.b32 [%%r%u], {%%t0, %%t1};\n",
+                   args[1], args[2], args[0]);
+        return true;
+    }
     if (count == 1 && !strcmp(name, "uint_as_float")) {
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n", args[0]);
     } else if (count == 1 && !strcmp(name, "from_e4m3")) {

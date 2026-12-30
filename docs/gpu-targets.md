@@ -121,6 +121,7 @@ and the matrix operations below.
 | Warp communication | `cf_cuda_shuffle_down`, `cf_cuda_shuffle_xor`, `cf_cuda_warp_sum` and `cf_cuda_warp_max` operate on FP32 values. All 32 lanes must participate. Each lane receives the reduction. |
 | FP32 math | `cf_cuda_rsqrt`, `cf_cuda_exp2` and `cf_cuda_log2` use approximate hardware instructions. The same accuracy caveat applies to `expf`, `exp2f`, `logf`, `log2f`, `sinf`, `cosf` and `tanhf`. |
 | Atomics | `cf_cuda_atomic_add` returns the previous float. Integer `__atomic_*` operations support naturally aligned 32- and 64-bit objects at device scope. |
+| FP32 pairs | `cf_cuda_load_f32x2(x)` reads two floats as one 64-bit word. `cf_cuda_store_f32x2(x, lo, hi)` writes `lo` to `x[0]` and `hi` to `x[1]`. Both require an eight-byte-aligned global pointer. |
 | Streaming reads | `cf_cuda_load_stream_u32(p)` loads one four-byte-aligned global word with `ld.global.cs.u32`. Use the cache hint for data consumed once, such as packed weights. Measure reuse on the target device. The hint supplies no synchronization. |
 | FP16 and BF16 | `cf_cuda_to_f16` and `cf_cuda_to_bf16` round FP32 to raw unsigned shorts. The corresponding `from` functions expand to FP32. The `pack` functions combine two floats into a 32-bit pair, first input in the low half. |
 | Packed FP16 | `cf_cuda_sub_f16x2(a, b)` and `cf_cuda_mul_f16x2(a, b)` subtract or multiply corresponding halves of two unsigned words. Each result rounds independently to binary16 using nearest-even. |

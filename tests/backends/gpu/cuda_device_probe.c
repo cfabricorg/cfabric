@@ -49,7 +49,7 @@ static int record_pair(void *stream, void *data) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6) return 1;
+    if (argc != 7) return 1;
     void *driver = dlopen("libcuda.so.1", RTLD_NOW);
     if (!driver) driver = dlopen("libcuda.so", RTLD_NOW);
     if (!driver) return 1;
@@ -127,6 +127,20 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 128; i++) {
         if (values[i] != weights[2*i] - weights[2*i+1]) {
             fprintf(stderr, "float pair mismatch at %u: %g\n", i, values[i]);
+            return 1;
+        }
+    }
+    CHECK(cf_cuda_unload(&k));
+    CHECK(load_kernel(&k, argv[6]));
+    args[0] = x;
+    args[1] = w;
+    CHECK(upload(device_args, args, sizeof(args)));
+    CHECK(cf_cuda_launch_device(&k, device_args, 0, 2, 64, stream));
+    CHECK(stream_sync(stream));
+    CHECK(download(values, x, sizeof(values)));
+    for (unsigned i = 0; i < 256; i++) {
+        if (values[i] != weights[i ^ 1]) {
+            fprintf(stderr, "pair store mismatch at %u: %g\n", i, values[i]);
             return 1;
         }
     }

@@ -6,6 +6,11 @@ import tempfile
 
 CF = Path(__file__).resolve().parents[3] / "cfabric"
 cases = {
+    "store_pair": ("""#include "cf_cuda.h"
+        void store(float *out, const float *in) {
+            unsigned i=__cf_tid()*2;
+            cf_cuda_store_f32x2(out+i, in[i+1], in[i]);
+        }""", ["st.global.v2.b32"]),
     "grid_slices": ("""#include "cf_cuda.h"
         void slices(unsigned *out) {
             unsigned y = cf_cuda_block_y(), z = cf_cuda_block_z();
@@ -333,7 +338,7 @@ def test_ptx():
             assert clamp.returncode == 0 and clamp.stdout.strip() == "result=642", (clamp.stdout, clamp.stderr)
             subprocess.run([probe, Path(temp) / "scale.ptx", Path(temp) / "mma_f16.ptx",
                             Path(temp) / "mma_bf16.ptx", Path(temp) / "float_pair.ptx",
-                            Path(temp) / "e2m1.ptx"], check=True, timeout=60)
+                            Path(temp) / "e2m1.ptx", Path(temp) / "store_pair.ptx"], check=True, timeout=60)
     print("PTX kernels passed:", len(paths), "(assembled)" if shutil.which("ptxas") else "(ptxas unavailable)")
 
 
