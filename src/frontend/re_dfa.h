@@ -257,9 +257,9 @@ typedef struct {
     uint64_t first[2], second[2];
     unsigned distance, branches, offset;
     unsigned char head[4], tail[4];
-    bool skip_middle, line_pairs, local, flanked;
+    bool skip_middle, line_pairs, local;
     uint8_t loop[128], last[256];
-    unsigned char low, high;
+    unsigned char flanks, low, high;
 } CfReShift;
 
 /* Find two byte pairs covering every possible start. Walk only the
@@ -377,27 +377,31 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
         }
     }
 
-    /* For class+ literal class+ one byte on either side suffices.
-     * All inner atoms must be the fixed key. Only the outer atoms
-     * may repeat, and neither may consume a record separator. */
+    /* For unanchored searches the first and last atoms need only
+     * occur once. Require every atom, a linear interior, no loops
+     * except at the ends, and no record separators. */
     len = out->key_len;
-    if (!unanchored || !len || r->atoms != len+2 || r->bytes[10]) return;
-    uint64_t last = UINT64_C(1) << (len+1);
-    if (literals != last-2 || seq.required != (last << 1)-1 ||
-        (r->follow[0] & ~UINT64_C(1)) != 2 || (r->follow[len+1] & ~last)) return;
-    for (unsigned i = 1; i <= len; i++)
+    if (!unanchored || !len || r->atoms <= len || r->atoms > len+2 || r->bytes[10]) return;
+    uint64_t last = UINT64_C(1) << (r->atoms-1);
+    if (seq.required != (last << 1)-1 || (r->follow[0] & ~UINT64_C(1)) != 2 ||
+        (r->follow[r->atoms-1] & ~last)) return;
+    for (unsigned i = 1; i+1 < r->atoms; i++)
         if (r->follow[i] != (UINT64_C(1) << (i+1))) return;
+    /* Only the outside atoms may be classes. The literal must
+     * account for every other atom in the sequence. */
+    unsigned left = !(literals & 1), right = !(literals & last);
+    if (r->atoms != len+left+right || literals != (((UINT64_C(1) << len)-1) << left)) return;
+    out->flanks = left | (right << 1);
     for (unsigned c = 0; c < 256; c++)
-        out->last[c] = (r->bytes[c] & 1) | ((r->bytes[c] & last) ? 2 : 0);
-    out->flanked = true;
-    /* A single ASCII interval on both sides permits an exact word
-     * test even when the separator occurs on almost every byte. */
+        out->last[c] = (left && (r->bytes[c] & 1) ? 1 : 0) |
+                       (right && (r->bytes[c] & last) ? 2 : 0);
+    /* One ASCII interval can test either or both sides at once. */
     out->high = 0;
     if (len != 1) return;
     unsigned lo = 0;
     while (lo < 128 && !out->last[lo]) lo++;
     unsigned end = lo;
-    while (end < 128 && out->last[end] == 3) end++;
+    while (end < 128 && out->last[end] == out->flanks) end++;
     if (end == lo) return;
     for (unsigned c = end; c < 256; c++)
         if (out->last[c]) return;
@@ -483,7 +487,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->skip_middle = false;
         shift->line_pairs = false;
         shift->local = false;
-        shift->flanked = false;
+        shift->flanks = 0;
         shift->starts = 0;
         shift->key_len = 0;
         shift->pairs = 0;

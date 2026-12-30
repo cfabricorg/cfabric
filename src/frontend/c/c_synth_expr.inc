@@ -3260,7 +3260,11 @@ static ExprVal synth_flanked_mask(uint32_t line) {
         uint16_t byte = ty_is_float(x.type) ? coerce_wire(x.wire, x.type, make_type(TY_U8)) : x.wire;
         keys[i] = emit_node(OP_VSPLAT, vec, VEC_I8x16, byte, WIRE_NONE, WIRE_NONE, 0);
     }
-    expect_tok(TOK_RPAREN, "')' after separator, base and span");
+    expect_tok(TOK_COMMA, "',' before left exclusion mask");
+    ExprVal skip_left = synth_assign();
+    expect_tok(TOK_COMMA, "',' before right exclusion mask");
+    ExprVal skip_right = synth_assign();
+    expect_tok(TOK_RPAREN, "')' after flanked byte mask");
     for (unsigned i = 0; i < 4; i++) {
         uint16_t v = emit_node(OP_VLOAD, vec, VEC_I8x16, p.wire, WIRE_NONE, WIRE_NONE, i*16);
         eq[i] = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, v, keys[0], WIRE_NONE, 0);
@@ -3272,6 +3276,8 @@ static ExprVal synth_flanked_mask(uint32_t line) {
     uint16_t centers = synth_arm_byte_mask(eq, weights);
     uint16_t left = emit_node(OP_SHL_IMM, FLAG_PURE, 1, classes, WIRE_NONE, WIRE_NONE, 0);
     uint16_t right = emit_node(OP_LSR_IMM, FLAG_PURE, 1, classes, WIRE_NONE, WIRE_NONE, 0);
+    left = emit_node(OP_OR, FLAG_PURE, 0, left, coerce_wire(skip_left.wire, skip_left.type, make_type(TY_U64)), WIRE_NONE, 0);
+    right = emit_node(OP_OR, FLAG_PURE, 0, right, coerce_wire(skip_right.wire, skip_right.type, make_type(TY_U64)), WIRE_NONE, 0);
     uint16_t both = emit_node(OP_AND, FLAG_PURE, 0, left, right, WIRE_NONE, 0);
     return (ExprVal){emit_node(OP_AND, FLAG_PURE, 0, both, centers, WIRE_NONE, 0), make_type(TY_U64)};
 }

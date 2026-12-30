@@ -1217,18 +1217,22 @@ static int dense_separator(const char *p, const char *end, unsigned char key) {
 static V count_flanked(CfReShift *plan, const char *p, const char *end, Collector *out) {
     const char *base = p;
     size_t len = plan->key_len;
+    size_t left = plan->flanks & 1, right = plan->flanks >> 1;
+    size_t overlap = left+right;
+    /* A missing flank accepts every lane, including the boundary. */
+    uint64_t ignore_left = left-1, ignore_right = right-1;
     V hits = 0;
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
     if (plan->high) {
         unsigned key = plan->key[0], low = plan->low, span = plan->high-low;
-        /* The outer two lanes provide context. Overlap them with
+        /* The outer lanes provide context. Overlap them with
          * the next window so each possible center is tested once. */
         while (end-p >= 64) {
-            uint64_t mask = __builtin_cf_flanked_mask64(p, key, low, span);
+            uint64_t mask = __builtin_cf_flanked_mask64(p, key, low, span, ignore_left, ignore_right);
             if (mask) {
                 hits++;
-                p = finish_match(out, base, p+__builtin_ctzll(mask)+2, end);
-            } else p += 62;
+                p = finish_match(out, base, p+__builtin_ctzll(mask)+1+right, end);
+            } else p += 64-overlap;
         }
     }
 ) "#else\n" MPL_C(
@@ -1241,27 +1245,27 @@ static V count_flanked(CfReShift *plan, const char *p, const char *end, Collecto
             uint64_t x;
             memcpy(&x, p, 8);
             /* Mask before adding so no carry can cross byte lanes.
-             * The two outside bytes supply context for six centers. */
+             * Outside bytes supply context for the tested centers. */
             uint64_t a = x & low, z = x ^ key;
             uint64_t in = (a+lower) & ~(a+upper) & ~x;
             uint64_t eq = ~(((z & low) + low) | z | low);
-            uint64_t mask = (in << 8) & eq & (in >> 8);
+            uint64_t mask = ((in << 8) | ignore_left) & eq & ((in >> 8) | ignore_right);
             if (mask) {
                 hits++;
-                p = finish_match(out, base, p+(__builtin_ctzll(mask) >> 3)+2, end);
-            } else p += 6;
+                p = finish_match(out, base, p+(__builtin_ctzll(mask) >> 3)+1+right, end);
+            } else p += 8-overlap;
         }
     }
 ) "#endif\n" MPL_C(
-    while ((size_t)(end-p) >= len+2) {
-        const char *hit = len == 1 ? memchr(p+1, plan->key[0], end-p-2) :
-            find_probed(p+1, end-p-2, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
+    while ((size_t)(end-p) >= len+overlap) {
+        const char *hit = len == 1 ? memchr(p+left, plan->key[0], end-p-overlap) :
+            find_probed(p+left, end-p-overlap, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
         if (!hit) break;
-        if ((plan->last[(unsigned char)hit[-1]] & 1) &&
-            (plan->last[(unsigned char)hit[len]] & 2)) {
+        if ((!left || (plan->last[(unsigned char)hit[-1]] & 1)) &&
+            (!right || (plan->last[(unsigned char)hit[len]] & 2))) {
             hits++;
-            p = finish_match(out, base, hit+len+1, end);
-        } else p = hit;
+            p = finish_match(out, base, hit+len+right, end);
+        } else p = hit+(1-left);
     }
     return hits;
 }
@@ -1330,7 +1334,7 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
         return count_literal(p, end, lit->text, lit->len, lit->probe_a, lit->probe_b, out);
     }
     CfReDfa *d = cache->d;
-    if (!invert && !cache->literal && shift->flanked)
+    if (!invert && !cache->literal && shift->flanks)
         return count_flanked(shift, p, end, out);
     if (MPL_WORD_SEARCH && !invert && !cache->literal && shift->line_pairs)
         return count_line_pairs(d, shift, p, end, out);
