@@ -6478,7 +6478,23 @@ final class Settings: NSWindowController {
 let settings = Settings(count: 12)
 print(settings.count, settings.window == nil)
 """
+    staticbool = r"""
+@MainActor
+enum Prompt {
+    private static var presenting = false
+    static var enabled: Bool = true
+    static func begin() -> Bool {
+        guard !presenting else { return false }
+        presenting = true
+        return enabled
+    }
+}
+print(Prompt.begin(), Prompt.begin())
+Prompt.enabled = false
+print(Prompt.enabled)
+"""
     cases = [
+        ("staticbool", staticbool, "true false\nfalse\n"),
         ("controller", controller, "12 true\n"),
         ("rectcheck", rectcheck, "true true true\n"),
         ("button", button, "true false 1\nfalse true 2\n"),

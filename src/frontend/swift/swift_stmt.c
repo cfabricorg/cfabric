@@ -3191,6 +3191,15 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
     }
     SwStaticLet *shared = !receiver && p->static_owner && tok.kind == SW_ID ?
         sw_static_let(p, p->static_owner, tok.text) : NULL;
+    if (!receiver && !shared && tok.kind == SW_ID && p->lex.t.kind == SW_ID) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+            sw_next(&look);
+            int owner = sw_named_type(p, tok.text);
+            if (owner >= 0 && look.t.kind == SW_ID) shared = sw_static_let(p, owner, look.t.text);
+        }
+    }
     if (tok.kind == SW_ID && sw_assignment_ahead(&p->lex,
             (shared && shared->mutable_storage) || subscript_setter || observed_path || typed_array || (!receiver && sw_find_var(p, "self")))) {
         int saw_field = 0, saw_bang = 0;

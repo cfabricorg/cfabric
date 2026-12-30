@@ -3622,9 +3622,9 @@ SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
         sw_die(line, "access to '%s' requires main actor isolation", item->name);
     if (item->task_local) return sw_task_value(p, item, 0, line);
     if (item->mutable_storage) {
-        SwVal value = {.type = item->type, .n = 2, .lv_mem = !item->private_set || p->static_owner == item->owner,
+        SwVal value = {.type = item->type, .n = sw_type_nvals(p, item->type), .lv_mem = !item->private_set || p->static_owner == item->owner,
                        .lv_base = sw_glob_addr(item->offset)};
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < value.n; i++)
             value.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), value.lv_base, WIRE_NONE, WIRE_NONE, i * 8);
         return value;
     }
