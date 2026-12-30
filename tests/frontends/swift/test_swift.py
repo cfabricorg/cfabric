@@ -1406,6 +1406,24 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    signal = """final class Signal: Sendable { let value = 42 }
+@MainActor final class Driver {
+    nonisolated let signal: Signal
+    var count = 0
+    init(_ signal: Signal) { self.signal = signal }
+}
+func value(_ driver: Driver) -> Int { driver.signal.value }
+let d = Driver(Signal())
+print(value(d))
+"""
+    r = compiler("--lang=swift", "-e", signal)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    for bad in [signal.replace(": Sendable", ""), signal.replace("nonisolated let", "nonisolated var")]:
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and "Sendable" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", signal.replace("driver.signal.value", "driver.count"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
+
     callback = """final class Driver {
     @MainActor func fire(_ value: Int) -> Int { value + 1 }
 }

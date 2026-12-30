@@ -5722,6 +5722,11 @@ void sw_resolve_reference_fields(SwiftParser *p) {
             cd->objc_class_off = sw_global_alloc(p, slot, cd->url_protocol ? 16 : 8, 8, (CType){.base = TY_I64});
         }
         for (int j = 0; j < cd->nfields; j++) {
+            if (cd->fields[j].nonisolated) {
+                SwProtocol *sendable = sw_protocol_find(p, "Sendable");
+                if (!sendable || !sw_type_conforms(p, cd->fields[j].type, (int)(sendable - p->protocols)))
+                    sw_die(cd->deferred_fields[j].t.line, "nonisolated field '%s' must be Sendable", cd->fields[j].name);
+            }
             if (cd->fields[j].is_weak) {
                 int type = cd->fields[j].type;
                 int inner = sw_is_optional(p, type) ? p->types[type].inner : -1;
@@ -6077,8 +6082,10 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated")) {
         sw_next(&p->lex);
         sw_access_modifier(p);
-        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static"))
-            sw_die(p->lex.line, "only nonisolated static members are supported on @MainActor classes");
+        if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "let")))
+            sw_die(p->lex.line, "nonisolated requires a static member or immutable Sendable field");
+        if (!strcmp(p->lex.t.text, "let") && !sw_protocol_find(p, "Sendable"))
+            sw_new_protocol(p, "Sendable", p->lex.line);
         *isolated = 0;
     }
     return setter;
@@ -6280,6 +6287,7 @@ void sw_class_def(SwiftParser *p) {
             cd->fields[fi].type = ftype;
             cd->fields[fi].is_let = is_let;
             cd->fields[fi].is_weak = weak;
+            cd->fields[fi].nonisolated = cd->main_actor && !isolated;
             if (!is_let && sw_is_optional(p, ftype)) cd->default_mask |= UINT64_C(1) << fi;
             cd->fields[fi].private_set = setter == SW_SET_PRIVATE;
             if (setter == SW_SET_FILE) cd->fields[fi].setter_file = sw_source_file(fline);

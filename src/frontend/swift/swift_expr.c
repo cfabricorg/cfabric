@@ -1345,7 +1345,7 @@ static SwVal sw_read_class_storage(SwiftParser *p, SwClass *cd, int fi, uint16_t
 
 
 SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line) {
-    sw_check_class_isolation(p, cd, line);
+    if (!cd->fields[fi].nonisolated) sw_check_class_isolation(p, cd, line);
     return sw_read_class_storage(p, cd, fi, ptr, line);
 }
 
