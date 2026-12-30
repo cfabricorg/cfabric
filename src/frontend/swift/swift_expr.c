@@ -613,6 +613,8 @@ static SwVal sw_static_init_value(SwiftParser *p, SwStaticLet *item, int line) {
 
 static SwVal sw_format_uuid(SwiftParser *p, SwVal uuid, int lower, int persistent, int line);
 
+static int sw_init_matches(SwLexer lex, SwInitializer *init, uint64_t *mask);
+
 static SwVal sw_construct_struct(SwiftParser *p, SwStruct *sd, int line) {
     if (sd->main_actor && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "constructing '%s' requires main actor isolation", sd->name);
@@ -642,7 +644,10 @@ static SwVal sw_construct_struct(SwiftParser *p, SwStruct *sd, int line) {
     }
     if (sd->option_set && sw_accept_sym(p, ")"))
         return sw_option_value(p, sd->type_id, sw_const(0), line);
-    if (sd->initializers) return sw_explicit_init(p, sd->type_id, 0, line);
+    /* Extension initializers preserve the synthesized memberwise initializer. */
+    for (SwInitializer *it = sd->initializers; it; it = it->next)
+        if (!it->in_extension || sw_init_matches(p->lex, it, NULL))
+            return sw_explicit_init(p, sd->type_id, 0, line);
     SwVal init;
     memset(&init, 0, sizeof(init));
     init.type = sd->type_id;

@@ -276,7 +276,7 @@ typedef struct SwInitializer {
     SwSave signature, body;
     int nparams, flat;
     uint64_t indirect;
-    int throwing, failable, error_type, main_actor;
+    int throwing, failable, error_type, main_actor, in_extension;
     char labels[SW_MAX_STRUCT_FIELDS][48];
     char names[SW_MAX_STRUCT_FIELDS][48];
     int types[SW_MAX_STRUCT_FIELDS];

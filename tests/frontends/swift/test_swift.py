@@ -14528,6 +14528,23 @@ print(Chat(index: 8).index)
 
 
 def check_explicit_initializers():
+    frameext = r"""
+struct Frame {
+    let width: Int
+}
+extension Frame {
+    @MainActor init(renderView value: Int) { self.width = value + 1 }
+}
+extension Frame {
+    init(screen value: Int) { self.width = value + 2 }
+}
+func make() -> Frame { Frame(width: 4) }
+print(Frame(renderView: 41).width, Frame(screen: 4).width, make().width)
+"""
+    r = compiler("--lang=swift", "-e", frameext)
+    assert r.returncode == 0 and r.stdout == "42 6 4\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", frameext.replace("Frame(width: 4)", "Frame(renderView: 4)"))
+    assert r.returncode != 0 and "outside the main actor" in r.stderr, r.stderr
     r = compiler("--lang=swift", "-e", """struct Chat {
     var changes = 0
     var names: [String] {

@@ -1496,7 +1496,7 @@ static int sw_main_actor_init(SwiftParser *p) {
     return 1;
 }
 
-static void sw_declare_initializer(SwiftParser *p, SwInitializer **tail, int line) {
+static SwInitializer *sw_declare_initializer(SwiftParser *p, SwInitializer **tail, int line) {
     SwInitializer *init = sw_append_initializer(p, tail);
     init->main_actor = sw_main_actor_init(p);
     if (sw_is_struct(p, p->type_scope) && p->structs[p->types[p->type_scope].ref].main_actor)
@@ -1511,6 +1511,7 @@ static void sw_declare_initializer(SwiftParser *p, SwInitializer **tail, int lin
         sw_next(&p->lex);
     sw_skip_block(p);
     (void)sw_accept_sym(p, ";");
+    return init;
 }
 
 static int sw_nested_class(SwiftParser *p, int declare) {
@@ -6195,6 +6196,12 @@ static void sw_declare_extension(SwiftParser *p, int index) {
             sw_access_modifier(p);
             if (sw_nested_class(p, 1)) continue;
             if (sw_value_static(p, sd->type_id, sd->name, sd->main_actor, 1)) continue;
+            SwLexer before_init = p->lex;
+            if ((p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) || sw_main_actor_init(p)) {
+                p->lex = before_init;
+                sw_declare_initializer(p, &sd->initializers, p->lex.t.line)->in_extension = 1;
+                continue;
+            }
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var")) {
                 sw_next(&p->lex);
                 SwToken name = p->lex.t;
@@ -9792,7 +9799,6 @@ void sw_struct_functions(SwiftParser *p) {
             sw_next(&p->lex);
     }
     int field_index = 0;
-    SwInitializer *init = sd->initializers;
     p->type_scope = sd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
@@ -9815,7 +9821,12 @@ void sw_struct_functions(SwiftParser *p) {
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
         if ((p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) || sw_main_actor_init(p)) {
-            init = sw_emit_initializer(p, init, sd->name, sd->type_id);
+            /* Each extension starts a fresh pass over this type. */
+            SwLexer signature = p->lex;
+            sw_next(&signature);
+            SwInitializer *init = sd->initializers;
+            while (init && init->signature.pos != signature.pos) init = init->next;
+            sw_emit_initializer(p, init, sd->name, sd->type_id);
             continue;
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
