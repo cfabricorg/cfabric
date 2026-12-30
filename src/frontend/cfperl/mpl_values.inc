@@ -1491,9 +1491,14 @@ static int parallel_lines(V limit, int fd, int probe,
 ) "#endif\n" MPL_C(
     int n = requested > 32 ? 32 : (int)requested;
     if (n > st.st_size / 1048576) n = st.st_size / 1048576;
-    /* Larger output ranges amortize ordered handoffs. Counting needs
-     * only an input block and benefits from a smaller working set. */
+    /* Larger output ranges amortize ordered handoffs. */
     size_t width = out ? 1048576 : 524288;
+) "#ifdef __APPLE__\n" MPL_C(
+    /* Amortize buffered reads on large files, retaining at least
+     * four count ranges per worker for dynamic load balancing. */
+    if (!out && map == MAP_FAILED && st.st_size >= (int64_t)n * 4194304)
+        width = 1048576;
+) "#endif\n" MPL_C(
     RangeScan job = {fd, invert, n, st.st_size, width, scan, ctx, out, n * width, map};
     RangeWorker *workers = calloc(n, sizeof(RangeWorker));
     if (!workers) exit(1);

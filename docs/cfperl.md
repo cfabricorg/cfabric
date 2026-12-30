@@ -315,7 +315,9 @@ Linux workers share a read-only mapping by default. On macOS, each worker
 uses `pread` with its own buffer. Set `CFPERL_MMAP=1` to request mapping
 or `CFPERL_MMAP=0` to force buffered reads on either system. Failed mappings
 fall back to `pread`. Truncating a mapped file can cause SIGBUS.
-For counts, each worker claims another 512 KiB range as soon as it finishes.
+For counts, each worker claims another range as soon as it finishes.
+Ranges are 512 KiB by default. Buffered macOS counts use 1 MiB when
+there are at least 4 MiB per worker.
 For ordered printing, each of N workers reads every Nth 1 MiB range.
 Boundaries advance through the next newline, so even a record spanning
 several ranges belongs to one worker. For numbered matches, each worker

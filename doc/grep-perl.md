@@ -457,7 +457,8 @@ buffered reads. A failed mapping falls back to buffered reads.
 For printing with three workers the assignments are `0,3,6…`, `1,4,7…` and
 `2,5,8…`. The file needs to remain stable during the scan.
 
-Counting uses 512 KiB ranges. After its first range, each worker takes
+Counting uses 512 KiB ranges. Buffered macOS scans double that size
+when the file has at least 4 MiB per worker. After its first range, each worker takes
 the next unclaimed range with one relaxed atomic addition. This balances
 uneven match costs and different core speeds. Workers keep local counts and combine them
 at join, avoiding an atomic update per match. Printing uses 1 MiB ranges
