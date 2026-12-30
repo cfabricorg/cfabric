@@ -5875,6 +5875,14 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         return type;
     }
     if (cd && fi == SW_MAX_CLASS_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
+    if (cd && type >= 0 && (p->types[type].kind == SW_T_CALLBACK || p->types[type].kind == SW_T_MAIN_CALLBACK) &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+        cd->field_core[fi] = g_cf.core_count++;
+        cd->default_mask |= UINT64_C(1) << fi;
+        sw_skip_block(p);
+        return type;
+    }
     if (cd && type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_DICT) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
         SwLexer look = p->lex;
@@ -7328,7 +7336,10 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
     if (expression) {
         SwCleanup scope;
         sw_cleanup_begin(p, &scope);
-        SwVal value = sw_typed_expr(p, ret_type);
+        int closure = ret_type >= 0 && (p->types[ret_type].kind == SW_T_CALLBACK ||
+                      p->types[ret_type].kind == SW_T_MAIN_CALLBACK) &&
+                      p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{");
+        SwVal value = closure ? sw_return_closure(p, ret_type, line) : sw_typed_expr(p, ret_type);
         sw_emit_return(p, 1, value, line);
         sw_cleanup_end(p, &scope, line);
     } else if (initializer && sw_is_enum(p, owner)) {

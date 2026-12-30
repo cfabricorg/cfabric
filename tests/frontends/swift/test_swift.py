@@ -4972,6 +4972,19 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
             assert output.splitlines() == ["NSFont", "true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
+        clock = r"""
+import Foundation
+final class Clock {
+    var now: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    var adjust: (Int) -> Int = { n in n + 2 }
+    func active() -> Bool { now() > 0 }
+}
+let timer = Clock()
+print(timer.active(), timer.adjust(3))
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", clock)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=15) == "true 5\n"
         action = r"""
 import Foundation
 final class Target: NSObject {
