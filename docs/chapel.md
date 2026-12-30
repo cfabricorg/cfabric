@@ -2165,7 +2165,10 @@ For automatic CUDA selection, compile the ordinary vector projection once.
 
 For a single contiguous row dot product, `auto` assigns one thread per
 output up to 16 FP32 weights or 32 BF16/FP16 weights, then uses a warp.
-These are Thor heuristics. A literal bound such as `-sfixedCols=8` selects
+At 16,384 or more rows the thread range extends to 48 columns, except
+for FP32 width 32. This heuristic comes from the Thor autotuning samples.
+Existing tuning profiles retain their original tie-break for replay.
+A literal bound outside the crossover range such as `-sfixedCols=8` selects
 the schedule at compile time. With a scalar argument as the bound, the
 same kernel chooses once per launch before its grid-stride loop. The
 choice changes FP32 summation order. For 128-thread blocks, launch

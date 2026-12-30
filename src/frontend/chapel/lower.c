@@ -1559,8 +1559,10 @@ static void grid_loop(Parser *p, Stmt *loop) {
     int cutoff = 0;
     Expr *bound = warp_store && schedule == CH_SCHEDULE_AUTO ? cuda_row_bound(loop, &cutoff) : NULL;
     if (bound && bound->kind == LITERAL) {
-        if (strtoll(bound->token.text, NULL, 10) <= cutoff) warp_store = NULL;
-        bound = NULL;
+        int64_t cols = strtoll(bound->token.text, NULL, 10);
+        if (cols <= cutoff) warp_store = NULL;
+        /* Only the crossover range needs the runtime row count. */
+        if (!warp_store || cols > 48 || cols == 32) bound = NULL;
     }
     if (warp_store) {
         emit(p, "long long ch_lane = 0, ch_width = 1;\n"
@@ -1568,7 +1570,17 @@ static void grid_loop(Parser *p, Stmt *loop) {
         if (bound) {
             emit(p, " && ");
             expr(p, bound);
-            emit(p, " > %d", cutoff);
+            /* On Thor, many independent short rows hide latency better
+             * than a warp reduction. Keep aligned FP32 width 32 on warps. */
+            emit(p, " > %d && (ch_end < 16384 || ", cutoff);
+            expr(p, bound);
+            emit(p, " > 48");
+            if (cutoff == 16) {
+                emit(p, " || ");
+                expr(p, bound);
+                emit(p, " == 32");
+            }
+            emit(p, ")");
         }
         emit(p, ") {\nch_width = 32; ch_lane = cf_cuda_lane();\n"
                 "ch_step >>= 5; v%d >>= 5;\n}\n", iv);

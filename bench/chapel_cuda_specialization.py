@@ -163,7 +163,7 @@ def main():
                 kernels = {s: compile_ptx(Path(d)/f'{s}.ptx', SOURCE, *flags, '--gpu-schedule=' + s)
                            for s in schedules}
                 for cols in args.cols:
-                    lanes = LANES[auto_schedule(cols, fmt)]
+                    lanes = LANES[auto_schedule(cols, fmt, args.rows)]
                     if args.autotune:
                         plan = compile_projection(args.rows, cols, weights=fmt, repeats=args.repeats,
                                                   cache_dir=args.cache_dir or Path(d)/'tuning')

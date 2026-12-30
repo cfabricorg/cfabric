@@ -520,8 +520,10 @@ def _measurements(profiles, key, kernels, names, measure, retune, profile_out, p
     return _TimingProfile(path, key, samples), cached
 
 
-def auto_schedule(cols, weights):
-    """Match the compiler's --gpu-schedule=auto cutoff for project.chpl."""
+def auto_schedule(cols, weights, rows=0):
+    """Match auto launches. Omit rows for the original profile tie-break."""
+    if rows >= 16384 and cols <= 48 and not (cols == 32 and weights == 'FP32'):
+        return 'thread'
     return 'thread' if cols <= (16 if weights == 'FP32' else 32) else 'warp'
 
 

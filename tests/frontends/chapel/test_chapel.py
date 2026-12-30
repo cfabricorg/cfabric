@@ -2125,7 +2125,10 @@ class Chapel(unittest.TestCase):
                 auto = run(*fixed, "--gpu-schedule=auto", src)
                 self.assertEqual(auto.returncode, 0, auto.stderr)
                 forced = "thread" if n <= limit else "warp"
-                self.assertEqual(auto.stdout, run(*fixed, "--gpu-schedule=" + forced, src).stdout)
+                if n <= limit:
+                    self.assertEqual(auto.stdout, run(*fixed, "--gpu-schedule=" + forced, src).stdout)
+                else:
+                    self.assertIn("16384", auto.stdout)
                 self.assertEqual("shfl.sync" in auto.stdout, n > limit)
             self.assertEqual(run(*flags, src).stdout, run(*flags, "--gpu-schedule=warp", src).stdout)
             for width in ("int(32)", "int(64)"):
