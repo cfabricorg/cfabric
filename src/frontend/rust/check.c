@@ -6454,6 +6454,17 @@ static const char *rs_trace_copy(char *buf, size_t cap,
     return buf;
 }
 
+static void rs_trace_field_event(const RsModule *mod, const char *field, size_t flen,
+                                 RsTypeKind ty, int sid, const char *decision,
+                                 const char *detail) {
+    char fb[256], rb[256];
+    memset(fb, 0, sizeof(fb));
+    memset(rb, 0, sizeof(rb));
+    rs_trace_copy(fb, sizeof(fb), field, flen);
+    rs_trace_type_desc(mod, ty, sid, rb, sizeof(rb));
+    cf_driver_trace_resolution("rust", "field", "lookup", fb, rb, decision, detail);
+}
+
 static bool rs_receiver_has_atomic_pointee(const RsModule *mod, const RsExpr *recv) {
     if (!recv || recv->type != RS_TY_PTR || recv->struct_id < 0 ||
         (size_t)recv->struct_id >= mod->ptr_count)
@@ -9794,6 +9805,19 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->elem_struct_id = -1;
             break;
         }
+        char trace_field_name[256], trace_field_recv[256];
+        memset(trace_field_name, 0, sizeof(trace_field_name));
+        memset(trace_field_recv, 0, sizeof(trace_field_recv));
+        rs_trace_copy(trace_field_name, sizeof(trace_field_name),
+                      e->u.field.name, e->u.field.name_len);
+        rs_trace_type_desc(ctx->mod, base_kind, sid, trace_field_recv,
+                           sizeof(trace_field_recv));
+        bool trace_field = cf_driver_trace_resolution_enabled(
+            trace_field_name, trace_field_recv, NULL);
+        if (trace_field)
+            cf_driver_trace_resolution("rust", "field", "lookup",
+                                       trace_field_name, trace_field_recv,
+                                       "start", "");
         if (sid >= 0 && (size_t)sid < ctx->mod->struct_count &&
             ctx->mod->structs[sid].is_union && !ctx->unsafe_context)
             rs_check_error_at(e->span.line, e->span.col, "union read requires unsafe block");
@@ -9801,6 +9825,20 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
         for (int _fdepth = 0; _fdepth < 8; _fdepth++) {
             int _sid_before = sid;
             fid = find_field(ctx->mod, sid, e->u.field.name, e->u.field.name_len);
+            if (trace_field) {
+                char fd[256];
+                if (fid >= 0) {
+                    snprintf(fd, sizeof(fd), "field_index=%d", fid);
+                    rs_trace_field_event(ctx->mod, e->u.field.name,
+                                         e->u.field.name_len, RS_TY_STRUCT, sid,
+                                         "found", fd);
+                } else {
+                    snprintf(fd, sizeof(fd), "struct_id=%d", sid);
+                    rs_trace_field_event(ctx->mod, e->u.field.name,
+                                         e->u.field.name_len, RS_TY_STRUCT, sid,
+                                         "missing-field", fd);
+                }
+            }
             if (fid >= 0) break;
         if (fid < 0 && sid >= 0 && (size_t)sid < ctx->mod->struct_count) {
             const RsStructDef *bsd = &ctx->mod->structs[sid];
@@ -9819,12 +9857,39 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 bsd->fields[0].elem_struct_id >= 0)
                 dsid = bsd->fields[0].elem_struct_id;
             if (dsid >= 0 && (size_t)dsid < ctx->mod->struct_count) {
+                if (trace_field) {
+                    char idb[256], dd[384];
+                    rs_trace_type_desc(ctx->mod, RS_TY_STRUCT, dsid,
+                                       idb, sizeof(idb));
+                    snprintf(dd, sizeof(dd), "inner=%.200s", idb);
+                    rs_trace_field_event(ctx->mod, e->u.field.name,
+                                         e->u.field.name_len, RS_TY_STRUCT, sid,
+                                         "unwrap-smartptr", dd);
+                }
                 int dfid = find_field(ctx->mod, dsid, e->u.field.name,
                                       e->u.field.name_len);
-                if (dfid >= 0) {
-                    sid = dsid;
-                    fid = dfid;
+                sid = dsid;
+                fid = dfid;
+            }
+        }
+        if (fid < 0 && sid >= 0 && (size_t)sid < ctx->mod->struct_count) {
+            const RsStructDef *wsd = &ctx->mod->structs[sid];
+            if (wsd->field_count == 1 &&
+                wsd->fields[0].type == RS_TY_STRUCT &&
+                wsd->fields[0].struct_id >= 0 &&
+                RS_STR_EQ(wsd->fields[0].name, wsd->fields[0].name_len, "value")) {
+                if (trace_field) {
+                    char idb[256], dd[384];
+                    rs_trace_type_desc(ctx->mod, RS_TY_STRUCT,
+                                       wsd->fields[0].struct_id, idb, sizeof(idb));
+                    snprintf(dd, sizeof(dd), "field=value inner=%.180s inner_sid=%d",
+                             idb, wsd->fields[0].struct_id);
+                    rs_trace_field_event(ctx->mod, e->u.field.name,
+                                         e->u.field.name_len, RS_TY_STRUCT, sid,
+                                         "unwrap-wrapper", dd);
                 }
+                sid = wsd->fields[0].struct_id;
+                fid = -1;
             }
         }
         if (fid < 0 && sid >= 0 && (size_t)sid < ctx->mod->struct_count) {
@@ -9846,6 +9911,15 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 int dsid = gsd->template_arg_sids[gta];
                 if (dt == RS_TY_STRUCT && dsid >= 0 &&
                     (size_t)dsid < ctx->mod->struct_count) {
+                    if (trace_field) {
+                        char idb[256], dd[384];
+                        rs_trace_type_desc(ctx->mod, RS_TY_STRUCT, dsid,
+                                           idb, sizeof(idb));
+                        snprintf(dd, sizeof(dd), "inner=%.200s", idb);
+                        rs_trace_field_event(ctx->mod, e->u.field.name,
+                                             e->u.field.name_len, RS_TY_STRUCT, sid,
+                                             "unwrap-guard", dd);
+                    }
                     RsExpr *dcall = rs_new_expr(&ctx->mod->arena,
                                                 RS_EXPR_METHOD_CALL, e->span);
                     dcall->u.method_call.receiver = e->u.field.base;
@@ -9887,10 +9961,34 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 dm[cpl9 + 1] = '_';
                 memcpy(dm + cpl9 + 2, sfx9, sfl9);
                 const RsFn *cand9 = find_fn(ctx->mod, dm, cpl9 + 2 + sfl9);
+                if (!cand9) cand9 = find_fn_incl_generic(ctx->mod, dm, cpl9 + 2 + sfl9);
+                if (!cand9) {
+                    const char *tr9 = di9 == 0 ? "DerefMut" : "Deref";
+                    const char *mn9 = di9 == 0 ? "deref_mut" : "deref";
+                    cand9 = find_trait_impl_method(ctx->mod, dn, dl,
+                                                   tr9, strlen(tr9),
+                                                   mn9, strlen(mn9), 1);
+                }
                 if (cand9 && cand9->param_count >= 1) {
                     dfn = cand9;
                     dname9 = k_deref_name9[di9];
                     dnl9 = strlen(dname9);
+                    if (trace_field) {
+                        char dd[384];
+                        snprintf(dd, sizeof(dd), "method=%.*s receiver=%.*s",
+                                 (int)strlen(dname9), dname9,
+                                 (int)(dl < 180 ? dl : 180), dn);
+                        rs_trace_field_event(ctx->mod, e->u.field.name,
+                                             e->u.field.name_len, RS_TY_STRUCT,
+                                             sid, "deref-candidate-found", dd);
+                    }
+                } else if (trace_field) {
+                    char dd[384];
+                    snprintf(dd, sizeof(dd), "method=%.*s receiver=%.*s",
+                             (int)sfl9, sfx9, (int)(dl < 180 ? dl : 180), dn);
+                    rs_trace_field_event(ctx->mod, e->u.field.name,
+                                         e->u.field.name_len, RS_TY_STRUCT, sid,
+                                         "deref-candidate-miss", dd);
                 }
             }
             if (dfn && dfn->param_count >= 1) {
@@ -9907,6 +10005,17 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                     int dfid = find_field(ctx->mod, dsid, e->u.field.name,
                                           e->u.field.name_len);
                     if (dfid >= 0) {
+                        if (trace_field) {
+                            char idb[256], dd[384];
+                            rs_trace_type_desc(ctx->mod, RS_TY_STRUCT, dsid,
+                                               idb, sizeof(idb));
+                            snprintf(dd, sizeof(dd), "method=%.*s inner=%.200s field_index=%d",
+                                     (int)dnl9, dname9, idb, dfid);
+                            rs_trace_field_event(ctx->mod, e->u.field.name,
+                                                 e->u.field.name_len,
+                                                 RS_TY_STRUCT, sid,
+                                                 "deref-resolved", dd);
+                        }
                         RsExpr *dcall = rs_new_expr(&ctx->mod->arena,
                                                     RS_EXPR_METHOD_CALL, e->span);
                         dcall->u.method_call.receiver = e->u.field.base;
@@ -9930,11 +10039,25 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (fid < 0) {
             const RsStructDef *sd = (sid >= 0 && (size_t)sid < ctx->mod->struct_count)
                                         ? &ctx->mod->structs[sid] : NULL;
+            if (trace_field) {
+                char dd[256];
+                snprintf(dd, sizeof(dd), "struct_id=%d reason=no-field-after-autoderef", sid);
+                rs_trace_field_event(ctx->mod, e->u.field.name,
+                                     e->u.field.name_len, RS_TY_STRUCT, sid,
+                                     "failure", dd);
+            }
             rs_check_error_at(e->span.line, e->span.col,
                                    "struct '%.*s' has no field '%.*s'",
                                    sd ? (int)sd->name_len : 0, sd ? sd->name : "",
                                    (int)e->u.field.name_len, e->u.field.name);
             break;
+        }
+        if (trace_field) {
+            char dd[256];
+            snprintf(dd, sizeof(dd), "struct_id=%d field_index=%d", sid, fid);
+            rs_trace_field_event(ctx->mod, e->u.field.name,
+                                 e->u.field.name_len, RS_TY_STRUCT, sid,
+                                 "success", dd);
         }
         e->u.field.index = fid;
         const RsStructField *sf = &ctx->mod->structs[sid].fields[fid];

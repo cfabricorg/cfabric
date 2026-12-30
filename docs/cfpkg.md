@@ -12,7 +12,8 @@ For a short guided tour, see
 development diagnostics, shared `--check-only`/`--stop-after` options, JSONL
 diagnostics, shared `--check-only`/`--stop-after` options, Rust multi-error
 recovery, filtering, trace/probe hooks, and provider extension guidance, see
-[`frontend-development.md`](frontend-development.md). The cfpkg regression
+[`frontend-development.md`](frontend-development.md) and the practical
+[`frontend-debugging-cookbook.md`](frontend-debugging-cookbook.md). The cfpkg regression
 suite (`make test-cfpkg`) currently runs **112 cfpkg integration tests** plus
 the native build-graph and formatter suites. `cfpkg help <command>` (or
 `cfpkg <command> --help`) is the authoritative reference for live options.

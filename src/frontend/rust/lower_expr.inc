@@ -17104,23 +17104,43 @@ static Value expression(Lower *l, const RsExpr *e) {
     case RS_EXPR_FIELD: {
         Value base = expression(l, e->u.field.base);
         Type bt = base.type;
-        for (int depth = 0; depth < 8 && bt.kind == RS_TY_PTR &&
-                            bt.id >= 0 && (size_t)bt.id < l->mod->ptr_count; depth++) {
-            const RsPtrDef *pd = &l->mod->ptrs[bt.id];
-            if (pd->elem_type == RS_TY_STRUCT || pd->elem_type == RS_TY_ENUM) {
-                bt = type(pd->elem_type, pd->elem_struct_id);
+        char ltf_name[256], ltf_recv[256], ltf_det[384];
+        size_t ltf_n = e->u.field.name_len < sizeof(ltf_name) - 1
+                           ? e->u.field.name_len : sizeof(ltf_name) - 1;
+        memcpy(ltf_name, e->u.field.name, ltf_n);
+        ltf_name[ltf_n] = '\0';
+        lower_trace_type_desc(l->mod, bt, ltf_recv, sizeof(ltf_recv));
+        bool ltf = cf_driver_trace_resolution_enabled(ltf_name, ltf_recv, NULL);
+        if (ltf)
+            cf_driver_trace_resolution("rust", "field", "lower", ltf_name,
+                                       ltf_recv, "start", "");
+        for (int depth = 0; depth < 12; depth++) {
+            if (bt.kind == RS_TY_PTR && bt.id >= 0 &&
+                (size_t)bt.id < l->mod->ptr_count) {
+                const RsPtrDef *pd = &l->mod->ptrs[bt.id];
+                if (pd->elem_type == RS_TY_STRUCT || pd->elem_type == RS_TY_ENUM) {
+                    bt = type(pd->elem_type, pd->elem_struct_id);
+                    continue;
+                }
+                if (pd->elem_type == RS_TY_PTR) {
+                    base.w = load(scalar(RS_TY_PTR), base.w, 0);
+                    bt = type(RS_TY_PTR, pd->elem_struct_id);
+                    continue;
+                }
                 break;
             }
-            if (pd->elem_type == RS_TY_PTR) {
-                base.w = load(scalar(RS_TY_PTR), base.w, 0);
-                bt = type(RS_TY_PTR, pd->elem_struct_id);
-                continue;
-            }
-            break;
-        }
-        if (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
-            (size_t)bt.id < l->mod->struct_count) {
+            if (bt.kind != RS_TY_STRUCT || bt.id < 0 ||
+                (size_t)bt.id >= l->mod->struct_count)
+                break;
             const RsStructDef *bsd = &l->mod->structs[bt.id];
+            bool has_field = false;
+            for (size_t fz = 0; fz < bsd->field_count; fz++)
+                if (rs_slice_eq(bsd->fields[fz].name, bsd->fields[fz].name_len,
+                                e->u.field.name, e->u.field.name_len)) {
+                    has_field = true;
+                    break;
+                }
+            if (has_field) break;
             bool smart_ptr =
                 RS_STR_PREFIX(bsd->name, bsd->name_len, "Box") ||
                 RS_STR_PREFIX(bsd->name, bsd->name_len, "Arc") ||
@@ -17143,9 +17163,40 @@ static Value expression(Lower *l, const RsExpr *e) {
                 Wire inner = load(scalar(RS_TY_PTR), base.w, 0);
                 bt = type(inner_ty, inner_sid);
                 base = value(bt, inner);
+                if (ltf) {
+                    char ib[200];
+                    lower_trace_type_desc(l->mod, bt, ib, sizeof(ib));
+                    snprintf(ltf_det, sizeof(ltf_det), "inner=%.180s", ib);
+                    cf_driver_trace_resolution("rust", "field", "lower",
+                                               ltf_name, ltf_recv,
+                                               "unwrap-smartptr", ltf_det);
+                }
+                continue;
             }
+            if (bsd->field_count == 1 &&
+                bsd->fields[0].type == RS_TY_STRUCT &&
+                bsd->fields[0].struct_id >= 0 &&
+                RS_STR_EQ(bsd->fields[0].name, bsd->fields[0].name_len, "value")) {
+                bt = type(bsd->fields[0].type, bsd->fields[0].struct_id);
+                if (ltf) {
+                    char ib[200];
+                    lower_trace_type_desc(l->mod, bt, ib, sizeof(ib));
+                    snprintf(ltf_det, sizeof(ltf_det), "field=value inner=%.180s", ib);
+                    cf_driver_trace_resolution("rust", "field", "lower",
+                                               ltf_name, ltf_recv,
+                                               "unwrap-wrapper", ltf_det);
+                }
+                continue;
+            }
+            break;
         }
         if (!record(l, bt)) {
+            if (ltf) {
+                snprintf(ltf_det, sizeof(ltf_det), "reason=non-record receiver kind=%d id=%d",
+                         (int)bt.kind, bt.id);
+                cf_driver_trace_resolution("rust", "field", "lower", ltf_name,
+                                           ltf_recv, "failure", ltf_det);
+            }
             if (rs_type_is_unresolved(bt.kind) || bt.kind == RS_TY_VOID ||
                 bt.kind == RS_TY_DYN ||
                 (bt.kind == RS_TY_PTR && bt.id >= 0 &&
@@ -17158,6 +17209,14 @@ static Value expression(Lower *l, const RsExpr *e) {
                                    "field access on non-record value (kind=%d id=%d field=%.*s fn=%s)",
                                    (int)bt.kind, bt.id, (int)e->u.field.name_len,
                                    e->u.field.name, s_cur_fn ? s_cur_fn : "-");
+        }
+        if (ltf) {
+            char fb[200];
+            lower_trace_type_desc(l->mod, bt, fb, sizeof(fb));
+            snprintf(ltf_det, sizeof(ltf_det), "struct=%.180s struct_id=%d field_index=%u",
+                     fb, bt.id, e->u.field.index);
+            cf_driver_trace_resolution("rust", "field", "lower", ltf_name,
+                                       ltf_recv, "success", ltf_det);
         }
         return fetch(l, t, base.w, layout(l, bt).offsets[e->u.field.index]);
     }

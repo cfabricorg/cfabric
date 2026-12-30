@@ -91,8 +91,9 @@ The front end has three lowering rules worth calling out:
   trace/probe hooks, focused resolution tracing (`--trace-resolution`), and
   `--frontend-info`; frontends advertise only the stages they can actually
   stop after. See
-  [`frontend-development.md`](frontend-development.md) for the full workflow
-  and extension checklist. The Swift frontend is split into
+  [`frontend-development.md`](frontend-development.md) for the shared contract
+  and [`frontend-debugging-cookbook.md`](frontend-debugging-cookbook.md) for
+  practical recipes and trace interpretation. The Swift frontend is split into
   lexer/types/generics/lowering/expressions/aggregates/statements/definitions/
   diagnostics modules under `src/frontend/swift/`; its limits live in one header
   and malformed/mutation fuzzing lives in `tests/fuzz/fuzz_micro.py`.

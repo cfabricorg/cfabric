@@ -7,7 +7,9 @@ the C++ parser. `--filter-file`/`--filter-unit` can skip nonmatching C++
 translation units before parsing, and `--trace-unit`/`--probe-unit`/`--probe-file`
 emit opt-in stage events. See [`frontend-development.md`](frontend-development.md)
 for the shared stage/diagnostic contract (including the still-pending split of
-C++ semantic validation from IR lowering) and current C++ limitations.
+C++ semantic validation from IR lowering), the
+[`frontend-debugging-cookbook.md`](frontend-debugging-cookbook.md) for practical
+filtering/trace recipes, and current C++ limitations.
 
 CFabric's C++ frontend (`--lang=cpp`, `.cpp/.cc/.cxx`) is a **direct
 netlist-IR** frontend in `src/frontend/cpp/` (own lexer, parser and semantic

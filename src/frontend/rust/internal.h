@@ -1476,6 +1476,7 @@ void rs_set_part(int index, int count);
 void rs_activate_struct_instance(RsModule *mod, int sid);
 void rs_activate_enum_instance(RsModule *mod, int eid);
 void rs_activate_struct_instance_force(RsModule *mod, int sid);
+void rs_activate_all_generic_impls(RsModule *mod);
 bool rs_fn_filter_matches(const RsModule *mod, const RsFn *fn);
 bool rs_const_filter_matches(const RsConstDef *cd);
 void rs_infer_assoc_bound_params(RsModule *mod, const RsTypeParam *tps,

@@ -335,11 +335,13 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto);
 static void skip_impl_plus_bounds(RsParser *p);
 static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len);
 static void mg_trace_gimpl(RsModule *mod, int tpl_sid, const char *inst_name,
-                           size_t inst_len, const char *decision,
-                           const char *trait_name, size_t trait_len,
-                           const char *detail) {
+                           size_t inst_len, const RsGenericImplTpl *tpl,
+                           const char *decision, const char *reason,
+                           const char *failed_bound, size_t failed_bound_len,
+                           size_t failed_param, size_t args_count,
+                           size_t candidates) {
     if (!mod || tpl_sid < 0 || (size_t)tpl_sid >= mod->struct_count) return;
-    char inst[256], recv[256], det[256];
+    char inst[256], recv[256], det[1024];
     size_t inl = inst_len < sizeof(inst) - 1 ? inst_len : sizeof(inst) - 1;
     memcpy(inst, inst_name, inl);
     inst[inl] = '\0';
@@ -348,13 +350,37 @@ static void mg_trace_gimpl(RsModule *mod, int tpl_sid, const char *inst_name,
     size_t rnlen = rl < sizeof(recv) - 1 ? rl : sizeof(recv) - 1;
     memcpy(recv, rn, rnlen);
     recv[rnlen] = '\0';
-    if (trait_name && trait_len) {
-        size_t tl = trait_len < sizeof(det) - 16 ? trait_len : sizeof(det) - 16;
-        int n = snprintf(det, sizeof(det), "trait=%.*s", (int)tl, trait_name);
-        if (n < 0) det[0] = '\0';
-    } else {
-        snprintf(det, sizeof(det), "%s", detail ? detail : "");
+    int n = 0;
+    if (tpl && tpl->trait_name && tpl->trait_len)
+        n += snprintf(det + n, sizeof(det) - (size_t)n, "trait=%.*s",
+                      (int)tpl->trait_len, tpl->trait_name);
+    else
+        n += snprintf(det + n, sizeof(det) - (size_t)n, "trait=inherent");
+    if (tpl) {
+        n += snprintf(det + n, sizeof(det) - (size_t)n, " bounds=");
+        for (size_t i = 0; i < tpl->tp_count && i < 8 && n < (int)sizeof(det) - 64; i++) {
+            if (i) n += snprintf(det + n, sizeof(det) - (size_t)n, ",");
+            const RsTypeParam *tp = &tpl->tps[i];
+            n += snprintf(det + n, sizeof(det) - (size_t)n, "%.*s",
+                          (int)(tp->len < 48 ? tp->len : 48), tp->name);
+            if (tp->trait_bound && tp->trait_bound_len)
+                n += snprintf(det + n, sizeof(det) - (size_t)n, ":%.*s",
+                              (int)(tp->trait_bound_len < 120 ? tp->trait_bound_len : 120),
+                              tp->trait_bound);
+        }
     }
+    if (failed_bound && failed_bound_len && n < (int)sizeof(det) - 128)
+        n += snprintf(det + n, sizeof(det) - (size_t)n,
+                      " failed_bound=%.*s failed_param=%zu",
+                      (int)(failed_bound_len < 120 ? failed_bound_len : 120),
+                      failed_bound, failed_param);
+    if (tpl && tpl->target_arg_count)
+        n += snprintf(det + n, sizeof(det) - (size_t)n,
+                      " target_args=%zu", tpl->target_arg_count);
+    if (n < (int)sizeof(det) - 128)
+        n += snprintf(det + n, sizeof(det) - (size_t)n,
+                      " args=%zu candidates=%zu reason=%s",
+                      args_count, candidates, reason ? reason : "");
     cf_driver_trace_resolution("rust", "generic-impl", "activate",
                                inst, recv, decision, det);
 }
@@ -8970,6 +8996,16 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
              (RS_STR_EQ(base->segs[base->count - 1], base->lens[base->count - 1], "sync_channel")))) {
             /* Preserve name + turbofish types for channel(): the
              * checker/lowering model it directly (no generic fn). */
+            mname = base->segs[base->count - 1];
+            mlen = base->lens[base->count - 1];
+            pending_explicit_count = chan_count < 8 ? chan_count : 8;
+            for (size_t ti9 = 0; ti9 < pending_explicit_count; ti9++) {
+                pending_explicit_types[ti9] = chan_types[ti9];
+                pending_explicit_sids[ti9] = chan_sids[ti9];
+            }
+        }
+        if (chan_count > 0 && base->count > 0 && pending_explicit_count == 0) {
+            /* Local/nested function turbofish: `call::<F>(...)`. */
             mname = base->segs[base->count - 1];
             mlen = base->lens[base->count - 1];
             pending_explicit_count = chan_count < 8 ? chan_count : 8;
@@ -19022,6 +19058,37 @@ static bool bound_is_ref_like_trait(const char *tb, size_t tbl) {
     return RS_STR_EQ(tb, tbl, "AsRef") || RS_STR_EQ(tb, tbl, "AsMut") ||
            RS_STR_EQ(tb, tbl, "Borrow") || RS_STR_EQ(tb, tbl, "BorrowMut");
 }
+static bool has_unrestricted_blanket_impl(RsModule *mod,
+                                          const char *tb, size_t tbl) {
+    if (!mod || !tb || !tbl) return false;
+    for (size_t fi = 0; fi < mod->fn_count; fi++) {
+        const RsFn *cf = &mod->fns[fi];
+        if (!cf->generic_impl_body || !cf->impl_trait_name ||
+            cf->impl_trait_len == 0)
+            continue;
+        if (!trait_bound_name_matches(tb, tbl, cf->impl_trait_name,
+                                      cf->impl_trait_len))
+            continue;
+        size_t plen = 0;
+        while (plen + 1 < cf->name_len) {
+            if (cf->name[plen] == '_' && cf->name[plen + 1] == '_') break;
+            plen++;
+        }
+        if (plen == 0 || plen + 1 >= cf->name_len) continue;
+        for (size_t ti = 0; ti < cf->type_param_count && ti < 8; ti++) {
+            if (cf->type_params[ti].is_const) continue;
+            if (!rs_slice_eq(cf->type_params[ti].name,
+                             cf->type_params[ti].len, cf->name, plen))
+                continue;
+            if (!cf->type_params[ti].trait_bound ||
+                cf->type_params[ti].trait_bound_len == 0)
+                return true;
+            break;
+        }
+    }
+    return false;
+}
+
 static bool generic_impl_bound_satisfied(RsModule *mod,
                                          const char *tb, size_t tbl,
                                          RsTypeKind arg, int arg_sid) {
@@ -19148,6 +19215,8 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
             if (!any_impl) return true;
         }
     }
+    if (declared && has_unrestricted_blanket_impl(mod, tb, tbl))
+        return true;
     if (rs_type_is_unresolved(arg)) return true;
     if (arg == RS_TY_VOID) {
         for (size_t i = 0; i < mod->trait_impl_count; i++) {
@@ -19826,6 +19895,11 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
     memcpy(in_arr, s_last_arg_arr_lens, sizeof(in_arr));
     memcpy(in_inner, s_last_arg_arr_inner_lens, sizeof(in_inner));
     size_t gcount = s_generic_impl_count;
+    size_t cand_total = 0;
+    for (size_t gi = 0; gi < gcount; gi++)
+        if (s_generic_impls[gi].struct_id == tpl_sid &&
+            s_generic_impls[gi].is_enum == tpl_is_enum)
+            cand_total++;
     for (int tpass = 0; tpass < 2; tpass++)
     for (size_t i = 0; i < gcount; i++) {
         RsGenericImplTpl *tpl = &s_generic_impls[i];
@@ -19897,8 +19971,9 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
                 }
             }
             if (match_failed) {
-            mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, "skip",
-                           NULL, 0, "target pattern mismatch");
+            mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, tpl, "skip",
+                           "target pattern mismatch", NULL, 0, 0,
+                           arg_count, cand_total);
             continue;
         }
         } else {
@@ -19937,8 +20012,9 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
             }
         }
         if (already_inst) {
-            mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, "skip",
-                           NULL, 0, "already instantiated");
+            mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, tpl, "skip",
+                           "already instantiated", NULL, 0, 0,
+                           arg_count, cand_total);
             continue;
         }
         if (getenv("CF_TRACE_TYPE") &&
@@ -19953,16 +20029,19 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
         }
         infer_extra_impl_params(mod, tpl, nfull, fargs, fsids, fmapped);
         bool plausible = true;
+        const char *skip_reason = NULL;
+        const char *failed_bound = NULL;
+        size_t failed_bound_len = 0;
+        size_t failed_param = (size_t)-1;
         for (size_t k = 0; k < nfull; k++) {
             if (tpl->tps[k].is_const) continue;
             if (!fmapped[k]) continue;
-            if (type_has_nonparam_unresolved(mod, fargs[k], fsids[k], 0)) {
+            if (type_has_nonparam_unresolved(mod, fargs[k], fsids[k], 0) ||
+                (fargs[k] == RS_TY_ARRAY &&
+                 type_has_nonparam_unresolved(mod, felem[k], felem_sids[k], 0))) {
                 plausible = false;
-                break;
-            }
-            if (fargs[k] == RS_TY_ARRAY &&
-                type_has_nonparam_unresolved(mod, felem[k], felem_sids[k], 0)) {
-                plausible = false;
+                skip_reason = "unresolved argument";
+                failed_param = k;
                 break;
             }
             bool allows = generic_impl_arg_allows_trait(mod, fargs[k], fsids[k],
@@ -19979,12 +20058,20 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
                     fprintf(stderr, "TRACE gimpl skip bound inst=%.*s k=%zu\n",
                             (int)inst_len, inst_name, k);
                 plausible = false;
+                skip_reason = !allows ? "argument disallowed" : "unsatisfied bound";
+                if (!allows || !bsat) {
+                    failed_bound = tpl->tps[k].trait_bound;
+                    failed_bound_len = tpl->tps[k].trait_bound_len;
+                    failed_param = k;
+                }
                 break;
             }
         }
         if (!plausible) {
-            mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, "skip",
-                           NULL, 0, "bound or unresolved argument");
+            mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, tpl, "skip",
+                           skip_reason ? skip_reason : "unsatisfied bound",
+                           failed_bound, failed_bound_len, failed_param,
+                           arg_count, cand_total);
             continue;
         }
         bool has_infer = false;
@@ -20006,8 +20093,8 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
                 k->consts[ai] = fconsts[ai];
             }
         }
-        mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, "instantiate",
-                       tpl->trait_name, tpl->trait_len, "inherent");
+        mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, tpl, "instantiate",
+                       "accepted", NULL, 0, 0, arg_count, cand_total);
         tpl->active = true;
         const RsTypeParam *saved_tps = s_active_tps;
         size_t saved_tp_count = s_active_tp_count;
@@ -20976,6 +21063,19 @@ void rs_activate_enum_instance(RsModule *mod, int eid) {
     int tpl = mod->enums[eid].template_eid;
     if (tpl >= 0) instantiate_generic_impls_for_existing_enums(mod, tpl);
 }
+void rs_activate_all_generic_impls(RsModule *mod) {
+    if (!mod) return;
+    /* Materialize pending concrete generic impls before checker state exists,
+     * so lazy method activation during checking cannot reallocate mod->fns
+     * while the checker holds fn pointers. */
+    for (size_t i = 0; i < mod->struct_count; i++) {
+        if (!mod->structs[i].is_instance || mod->structs[i].template_sid < 0)
+            continue;
+        if (mod->structs[i].impls_activated) continue;
+        rs_activate_struct_instance_force(mod, (int)i);
+    }
+}
+
 void rs_activate_struct_instance_force(RsModule *mod, int sid) {
     if (!mod || sid < 0 || (size_t)sid >= mod->struct_count) return;
     RsStructDef *sd = &mod->structs[sid];

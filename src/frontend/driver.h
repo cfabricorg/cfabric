@@ -89,9 +89,15 @@ void cf_driver_trace_event(const char *stage, const char *unit,
                            const char *path, const char *symbol);
 void cf_driver_probe_event(const char *stage, const char *unit,
                            const char *path, const char *detail);
-/* Focused resolution tracing (method/function/associated-item lookup and
- * generic-impl activation). Opt-in via --trace-resolution or
- * CF_TRACE_RESOLUTION=1; CF_TRACE_RESOLUTION_MATCH=<substr> narrows output. */
+/* Focused resolution tracing (method/function/associated-item/field lookup,
+ * generic-impl activation, and builtin fallbacks). Opt-in via
+ * --trace-resolution or CF_TRACE_RESOLUTION=1; a case-sensitive
+ * CF_TRACE_RESOLUTION_MATCH=<substr> narrows output by matching symbol,
+ * receiver, or detail. Emits one line to stderr:
+ *   cfabric: resolve lang=<lang> kind=<kind> phase=<phase>
+ *     symbol=<symbol> receiver=<receiver> decision=<decision> detail=<detail>
+ * Callers should pass stable NUL-terminated copies of sliced names and gate
+ * high-frequency call sites on cf_driver_trace_resolution_enabled(...). */
 bool cf_driver_trace_resolution_enabled(const char *symbol,
                                         const char *receiver,
                                         const char *detail);

@@ -2580,8 +2580,10 @@ def test_frontend_helper_recovery_filtering_source_trace():
         resolve_file.write_text(
             "struct Foo;\n"
             "impl Foo { fn bar(&self) -> i32 { 7 } }\n"
+            "struct Boxed<T> { value: T }\n"
+            "impl<T> Boxed<T> { fn new(v: T) -> Self { Boxed { value: v } } }\n"
             "fn helper() -> i32 { 3 }\n"
-            "fn main() -> i32 { let f = Foo; f.bar() + helper() }\n")
+            "fn main() -> i32 { let f = Foo; let b = Boxed::new(1); f.bar() + helper() + b.value }\n")
         res = subprocess.run(
             [str(CFABRIC), "--check-only", "--trace-resolution", str(resolve_file)],
             capture_output=True, text=True)
@@ -2589,6 +2591,10 @@ def test_frontend_helper_recovery_filtering_source_trace():
         assert "cfabric: resolve lang=rust kind=method phase=lookup symbol=bar receiver=Foo decision=start" in res.stderr, res.stderr
         assert "cfabric: resolve lang=rust kind=method phase=dispatch symbol=bar receiver=Foo decision=found" in res.stderr, res.stderr
         assert "cfabric: resolve lang=rust kind=function phase=call symbol=helper" in res.stderr, res.stderr
+        assert "cfabric: resolve lang=rust kind=field phase=lookup symbol=value" in res.stderr, res.stderr
+        assert "decision=success" in res.stderr, res.stderr
+        assert "kind=generic-impl" in res.stderr and "bounds=T" in res.stderr, res.stderr
+        assert "candidates=" in res.stderr and "reason=accepted" in res.stderr, res.stderr
         env_filtered = dict(os.environ, CF_TRACE_RESOLUTION_MATCH="no_such_symbol")
         res = subprocess.run(
             [str(CFABRIC), "--check-only", "--trace-resolution", str(resolve_file)],

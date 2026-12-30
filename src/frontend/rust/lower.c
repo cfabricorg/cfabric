@@ -2,6 +2,7 @@
 #include "cfabric_ir.h"
 #include "range_update.h"
 #include "diag.h"
+#include "driver.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -827,6 +828,30 @@ static Value zero_value(Lower *l, Type t);
 #include "lower_iter.inc"
 #include "lower_vec.inc"
 #include "lower_cmp.inc"
+static void lower_trace_type_desc(const RsModule *mod, Type ty,
+                                  char *buf, size_t cap) {
+    if (!buf || !cap) return;
+    if (ty.kind == RS_TY_PTR && ty.id >= 0 && (size_t)ty.id < mod->ptr_count) {
+        const RsPtrDef *pd = &mod->ptrs[ty.id];
+        char inner[160];
+        Type it = { pd->elem_type, pd->elem_struct_id, 0, 0, 0 };
+        lower_trace_type_desc(mod, it, inner, sizeof(inner));
+        snprintf(buf, cap, "%s%s", pd->is_mut ? "&mut " : "&", inner);
+    } else if (ty.kind == RS_TY_STRUCT && ty.id >= 0 &&
+               (size_t)ty.id < mod->struct_count) {
+        snprintf(buf, cap, "%.*s",
+                 (int)(mod->structs[ty.id].name_len < cap - 1 ? mod->structs[ty.id].name_len : cap - 1),
+                 mod->structs[ty.id].name);
+    } else if (ty.kind == RS_TY_ENUM && ty.id >= 0 &&
+               (size_t)ty.id < mod->enum_count) {
+        snprintf(buf, cap, "%.*s",
+                 (int)(mod->enums[ty.id].name_len < cap - 1 ? mod->enums[ty.id].name_len : cap - 1),
+                 mod->enums[ty.id].name);
+    } else {
+        snprintf(buf, cap, "%s", rs_type_name(ty.kind));
+    }
+}
+
 #include "lower_expr.inc"
 
 /* Stage all RHS reads before replacing any fields, including swaps such as

@@ -306,10 +306,16 @@ void cf_driver_probe_event(const char *stage, const char *unit,
 bool cf_driver_trace_resolution_enabled(const char *symbol,
                                         const char *receiver,
                                         const char *detail) {
-    const char *env = getenv("CF_TRACE_RESOLUTION");
-    if (!s_driver_opts.trace_resolution && !(env && *env && strcmp(env, "0")))
-        return false;
-    const char *match = getenv("CF_TRACE_RESOLUTION_MATCH");
+    static int cached = -1;
+    static const char *match;
+    if (cached < 0) {
+        const char *env = getenv("CF_TRACE_RESOLUTION");
+        bool on = s_driver_opts.trace_resolution ||
+                  (env && *env && strcmp(env, "0") != 0);
+        match = getenv("CF_TRACE_RESOLUTION_MATCH");
+        cached = on ? 1 : 0;
+    }
+    if (!cached) return false;
     if (!match || !*match) return true;
     return (symbol && strstr(symbol, match)) ||
            (receiver && strstr(receiver, match)) ||

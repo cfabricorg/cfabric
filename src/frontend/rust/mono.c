@@ -16368,6 +16368,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
+                /* mono_instantiate may append a copy and reallocate mod->fns. */
+                ptpl = &ctx->mod->fns[pidx];
                 if (pmname && pmlen > ptpl->name_len + 2 &&
 
 

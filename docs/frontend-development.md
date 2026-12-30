@@ -5,6 +5,9 @@ C, C++, and future frontends such as C#. The goal is to make frontend failures
 fast to isolate and diagnose without duplicating per-language check pipelines,
 diagnostic formatters, or cfpkg plumbing.
 
+For step-by-step command recipes and trace-reading instructions, see
+[`frontend-debugging-cookbook.md`](frontend-debugging-cookbook.md).
+
 The shared contract lives in:
 
 - `src/frontend/driver.h` / `src/frontend/driver.c` — stages and CLI options
@@ -14,6 +17,7 @@ The shared contract lives in:
 - `src/main.c` — `--check-only` / `--stop-after` early-stop flow
 - `tools/cfpkg/provider.h` / `provider.c` — shared check-option forwarding
 - `tools/cfpkg/provider_rust.c` / `provider_generic.c` — provider build integration
+- `tools/bench_frontend_check.py` — staged-check benchmark harness
 
 ## User-facing commands
 
@@ -43,7 +47,7 @@ Options:
 | `--max-errors=<n>` | Maximum diagnostics to collect; default is `20` when `--recover-check` is active without an explicit budget, otherwise `1` |
 | `--trace-unit=<substr>` | Emit opt-in stage trace lines for matching units/paths |
 | `--probe-unit=<substr>` / `--probe-file=<substr>` | Emit opt-in probe lines at checked stage boundaries for matching units/files |
-| `--trace-resolution` | Trace method/function/associated-item resolution, generic-impl activation, and builtin fallbacks (filter with `CF_TRACE_RESOLUTION_MATCH=<substr>`) |
+| `--trace-resolution` | Trace method/function/associated-item/field resolution, generic-impl activation with bounds/candidates, and builtin fallbacks (filter with `CF_TRACE_RESOLUTION_MATCH=<substr>`) |
 | `--frontend-info` | Print one JSON object per enabled frontend with supported stages |
 
 `--check-only` and `--stop-after` return without writing an object or
@@ -242,9 +246,12 @@ as before.
   source/generated inputs, transitive dependencies, and dependency files from
   C/C++ headers or C# project/generated sources.
 - **Resolution tracing:** `--trace-resolution` (or `CF_TRACE_RESOLUTION=1`)
-  emits focused line-oriented lookup events for method, function, and
-  associated-item resolution, including receiver type, generic-impl
-  activation/skip reasons, arity matches, and builtin fallback decisions. Set
+  emits focused line-oriented lookup events for method, function, associated-
+  item, and field/autoderef resolution, including receiver type, generic-impl
+  activation/skip reasons with bounds/failed-bound/candidate counts, arity
+  matches, and builtin fallback decisions. Field traces show smart-pointer
+  unwraps, transparent wrapper unwraps, guard/Deref candidate lookups, and
+  successful/failed resolution in both checker and lowering phases. Set
   `CF_TRACE_RESOLUTION_MATCH=<substr>` to narrow output to matching symbols,
   receivers, or details. The shared API is
   `cf_driver_trace_resolution_enabled()` / `cf_driver_trace_resolution()`.
