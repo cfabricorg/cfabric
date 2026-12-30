@@ -7545,7 +7545,8 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
         int action = sw_objc_action(p, cd);
         if (extension && (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "subscript") &&
-             strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "typealias"))))
+             strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "typealias") &&
+             strcmp(p->lex.t.text, "struct"))))
             sw_die(p->lex.line, "expected a method or computed property in class extension");
         int weak = sw_weak_property(p);
         int convenience = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience");

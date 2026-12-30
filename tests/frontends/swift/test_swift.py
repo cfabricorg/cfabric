@@ -2037,6 +2037,20 @@ print(item.status)
     assert r.returncode != 0 and "setter for 'status' is private" in r.stderr, r.stderr
 
 def check_class_enum():
+    nestedext = r"""
+class TerminalView {}
+extension TerminalView {
+    struct Segment {
+        let column: Int
+        func end(_ width: Int) -> Int { column + width }
+    }
+    func make() -> Segment { Segment(column: 40) }
+}
+let item: TerminalView.Segment = TerminalView().make()
+print(item.end(2))
+"""
+    r = compiler("--lang=swift", "-e", nestedext)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     discardable = r"""
 protocol Host {
     func active() -> Bool
