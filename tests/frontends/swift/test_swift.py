@@ -1455,6 +1455,19 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    discardiso = r"""
+@MainActor final class Clipboard {
+    @discardableResult
+    public nonisolated func available(_ code: Int) -> Bool { return code > 0 }
+}
+func check(_ clipboard: Clipboard) {
+    clipboard.available(0)
+    print(clipboard.available(1))
+}
+check(Clipboard())
+"""
+    r = compiler("--lang=swift", "-e", discardiso)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
     actorstruct = r"""
 final class Window {
     @MainActor struct Focus {

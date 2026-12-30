@@ -8324,7 +8324,8 @@ void sw_access_modifier(SwiftParser *p) {
     }
     if (discardable) {
         SwLexer look = p->lex;
-        if (look.t.kind == SW_ID && (!strcmp(look.t.text, "mutating") || !strcmp(look.t.text, "static") || !strcmp(look.t.text, "override")))
+        while (look.t.kind == SW_ID && (!strcmp(look.t.text, "mutating") || !strcmp(look.t.text, "static") ||
+               !strcmp(look.t.text, "override") || !strcmp(look.t.text, "nonisolated") || !strcmp(look.t.text, "final")))
             sw_next(&look);
         if (look.t.kind != SW_ID || (strcmp(look.t.text, "func") && strcmp(look.t.text, "init")))
             sw_die(look.t.line, "@discardableResult requires a function or initializer");
