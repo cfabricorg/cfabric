@@ -601,7 +601,7 @@ def check(tmp):
                b"eXZe" + b"!" * 60000 + b"iQQia", b"eXZe" + b"a" * 80000, b"s99s!s99s"]
     records.extend(b"." * i + needles[i % 4].encode() for i in range(128))
     (corpus / "probes").write_bytes(b"\n".join(records))
-    for pat in ("eXZe", "eXZe|iQQi|s99s", "(eXZe|iQQi|s99s|a55a)$",
+    for pat in ("eXZe", "(eXZe|iQQi)$", "eXZe|iQQi|s99s", "(eXZe|iQQi|s99s|a55a)$",
                 "(eXZe|iQQi|s99s)[abc]+$", "(eXZe|iQQi|s99s).*a$", "[ae]XZe"):
         expected = b"".join(f"probes:{i}:".encode() + s + b"\n"
                             for i, s in enumerate(records, 1) if re.search(pat.encode(), s))
@@ -1139,7 +1139,8 @@ def check(tmp):
     # Verify complete records, including the skipped prefix on output.
     notes = "T\nDO: miss\nTxDO: TODO: kept\n" + "x" * 66000 + "FIXME: kept\n"
     notes += "y" * 100 + "HACK: kept\n" + "z" * 32 + "XXX: kept"
-    for pattern in ("(TODO|FIXME|HACK)[: ]", "(TODO|FIXME|HACK|XXX)[: ]", "(TODO|FIXME|HACK|XXX).*kept$"):
+    for pattern in ("(TODO|FIXME)[: ]", "(TODO|FIXME).*kept$",
+                    "(TODO|FIXME|HACK)[: ]", "(TODO|FIXME|HACK|XXX)[: ]", "(TODO|FIXME|HACK|XXX).*kept$"):
         hits = [line for line in notes.splitlines(True) if re.search(pattern, line)]
         streams(collect, notes, "|".join(["first", "second", *hits]), "", args=[pattern])
     collect_constant = write(tmp, "collect_constant.pl", r"""

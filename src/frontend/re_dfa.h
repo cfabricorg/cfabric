@@ -267,9 +267,9 @@ typedef struct {
 static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReSequence seq) {
     unsigned branches = __builtin_popcountll(seq.first);
     if (seq.min_len < 2 || branches < 2 || branches > 4) return;
-    /* Two branches need just their first pair. For more branches try
-     * up to eight pairs per path to find shared substrings. */
-    unsigned limit = branches == 2 ? 1 : 8;
+    /* Examine up to eight pairs per path for shared substrings and
+     * selective vector probes, even for two alternatives. */
+    unsigned limit = 8;
     unsigned char prefix[4][9];
     unsigned common = limit+1, branch = 0;
     unsigned pair[32], paths[32], n = 0, path = 1;
@@ -299,7 +299,7 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
     }
     /* Filter candidate starts using the same two offsets in every
      * mandatory prefix. Keep the two-pair plan for scalar targets. */
-    if (common >= 3 && branches >= 3) {
+    if (common >= 3) {
         /* Minimize the estimated number of false positives across all
          * paths. Both positions must precede every optional suffix. */
         unsigned best = ~0u;
