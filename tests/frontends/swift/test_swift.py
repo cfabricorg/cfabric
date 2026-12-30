@@ -6041,7 +6041,29 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    focus = r"""
+import AppKit
+final class Focus: NSView {
+    var count = 0
+    override var acceptsFirstResponder: Bool { return true }
+    override func becomeFirstResponder() -> Bool {
+        count = count + 1
+        return super.becomeFirstResponder()
+    }
+    override func resignFirstResponder() -> Bool {
+        count = count + 2
+        return super.resignFirstResponder()
+    }
+}
+enum Test { @MainActor static func run() {
+    let view = Focus(frame: .zero)
+    let native: NSView = view
+    print(native.acceptsFirstResponder, native.becomeFirstResponder(), native.resignFirstResponder(), view.count)
+} }
+Test.run()
+"""
     cases = [
+        ("focus", focus, "true true true 3\n"),
         ("subresize", subresize, "1 true\n"),
         ("statichash", statichash, "1 42\ntrue 42\ntrue\n"),
         ("win", win, "detached\n"),

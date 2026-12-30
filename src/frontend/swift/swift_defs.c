@@ -4892,8 +4892,8 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
             (i == SW_VIEW_LAYER && m->ret_type != sw_named_type(p, "CALayer")) ||
             (i >= SW_VIEW_KEY_DOWN && (m->ptypes[0] != sw_named_type(p, "NSEvent") ||
              strcmp(cd->method_labels[index][0], "with"))) ||
-            (i == SW_VIEW_PERFORM_KEY_EQUIVALENT && m->ret_type != SW_TYPE_BOOL) ||
-            (i >= SW_VIEW_BACKING && i != SW_VIEW_PERFORM_KEY_EQUIVALENT && (m->has_result || p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)))
+            (sw_view_bool_method(i) && m->ret_type != SW_TYPE_BOOL) ||
+            (i >= SW_VIEW_BACKING && !sw_view_bool_method(i) && (m->has_result || p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)))
             sw_die(cd->init.body_line, "invalid NSView override '%s'", name);
     }
     p->lex = saved;

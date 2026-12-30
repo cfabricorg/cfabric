@@ -3178,7 +3178,7 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
     "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "hitTest", "viewDidChangeBackingProperties",
     "setFrameSize", "resizeSubviews", "layout", "draw", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
-    "viewDidChangeEffectiveAppearance", "viewWillDraw",
+    "viewDidChangeEffectiveAppearance", "viewWillDraw", "becomeFirstResponder", "resignFirstResponder",
         "keyDown", "keyUp", "flagsChanged", "cursorUpdate", "mouseDown", "mouseUp", "mouseEntered", "mouseExited",
         "mouseDragged", "mouseMoved", "rightMouseDown", "rightMouseUp", "rightMouseDragged", "otherMouseDown",
         "otherMouseUp", "otherMouseDragged", "scrollWheel", "pressureChange", "quickLook", "performKeyEquivalent"
@@ -3210,7 +3210,7 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     SwFunc *method = &cd->methods[sw_class_method_index(cd, sw_view_names[kind])];
     int dimensions = kind == SW_VIEW_DRAW ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_RESIZE_SUBVIEWS || kind == SW_VIEW_HIT) ? 2 : 0;
     int event = kind >= SW_VIEW_KEY_DOWN;
-    int unit = kind >= SW_VIEW_BACKING && kind != SW_VIEW_PERFORM_KEY_EQUIVALENT;
+    int unit = kind >= SW_VIEW_BACKING && !sw_view_bool_method(kind);
     IPCore *core = sw_url_entry(p, id, dimensions + event + 2, unit ? TY_VOID : TY_I64);
     snprintf(core->name, sizeof(core->name), "__swift_view_%u", id);
     uint16_t args[5] = {sw_view_state(p, cd, sw_read_slot(0))};
@@ -4434,6 +4434,7 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
     static const char *const encodings[SW_VIEW_OVERRIDE_COUNT] = {
         [SW_VIEW_LAYER] = "@@:", [SW_VIEW_OPAQUE] = "B@:", [SW_VIEW_FLIPPED] = "B@:", [SW_VIEW_ACCEPTS] = "B@:",
         [SW_VIEW_HIT] = "@@:{CGPoint=dd}", [SW_VIEW_SIZE] = "v@:{CGSize=dd}",
+        [SW_VIEW_BECOME] = "B@:", [SW_VIEW_RESIGN] = "B@:",
         [SW_VIEW_RESIZE_SUBVIEWS] = "v@:{CGSize=dd}",
         [SW_VIEW_DRAW] = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
     };
@@ -4525,7 +4526,7 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
     int dimensions = draw ? 4 : resize ? 2 : 0;
     int kind = sw_view_update_name(field);
     int event = kind >= SW_VIEW_KEY_DOWN;
-    int boolean = kind == SW_VIEW_PERFORM_KEY_EQUIVALENT;
+    int boolean = sw_view_bool_method(kind);
     const char *selector = sw_view_selector(kind);
     sw_expect_sym(p, "(");
     uint16_t args[6], result;
