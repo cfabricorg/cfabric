@@ -6908,7 +6908,22 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    bezier = r"""
+import AppKit
+typealias Path = NSBezierPath
+typealias Image = NSImage
+let path = Path()
+path.move(to: CGPoint(x: 2, y: 3))
+path.line(to: CGPoint(x: 4, y: 5))
+path.lineWidth = 2.5
+let pattern: [CGFloat] = [1.5, 2.5]
+path.setLineDash(pattern, count: pattern.count, phase: 0)
+let rect = Path(rect: NSRect(x: 1, y: 2, width: 3, height: 4))
+let image = Image(size: NSSize(width: 4, height: 5))
+print(path.elementCount, path.lineWidth == 2.5, rect.elementCount, image.isTemplate)
+"""
     cases = [
+        ("bezier", bezier, "2 true 5 false\n"),
         ("winstyle", winstyle, "true true true\ntrue true\ntrue\n"),
         ("winevents", winevents, "11 true\n"),
         ("winrect", winrect, "true true true true\ntrue true\n"),

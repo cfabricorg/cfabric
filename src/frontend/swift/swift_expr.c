@@ -5231,6 +5231,13 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_os && !strcmp(tok.text, "Logger") && !sw_find_var(p, tok.text))
             return sw_logger_init(p, line);
+        if (p->imports_appkit && sw_is_id_start(tok.text[0]) && !sw_find_var(p, tok.text)) {
+            int type = sw_named_type(p, tok.text);
+            if (type >= 0 && (p->types[type].kind == SW_T_NS_PATH || p->types[type].kind == SW_T_NS_IMAGE)) {
+                sw_next(&p->lex);
+                return sw_drawing_init(p, type, line);
+            }
+        }
         if (p->imports_appkit && !strcmp(tok.text, "NSPasteboard") && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             if (!strcmp(p->lex.t.text, "(")) return sw_pasteboard(p, line);
@@ -8332,6 +8339,15 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 uint16_t mask = sw_objc_send(p, "NSDraggingInfo", field, v.w[0], NULL, 0);
                 v = sw_option_value(p, sw_named_type(p, "NSDragOperation"), mask, line);
             } else sw_die(line, "unsupported NSDraggingInfo member '%s'", field);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_PATH) {
+            v = sw_path_member(p, v.w[0], field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_IMAGE && !strcmp(field, "isTemplate")) {
+            uint16_t raw = sw_objc_send(p, "NSImage", field, v.w[0], NULL, 0);
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(raw, 1, true)}};
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_PASTEBOARD) {

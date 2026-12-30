@@ -3216,6 +3216,76 @@ static int sw_view_update_name(const char *field) {
     return 0;
 }
 
+static SwVal sw_drawing_init(SwiftParser *p, int type, int line) {
+    int image = p->types[type].kind == SW_T_NS_IMAGE;
+    sw_expect_sym(p, "(");
+    sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+    uint16_t obj;
+    if (image) {
+        sw_foundation_label(p, "size");
+        int size = sw_named_type(p, "CGSize");
+        SwVal value = sw_convert(p, sw_typed_expr(p, size), size, line);
+        sw_expect_sym(p, ")");
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSImage");
+        obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+        uint16_t args[] = {sw_double_bits(p, value.w[0], 1), sw_double_bits(p, value.w[1], 1)};
+        obj = sw_objc_send(p, "NSImage", "initWithSize:", obj, args, 2);
+    } else {
+        obj = sw_objc_new(p, "NSBezierPath");
+        if (!sw_accept_sym(p, ")")) {
+            sw_foundation_label(p, "rect");
+            int rect = sw_named_type(p, "CGRect");
+            SwVal value = sw_convert(p, sw_typed_expr(p, rect), rect, line);
+            sw_expect_sym(p, ")");
+            uint16_t args[4];
+            for (int i = 0; i < 4; i++) args[i] = sw_double_bits(p, value.w[i], 1);
+            sw_objc_send(p, "NSBezierPath", "appendBezierPathWithRect:", obj, args, 4);
+        }
+    }
+    sw_require_objc(obj, line);
+    SwVal value = {.type = type, .n = 1, .w = {obj}};
+    sw_owned_result(p, value, line);
+    return value;
+}
+
+void sw_path_width(SwiftParser *p, SwVal path, int line) {
+    SwVal width = sw_convert(p, sw_expr(p, 1), SW_TYPE_DOUBLE, line);
+    uint16_t arg = sw_double_bits(p, width.w[0], 1);
+    sw_objc_send(p, "NSBezierPath", "setLineWidth:", path.w[0], &arg, 1);
+}
+
+static SwVal sw_path_member(SwiftParser *p, uint16_t obj, const char *field, int line) {
+    if (!strcmp(field, "lineWidth") || !strcmp(field, "elementCount")) {
+        uint16_t raw = sw_objc_send(p, "NSBezierPath", field, obj, NULL, 0);
+        if (!strcmp(field, "elementCount")) return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {raw}};
+        return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, raw, 0)}};
+    }
+    sw_expect_sym(p, "(");
+    if (!strcmp(field, "move") || !strcmp(field, "line")) {
+        sw_foundation_label(p, "to");
+        int point = sw_named_type(p, "CGPoint");
+        SwVal value = sw_convert(p, sw_typed_expr(p, point), point, line);
+        uint16_t args[] = {sw_double_bits(p, value.w[0], 1), sw_double_bits(p, value.w[1], 1)};
+        sw_objc_send(p, "NSBezierPath", !strcmp(field, "move") ? "moveToPoint:" : "lineToPoint:", obj, args, 2);
+    } else if (!strcmp(field, "setLineDash")) {
+        int type = sw_array_type(p, SW_TYPE_DOUBLE, line);
+        SwVal pattern = sw_convert(p, sw_typed_expr(p, type), type, line);
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "count");
+        SwVal count = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+        sw_index_check(sw_compare(CC_LS, count.w[0], pattern.w[1]), line);
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "phase");
+        SwVal phase = sw_convert(p, sw_expr(p, 1), SW_TYPE_DOUBLE, line);
+        uint16_t args[] = {pattern.w[0], count.w[0], sw_double_bits(p, phase.w[0], 1)};
+        sw_objc_send(p, "NSBezierPath", "setLineDash:count:phase:", obj, args, 3);
+    } else if (!strcmp(field, "stroke") || !strcmp(field, "fill") || !strcmp(field, "close")) {
+        sw_objc_send(p, "NSBezierPath", !strcmp(field, "close") ? "closePath" : field, obj, NULL, 0);
+    } else sw_die(line, "unsupported NSBezierPath member '%s'", field);
+    sw_expect_sym(p, ")");
+    return sw_void_value();
+}
+
 static SwVal sw_pasteboard(SwiftParser *p, int line) {
     int unique = !strcmp(p->lex.t.text, "withUniqueName");
     int named = sw_accept_sym(p, "(");

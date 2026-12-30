@@ -294,6 +294,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_appkit && !strcmp(name, "NSAlert")) return sw_type_intern(p, SW_T_NS_ALERT, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSMenuItem")) return sw_type_intern(p, SW_T_NS_MENU_ITEM, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSResponder")) return sw_type_intern(p, SW_T_NS_RESPONDER, 0, 0);
+    if (p->imports_appkit && !strcmp(name, "NSBezierPath")) return sw_type_intern(p, SW_T_NS_PATH, 0, 0);
+    if (p->imports_appkit && !strcmp(name, "NSImage")) return sw_type_intern(p, SW_T_NS_IMAGE, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSScreen")) return sw_type_intern(p, SW_T_NS_SCREEN, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSWindow")) return sw_type_intern(p, SW_T_NS_WINDOW, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSEvent")) return sw_type_intern(p, SW_T_NS_EVENT, 0, 0);
@@ -1471,7 +1473,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem >= 0) {
         switch (p->types[elem].kind) {
         case SW_T_SCALAR: return sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0);
-        case SW_T_PASTEBOARD_TYPE: case SW_T_CA_LAYER: case SW_T_CLASS: case SW_T_MTL_BUFFER: case SW_T_UT_TYPE: case SW_T_NS_COLOR: case SW_T_NS_FONT:
+        case SW_T_NS_IMAGE: case SW_T_NS_PATH: case SW_T_PASTEBOARD_TYPE: case SW_T_CA_LAYER: case SW_T_CLASS: case SW_T_MTL_BUFFER: case SW_T_UT_TYPE: case SW_T_NS_COLOR: case SW_T_NS_FONT:
         case SW_T_RANGE: case SW_T_OPTIONAL: case SW_T_BOOL: case SW_T_C_CHAR: case SW_T_UINT8: case SW_T_UINT16: case SW_T_UINT32: case SW_T_INT32: case SW_T_STRING: case SW_T_SUBSTRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_DATE: case SW_T_INT64: case SW_T_UINT64:
         case SW_T_URL_PROTOCOL_CLASS: case SW_T_CONTINUATION: case SW_T_DATA: case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_FLOAT: case SW_T_ANY: case SW_T_VALUE_ARRAY: case SW_T_DICT: case SW_T_PROTOCOL:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
@@ -2104,6 +2106,8 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_NS_ALERT) snprintf(out, cap, "NSAlert");
     else if (ty->kind == SW_T_NS_MENU_ITEM) snprintf(out, cap, "NSMenuItem");
     else if (ty->kind == SW_T_NS_RESPONDER) snprintf(out, cap, "NSResponder");
+    else if (ty->kind == SW_T_NS_PATH) snprintf(out, cap, "NSBezierPath");
+    else if (ty->kind == SW_T_NS_IMAGE) snprintf(out, cap, "NSImage");
     else if (ty->kind == SW_T_NS_SCREEN) snprintf(out, cap, "NSScreen");
     else if (ty->kind == SW_T_NS_WINDOW) snprintf(out, cap, "NSWindow");
     else if (ty->kind == SW_T_NS_EVENT) snprintf(out, cap, "NSEvent");
