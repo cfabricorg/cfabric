@@ -240,6 +240,16 @@ static const uint8_t X64_WIN_INT_COMB[3]    = { 8, 9, 10 };
 static const uint8_t X64_WIN_CALLER_FP[3]   = { 32+3, 32+4, 32+5 };
 static const uint8_t X64_WIN_FP_COMB[3]     = { 32+3, 32+4, 32+5 };
 
+/* Reserve the full vector even when interval compaction is disabled or
+ * cannot improve the original allocation. */
+static void x64_spill_slot(IPCore *core, uint16_t slot) {
+    unsigned width = !core->slots[slot].is_vec ? 1 :
+                     core->slots[slot].vec_kind == VEC_F32x8 ? 4 : 2;
+    unsigned start = (core->num_extra_flops + width - 1) & ~(width - 1);
+    core->slots[slot].spill_idx = (uint16_t)start;
+    core->num_extra_flops = (uint16_t)(start + width);
+}
+
 /* x86-64 destination tying: the candidate input wire may hand its register
  * to the op's destination only when it is a plain combinational wire (not a
  * pinned Flip-Flop read) that dies exactly at this node. */
@@ -1720,7 +1730,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             if (has_asm_stage && asm_first != UINT32_MAX &&
                 slot_first[s] <= asm_last && slot_last[s] >= asm_first) {
                 core->slots[s].phys = REG_SPILLED;
-                core->slots[s].spill_idx = core->num_extra_flops++;
+                x64_spill_slot(core, s);
                 continue;
             }
             if (core->slots[s].is_fp) {
@@ -1740,7 +1750,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 }
                 if (!assigned) {
                     core->slots[s].phys = REG_SPILLED;
-                    core->slots[s].spill_idx = core->num_extra_flops++;
+                    x64_spill_slot(core, s);
                 }
             } else {
                 if (core->slots[s].phys != REG_SPILLED) continue; /* already assigned in 3a */

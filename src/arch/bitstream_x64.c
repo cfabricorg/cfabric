@@ -928,10 +928,16 @@ static bool node_is_wide(const Node *n) {
            s_cur_core->slots[n->imm].vec_kind == VEC_F32x8;
 }
 
+/* Slot indices grow down from RBP. A vector store grows up in memory,
+ * so begin at the low address of the last reserved unit. */
+static int32_t x64_vec_home(int32_t first, int32_t stride, unsigned index, bool wide) {
+    return first + (int32_t)(index + (wide ? 3 : 1)) * stride;
+}
+
 static int load_xvec(uint16_t w, int scratch_xmm) {
     Node *n = &g_cf.nodes[w];
     if (n->reg == REG_SPILLED) {
-        int32_t off = s_spill_off + (int32_t)n->next * x64_spill_stride();
+        int32_t off = x64_vec_home(s_spill_off, x64_spill_stride(), n->next, node_is_wide(n));
         if (node_is_wide(n)) x_ldr_ymm32_rbp(scratch_xmm, off);
         else x_ldr_xmm16_rbp(scratch_xmm, off);
         return scratch_xmm;
@@ -941,7 +947,7 @@ static int load_xvec(uint16_t w, int scratch_xmm) {
 
 static void store_xvec(const Node *n, int x) {
     if (n->reg == REG_SPILLED) {
-        int32_t off = s_spill_off + (int32_t)n->next * x64_spill_stride();
+        int32_t off = x64_vec_home(s_spill_off, x64_spill_stride(), n->next, node_is_wide(n));
         if (node_is_wide(n)) x_str_ymm32_rbp(x, off);
         else x_str_xmm16_rbp(x, off);
     }
@@ -3071,8 +3077,9 @@ static void emit_one_core_x64(IPCore *core) {
                     else x_movsd_rr(xd, REG_FP_NUM(phys), is_f32);
                 }
                 else if (core->slots[slot].is_vec) {
-                    if (wide_slot) x_ldr_ymm32_rbp(xd, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
-                    else x_ldr_xmm16_rbp(xd, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
+                    int32_t off = x64_vec_home(s_extra_flop_off, x64_flop_stride(), core->slots[slot].spill_idx, wide_slot);
+                    if (wide_slot) x_ldr_ymm32_rbp(xd, off);
+                    else x_ldr_xmm16_rbp(xd, off);
                 }
                 else
                     x_ldr_xmm_rbp(xd, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
@@ -3097,8 +3104,9 @@ static void emit_one_core_x64(IPCore *core) {
                     else x_movsd_rr(REG_FP_NUM(phys), xn, is_f32);
                 }
                 else if (core->slots[slot].is_vec) {
-                    if (wide_slot) x_str_ymm32_rbp(xn, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
-                    else x_str_xmm16_rbp(xn, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
+                    int32_t off = x64_vec_home(s_extra_flop_off, x64_flop_stride(), core->slots[slot].spill_idx, wide_slot);
+                    if (wide_slot) x_str_ymm32_rbp(xn, off);
+                    else x_str_xmm16_rbp(xn, off);
                 }
                 else
                     x_str_xmm_rbp(xn, s_extra_flop_off + (int32_t)core->slots[slot].spill_idx * x64_flop_stride());
