@@ -6229,8 +6229,17 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
         cd->field_core[fi] = g_cf.core_count++;
     } else if (cd && p->lex.t.kind == SW_ID) {
-        cd->deferred_fields[fi] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        SwSave start = {p->lex.pos, p->lex.line, p->lex.t};
         sw_next(&p->lex);
+        if (type >= 0 && !negative && sw_accept_sym(p, ".")) {
+            if (p->lex.t.kind != SW_ID) sw_die(line, "expected member name in field initializer");
+            sw_next(&p->lex);
+            if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+            cd->field_core[fi] = g_cf.core_count++;
+            cd->default_mask |= UINT64_C(1) << fi;
+            return type;
+        }
+        cd->deferred_fields[fi] = start;
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") && !sw_after_type_arguments(&p->lex))
             sw_die(line, "unterminated type arguments in field initializer");
         sw_skip_parameters(p);

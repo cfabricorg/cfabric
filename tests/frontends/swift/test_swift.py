@@ -3381,6 +3381,16 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    retry = r"""
+final class Search {
+    static let interval: UInt64 = 500_000_000
+    var wait: UInt64 = Search.interval
+}
+let search = Search()
+print(search.wait == Search.interval)
+"""
+    r = compiler("--lang=swift", "-e", retry)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
     owner = r"""
 final class Owner {
     let count = Box<UInt64>(0)
