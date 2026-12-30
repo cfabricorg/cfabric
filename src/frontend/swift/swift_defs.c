@@ -5996,6 +5996,11 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             sw_named_type(p, p->lex.t.text) < 0 && strcmp(p->lex.t.text, "any")) {
             SwLexer look = p->lex;
             sw_next(&look);
+            while (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                sw_next(&look);
+                if (look.t.kind != SW_ID) sw_die(line, "expected nested field type");
+                sw_next(&look);
+            }
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, "<") && !sw_after_type_arguments(&look))
                 sw_die(line, "unterminated generic field type");
             if (look.t.kind == SW_SYM && (!strcmp(look.t.text, "?") || !strcmp(look.t.text, "??"))) {

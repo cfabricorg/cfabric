@@ -3871,6 +3871,20 @@ print(try await item.change("saved"))
 
 
 def check_static_enum():
+    nested = r"""
+final class Progress {
+    var state: Terminal.State = .remove
+}
+final class Terminal {
+    enum State: Int { case show = 7, remove = 12 }
+}
+let item = Progress()
+print(item.state.rawValue)
+item.state = .show
+print(item.state.rawValue)
+"""
+    r = compiler("--lang=swift", "-e", nested)
+    assert r.returncode == 0 and r.stdout == "12\n7\n", (r.stdout, r.stderr)
     events = """enum Event: Int, CaseIterable, Sendable {
     case start = 0, bell = 2, next, other = -5
     fileprivate var mask: UInt32 { 1 << UInt32(rawValue) }
