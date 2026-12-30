@@ -246,6 +246,10 @@ static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anc
     return choices;
 }
 
+typedef struct {
+    unsigned char head[4], tail[4], count, distance;
+} CfReFilter;
+
 /* Pack independent fixed alternatives into one Shift-And word. Duplicate
  * shared tails such as the class in (a|b)[xy]. Leave starts zero if a
  * branch, loop, optional suffix or the word limit requires the DFA. */
@@ -261,7 +265,8 @@ typedef struct {
     uint8_t word_len[4], word_id[256], selector;
     bool words, exact_pairs;
     bool skip_middle, line_pairs, local, interval, byte_set, repeat_class;
-    uint8_t nibbles[64], run_len;
+    uint8_t nibbles[64], run_len, filter_count;
+    CfReFilter filters[48];
     uint8_t loop[128], last[256];
     unsigned char flanks, low, high;
 } CfReShift;
@@ -311,6 +316,67 @@ static inline void cf_re_class_runs(CfReShift *out, const CfReParser *r, const C
     if (!cf_re_byte_set(out->nibbles, r, 1)) return;
     if (changes && !cf_re_byte_set(out->nibbles+32, r, changes)) return;
     out->run_len = changes ? __builtin_ctzll(changes) : n;
+}
+
+/* A filter must cover every possible continuation, including an
+ * optional group or a branch. Collapse equal pairs such as the " 4"
+ * shared by the alternatives in " (401|403|429)". */
+static inline void cf_re_add_filter(CfReFilter *f, const CfReParser *r, uint64_t front,
+                                    uint64_t last, uint64_t literal, const unsigned char *value,
+                                    unsigned distance) {
+    unsigned n = 0;
+    f->count = 0;
+    for (; front; front &= front-1) {
+        unsigned pos = __builtin_ctzll(front);
+        uint64_t next = r->follow[pos];
+        if (distance == 2) {
+            if (next & last) return;
+            uint64_t after = 0;
+            for (; next; next &= next-1) after |= r->follow[__builtin_ctzll(next)];
+            next = after;
+        }
+        if (!next || (next & ~literal)) return;
+        for (; next; next &= next-1) {
+            unsigned char a = value[pos], b = value[__builtin_ctzll(next)];
+            unsigned k = 0;
+            while (k < n && (f->head[k] != a || f->tail[k] != b)) k++;
+            if (k < n) continue;
+            if (n == 4) return;
+            f->head[n] = a;
+            f->tail[n++] = b;
+        }
+    }
+    f->distance = distance;
+    f->count = n;
+}
+
+/* Every accepting path must cross each boundary before the first
+ * possible final atom. Keep the destinations of all edges crossing
+ * that boundary, including starts and jumps over optional groups.
+ * Only the full record matcher can confirm a candidate. */
+static inline void cf_re_filters(CfReShift *out, const CfReParser *r, CfReSequence seq) {
+    unsigned char value[63];
+    uint64_t seen = 0, multi = 0;
+    for (unsigned c = 0; c < 256; c++) {
+        multi |= seen & r->bytes[c];
+        seen |= r->bytes[c];
+        for (uint64_t bits = r->bytes[c]; bits; bits &= bits-1)
+            value[__builtin_ctzll(bits)] = c;
+    }
+    uint64_t literal = seen & ~multi & ~r->bytes[10];
+    uint64_t front = seq.first;
+    for (unsigned i = 0; i < r->atoms; i++) {
+        if (front && !(front & ~literal) && !(front & seq.last)) {
+            for (unsigned distance = 1; distance <= 2; distance++) {
+                if (out->filter_count == sizeof(out->filters)/sizeof(out->filters[0])) return;
+                CfReFilter *f = &out->filters[out->filter_count];
+                cf_re_add_filter(f, r, front, seq.last, literal, value, distance);
+                if (f->count) out->filter_count++;
+            }
+        }
+        if (seq.last & (UINT64_C(1) << i)) break;
+        front = (front | r->follow[i]) & (UINT64_MAX << (i+1));
+    }
 }
 
 /* Find two byte pairs covering every possible start. Walk only the
@@ -578,6 +644,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     if (shift) {
         shift->skip_middle = false;
         shift->line_pairs = false;
+        shift->filter_count = 0;
         shift->run_len = 0;
         shift->interval = false;
         shift->byte_set = false;
@@ -599,6 +666,9 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         cf_re_probe(shift->key, shift->key_len, &shift->probe_a, &shift->probe_b);
         if ((options & CF_RE_BYTES) && !d->anchored && shift->key_len < 2 && !shift->pairs)
             cf_re_prefix_pairs(shift, &r, seq);
+        if ((options & CF_RE_BYTES) && r.atoms >= 6 && seq.min_len >= 4 &&
+            !shift->distance && !shift->flanks && !shift->run_len)
+            cf_re_filters(shift, &r, seq);
     }
     if (!seq.min_len && !d->end) {
         d->initial = 128;

@@ -729,6 +729,27 @@ def check(tmp):
                 got = subprocess.check_output(args, cwd=corpus, timeout=10)
                 assert got == f"pairs:{n}\n".encode(), args
                 count += 1
+    # All fields are common in the sample, but their values change.
+    # A probe inside an optional group must never exclude the bypass.
+    rows = [b"tag=ok code=200 msg=ok"] * 400
+    for i in range(129):
+        rows += [b"!" * i + tail for tail in
+                 (b"tag=err code=401 msg=bad", b"tag=err code=403 msg=down",
+                  b"tag=ok code=429 msg=slow", b"tag=err code=500 msg=ok",
+                  b"tag=ok code=200 msg=bad", b"tag=warn msg=slow")]
+    rows += [b"tag=err code=429 msg=down", b"tag=ok msg=bad"]
+    (corpus / "fields").write_bytes(b"\n".join(rows))
+    for pat in (rb"tag=(err|warn).*msg=(bad|down|slow)", rb"code=(401|403|429) msg=[a-z]+",
+                rb"tag=(ok|warn) (code=[0-9]+ )?msg=(bad|slow)$", rb"tag=err.*code=5[0-9][0-9]",
+                rb"^tag=(err|ok).*msg=(bad|down)$", rb"(tag=ok|tag=err)( code=[0-9]+)* msg=bad",
+                rb"tag=ok.*(msg=bad|msg=down|msg=slow|msg=ok)", rb"tag=ok.*(msg=bad|msg=ok|x)"):
+        hits = [(i, s) for i, s in enumerate(rows, 1) if re.search(pat, s)]
+        numbered = b"".join(f"fields:{i}:".encode() + s + b"\n" for i, s in hits)
+        for binary in (search, scalar_search):
+            for flag, expected in (("-c", f"fields:{len(hits)}\n".encode()), ("-n", numbered)):
+                got = subprocess.check_output([binary, flag, pat, "fields"], cwd=corpus, timeout=10)
+                assert got == expected, (binary, flag, pat)
+                count += 1
     # Anchored probes must include the first record, adjacent starts,
     # false positives, a dense block and a final line without LF.
     anchored = [b"static a", b"extern b", b"", b"xstatic c", b"error d"]

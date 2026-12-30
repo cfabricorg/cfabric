@@ -322,6 +322,17 @@ and a bit test classify each byte while the same loads supply newline
 positions. Classes with more than eight distinct nonempty rows keep
 the DFA path.
 
+For complex patterns, a common field name can make a poor filter.
+The compiler follows transitions across each boundary before the first
+possible accepting position, including paths around optional groups.
+When every path requires one of up to four pairs of bytes at the same
+spacing, the scanner can test those pairs together. For example, in
+`"level":"(WARN|ERROR)"` every match contains `WA` or `ER`.
+For a block of at least 8 KiB, the vector scanner samples the first
+4 KiB to choose a sparse filter. Workers share the compiled options
+and make this choice locally. The full matcher verifies each candidate
+record, so a change in the data distribution only affects speed.
+
 Dense keys can trigger record-by-record matching. Alternatives
 such as `(if|while)` can use two pairs when every branch requires one of
 them. The SIMD path can check up to four mandatory prefixes such as

@@ -1201,16 +1201,21 @@ static size_t probe_either(const char *p, const char *q, size_t n,
 }
 /* Both probes are relative to the beginning of each candidate.
  * The last partial vector goes to the ordinary matcher unchanged. */
-static const char *skip_prefixes(CfReShift *plan, const char *p, const char *end) {
-    size_t left = plan->offset, off = left + plan->distance;
-    const unsigned char *a = plan->head, *b = plan->tail;
+static const char *skip_pairs(const char *p, const char *end, size_t left, size_t off,
+                              const unsigned char *a, const unsigned char *b, unsigned branches) {
+    if (branches == 1) {
+        if ((size_t)(end-p) <= off) return p;
+        size_t span = end-p-off;
+        size_t i = probe_pair(p+left, p+off, span, a[0], b[0]);
+        return p+(i == span ? span & ~(size_t)15 : i);
+    }
     unsigned a0 = a[0], b0 = b[0], a1 = a[1], b1 = b[1];
-    if (plan->branches == 2) {
+    if (branches == 2) {
         if ((size_t)(end-p) <= off) return p;
         return p+probe_either(p+left, p+off, end-p-off, a0, b0, a1, b1);
     }
     unsigned a2 = a[2], b2 = b[2];
-    if (plan->branches == 3) {
+    if (branches == 3) {
         while ((size_t)(end-p) >= 64+off) {
             unsigned i = __builtin_cf_first_pair64(p+left, p+off, a0, b0, a1, b1, a2, b2);
             if (i < 64) return p+i;
@@ -1235,6 +1240,40 @@ static const char *skip_prefixes(CfReShift *plan, const char *p, const char *end
         }
     }
     return p;
+}
+static const char *skip_prefixes(CfReShift *plan, const char *p, const char *end) {
+    return skip_pairs(p, end, plan->offset, plan->offset+plan->distance,
+                      plan->head, plan->tail, plan->branches);
+}
+/* Sample each block independently. Never mutate the shared plan. Stop
+ * sampling a filter as soon as it cannot beat the current best. */
+static const CfReFilter *choose_filter(const CfReShift *plan, const char *p, const char *end) {
+    if (end-p < 8192) return 0;
+    const char *limit = p+4096;
+    unsigned best = 12;
+    if (plan->key_len >= 2) {
+        const char *s = p;
+        for (unsigned n = 0; n < best; n++) {
+            s = find_probed(s, limit-s, (const char *)plan->key, plan->key_len,
+                            plan->probe_a, plan->probe_b);
+            if (!s) return 0;
+            s += plan->key_len;
+        }
+    }
+    const CfReFilter *pick = 0;
+    for (unsigned i = 0; i < plan->filter_count && best; i++) {
+        const CfReFilter *f = &plan->filters[i];
+        const char *s = p;
+        unsigned n = 0;
+        while (n < best && limit-s >= 18) {
+            s = skip_pairs(s, limit, 0, f->distance, f->head, f->tail, f->count);
+            if (limit-s < 18) break;
+            n++;
+            s++;
+        }
+        if (n < best) { best = n; pick = f; }
+    }
+    return pick;
 }
 /* A prefix plan is unanchored and nonempty. As soon as the expanded
  * DFA returns to its start state no partial match survives, so resume
@@ -1420,13 +1459,18 @@ static V count_flanked(CfReShift *plan, const char *p, const char *end, Collecto
 }
 /* Search complete blocks for mandatory bytes, then verify the candidate
  * record with the full matcher. No key contains a record separator. */
-static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const char *end, Collector *out) {
+static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const char *end,
+                          Collector *out, const CfReFilter *filter) {
     V hits = 0;
     const char *base = p;
     unsigned candidates = 0;
     size_t len = plan->key_len;
     while (p < end) {
-        const char *hit = MPL_WORD_SEARCH && plan->pairs ? find_pair(plan, p, end) :
+        const char *hit =
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+            filter ? skip_pairs(p, end, 0, filter->distance, filter->head, filter->tail, filter->count) :
+) "#endif\n" MPL_C(
+            MPL_WORD_SEARCH && plan->pairs ? find_pair(plan, p, end) :
             find_probed(p, end-p, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
         if (!hit) break;
         const char *nl = memchr(hit, 10, end-hit);
@@ -1434,7 +1478,7 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
         /* An unanchored match of a minimal window around a required key
          * is already a match of the surrounding record. This avoids the
          * full DFA scan for patterns such as [a-z]+->[a-z]+. */
-        if (plan->local && nl && hit > p && hit[-1] != 10 && hit+len < nl) {
+        if (!filter && plan->local && nl && hit > p && hit[-1] != 10 && (size_t)(nl-hit) > len) {
             unsigned char window[10];
             memcpy(window, hit-1, len+2);
             if (cf_re_test_span(cache->d, window, window+len+2, false)) {
@@ -1788,6 +1832,12 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     CfReDfa *d = cache->d;
     if (!invert && !cache->literal && shift->flanks)
         return count_flanked(shift, p, end, out);
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+    if (!invert && !cache->literal && shift->filter_count) {
+        const CfReFilter *filter = choose_filter(shift, p, end);
+        if (filter) return count_candidates(cache, shift, p, end, out, filter);
+    }
+) "#endif\n" MPL_C(
     if (MPL_WORD_SEARCH && !invert && !cache->literal && shift->line_pairs)
         return count_line_pairs(d, shift, p, end, out);
     if (!cache->literal && shift->skip_middle)
@@ -1799,7 +1849,7 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     if (!invert && !cache->literal && (!d->anchored || !d->first_byte) &&
         (shift->key_len >= 2 || (MPL_WORD_SEARCH && shift->pairs) ||
          (shift->key_len && (d->first_byte || (d->anchored && !d->end)))))
-        return count_candidates(cache, shift, p, end, out);
+        return count_candidates(cache, shift, p, end, out, 0);
     /* LF must reset the state. Explicit LF requires record bounds. */
     if (!invert && !cache->literal && shift->starts && !shift->mask[10])
         return count_shift(p, end, shift->mask, shift->starts, shift->ends, out);
