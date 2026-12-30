@@ -646,7 +646,9 @@ def check(tmp):
         rows += [b"!" * i + b"0.9 a_a", b"a_a" + b"!" * i, b"", b"0.0"]
     rows += [b"1" + b"!" * 70000, b"!" * 65536 + b"a_a", b"\xff\0", b"0.9 a_a"]
     (corpus / "windows").write_bytes(b"\n".join(rows))
-    for pat in (".", ".+", "[0-9]+", "[A-Z]", "[a-z]+", "a", "1", "[a-z]_[a-z]",
+    for pat in ("^[a-z]", "^[A-Z]+", "^[A-Za-z_]", "[a-z]$", "[.9]$", "^.$", "^.+$", "^$",
+                "^a", "9$", "^Z$", "^[a-zA-Z]+$", "^[A-Z]*$", "^[A-Z]?$",
+                ".", ".+", "[0-9]+", "[A-Z]", "[a-z]+", "a", "1", "[a-z]_[a-z]",
                 "[0-9][.]", "[.][0-9]", "[0-9][.][0-9]", "[a-z_]", "[0-9]*", r"[0-9\n]"):
         selected = [(i, s) for i, s in enumerate(rows, 1)
                     if re.search(pat.encode(), s + (b"\n" if i < len(rows) else b""))]
@@ -661,7 +663,8 @@ def check(tmp):
     rows = [b"!" * 8192] + [bytes([v]) * n for n in (1, 63, 64, 65)
                             for v in range(256) if v != 10] + [b"", b"Z"]
     (corpus / "classes").write_bytes(b"\n".join(rows))
-    for pat in (rb"\w+", rb"\S+", b"[a-fA-F0-9]+", b"[A-Za-z_]", b"[\x80-\xaf\xc0-\xf9]",
+    for pat in (b"^[a-z]*$", b"^[a-z]?$", b"^[A-Za-z_]+$", b"[A-Za-z_]$", b"^$",
+                rb"\w+", rb"\S+", b"[a-fA-F0-9]+", b"[A-Za-z_]", b"[\x80-\xaf\xc0-\xf9]",
                 b"[\x81\x92\xa3\xb4\xc5\xd6\xe7\xf8]", b"[\x7f\x81\x92\xa3\xb4\xc5\xd6\xe7\xf8]"):
         for inv in (False, True):
             hits = [(i, s) for i, s in enumerate(rows, 1) if bool(re.search(pat, s)) != inv]

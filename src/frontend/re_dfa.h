@@ -260,7 +260,7 @@ typedef struct {
     uint64_t word[4], word_mask[4];
     uint8_t word_len[4], word_id[256], selector;
     bool words;
-    bool skip_middle, line_pairs, local, interval, byte_set;
+    bool skip_middle, line_pairs, local, interval, byte_set, repeat_class;
     uint8_t nibbles[32];
     uint8_t loop[128], last[256];
     unsigned char flanks, low, high;
@@ -553,6 +553,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->line_pairs = false;
         shift->interval = false;
         shift->byte_set = false;
+        shift->repeat_class = false;
         shift->local = false;
         shift->flanks = 0;
         shift->starts = 0;
@@ -593,13 +594,15 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         d->classes[c] = k;
     }
     if (seq.min_len && starts == 1) d->first_byte = first;
-    /* A lone class or its positive repetition needs one matching
-     * byte anywhere in the record. LF is masked separately, so a
-     * gap consisting only of LF (as in dot) is harmless. */
+    /* LF is masked separately, so a gap consisting only of LF
+     * (as in dot) is harmless. */
     if (shift) {
         unsigned gap = low < 10 && first > 10;
-        bool single = (options & CF_RE_BYTES) && !d->anchored && !d->end &&
-            r.atoms == 1 && seq.min_len == 1 && !r.bytes[10] && starts;
+        /* A lone anchored class tests the first or last byte. With
+         * both anchors, distinguish one byte from a repeated class. */
+        bool single = (options & CF_RE_BYTES) && r.atoms == 1 &&
+            (seq.min_len == 1 || (d->anchored && d->end)) && !r.bytes[10] && starts;
+        shift->repeat_class = single && d->anchored && d->end && (r.follow[0] & 1);
         shift->interval = single && first-low+1 == starts+gap;
         shift->byte_set = single && !shift->interval && cf_re_byte_set(shift->nibbles, &r);
         if (shift->interval) {

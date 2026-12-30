@@ -294,6 +294,13 @@ uses the selected newline positions to locate each matching record.
 This also works for single ranges such as `[0-9]+`, dot and frequent
 one-byte literals. Sparse literal searches keep using `memchr`.
 
+For a single anchored byte or class, shifting the newline mask selects
+line starts or ends. Each window consumes 63 bytes, keeping the last
+byte as lookahead for `$` and passing the preceding newline bit to the
+next window for `^`. For whole-line repetitions such as `^[a-z]+$`, the
+scanner looks for bytes outside the class and inverts the selection.
+Adjacent newline bits distinguish empty lines for `+`, `*` and `?`.
+
 ARM64 also handles noncontiguous byte classes such as `[0-9a-fA-F]+`
 and `\w+` with two 16-byte tables. Each high nibble selects a row of
 accepted low nibbles. Identical rows share a bit. Two NEON table lookups

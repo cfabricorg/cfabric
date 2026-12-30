@@ -33,6 +33,10 @@ MODE_PATTERNS = [
     ('Short alternatives', '(if|while|for)', []),
 ]
 DENSE_PATTERNS = [
+    ('Leading letter or underscore', '^[A-Za-z_]'),
+    ('Statement endings', '[;{}]$'),
+    ('Trailing lowercase letter', '[a-z]$'),
+    ('Single character', '^.$'),
     ('Common letter', 'e'),
     ('Space', ' '),
     ('Semicolon', ';'),

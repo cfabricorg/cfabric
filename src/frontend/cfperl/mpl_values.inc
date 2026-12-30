@@ -1019,22 +1019,35 @@ static void save_selected(Collector *out, const char *base, const char *p, uint6
         out->save(out->array, start, next-start);
     }
 }
+enum { CLASS_FIRST = 1, CLASS_LAST = 2, CLASS_WHOLE = 4, CLASS_EMPTY = 8 };
 /* Add matches to a bit vector with zeroes at record separators.
  * A match starts a carry, more matches keep it set, and the next
  * LF captures and clears it. Bit 63 carries into the next window. */
 static V count_class(const char *p, const char *end, unsigned low, unsigned span,
-                     const unsigned char *table, int invert, Collector *out) {
+                     const unsigned char *table, unsigned edges, int invert, Collector *out) {
     const char *base = p;
-    uint64_t valid = 0x7fffffffffffffffULL, pending = 0, flip = -(uint64_t)invert;
+    /* A whole-line repetition searches for a disqualifying byte.
+     * Its empty-line rule depends on whether zero repeats are legal. */
+    unsigned whole = !!(edges & CLASS_WHOLE), empty = !!(edges & CLASS_EMPTY);
+    uint64_t reject = -(uint64_t)whole, flip = -(uint64_t)(invert ^ whole);
+    uint64_t adjust_empty = -(uint64_t)(whole ^ empty);
+    uint64_t any_left = -(uint64_t)!(edges & CLASS_FIRST);
+    uint64_t any_right = -(uint64_t)!(edges & CLASS_LAST);
+    uint64_t valid = 0x7fffffffffffffffULL, pending = 0, first = 1;
     V hits = 0;
     while (end-p >= 64) {
         uint64_t lf;
         uint64_t match = table ? __builtin_cf_set_mask64(p, table, &lf)
                                : __builtin_cf_range_mask64(p, low, span, &lf);
+        /* Lane 63 supplies lookahead for a trailing $, while the
+         * preceding window supplies the first lane's left context. */
+        uint64_t starts = (lf << 1) | first;
+        match = (match ^ reject) & (starts | any_left) & ((lf >> 1) | any_right);
         lf &= valid;
+        first = lf >> 62;
         uint64_t data = valid ^ lf;
         uint64_t sum = data + (match & data) + pending;
-        uint64_t selected = (sum ^ flip) & lf;
+        uint64_t selected = (sum ^ flip ^ (starts & adjust_empty)) & lf;
         hits += __builtin_popcountll(selected);
         if (out && selected) save_selected(out, base, p, lf, selected);
         pending = sum >> 63;
@@ -1044,10 +1057,14 @@ static V count_class(const char *p, const char *end, unsigned low, unsigned span
      * pending record, even when the file has no final LF. */
     while (p < end) {
         unsigned c = (unsigned char)*p++;
-        if (c != 10 && (table ? (table[c & 15] & table[16+(c >> 4)]) : c-low <= span))
-            pending = 1;
-        if (c != 10 && p < end) continue;
-        if (pending != (uint64_t)invert) {
+        if (c != 10) {
+            unsigned member = table ? !!(table[c & 15] & table[16+(c >> 4)]) : c-low <= span;
+            if (member != whole && (first || any_left) && (any_right || p == end || *p == 10))
+                pending = 1;
+            first = 0;
+            if (p < end) continue;
+        }
+        if ((first ? empty : pending ^ whole) != (uint64_t)invert) {
             hits++;
             if (out) {
                 const char *start = line_start(base, p-1);
@@ -1055,6 +1072,7 @@ static V count_class(const char *p, const char *end, unsigned low, unsigned span
             }
         }
         pending = 0;
+        first = 1;
     }
     return hits;
 }
@@ -1063,7 +1081,7 @@ static V count_literal(const char *p, const char *end, const char *text, size_t 
                        unsigned left, unsigned right, Collector *out) {
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
     if (len == 1 && dense_separator(p, end, (unsigned char)*text, 4096))
-        return count_class(p, end, (unsigned char)*text, 0, 0, 0, out);
+        return count_class(p, end, (unsigned char)*text, 0, 0, 0, 0, out);
 ) "#endif\n" MPL_C(
     const char *base = p;
     V hits = 0;
@@ -1580,12 +1598,25 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
      * per-byte mask. Other count-only plans can subtract their
      * normal result from the number of records in this block. */
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
-    if (!cache->literal && shift->interval)
-        return count_class(p, end, shift->low, shift->high-shift->low, 0, invert, out);
-    if (!cache->literal && shift->byte_set)
-        return count_class(p, end, 0, 0, shift->nibbles, invert, out);
+    if (!cache->literal && (shift->interval || shift->byte_set)) {
+        CfReDfa *d = cache->d;
+        unsigned edges = shift->repeat_class ? CLASS_WHOLE :
+            (d->anchored ? CLASS_FIRST : 0) | (d->end ? CLASS_LAST : 0);
+        if (!d->min_len) edges |= CLASS_EMPTY;
+        if (shift->interval)
+            return count_class(p, end, shift->low, shift->high-shift->low, 0, edges, invert, out);
+        return count_class(p, end, 0, 0, shift->nibbles, edges, invert, out);
+    }
+    if (cache->literal && (lit->anchored || lit->end)) {
+        if (lit->len == 1) {
+            unsigned edges = (lit->anchored ? CLASS_FIRST : 0) | (lit->end ? CLASS_LAST : 0);
+            return count_class(p, end, (unsigned char)*lit->text, 0, 0, edges, invert, out);
+        }
+        if (!lit->len && lit->anchored && lit->end)
+            return count_class(p, end, 0, 255, 0, 0, !invert, out);
+    }
     if (cache->literal && cache->mode != MATCH_FOLD && !lit->anchored && !lit->end) {
-        if (invert && lit->len == 1) return count_class(p, end, (unsigned char)*lit->text, 0, 0, 1, out);
+        if (invert && lit->len == 1) return count_class(p, end, (unsigned char)*lit->text, 0, 0, 0, 1, out);
         if (!out && lit->len >= 2 && lit->len <= 8) return count_short(p, end, lit, invert);
     }
 ) "#endif\n" MPL_C(
