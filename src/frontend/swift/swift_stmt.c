@@ -103,7 +103,7 @@ int sw_managed_type(SwiftParser *p, int type) {
     if (t.kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t.ref];
         for (int i = 0; i < sd->nfields; i++)
-            if (sw_managed_type(p, sd->fields[i].type)) return 1;
+            if (!sd->fields[i].unsafe_unowned && sw_managed_type(p, sd->fields[i].type)) return 1;
     }
     return 0;
 }
@@ -183,7 +183,8 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
         SwStruct *sd = &p->structs[t.ref];
         int managed = 0;
         for (int i = 0; i < sd->nfields; i++)
-            managed |= sw_refs(p, sd->fields[i].type, words + sd->field_off[i], op, line);
+            if (!sd->fields[i].unsafe_unowned)
+                managed |= sw_refs(p, sd->fields[i].type, words + sd->field_off[i], op, line);
         return managed;
     }
     int array = t.kind == SW_T_VALUE_ARRAY || t.kind == SW_T_DICT;

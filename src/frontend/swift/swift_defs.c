@@ -1815,6 +1815,8 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
             if (type != inferred) sw_die(def->line, "field initializer type mismatch");
         } else if (type < 0) type = sw_resolve_stored_type(p, &sd->deferred[i]);
         sd->fields[i].type = type;
+        if (sd->fields[i].unsafe_unowned && !sw_is_class(p, type))
+            sw_die(sd->decl_line, "unowned(unsafe) struct field requires a class");
         if (def->kind == SW_ENUM_DEFAULT) sw_resolve_enum_default(p, type, def);
         if (def->kind == SW_ID && strcmp(def->text, "nil") && strcmp(def->text, "true") &&
             strcmp(def->text, "false") && !sw_default_constructible(p, type))
@@ -2757,6 +2759,23 @@ static void sw_dynamic_subscript(SwiftParser *p, SwStruct *sd) {
     (void)sw_accept_sym(p, ";");
 }
 
+static int sw_unsafe_unowned(SwiftParser *p) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "unowned")) return 0;
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "unsafe");
+    sw_expect_sym(p, ")");
+    return 1;
+}
+
+static int sw_struct_ownership(SwiftParser *p) {
+    if (!sw_unsafe_unowned(p)) return 0;
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
+        p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "let"))
+        sw_die(p->lex.line, "unowned(unsafe) requires a constant struct field on macOS");
+    return 1;
+}
+
 static void sw_parse_struct_def(SwiftParser *p, int local) {
     int dynamic = p->dynamic_lookup;
     p->dynamic_lookup = 0;
@@ -2797,6 +2816,7 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int setter = sw_member_access(p);
+        int unsafe = sw_struct_ownership(p);
         if (dynamic && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "subscript")) {
             if (sd->dynamic_base[0]) sw_die(line, "duplicate dynamic subscript");
             sw_dynamic_subscript(p, sd);
@@ -2864,6 +2884,7 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
         snprintf(sd->fields[sd->nfields].name, sizeof(sd->fields[0].name), "%s", fname);
         sd->fields[sd->nfields].type = ftype;
         sd->fields[sd->nfields].is_let = is_let;
+        sd->fields[sd->nfields].unsafe_unowned = unsafe;
         sd->fields[sd->nfields].private_set = setter == SW_SET_PRIVATE;
         if (setter == SW_SET_FILE) sd->fields[sd->nfields].setter_file = sw_source_file(property_line);
         sw_did_set(p, sd, sd->nfields, 1);
@@ -6375,14 +6396,11 @@ static int sw_objc_action(SwiftParser *p, SwClass *cd) {
 
 static int sw_weak_property(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID) return 0;
-    int unsafe = !strcmp(p->lex.t.text, "unowned");
-    if (!unsafe && strcmp(p->lex.t.text, "weak")) return 0;
     int line = p->lex.t.line;
-    sw_next(&p->lex);
-    if (unsafe) {
-        sw_expect_sym(p, "(");
-        sw_expect_word(p, "unsafe");
-        sw_expect_sym(p, ")");
+    int unsafe = sw_unsafe_unowned(p);
+    if (!unsafe) {
+        if (strcmp(p->lex.t.text, "weak")) return 0;
+        sw_next(&p->lex);
     }
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
         p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var"))
@@ -8614,6 +8632,7 @@ void sw_struct_functions(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         (void)sw_member_access(p);
+        (void)sw_struct_ownership(p);
         if (sd->dynamic_base[0] && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "subscript")) {
             sw_dynamic_subscript(p, sd);
             continue;

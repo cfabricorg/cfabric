@@ -5822,6 +5822,31 @@ line.terminal = nil
 """
         r = compiler("--lang=swift", "-e", forward_unowned)
         assert r.returncode == 0 and r.stdout == "true\n42\n", (r.stdout, r.stderr)
+        unowned_arena = r"""
+struct View {
+    unowned(unsafe) let arena: Arena
+    let strong: Arena
+}
+final class Arena {
+    let code: Int
+    init(_ value: Int) { self.code = value }
+    deinit { print(code) }
+}
+func make(_ owner: Arena) -> View {
+    let source = Arena(1)
+    let view = View(arena: source, strong: owner)
+    print(view.arena.code, view.strong.code)
+    return view
+}
+func check() {
+    let view = make(Arena(2))
+    print(view.strong.code)
+}
+check()
+print("done")
+"""
+        r = compiler("--lang=swift", "-e", unowned_arena)
+        assert r.returncode == 0 and r.stdout == "1 2\n1\n2\n2\ndone\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)
