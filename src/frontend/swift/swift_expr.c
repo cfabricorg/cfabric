@@ -6142,6 +6142,8 @@ SwVal sw_primary(SwiftParser *p) {
                 if (p->lex.t.kind != SW_ID) sw_die(line, "expected a static member name");
                 SwToken member = p->lex.t;
                 sw_next(&p->lex);
+                if (sd && !projected && !strcmp(member.text, "init"))
+                    return sw_construct_struct(p, sd, line);
                 if (owner == SW_TYPE_STRING && !strcmp(member.text, "UnicodeScalarView")) {
                     sw_expect_sym(p, "(");
                     SwVal source = sw_expr(p, 1);

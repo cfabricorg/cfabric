@@ -1051,6 +1051,13 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
                 } else if (after.t.kind != SW_SYM || strcmp(after.t.text, "(")) {
                     cf_str_copy(inferred_member, sizeof(inferred_member), look.t.text);
                     p->lex = look;
+                } else if (!strcmp(look.t.text, "init") &&
+                           (!strcmp(literal.text, name) || !strcmp(literal.text, "Self"))) {
+                    if (annotation >= 0 && annotation != owner) sw_die(literal.line, "static initializer type mismatch");
+                    annotation = owner;
+                    p->lex = after;
+                    sw_skip_parameters(p);
+                    bare = 1;
                 } else if (!strcmp(literal.text, name) || !strcmp(literal.text, "Self")) {
                     sw_next(&after);
                     if (after.t.kind == SW_SYM && !strcmp(after.t.text, ")")) {

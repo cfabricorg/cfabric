@@ -3642,6 +3642,16 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    dotinit = r"""
+struct Options {
+    let width: Int
+    let height: Int
+    static let `default` = Options.init(width: 80, height: 25)
+}
+print(Options.default.width, Options.default.height)
+"""
+    r = compiler("--lang=swift", "-e", dotinit)
+    assert r.returncode == 0 and r.stdout == "80 25\n", (r.stdout, r.stderr)
     finalfunc = r"""
 class Printer {
     var count = 0
