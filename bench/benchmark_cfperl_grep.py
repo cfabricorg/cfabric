@@ -31,6 +31,10 @@ MODE_PATTERNS = [
     ('Inverted folded literal', 'return', ['-v', '-i']),
     ('Inverted digits', '[0-9]+', ['-v']),
     ('Short alternatives', '(if|while|for)', []),
+    ('Folded pair', 'if', ['-i']),
+    ('Inverted folded pair', 'if', ['-i', '-v']),
+    ('Pair alternatives', '(if|in|is|it)', []),
+    ('Inverted pair alternatives', '(if|in|is|it)', ['-v']),
 ]
 DENSE_PATTERNS = [
     ('Leading letter or underscore', '^[A-Za-z_]'),

@@ -1533,6 +1533,35 @@ static void save_gap(void *ctx, const char *p, size_t n) {
     gap->cursor = p+n;
 }
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
+/* For alternatives made entirely of byte pairs, the pair mask
+ * is the complete match set. No candidate verification is needed. */
+static V count_choices(CfReDfa *d, CfReShift *plan, const char *p, const char *end, int invert) {
+    unsigned n = plan->branches;
+    const unsigned char *a = plan->head, *b = plan->tail;
+    uint64_t valid = UINT64_MAX >> 1, pending = 0, flip = -(uint64_t)invert;
+    V hits = 0;
+    while (end-p >= 65) {
+        uint64_t lf, matches;
+        if (n == 2)
+            matches = __builtin_cf_choices_lines64(p, p+1, &lf, a[0], b[0], a[1], b[1]);
+        else if (n == 3)
+            matches = __builtin_cf_choices_lines64(p, p+1, &lf, a[0], b[0], a[1], b[1], a[2], b[2]);
+        else
+            matches = __builtin_cf_choices_lines64(p, p+1, &lf, a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3]);
+        lf &= valid;
+        uint64_t sum = (valid ^ lf) + (matches & valid) + pending;
+        hits += __builtin_popcountll(lf & (sum ^ flip));
+        pending = sum >> 63;
+        p += 63;
+    }
+    if (pending) {
+        hits += !invert;
+        p = finish_match(0, p, p, end);
+    }
+    V tail = count_prefixes(d, plan, p, end, 0);
+    if (invert) tail = count_lf(p, end) + (p < end && end[-1] != 10) - tail;
+    return hits + tail;
+}
 /* An anchor permits at most one start per record. Count verified
  * starts directly, keeping len bytes of lookahead for a trailing LF. */
 static V count_short_anchored(const char *p, const char *end, CfReLiteral *lit, int invert) {
@@ -1645,6 +1674,8 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
      * per-byte mask. Other count-only plans can subtract their
      * normal result from the number of records in this block. */
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
+    if (!out && !cache->literal && shift->exact_pairs && !cache->d->end)
+        return count_choices(cache->d, shift, p, end, invert);
     if (!cache->literal && (shift->interval || shift->byte_set)) {
         CfReDfa *d = cache->d;
         unsigned edges = shift->repeat_class ? CLASS_WHOLE :

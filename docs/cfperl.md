@@ -319,6 +319,11 @@ such as `(if|while)` can use two pairs when every branch requires one of
 them. The SIMD path can check up to four mandatory prefixes such as
 `(TODO|FIXME|HACK|XXX)`. It resumes vector scanning when the DFA returns
 to its initial state.
+When every alternative is exactly two literal bytes, ARM64 count mode
+combines up to four pairs into a single match mask. For example, the
+two occurrences in `aba` for `(ab|ba)` select the same newline. No
+candidate verification or distinguishing byte is needed.
+
 For two to four short alternatives such as `(if|while|for)`, a byte
 position that distinguishes all branches can index a precomputed table.
 A masked word comparison verifies the entire candidate and a second

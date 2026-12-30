@@ -690,6 +690,20 @@ def check(tmp):
             got = subprocess.run([binary, "-n", pat, "choices"], cwd=corpus, capture_output=True, timeout=10)
             assert (got.returncode, got.stdout, got.stderr) == (int(not expected), expected, b""), pat
             count += 1
+    # Exact pairs need no unique selector. Check overlapping hits, an
+    # ambiguous column, a required suffix and a partial final window.
+    rows += [item for i in range(128) for item in
+             (b"!" * i + b"ababa", b"", b"cab", b"if" * 100, b"abc", b"ac")]
+    rows += [b"if", b"", b"aba"]
+    (corpus / "pairs").write_bytes(b"\n".join(rows))
+    for pat in ("(ab|ba)", "(ab|ac|ca)", "(ab|ba|if|ac)", "(ab|ba)[ac]", "(ab|ba)$", "(ab|abc)"):
+        total = sum(bool(re.search(pat.encode(), s)) for s in rows)
+        for binary in (search, scalar_search):
+            for flags, n in (([], total), (["-v"], len(rows)-total)):
+                args = [binary, "-c", *flags, pat, "pairs"]
+                got = subprocess.check_output(args, cwd=corpus, timeout=10)
+                assert got == f"pairs:{n}\n".encode(), args
+                count += 1
     # Anchored probes must include the first record, adjacent starts,
     # false positives, a dense block and a final line without LF.
     anchored = [b"static a", b"extern b", b"", b"xstatic c", b"error d"]

@@ -259,7 +259,7 @@ typedef struct {
     unsigned char head[4], tail[4];
     uint64_t word[4], word_mask[4];
     uint8_t word_len[4], word_id[256], selector;
-    bool words;
+    bool words, exact_pairs;
     bool skip_middle, line_pairs, local, interval, byte_set, repeat_class;
     uint8_t nibbles[32];
     uint8_t loop[128], last[256];
@@ -356,7 +356,11 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
             }
         }
         out->branches = branches;
+        /* If the probes cover every byte of every alternative, even
+         * overlapping pairs need no distinguishing column or lookup. */
+        out->exact_pairs = words && common == 2;
         for (unsigned i = 0; i < branches; i++) {
+            if (out->word_len[i] != 2 || suffix[i]) out->exact_pairs = false;
             out->head[i] = prefix[i][out->offset];
             out->tail[i] = prefix[i][out->offset+out->distance];
         }
@@ -561,6 +565,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->pairs = 0;
         shift->distance = 0;
         shift->words = false;
+        shift->exact_pairs = false;
         if (!d->anchored && !d->end && seq.min_len && memchr(pattern, '|', len))
             cf_re_pack_shift(shift, &r, seq);
         if ((options & CF_RE_BYTES) && seq.required)
