@@ -35,6 +35,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"setFramebufferOnly:", "CAMetalLayer", 'v', "B", false},
         {"viewDidChangeBackingProperties", "NSView", 'v', "", false},
         {"setFrameSize:", "NSView", 'v', "dd", false},
+        {"drawRect:", "NSView", 'v', "dddd", false},
         {"layout", "NSView", 'v', "", false},
         {"makeBackingLayer", "NSView", '@', "", false},
         {"isOpaque", "NSView", 'B', "", false},

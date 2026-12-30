@@ -3154,25 +3154,25 @@ static uint16_t sw_view_state(SwiftParser *p, SwClass *cd, uint16_t obj) {
 }
 
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
-    "makeBackingLayer", "isOpaque", "hitTest", "viewDidChangeBackingProperties", "setFrameSize", "layout"
+    "makeBackingLayer", "isOpaque", "hitTest", "viewDidChangeBackingProperties", "setFrameSize", "layout", "draw"
 };
 
 static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     unsigned id = cd->view_overrides[kind];
     SwFunc *method = &cd->methods[sw_class_method_index(cd, sw_view_names[kind])];
-    int size = kind == SW_VIEW_SIZE || kind == SW_VIEW_HIT;
-    IPCore *core = sw_url_entry(p, id, size ? 4 : 2, kind >= SW_VIEW_BACKING ? TY_VOID : TY_I64);
+    int dimensions = kind == SW_VIEW_DRAW ? 4 : (kind == SW_VIEW_SIZE || kind == SW_VIEW_HIT) ? 2 : 0;
+    IPCore *core = sw_url_entry(p, id, dimensions + 2, kind >= SW_VIEW_BACKING ? TY_VOID : TY_I64);
     snprintf(core->name, sizeof(core->name), "__swift_view_%u", id);
-    uint16_t args[] = {sw_view_state(p, cd, sw_read_slot(0)), 0, 0};
-    if (size) {
-        for (int i = 0; i < 2; i++) {
+    uint16_t args[5] = {sw_view_state(p, cd, sw_read_slot(0))};
+    if (dimensions) {
+        for (int i = 0; i < dimensions; i++) {
             core->slots[2 + i].is_fp = 1;
             g_cf.param_types[core->param_offset + 2 + i] = (CType){.base = TY_F64};
             uint16_t value = sw_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 2 + i);
             args[1 + i] = sw_double_bits(p, value, 0);
         }
     }
-    uint16_t result = sw_call_raw(p, method->core, args, size ? 3 : 1, method->body_line);
+    uint16_t result = sw_call_raw(p, method->core, args, dimensions + 1, method->body_line);
     if (kind == SW_VIEW_HIT) {
         SwVal hit = sw_take_call_result(p, result, method->ret_type, NULL, 0);
         result = sw_node(OP_MUX, FLAG_PURE, 0, hit.w[1], sw_const(0), hit.w[0], 0);
@@ -4311,11 +4311,12 @@ uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
                        sw_const(3), sw_url_cstring(encoding)};
     sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
     uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->view_dealloc);
-    const char *encodings[] = {"@@:", "B@:", "@@:{CGPoint=dd}", "v@:", "v@:{CGSize=dd}", "v@:"};
+    const char *encodings[] = {"@@:", "B@:", "@@:{CGPoint=dd}", "v@:", "v@:{CGSize=dd}", "v@:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}"};
     for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
         unsigned id = cd->view_overrides[i];
         if (!id) continue;
-        uint16_t selector = sw_objc_lookup(p, "sel_registerName", i == SW_VIEW_SIZE ? "setFrameSize:" : i == SW_VIEW_HIT ? "hitTest:" : sw_view_names[i]);
+        uint16_t selector = sw_objc_lookup(p, "sel_registerName", i == SW_VIEW_SIZE ? "setFrameSize:" : i == SW_VIEW_HIT ? "hitTest:" :
+                                           i == SW_VIEW_DRAW ? "drawRect:" : sw_view_names[i]);
         uint16_t fn = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
         uint16_t override[] = {cls, selector, fn, sw_url_cstring(encodings[i])};
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), override, 4), line);
@@ -4381,13 +4382,15 @@ static SwVal sw_view_init(SwiftParser *p, int line) {
 
 static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int parent, int line) {
     int resize = !strcmp(field, "setFrameSize");
-    const char *selector = resize ? "setFrameSize:" : field;
+    int draw = !strcmp(field, "draw");
+    int dimensions = draw ? 4 : resize ? 2 : 0;
+    const char *selector = draw ? "drawRect:" : resize ? "setFrameSize:" : field;
     sw_expect_sym(p, "(");
-    uint16_t args[4];
-    if (resize) {
-        SwVal size = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "CGSize"), line);
-        args[2] = sw_double_bits(p, size.w[0], 1);
-        args[3] = sw_double_bits(p, size.w[1], 1);
+    uint16_t args[6];
+    if (dimensions) {
+        int type = sw_named_type(p, draw ? "CGRect" : "CGSize");
+        SwVal geometry = sw_convert(p, sw_typed_expr(p, type), type, line);
+        for (int i = 0; i < dimensions; i++) args[2 + i] = sw_double_bits(p, geometry.w[i], 1);
     }
     sw_expect_sym(p, ")");
     if (parent) {
@@ -4396,14 +4399,15 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, obj, 0);
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, cls, 8);
         args[1] = sw_objc_lookup(p, "sel_registerName", selector);
-        sw_call_import(p, cf_objc_extern("objc_msgSendSuper", 'v', resize ? "*@dd" : "*@"), args, resize ? 4 : 2);
-    } else sw_objc_send(p, "NSView", selector, obj, args + 2, resize ? 2 : 0);
+        sw_call_import(p, cf_objc_extern("objc_msgSendSuper", 'v', draw ? "*@dddd" : resize ? "*@dd" : "*@"), args, dimensions + 2);
+    } else sw_objc_send(p, "NSView", selector, obj, args + 2, dimensions);
     return sw_void_value();
 }
 
 static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int line) {
     sw_view_isolation(p, line);
-    if (!strcmp(field, "setFrameSize") || !strcmp(field, "viewDidChangeBackingProperties") || !strcmp(field, "layout"))
+    if (!strcmp(field, "setFrameSize") || !strcmp(field, "viewDidChangeBackingProperties") ||
+        !strcmp(field, "layout") || !strcmp(field, "draw"))
         return sw_view_update(p, obj, field, 0, line);
     if (!strcmp(field, "makeBackingLayer") && p->imports_quartzcore) {
         sw_expect_sym(p, "(");
