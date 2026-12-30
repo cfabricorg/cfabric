@@ -104,7 +104,7 @@ size_t cfpkg_append_check_flags(char **argv, size_t argc,
         argv[argc++] = (char *)"--filter-symbol";
         argv[argc++] = (char *)request->filter_symbol;
     }
-    if (request->max_errors > 1 && max_errors_buf && max_errors_buf_size) {
+    if (request->max_errors > 0 && max_errors_buf && max_errors_buf_size) {
         snprintf(max_errors_buf, max_errors_buf_size, "%d", request->max_errors);
         argv[argc++] = (char *)"--max-errors";
         argv[argc++] = max_errors_buf;

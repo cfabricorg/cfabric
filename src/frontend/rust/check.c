@@ -5,38 +5,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <setjmp.h>
 
 /* Only provisional Rust checks may defer diagnostics. All other frontends
  * depend on the shared diagnostic functions never returning. */
 static bool s_suppress_errors;
+static bool s_cascade_suppress;
 
-/* Recoverable semantic-check mode: an error is emitted and unwinds to the
- * enclosing top-level item boundary instead of terminating compilation. */
-static bool s_recover_active;
-static jmp_buf s_recover_jmp;
-
+/* Recoverable semantic-check mode uses the shared driver recovery frame; a
+ * semantic error unwinds to the enclosing top-level item boundary instead of
+ * terminating compilation. */
 static void rs_check_error_at(int line, int column, const char *fmt, ...) {
-    if (s_suppress_errors) return;
+    if (s_suppress_errors || s_cascade_suppress) return;
     va_list ap;
     va_start(ap, fmt);
-    if (s_recover_active && cf_driver_recover_check() &&
-        cf_diag_error_count() < cf_driver_max_errors()) {
-        char msg[1024];
-        va_list copy;
-        va_copy(copy, ap);
-        vsnprintf(msg, sizeof(msg), fmt, copy);
-        va_end(copy);
-        CfDiagSourceContext src;
-        cf_diag_source_get(&src);
-        CfDiagContext dctx;
-        cf_diag_context_get(&dctx);
-        cf_diag_emit(CF_DIAG_ERROR, dctx.phase ? dctx.phase : "check",
-                     dctx.unit, dctx.symbol, NULL, src.path, line, column,
-                     msg, NULL);
-        va_end(ap);
-        longjmp(s_recover_jmp, 1);
-    }
     cf_micro_diag_v_error_at(line, column, fmt, ap);
     va_end(ap);
 }
@@ -6509,6 +6490,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if (cid >= 0) {
                 RsConstDef *cd = &ctx->mod->consts[cid];
+                if (cd->check_failed) s_cascade_suppress = true;
                 check_const_once(ctx->mod, cd);
                 e->constant = cid + 1;
                 e->type = cd->type;
@@ -7969,6 +7951,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
         }
         if (fn) {
+            if (fn->check_failed) s_cascade_suppress = true;
             bool defer_closure = false;
             if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_")) {
                 for (size_t pi = 0; pi < fn->param_count; pi++)
@@ -23757,6 +23740,8 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
         return;
     if (s_check_recursion_depth > 30) return;
     s_check_recursion_depth++;
+    bool saved_cascade = s_cascade_suppress;
+    s_cascade_suppress = false;
     CfDiagSourceContext saved_source;
     cf_diag_source_get(&saved_source);
     if (fn->source_path && fn->source)
@@ -23944,6 +23929,7 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
         free(diag_symbol);
     }
     cf_diag_source_restore(&saved_source);
+    s_cascade_suppress = saved_cascade;
     s_check_recursion_depth--;
 }
 
@@ -23973,6 +23959,7 @@ static void check_fn_recoverable(RsModule *mod, RsFn *fn) {
         check_fn_once(mod, fn);
         return;
     }
+    if (cf_recovery_budget_exhausted()) return;
     CfDiagSourceContext saved_source;
     CfDiagContext saved_dctx;
     cf_diag_source_get(&saved_source);
@@ -23981,24 +23968,29 @@ static void check_fn_recoverable(RsModule *mod, RsFn *fn) {
     const char *saved_ctor_path = s_ctor_source_path;
     const char *saved_ctor_source = s_ctor_source;
     bool saved_suppress = s_suppress_errors;
+    bool saved_cascade = s_cascade_suppress;
     int saved_depth = s_check_recursion_depth;
     size_t saved_arm_base = s_arm_sym_base;
-    if (setjmp(s_recover_jmp) == 0) {
-        s_recover_active = true;
+    CfRecoveryFrame frame;
+    if (!cf_recovery_begin(&frame)) {
         check_fn_once(mod, fn);
-        s_recover_active = false;
+        return;
+    }
+    if (setjmp(frame.env) == 0) {
+        check_fn_once(mod, fn);
     } else {
-        s_recover_active = false;
+        fn->check_failed = true;
         cf_diag_source_restore(&saved_source);
         cf_diag_context_restore(&saved_dctx);
-        cf_diag_set_context(saved_dctx.phase, saved_dctx.unit, saved_dctx.symbol);
         s_ctor_module_id = saved_ctor_mod;
         s_ctor_source_path = saved_ctor_path;
         s_ctor_source = saved_ctor_source;
         s_suppress_errors = saved_suppress;
+        s_cascade_suppress = saved_cascade;
         s_check_recursion_depth = saved_depth;
         s_arm_sym_base = saved_arm_base;
     }
+    cf_recovery_end(&frame);
 }
 
 static void check_const_recoverable(RsModule *mod, RsConstDef *cd) {
@@ -24006,21 +23998,28 @@ static void check_const_recoverable(RsModule *mod, RsConstDef *cd) {
         check_const_once(mod, cd);
         return;
     }
+    if (cf_recovery_budget_exhausted()) return;
     CfDiagSourceContext saved_source;
     CfDiagContext saved_dctx;
     cf_diag_source_get(&saved_source);
     cf_diag_context_get(&saved_dctx);
     bool saved_suppress = s_suppress_errors;
-    if (setjmp(s_recover_jmp) == 0) {
-        s_recover_active = true;
+    bool saved_cascade = s_cascade_suppress;
+    CfRecoveryFrame frame;
+    if (!cf_recovery_begin(&frame)) {
         check_const_once(mod, cd);
-        s_recover_active = false;
-    } else {
-        s_recover_active = false;
-        cf_diag_source_restore(&saved_source);
-        cf_diag_set_context(saved_dctx.phase, saved_dctx.unit, saved_dctx.symbol);
-        s_suppress_errors = saved_suppress;
+        return;
     }
+    if (setjmp(frame.env) == 0) {
+        check_const_once(mod, cd);
+    } else {
+        cd->check_failed = true;
+        cf_diag_source_restore(&saved_source);
+        cf_diag_context_restore(&saved_dctx);
+        s_suppress_errors = saved_suppress;
+        s_cascade_suppress = saved_cascade;
+    }
+    cf_recovery_end(&frame);
 }
 
 bool rs_const_filter_matches(const RsConstDef *cd) {
@@ -24257,6 +24256,8 @@ static void check_trait_impls(RsModule *mod) {
 static void check_const_once(RsModule *mod, RsConstDef *cd) {
     if (!cd || cd->checked || !cd->value) return;
     cd->checked = true;
+    bool saved_cascade = s_cascade_suppress;
+    s_cascade_suppress = false;
     CfDiagSourceContext saved_source;
     cf_diag_source_get(&saved_source);
     CfDiagContext saved_diag_ctx;
@@ -24322,10 +24323,12 @@ static void check_const_once(RsModule *mod, RsConstDef *cd) {
         free(diag_symbol);
     }
     cf_diag_source_restore(&saved_source);
+    s_cascade_suppress = saved_cascade;
 }
 
 static void check_consts_for_crate(RsModule *mod, int crate) {
     for (size_t i = 0; i < mod->const_count; i++) {
+        if (cf_recovery_budget_exhausted()) break;
         if (mod->consts[i].local) continue;
         if (!rs_module_crate_active(mod->consts[i].module_id)) continue;
         if (crate >= 0 && rs_module_crate_index(mod->consts[i].module_id) != crate)
@@ -24339,6 +24342,7 @@ static void check_consts_for_crate(RsModule *mod, int crate) {
 
 static void check_fns_for_crate(RsModule *mod, int crate, int pass) {
     for (size_t step = 0; step < mod->fn_count; step++) {
+        if (cf_recovery_budget_exhausted()) break;
         size_t i = pass == 1 ? mod->fn_count - 1 - step : step;
         RsFn *fn = &mod->fns[i];
         if (fn->is_test && !mod->test_mode) continue;

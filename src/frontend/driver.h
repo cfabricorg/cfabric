@@ -1,7 +1,9 @@
 #ifndef CF_FRONTEND_DRIVER_H
 #define CF_FRONTEND_DRIVER_H
 
+#include <stdarg.h>
 #include <stdbool.h>
+#include <setjmp.h>
 #include <stddef.h>
 #include <stdio.h>
 
@@ -20,6 +22,17 @@ typedef enum {
     CF_DIAG_FORMAT_HUMAN = 0,
     CF_DIAG_FORMAT_JSONL
 } CfDiagFormat;
+
+/* Reusable semantic-check recovery frame. A frontend installs one frame at an
+ * independent declaration/function boundary, emits through its normal error
+ * path, and lets cf_recovery_try_error() emit + longjmp while the budget and
+ * --recover-check allow it. On budget exhaustion it returns false so the caller
+ * can fall through to its normal fatal diagnostic path. */
+typedef struct CfRecoveryFrame {
+    jmp_buf env;
+    struct CfRecoveryFrame *prev;
+    bool armed;
+} CfRecoveryFrame;
 
 typedef struct {
     bool check_only;
@@ -57,6 +70,13 @@ bool cf_driver_should_stop(CfStage stage);
 bool cf_driver_json_diag(void);
 bool cf_driver_recover_check(void);
 int cf_driver_max_errors(void);
+bool cf_recovery_budget_exhausted(void);
+bool cf_recovery_begin(CfRecoveryFrame *frame);
+void cf_recovery_end(CfRecoveryFrame *frame);
+/* Returns false when recovery is unavailable or the error budget is exhausted;
+ * otherwise emits the diagnostic through cf_diag_emit and longjmps to the
+ * active frame (never returns true to the caller). */
+bool cf_recovery_try_error(int line, int column, const char *fmt, va_list ap);
 bool cf_driver_filter_active(void);
 bool cf_driver_match(const char *unit, const char *path, const char *symbol);
 /* True when a file/unit should be skipped before parsing/checking.  Symbol

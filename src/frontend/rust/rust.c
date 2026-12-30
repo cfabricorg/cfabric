@@ -74,6 +74,7 @@ static void rust_check_cleanup(RsModule *mod) {
 void rust_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     rs_env_dep_reset();
+    cf_diag_source_maps_reset();
     cf_micro_diag_set_source("rust", path, source);
     RsModule mod;
     rs_module_init(&mod);
@@ -111,6 +112,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
         rs_check_module_begin(&mod);
         int crate_count = rs_module_crate_count();
         for (int ci = 0; ci < crate_count; ci++) {
+            if (cf_recovery_budget_exhausted()) break;
             int crate = rs_module_crate_order(ci);
             if (crate < 0 || rs_crate_trusted(crate)) continue;
             size_t cnlen = 0;
@@ -122,12 +124,14 @@ void rust_compile_pipeline(const char *source, const char *path) {
             cf_driver_trace_event("check-start", cname[0] ? cname : path, path, NULL);
             rs_check_crate(&mod, crate);
             cf_driver_trace_event("check-done", cname[0] ? cname : path, path, NULL);
-            cf_driver_trace_event("borrow-start", cname[0] ? cname : path, path, NULL);
-            rs_borrow_check_crate(&mod, crate);
-            cf_driver_trace_event("borrow-done", cname[0] ? cname : path, path, NULL);
-            cf_driver_trace_event("fold-start", cname[0] ? cname : path, path, NULL);
-            rs_fold_crate(&mod, crate);
-            cf_driver_trace_event("fold-done", cname[0] ? cname : path, path, NULL);
+            if (!cf_recovery_budget_exhausted()) {
+                cf_driver_trace_event("borrow-start", cname[0] ? cname : path, path, NULL);
+                rs_borrow_check_crate(&mod, crate);
+                cf_driver_trace_event("borrow-done", cname[0] ? cname : path, path, NULL);
+                cf_driver_trace_event("fold-start", cname[0] ? cname : path, path, NULL);
+                rs_fold_crate(&mod, crate);
+                cf_driver_trace_event("fold-done", cname[0] ? cname : path, path, NULL);
+            }
             cf_driver_probe_event("check", cname[0] ? cname : path, path, NULL);
             if (!cf_driver_filter_active())
                 rs_report_crate_done(crate);
@@ -167,12 +171,14 @@ void rust_compile_pipeline(const char *source, const char *path) {
     rs_check_module(&mod);
     cf_driver_trace_event("check-done", trace_unit, path, NULL);
     cf_driver_probe_event("check", trace_unit, path, NULL);
-    cf_driver_trace_event("borrow-start", trace_unit, path, NULL);
-    rs_borrow_check_module(&mod);
-    cf_driver_trace_event("borrow-done", trace_unit, path, NULL);
-    cf_driver_trace_event("fold-start", trace_unit, path, NULL);
-    rs_fold_module(&mod);
-    cf_driver_trace_event("fold-done", trace_unit, path, NULL);
+    if (!cf_recovery_budget_exhausted()) {
+        cf_driver_trace_event("borrow-start", trace_unit, path, NULL);
+        rs_borrow_check_module(&mod);
+        cf_driver_trace_event("borrow-done", trace_unit, path, NULL);
+        cf_driver_trace_event("fold-start", trace_unit, path, NULL);
+        rs_fold_module(&mod);
+        cf_driver_trace_event("fold-done", trace_unit, path, NULL);
+    }
     if (cf_diag_error_count() > 0) {
         rust_check_cleanup(&mod);
         exit(1);

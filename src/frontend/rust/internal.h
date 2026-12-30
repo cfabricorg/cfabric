@@ -767,6 +767,7 @@ typedef struct {
     const char *source;
     int module_id;
     bool checked;
+    bool check_failed; /* recovered semantic error at this item's boundary */
     bool is_thread_local;
     bool is_static;
     bool is_mut;
@@ -817,6 +818,7 @@ typedef struct RsFn {
     int module_id;
     const char *source_path;
     const char *source;
+    bool check_failed; /* recovered semantic error at this item's boundary */
     /* Template linkage for monomorphized instances (late specialization). */
     int template_fidx;
     size_t template_arg_count;

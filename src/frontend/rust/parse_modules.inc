@@ -69,6 +69,9 @@ typedef struct {
     char *dir;
     char *path;
     const char *source;
+    const char *original_source;
+    const int *line_map;
+    int line_map_count;
     int parent;
     int crate;
     int parsed;
@@ -321,10 +324,185 @@ static char *mg_expand_includes(RsArena *arena, const char *src,
                                 const char *cur_path, const char *crate_name,
                                 int depth);
 
+typedef struct {
+    const char *p;
+    size_t len;
+    unsigned long hash;
+} MgSourceLine;
+
+static size_t mg_split_source_lines(const char *src, MgSourceLine **out) {
+    size_t cap = 32, count = 0;
+    MgSourceLine *lines = (MgSourceLine *)malloc(cap * sizeof(*lines));
+    if (!lines) return 0;
+    const char *p = src ? src : "";
+    while (*p) {
+        const char *e = p;
+        while (*e && *e != '\n') e++;
+        size_t len = (size_t)(e - p);
+        while (len > 0 && p[len - 1] == '\r') len--;
+        unsigned long h = 1469598103934665603ULL;
+        for (size_t i = 0; i < len; i++) {
+            h ^= (unsigned char)p[i];
+            h *= 1099511628211ULL;
+        }
+        if (count == cap) {
+            cap *= 2;
+            MgSourceLine *grown = (MgSourceLine *)realloc(lines, cap * sizeof(*lines));
+            if (!grown) { free(lines); return 0; }
+            lines = grown;
+        }
+        lines[count++] = (MgSourceLine){p, len, h};
+        if (*e == '\n') {
+            p = e + 1;
+            if (!*p) {
+                if (count == cap) {
+                    cap *= 2;
+                    MgSourceLine *grown = (MgSourceLine *)realloc(lines, cap * sizeof(*lines));
+                    if (!grown) { free(lines); return 0; }
+                    lines = grown;
+                }
+                lines[count++] = (MgSourceLine){p, 0, 1469598103934665603ULL};
+                break;
+            }
+        } else break;
+    }
+    *out = lines;
+    return count;
+}
+
+static bool mg_source_line_eq(const MgSourceLine *a, const MgSourceLine *b) {
+    return a->len == b->len &&
+           (a->len == 0 || memcmp(a->p, b->p, a->len) == 0);
+}
+
+/* Build a conservative line map from expanded source back to the original
+ * source. Unique unchanged lines are anchors; lines inserted by macro
+ * expansion map proportionally across the original span they replaced. */
+static const int *mg_build_line_map(RsArena *arena, const char *orig_src,
+                                    const char *expanded_src, int *out_count) {
+    *out_count = 0;
+    if (!orig_src || !expanded_src) return NULL;
+    MgSourceLine *orig = NULL, *exp = NULL;
+    size_t no = mg_split_source_lines(orig_src, &orig);
+    size_t ne = mg_split_source_lines(expanded_src, &exp);
+    if (!no || !ne) { free(orig); free(exp); return NULL; }
+    typedef struct {
+        unsigned long hash;
+        int idx;
+        bool dup;
+    } MgHashSlot;
+    size_t hsize = 1;
+    while (hsize < no * 2 + 8) hsize <<= 1;
+    MgHashSlot *table = (MgHashSlot *)malloc(hsize * sizeof(*table));
+    if (!table) { free(orig); free(exp); return NULL; }
+    for (size_t i = 0; i < hsize; i++) {
+        table[i].hash = 0;
+        table[i].idx = -1;
+        table[i].dup = false;
+    }
+    for (size_t i = 0; i < no; i++) {
+        if (orig[i].len == 0) continue;
+        size_t slot = (size_t)orig[i].hash & (hsize - 1);
+        for (size_t probe = 0; probe < hsize; probe++) {
+            MgHashSlot *hs = &table[slot];
+            if (hs->idx == -1) {
+                hs->hash = orig[i].hash;
+                hs->idx = (int)i;
+                hs->dup = false;
+                break;
+            }
+            if (hs->hash == orig[i].hash &&
+                mg_source_line_eq(&orig[hs->idx], &orig[i])) {
+                hs->dup = true;
+                break;
+            }
+            slot = (slot + 1) & (hsize - 1);
+        }
+    }
+    typedef struct { long ei; long oi; } MgAnchor;
+    MgAnchor *anchors = (MgAnchor *)malloc((ne + 2) * sizeof(*anchors));
+    if (!anchors) { free(table); free(orig); free(exp); return NULL; }
+    size_t ac = 0;
+    anchors[ac++] = (MgAnchor){-1, -1};
+    long last_oi = -1;
+    for (size_t ei = 0; ei < ne; ei++) {
+        if (exp[ei].len == 0) continue;
+        size_t slot = (size_t)exp[ei].hash & (hsize - 1);
+        int found = -1;
+        for (size_t probe = 0; probe < hsize; probe++) {
+            const MgHashSlot *hs = &table[slot];
+            if (hs->idx == -1) break;
+            if (!hs->dup && hs->hash == exp[ei].hash &&
+                mg_source_line_eq(&orig[hs->idx], &exp[ei])) {
+                found = hs->idx;
+                break;
+            }
+            slot = (slot + 1) & (hsize - 1);
+        }
+        if (found >= 0 && found > last_oi) {
+            anchors[ac++] = (MgAnchor){(long)ei, found};
+            last_oi = found;
+        }
+    }
+    anchors[ac++] = (MgAnchor){(long)ne, (long)no};
+    int *map = (int *)rs_alloc(arena, ne * sizeof(*map));
+    if (!map) { free(anchors); free(table); free(orig); free(exp); return NULL; }
+    for (size_t ai = 0; ai + 1 < ac; ai++) {
+        long pe = anchors[ai].ei, po = anchors[ai].oi;
+        long ce = anchors[ai + 1].ei, co = anchors[ai + 1].oi;
+        if (ce <= pe) continue;
+        if (po >= 0 && ce - pe == 1 && co - po == 1) {
+            map[pe] = (int)(po + 1);
+            continue;
+        }
+        long e_first = pe + 1;
+        long e_last = ce - 1;
+        long e_count = ce - e_first;
+        long o_first = po + 1;
+        long o_count = co - o_first;
+        for (long ei = e_first; ei <= e_last; ei++) {
+            long rel = ei - e_first;
+            long oi;
+            if (o_count > 0)
+                oi = o_first + (e_count > 0 ? (rel * o_count) / e_count : 0);
+            else if (po >= 0)
+                oi = po;
+            else if (co < (long)no)
+                oi = co;
+            else
+                oi = no > 0 ? (long)no - 1 : 0;
+            if (oi < 0) oi = 0;
+            if (oi >= (long)no) oi = (long)no - 1;
+            map[ei] = (int)(oi + 1);
+        }
+        if (ce < (long)ne) map[ce] = (int)(co + 1);
+    }
+    free(anchors); free(table); free(orig); free(exp);
+    *out_count = (int)ne;
+    return map;
+}
+
+static void mg_register_source_maps(RsModule *mod) {
+    if (!mod) return;
+    for (int i = 0; i < s_mg.module_count; i++) {
+        RsMgModule *m = &s_mg.modules[i];
+        if (!m->original_source || !m->source || m->line_map) continue;
+        if (!strcmp(m->original_source, m->source)) continue;
+        int count = 0;
+        const int *map = mg_build_line_map(&mod->arena, m->original_source,
+                                           m->source, &count);
+        if (!map || count <= 0) continue;
+        m->line_map = map;
+        m->line_map_count = count;
+        cf_diag_register_source_map(m->path, m->source, m->original_source,
+                                    map, count);
+    }
+}
+
 static int mg_new_module(RsModule *mod, int parent, int crate,
                          const char *name, size_t name_len, const char *dir,
-                         const char *path, const char *source, int line,
-                         int col) {
+                         const char *path, const char *source,
+                         const char *original_source, int line, int col) {
     if (s_mg.module_count >= RS_MG_MAX_MODULES)
         cf_micro_diag_error_at(line, col, "too many modules (max %d)",
                                RS_MG_MAX_MODULES);
@@ -343,6 +521,7 @@ static int mg_new_module(RsModule *mod, int parent, int crate,
                              crate_name, 0)
         : (source ? source : "");
     m->source = mg_expand_bitflags(&mod->arena, with_inc);
+    m->original_source = original_source;
     m->parent = parent;
     m->crate = crate;
     m->parsed = 0;
@@ -1151,6 +1330,7 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
             fprintf(stderr, "TRACE expand-module %s\n", candidate ? candidate : "(inline)");
             fflush(stderr);
         }
+        const char *original_source_m = source;
         source = mg_expand_bitflags(&mod->arena, source);
         source = mg_expand_bitflags(&mod->arena, source);
         const char *expanded = expand_macro_rules(source, &mod->arena);
@@ -1163,7 +1343,7 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
         s_cfg_active_crate = saved_cfg_crate_m;
         int child = mg_new_module(mod, module, parent->crate, name.text,
                                   name.text_len, child_dir, candidate, expanded,
-                                  name.span.line, name.span.col);
+                                  original_source_m, name.span.line, name.span.col);
         mg_add_decl(mod, module, name.text, name.text_len, RS_MG_ITEM_MODULE,
                     vis, name.span.line, name.span.col, child);
         mg_scan_module(mod, child);
@@ -1201,7 +1381,8 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
         inline_src[prefix_lines + content_len] = '\0';
         int child = mg_new_module(mod, module, parent->crate, name.text,
                                   name.text_len, child_dir, parent->path,
-                                  inline_src, name.span.line, name.span.col);
+                                  inline_src, inline_src,
+                                  name.span.line, name.span.col);
         mg_add_decl(mod, module, name.text, name.text_len, RS_MG_ITEM_MODULE,
                     vis, name.span.line, name.span.col, child);
         mg_scan_module(mod, child);
@@ -2907,6 +3088,7 @@ static void mg_finish_graph_scan(RsModule *mod) {
     }
     if (cf_safe_getenv("CF_RUST_TRACE")) { fprintf(stderr, "TRACE finish-resolve1\n"); fflush(stderr); }
     mg_resolve_imports(mod);
+    mg_register_source_maps(mod);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3333,7 +3515,8 @@ static void mg_build_single(RsModule *mod, const char *source,
     const char *expanded = expand_macro_rules(bf_inc, &mod->arena);
     s_cfg_active_crate = saved_cfg_crate_s;
     char *dir = mg_path_dirname(&mod->arena, path);
-    int root = mg_new_module(mod, -1, 0, "main", 4, dir, path, expanded, 1, 1);
+    int root = mg_new_module(mod, -1, 0, "main", 4, dir, path, expanded,
+                             source, 1, 1);
     crate->root_module = root;
     s_mg.root_crate = 0;
     s_mg.root_module = root;
@@ -3608,7 +3791,7 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
         char *dir = mg_path_dirname(&mod->arena, crates[i].path);
         int root = mg_new_module(mod, -1, i, crates[i].name,
                                  strlen(crates[i].name), dir, crates[i].path,
-                                 expanded, 1, 1);
+                                 expanded, source, 1, 1);
         s_mg.crates[i].root_module = root;
     }
     if (root_name[0]) {

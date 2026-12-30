@@ -2427,13 +2427,21 @@ def test_frontend_helper_recovery_filtering_source_trace():
         first_records = [json.loads(line) for line in res.stderr.splitlines()
                          if line.startswith("{")]
         assert len(first_records) == 1, first_records
-        # Recovery collects independent top-level function/const errors.
+        # Recovery collects independent top-level function/const errors and
+        # respects the diagnostic budget without emitting an extra fatal error.
+        res = run(["check", "--recover-check", "--max-errors=2",
+                   "--diag-format=jsonl", "--stop-after=check"], cwd=root)
+        assert res.returncode != 0, res.stderr
+        records2 = [json.loads(line) for line in res.stderr.splitlines()
+                    if line.startswith("{")]
+        assert len(records2) == 2, records2
         res = run(["check", "--recover-check", "--max-errors=3",
                    "--diag-format=jsonl", "--stop-after=check"], cwd=root)
         assert res.returncode != 0, res.stderr
         records = [json.loads(line) for line in res.stderr.splitlines()
                    if line.startswith("{")]
         symbols = {rec.get("symbol") for rec in records}
+        assert len(records) == 3, records
         assert {"BAD", "first", "second"} <= symbols, records
         assert all(rec.get("path") == str(root / "src/main.rs") for rec in records), records
         # Filtered checks skip unrelated check and borrow work.
@@ -2461,6 +2469,57 @@ def test_frontend_helper_recovery_filtering_source_trace():
         assert len(mod_records) == 2, mod_records
         assert {Path(rec["path"]).name for rec in mod_records} == {"a.rs", "b.rs"}, mod_records
         assert all(rec["line"] == 1 for rec in mod_records), mod_records
+
+        # Macro-expanded diagnostics map back to the original invocation line.
+        macro_file = root / "macro_map.rs"
+        macro_file.write_text(
+            "macro_rules! inner {\n"
+            "    () => {\n"
+            "        let x: i32 = true;\n"
+            "    };\n"
+            "}\n"
+            "macro_rules! outer {\n"
+            "    () => {\n"
+            "        inner!();\n"
+            "    };\n"
+            "}\n"
+            "fn main() -> i32 {\n"
+            "    outer!();\n"
+            "    0\n"
+            "}\n")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--diag-format=jsonl", str(macro_file)],
+            capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+        macro_records = [json.loads(line) for line in res.stderr.splitlines()
+                         if line.startswith("{")]
+        assert len(macro_records) == 1, macro_records
+        assert macro_records[0]["line"] == 12, macro_records
+        assert macro_records[0]["note"] == "in macro expansion", macro_records
+
+        # Symbol filters include lazy dependencies such as closures reachable
+        # from a matching root during borrow/fold passes.
+        closure_file = root / "filter_closure.rs"
+        closure_file.write_text(
+            "fn main() -> i32 {\n"
+            "    let f = || {\n"
+            "        let s = String::from(\"closure\");\n"
+            "        let a = s;\n"
+            "        let b = s;\n"
+            "        let _ = (a, b);\n"
+            "    };\n"
+            "    f();\n"
+            "    0\n"
+            "}\n")
+        res = subprocess.run(
+            [str(CFABRIC), "--check-only", "--diag-format=jsonl",
+             "--filter-symbol=main", str(closure_file)],
+            capture_output=True, text=True)
+        assert res.returncode != 0, res.stderr
+        closure_records = [json.loads(line) for line in res.stderr.splitlines()
+                           if line.startswith("{")]
+        assert any("_rs_closure_" in (rec.get("symbol") or "")
+                   for rec in closure_records), closure_records
 
         # Generic trace/probe hooks are opt-in and stage-scoped.
         trace_file = root / "probe_demo.rs"

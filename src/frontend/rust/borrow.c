@@ -1070,7 +1070,8 @@ void rs_borrow_check_crate(RsModule *mod, int crate) {
             if (fn->type_param_count > 0) continue;
             if (!rs_module_crate_active(fn->module_id)) continue;
             if (rs_module_crate_index(fn->module_id) != crate) continue;
-            if (cf_driver_filter_active() && !rs_fn_filter_matches(mod, fn))
+            if (cf_driver_filter_active() && !fn->checked &&
+                !rs_fn_filter_matches(mod, fn))
                 continue;
             borrow_check_fn(mod, fn);
         }
@@ -1086,6 +1087,7 @@ void rs_borrow_check_module(RsModule *mod) {
             if (mod->fns[i].type_param_count > 0) continue;
             if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
             if (cf_driver_filter_active() &&
+                !mod->fns[i].checked &&
                 !rs_fn_filter_matches(mod, &mod->fns[i]))
                 continue;
             borrow_check_fn(mod, &mod->fns[i]);

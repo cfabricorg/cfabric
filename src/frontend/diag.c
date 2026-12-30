@@ -4,10 +4,14 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *s_diag_lang;
 static const char *s_diag_source;
+static const char *s_diag_original_source;
+static const int *s_diag_line_map;
+static int s_diag_line_map_count;
 static const char *s_diag_phase;
 static const char *s_diag_unit;
 static const char *s_diag_symbol;
@@ -15,17 +19,79 @@ static const char *s_pending_diag_message;
 static int s_pending_diag_line;
 static int s_pending_diag_column;
 static int s_diag_error_count;
+static const char *s_pending_diag_note;
+
+#define CF_DIAG_MAX_SOURCE_MAPS 512
+static struct {
+    const char *path;
+    const char *expanded_source;
+    const char *original_source;
+    const int *line_map;
+    int line_map_count;
+} s_source_maps[CF_DIAG_MAX_SOURCE_MAPS];
+static size_t s_source_map_count;
+
+void cf_diag_source_maps_reset(void) {
+    memset(s_source_maps, 0, sizeof(s_source_maps));
+    s_source_map_count = 0;
+}
+
+void cf_diag_register_source_map(const char *path, const char *expanded_source,
+                                 const char *original_source,
+                                 const int *line_map, int line_map_count) {
+    if (!line_map || line_map_count <= 0) return;
+    if (s_source_map_count >= CF_DIAG_MAX_SOURCE_MAPS) return;
+    s_source_maps[s_source_map_count].path = path;
+    s_source_maps[s_source_map_count].expanded_source = expanded_source;
+    s_source_maps[s_source_map_count].original_source = original_source;
+    s_source_maps[s_source_map_count].line_map = line_map;
+    s_source_maps[s_source_map_count].line_map_count = line_map_count;
+    s_source_map_count++;
+}
+
+static void diag_refresh_source_map(const char *path, const char *source) {
+    s_diag_original_source = NULL;
+    s_diag_line_map = NULL;
+    s_diag_line_map_count = 0;
+    for (size_t i = 0; i < s_source_map_count; i++) {
+        if (source && s_source_maps[i].expanded_source == source) {
+            s_diag_original_source = s_source_maps[i].original_source;
+            s_diag_line_map = s_source_maps[i].line_map;
+            s_diag_line_map_count = s_source_maps[i].line_map_count;
+            return;
+        }
+    }
+    if (!path) return;
+    for (size_t i = 0; i < s_source_map_count; i++) {
+        if (s_source_maps[i].path && !strcmp(s_source_maps[i].path, path) &&
+            (!s_source_maps[i].expanded_source ||
+             !source || s_source_maps[i].expanded_source == source)) {
+            s_diag_original_source = s_source_maps[i].original_source;
+            s_diag_line_map = s_source_maps[i].line_map;
+            s_diag_line_map_count = s_source_maps[i].line_map_count;
+            return;
+        }
+    }
+}
+
+const char *cf_diag_current_note(void) {
+    return s_pending_diag_note;
+}
 
 void cf_micro_diag_set_source(const char *lang, const char *path,
                               const char *source) {
     s_diag_lang = lang;
     s_diag_source = source;
     if (path) g_cf.diagnostic_file = path;
+    diag_refresh_source_map(path, source);
 }
 
 void cf_micro_diag_clear_source(void) {
     s_diag_lang = NULL;
     s_diag_source = NULL;
+    s_diag_original_source = NULL;
+    s_diag_line_map = NULL;
+    s_diag_line_map_count = 0;
 }
 
 void cf_diag_source_get(CfDiagSourceContext *out) {
@@ -33,12 +99,18 @@ void cf_diag_source_get(CfDiagSourceContext *out) {
     out->lang = s_diag_lang;
     out->path = g_cf.diagnostic_file;
     out->source = s_diag_source;
+    out->original_source = s_diag_original_source;
+    out->line_map = s_diag_line_map;
+    out->line_map_count = s_diag_line_map_count;
 }
 
 void cf_diag_source_restore(const CfDiagSourceContext *in) {
     if (!in) return;
     s_diag_lang = in->lang;
     s_diag_source = in->source;
+    s_diag_original_source = in->original_source;
+    s_diag_line_map = in->line_map;
+    s_diag_line_map_count = in->line_map_count;
     g_cf.diagnostic_file = in->path;
 }
 
@@ -166,9 +238,9 @@ int cf_diag_error_count(void) {
  * one-line error still goes through cf_die so path:line, stderr output and
  * lib-mode failure semantics stay identical to every other compiler error. */
 static size_t diag_append_excerpt(char *buf, size_t cap, size_t used,
-                                  int line, int column) {
-    if (!s_diag_source || line <= 0 || used + 8 >= cap) return used;
-    const char *p = s_diag_source;
+                                  const char *source, int line, int column) {
+    if (!source || line <= 0 || used + 8 >= cap) return used;
+    const char *p = source;
     int cur = 1;
     while (cur < line && *p) {
         if (*p == '\n') cur++;
@@ -202,8 +274,43 @@ static size_t diag_append_excerpt(char *buf, size_t cap, size_t used,
     return used;
 }
 
+static bool diag_source_lines_equal(const char *a, int aline,
+                                    const char *b, int bline) {
+    if (!a || !b || aline <= 0 || bline <= 0) return false;
+    const char *ap = a;
+    for (int cur = 1; cur < aline && *ap; ap++)
+        if (*ap == '\n') cur++;
+    if (!*ap) return false;
+    const char *bp = b;
+    for (int cur = 1; cur < bline && *bp; bp++)
+        if (*bp == '\n') cur++;
+    if (!*bp) return false;
+    const char *ae = ap;
+    while (*ae && *ae != '\n' && *ae != '\r') ae++;
+    const char *be = bp;
+    while (*be && *be != '\n' && *be != '\r') be++;
+    size_t alen = (size_t)(ae - ap), blen = (size_t)(be - bp);
+    return alen == blen && (alen == 0 || memcmp(ap, bp, alen) == 0);
+}
+
 void cf_micro_diag_v_error_at(int line, int column, const char *fmt,
                               va_list ap) {
+    int mapped_line = line;
+    bool remapped = false;
+    if (s_diag_line_map && line > 0 && line <= s_diag_line_map_count) {
+        int mapped = s_diag_line_map[line - 1];
+        if (mapped > 0) mapped_line = mapped;
+        if (mapped_line != line ||
+            !diag_source_lines_equal(s_diag_source, line,
+                                     s_diag_original_source, mapped_line))
+            remapped = true;
+    }
+    if (remapped) column = 0;
+    s_pending_diag_note = remapped ? "in macro expansion" : NULL;
+    va_list recover_ap;
+    va_copy(recover_ap, ap);
+    (void)cf_recovery_try_error(mapped_line, column, fmt, recover_ap);
+    va_end(recover_ap);
     char raw[1024];
     va_list copy;
     va_copy(copy, ap);
@@ -212,9 +319,9 @@ void cf_micro_diag_v_error_at(int line, int column, const char *fmt,
     if (rn < 0) raw[0] = '\0';
     if (cf_driver_json_diag()) {
         s_pending_diag_message = raw;
-        s_pending_diag_line = line;
+        s_pending_diag_line = mapped_line;
         s_pending_diag_column = column;
-        cf_die(line, "%s", raw);
+        cf_die(mapped_line, "%s", raw);
     }
     char buf[1024];
     size_t used = 0;
@@ -227,8 +334,14 @@ void cf_micro_diag_v_error_at(int line, int column, const char *fmt,
         if (n > 0) used += (size_t)n;
         if (used >= sizeof(buf)) used = sizeof(buf) - 1;
     }
-    used = diag_append_excerpt(buf, sizeof(buf), used, line, column);
-    cf_die(line, "%s", buf);
+    used = diag_append_excerpt(buf, sizeof(buf), used,
+                               s_diag_line_map ? s_diag_original_source
+                                               : s_diag_source,
+                               mapped_line, column);
+    if (remapped && used + 32 < sizeof(buf))
+        used += (size_t)snprintf(buf + used, sizeof(buf) - used,
+                                 "\n  note: in macro expansion");
+    cf_die(mapped_line, "%s", buf);
 }
 
 void cf_micro_diag_error_at(int line, int column, const char *fmt, ...) {
@@ -259,9 +372,10 @@ bool cf_diag_on_die(const char *path, int line, const char *formatted) {
         if (!strncmp(message, "cfabric: ", 9)) message += 9;
     }
     diag_print_json(CF_DIAG_ERROR, NULL, NULL, NULL, NULL, path, line, column,
-                    message, NULL);
+                    message, s_pending_diag_note);
     s_pending_diag_message = NULL;
     s_pending_diag_line = 0;
     s_pending_diag_column = 0;
+    s_pending_diag_note = NULL;
     return true;
 }

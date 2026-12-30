@@ -23,6 +23,9 @@ typedef struct {
     const char *lang;
     const char *path;
     const char *source;
+    const char *original_source;
+    const int *line_map;
+    int line_map_count;
 } CfDiagSourceContext;
 
 void cf_micro_diag_set_source(const char *lang, const char *path,
@@ -30,6 +33,15 @@ void cf_micro_diag_set_source(const char *lang, const char *path,
 void cf_micro_diag_clear_source(void);
 void cf_diag_source_get(CfDiagSourceContext *out);
 void cf_diag_source_restore(const CfDiagSourceContext *in);
+/* Optional expanded-source line map support (shared by macro/heavily
+ * rewritten frontends). Register once per source file, then set_source picks
+ * the map automatically by source pointer or path; diagnostics report the
+ * mapped original line/source while remaining unchanged when no map exists. */
+void cf_diag_source_maps_reset(void);
+void cf_diag_register_source_map(const char *path, const char *expanded_source,
+                                 const char *original_source,
+                                 const int *line_map, int line_map_count);
+const char *cf_diag_current_note(void);
 void cf_micro_diag_error_at(int line, int column, const char *fmt, ...)
     __attribute__((noreturn));
 void cf_micro_diag_v_error_at(int line, int column, const char *fmt,

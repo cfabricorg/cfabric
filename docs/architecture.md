@@ -82,7 +82,10 @@ The front end has three lowering rules worth calling out:
   `src/frontend/diag.c`): all frontends share one diagnostic path that
   preserves the default `path:line: language: message` output with source
   excerpt/caret, while opt-in `--diag-format=jsonl` emits structured records
-  carrying language, phase, unit, symbol, path, line, column, and message.
+  carrying language, phase, unit, symbol, path, line, column, message, and
+  optional origin notes. Expanded-source line maps let rewriting frontends map
+  diagnostics back to original source lines; shared recovery frames let
+  semantic checkers collect independent errors.
   The shared driver provides `--check-only`, `--stop-after=<stage>`,
   file/unit/symbol filters, Rust recovery/error budgets, opt-in stage
   trace/probe hooks, and `--frontend-info`; frontends advertise only the stages

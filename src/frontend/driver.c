@@ -1,8 +1,10 @@
 #include "driver.h"
 #include "frontend.h"
+#include "diag.h"
 #include "cfabric_ir.h"
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,6 +12,7 @@ static CfDriverOptions s_driver_opts = {
     .diag_format = CF_DIAG_FORMAT_HUMAN,
     .max_errors = 1
 };
+static bool s_max_errors_explicit;
 
 CfDriverOptions *cf_driver_options(void) {
     return &s_driver_opts;
@@ -126,6 +129,7 @@ bool cf_driver_parse_option(int argc, char **argv, int *index) {
         if (errno || !end || *end || parsed <= 0 || parsed > 100000)
             cf_die(0, "--max-errors requires a positive integer");
         s_driver_opts.max_errors = (int)parsed;
+        s_max_errors_explicit = true;
         return true;
     }
     val = need_value(argc, argv, index, arg, "--trace-unit");
@@ -172,7 +176,56 @@ bool cf_driver_recover_check(void) {
 }
 
 int cf_driver_max_errors(void) {
-    return s_driver_opts.max_errors > 0 ? s_driver_opts.max_errors : 1;
+    if (s_max_errors_explicit)
+        return s_driver_opts.max_errors > 0 ? s_driver_opts.max_errors : 1;
+    /* --recover-check without an explicit budget is useful for a batch of
+     * independent items; plain compilation keeps max-errors=1. */
+    return s_driver_opts.recover_check ? 20 : 1;
+}
+
+bool cf_recovery_budget_exhausted(void) {
+    return cf_driver_recover_check() &&
+           cf_diag_error_count() >= cf_driver_max_errors();
+}
+
+static CfRecoveryFrame *s_recovery_top;
+
+bool cf_recovery_begin(CfRecoveryFrame *frame) {
+    if (!frame) return false;
+    frame->armed = false;
+    frame->prev = NULL;
+    if (!cf_driver_recover_check()) return false;
+    frame->prev = s_recovery_top;
+    frame->armed = true;
+    s_recovery_top = frame;
+    return true;
+}
+
+void cf_recovery_end(CfRecoveryFrame *frame) {
+    if (!frame || !frame->armed) return;
+    if (s_recovery_top == frame) s_recovery_top = frame->prev;
+    frame->armed = false;
+    frame->prev = NULL;
+}
+
+bool cf_recovery_try_error(int line, int column, const char *fmt, va_list ap) {
+    if (!s_recovery_top || !s_recovery_top->armed ||
+        !cf_driver_recover_check() ||
+        cf_diag_error_count() >= cf_driver_max_errors())
+        return false;
+    char msg[1024];
+    va_list copy;
+    va_copy(copy, ap);
+    vsnprintf(msg, sizeof(msg), fmt, copy);
+    va_end(copy);
+    CfDiagSourceContext src;
+    cf_diag_source_get(&src);
+    CfDiagContext dctx;
+    cf_diag_context_get(&dctx);
+    cf_diag_emit(CF_DIAG_ERROR, dctx.phase ? dctx.phase : "check",
+                 dctx.unit, dctx.symbol, NULL, src.path, line, column,
+                 msg, cf_diag_current_note());
+    longjmp(s_recovery_top->env, 1);
 }
 
 bool cf_driver_filter_active(void) {
