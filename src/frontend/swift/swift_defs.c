@@ -1403,6 +1403,43 @@ int sw_derivable_field(SwiftParser *p, int type, int coding) {
  * until layout, without inserting a provisional type into the type table. */
 int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
     SwLexer look = p->lex;
+    /* A tuple can refer to types declared in later files. Replay the entire
+     * type, including labels and optional suffixes, during layout. */
+    if (p->collecting_declarations && p->generic_type_decl < 0 && !deferred->line &&
+        look.t.kind == SW_SYM && !strcmp(look.t.text, "(")) {
+        int depth = 1, tuple = 0, unresolved = 0, optionals = 0;
+        sw_next(&look);
+        while (depth && look.t.kind != SW_EOF) {
+            if (look.t.kind == SW_ID) {
+                SwLexer next = look;
+                sw_next(&next);
+                if (!(next.t.kind == SW_SYM && !strcmp(next.t.text, ":")) &&
+                    sw_named_type(p, look.t.text) < 0) unresolved = 1;
+            } else if (look.t.kind == SW_SYM) {
+                if (!strcmp(look.t.text, "(")) depth++;
+                else if (!strcmp(look.t.text, ")")) depth--;
+                else if (!strcmp(look.t.text, ",") && depth == 1) tuple = 1;
+                else if (!strcmp(look.t.text, "}")) break;
+            }
+            sw_next(&look);
+        }
+        while (look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
+            optionals++;
+            sw_next(&look);
+        }
+        if (!depth && tuple && unresolved &&
+            (look.t.kind != SW_SYM || !strcmp(look.t.text, ";") || !strcmp(look.t.text, "}") ||
+             !strcmp(look.t.text, "@") || !strcmp(look.t.text, ",") || !strcmp(look.t.text, ")"))) {
+            strcpy(deferred->name, "(");
+            deferred->optionals = optionals;
+            deferred->line = p->lex.t.line;
+            deferred->application_pos = p->lex.pos;
+            deferred->dict_key = -1;
+            p->lex = look;
+            return -1;
+        }
+        look = p->lex;
+    }
     int bracketed = look.t.kind == SW_SYM && !strcmp(look.t.text, "[");
     int dict_key = -1;
     if (bracketed) sw_next(&look);
@@ -1513,7 +1550,7 @@ int sw_resolve_stored_type(SwiftParser *p, const SwDeferredType *deferred) {
         SwLexer saved = p->lex;
         p->lex.pos = deferred->application_pos;
         p->lex.line = deferred->line;
-        p->lex.t = (SwToken){.kind = SW_ID, .line = deferred->line};
+        p->lex.t = (SwToken){.kind = deferred->name[0] == '(' ? SW_SYM : SW_ID, .line = deferred->line};
         strcpy(p->lex.t.text, deferred->name);
         int type = sw_parse_type(p);
         p->lex = saved;

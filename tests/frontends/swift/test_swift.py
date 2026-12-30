@@ -1605,6 +1605,14 @@ print(settings.enabled(), UserDefaults.standard.bool(forKey: "cfabric.missing.te
 
 
 def check_forward_class_field():
+    source = """struct Cache { var colors: (foreground: Color, background: Color)? }
+struct Color { let red: Int }
+let cache = Cache(colors: (foreground: Color(red: 17), background: Color(red: 20)))
+if let pair = cache.colors { print(pair.foreground.red) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "17\n", (r.stdout, r.stderr)
+
     source = """final class Holder {
     let store: Store
     let fallback = Store(a: 5, b: 6, c: 7)
