@@ -5320,6 +5320,35 @@ Test.run()
             r = compiler("-o", exe, "--lang=swift", "-e", backing)
             assert r.returncode == 0, r.stderr
             assert subprocess.check_output([exe], text=True, timeout=15) == "true true 1\n"
+            resize = r"""
+import AppKit
+@MainActor final class Surface: NSView {
+    var changes = 0
+    var width = 0.0
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        changes = changes + 1
+    }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        width = newSize.width
+    }
+}
+enum Test { @MainActor static func run() {
+    let frame = CGRect(origin: CGPoint(x: 0, y: 0), size: CGSize(width: 16, height: 8))
+    let view = Surface(frame: frame)
+    let native: NSView = view
+    native.viewDidChangeBackingProperties()
+    native.setFrameSize(CGSize(width: 80, height: 20))
+    print(view.changes, view.width == 80, native.hitTest(CGPoint(x: 40, y: 15)) != nil)
+} }
+Test.run()
+"""
+            r = compiler("-o", exe, "--lang=swift", "-e", resize)
+            assert r.returncode == 0, r.stderr
+            assert subprocess.check_output([exe], text=True, timeout=15) == "1 true true\n"
         archive = r"""
 import Foundation
 let output = NSKeyedArchiver(requiringSecureCoding: true)

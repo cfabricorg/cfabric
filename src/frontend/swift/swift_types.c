@@ -286,6 +286,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && !strcmp(name, "TimeInterval")) return SW_TYPE_DOUBLE;
     if (p->imports_quartzcore && !strcmp(name, "CALayer")) return sw_type_intern(p, SW_T_CA_LAYER, 0, 0);
     if (p->imports_quartzcore && !strcmp(name, "CAMetalLayer")) return sw_type_intern(p, SW_T_CA_LAYER, 1, 0);
+    if (p->imports_appkit && !strcmp(name, "NSSize")) return sw_named_type(p, "CGSize");
     if (p->imports_appkit && !strcmp(name, "NSView")) return sw_type_intern(p, SW_T_NS_VIEW, 0, 0);
     if (p->imports_foundation && cf_target_darwin()) {
         if (!strcmp(name, "NSCoder")) return sw_type_intern(p, SW_T_NS_CODER, 0, 0);

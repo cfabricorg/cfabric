@@ -432,12 +432,15 @@ struct SwVar {
 };
 
 
+enum { SW_VIEW_LAYER, SW_VIEW_OPAQUE, SW_VIEW_BACKING, SW_VIEW_SIZE, SW_VIEW_OVERRIDE_COUNT };
+extern const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT];
+
 typedef struct {
     char name[48];
     int main_actor, observable, url_protocol, nsobject, nonisolated_deinit;
     uint32_t objc_class_off;
     unsigned url_callbacks, redirect_core, view_dealloc;
-    unsigned view_layer, view_opaque;
+    unsigned view_overrides[SW_VIEW_OVERRIDE_COUNT];
     unsigned objc_actions[SW_MAX_CLASS_METHODS];
     int redirect_method;
     int url_line;
