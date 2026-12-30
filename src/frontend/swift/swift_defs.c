@@ -6841,7 +6841,7 @@ static int sw_view_root(SwiftParser *p, const char *name) {
         }
     }
     for (int n = 0; n <= p->view_header_count; n++) {
-        if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView"))
+        if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView") || !strcmp(name, "NSScroller"))
             return sw_named_type(p, name);
         SwClass *known = sw_class_find(p, name);
         if (known) return known->view_dealloc ? known->view_base : -1;
@@ -6920,7 +6920,7 @@ void sw_class_def(SwiftParser *p) {
             sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
     }
     sw_class_members(p, cd, 0);
-    if (cd->view_dealloc && !cd->has_init) sw_die(line, "NSView subclass requires init(frame:)");
+    if (cd->view_parent_name[0] && !cd->has_init) sw_die(line, "Swift view subclass requires an explicit initializer");
     if (!cd->has_init && cd->default_mask != (cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1))
         sw_die(line, "class '%s' requires an explicit init", cd->name);
 }
@@ -7907,7 +7907,15 @@ int sw_native_decl(SwiftParser *p, int declare) {
             if (!strcmp(module, "CoreVideo")) p->imports_corevideo = 1;
             if (!strcmp(module, "QuartzCore")) p->imports_quartzcore = 1;
             if (!strcmp(module, "CoreText")) p->imports_coretext = 1;
-            if (!strcmp(module, "AppKit")) p->imports_appkit = 1;
+            if (!strcmp(module, "AppKit") && !p->imports_appkit) {
+                p->imports_appkit = 1;
+                SwLexer saved = p->lex;
+                p->lex = (SwLexer){.line = saved.line, .src = "enum NSScrollerStyle: Int { case legacy, overlay }"};
+                sw_next(&p->lex);
+                sw_enum_def(p);
+                strcpy(p->enums[p->enum_count - 1].name, "NSScroller.Style");
+                p->lex = saved;
+            }
             p->imports_foundation = 1;
             if (!p->imports_graphics) {
                 p->imports_graphics = 1;

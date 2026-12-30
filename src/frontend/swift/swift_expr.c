@@ -418,11 +418,19 @@ SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *
         if ((int)nargs != init->nparams)
             sw_die(line, "class '%s' init expects %d arguments, got %u",
                    cd->name, init->nparams, nargs);
-    } else if (nargs != 0) {
+    } else if (nargs != 0 && !(cd->view_dealloc && nargs == 1)) {
         sw_die(line, "class '%s' has no init taking arguments", cd->name);
     }
     uint16_t obj = sw_alloc_object(p, cd, line);
     sw_init_class_fields(p, cd, obj, line);
+    if (!init && cd->view_dealloc) {
+        uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, 0);
+        SwVal frame = {.type = sw_named_type(p, "CGRect"), .n = 4};
+        if (nargs) frame = args[0];
+        else for (int i = 0; i < 4; i++) frame.w[i] = sw_const(0);
+        uint16_t actual = sw_view_frame(p, native, frame, line);
+        sw_require_objc(sw_compare(CC_EQ, actual, native), line);
+    }
     if (init) {
         SwVal status = sw_invoke_initializer(p, cd, init, obj, args, nargs, value_abi, line);
         if (init->is_failable) {
@@ -540,6 +548,15 @@ void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line) {
 SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
     SwVal args[64];
     unsigned nargs = 0;
+    if (cd->view_dealloc && !cd->has_init) {
+        sw_expect_sym(p, "(");
+        if (!sw_accept_sym(p, ")")) {
+            sw_foundation_label(p, "frame");
+            args[nargs++] = sw_typed_expr(p, sw_named_type(p, "CGRect"));
+            sw_expect_sym(p, ")");
+        }
+        return sw_make_class(p, cd, args, nargs, line);
+    }
     if (!cd->from_generic && (cd->init.is_failable || sw_class_method_index(cd, "init") >= 0)) {
         SwFunc *chosen = sw_class_init_arguments(p, cd, args, &nargs, line);
         return sw_make_class_with_init(p, cd, chosen, args, nargs, line);
@@ -4977,6 +4994,17 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             sw_expect_sym(p, ".");
             SwToken method = p->lex.t;
+            if (!strcmp(method.text, "isOpaque") || !strcmp(method.text, "isFlipped") ||
+                !strcmp(method.text, "acceptsFirstResponder")) {
+                sw_next(&p->lex);
+                uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
+                uint16_t base = sw_view_parent(p, &p->classes[p->types[p->type_scope].ref]);
+                uint16_t args[] = {sw_stack_buffer(p, 16), sw_objc_lookup(p, "sel_registerName", method.text)};
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, obj, 0);
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, base, 8);
+                uint16_t flag = sw_call_import(p, cf_objc_extern("objc_msgSendSuper", 'B', "*@"), args, 2);
+                return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(flag, 1, true)}};
+            }
             if (!sw_view_update_name(method.text))
                 sw_die(line, "unsupported NSView superclass method '%s'", method.text);
             sw_next(&p->lex);
@@ -5094,7 +5122,7 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_appkit && !strcmp(tok.text, "NSEvent") && !sw_find_var(p, tok.text))
             return sw_key_event(p, line);
-        if (p->imports_appkit && (!strcmp(tok.text, "NSView") || !strcmp(tok.text, "NSVisualEffectView")) && !sw_find_var(p, tok.text)) {
+        if (p->imports_appkit && (!strcmp(tok.text, "NSView") || !strcmp(tok.text, "NSVisualEffectView") || !strcmp(tok.text, "NSScroller")) && !sw_find_var(p, tok.text)) {
             sw_next(&p->lex);
             return sw_view_init(p, tok.text, line);
         }
@@ -6281,6 +6309,10 @@ SwVal sw_primary(SwiftParser *p) {
             }
             if (self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
+                if (cd->view_dealloc && p->types[cd->view_base].ref == 2 && !strcmp(tok.text, "scrollerStyle")) {
+                    uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);
+                    return sw_scroller_style(p, obj, line);
+                }
                 if (cd->url_protocol && (!strcmp(tok.text, "request") || !strcmp(tok.text, "client")))
                     return sw_url_protocol_property(p, sw_read_slot(self->slots[0]), tok.text, line);
                 int fi = sw_class_field_index(cd, tok.text);
@@ -8030,7 +8062,9 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_VIEW) {
-            v = sw_view_member(p, v.w[0], field, line);
+            if (p->types[v.type].ref == 2 && !strcmp(field, "scrollerStyle"))
+                v = sw_scroller_style(p, v.w[0], line);
+            else v = sw_view_member(p, v.w[0], field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_MAP_TABLE) {
@@ -9571,7 +9605,9 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             }
             if (mi < 0 && cd->view_dealloc) {
                 uint16_t receiver = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
-                v = sw_view_member(p, receiver, field, line);
+                if (p->types[cd->view_base].ref == 2 && !strcmp(field, "scrollerStyle"))
+                    v = sw_scroller_style(p, receiver, line);
+                else v = sw_view_member(p, receiver, field, line);
                 continue;
             }
             if (mi < 0 && cd->nsobject && !strcmp(field, "conforms")) {

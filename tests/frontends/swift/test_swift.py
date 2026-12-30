@@ -5707,7 +5707,28 @@ enum Test {
 }
 Test.run()
 """
+    scroller = r"""
+import AppKit
+final class Scroll: NSScroller {
+    var count = 0
+    override var isOpaque: Bool { scrollerStyle == .legacy && super.isOpaque }
+    override func mouseDown(with event: NSEvent) { count = Int(event.keyCode) }
+}
+enum Test {
+    @MainActor static func run() {
+        let scroll = Scroll(frame: .zero)
+        let native: NSScroller = scroll
+        let view: NSView = native
+        let style: NSScroller.Style = native.scrollerStyle
+        let event = NSEvent.keyEvent(with: .keyDown, location: CGPoint(x: 0, y: 0), modifierFlags: [], timestamp: 1.0, windowNumber: 0, context: nil, characters: "A", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 42)!
+        view.mouseDown(with: event)
+        print(scroll.count, style == .overlay || style == .legacy, style == .legacy || !view.isOpaque)
+    }
+}
+Test.run()
+"""
     cases = [
+        ("scroller", scroller, "42 true true\n"),
         ("events", events, "43 true\n"),
         ("ideinit", ideinit, "ready\n42\n"),
         ("colors", colors, "1 true true true\n"),

@@ -3239,7 +3239,7 @@ static uint16_t sw_view_parent(SwiftParser *p, SwClass *cd) {
         SwClass *base = &p->classes[p->types[cd->view_parent].ref];
         return sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(base->objc_class_off), WIRE_NONE, WIRE_NONE, 0);
     }
-    return sw_objc_lookup(p, "objc_getClass", p->types[cd->view_base].ref ? "NSVisualEffectView" : "NSView");
+    return sw_objc_lookup(p, "objc_getClass", sw_view_type_name(p->types[cd->view_base].ref));
 }
 
 static void sw_emit_view_dealloc(SwiftParser *p, SwClass *cd) {
@@ -4448,7 +4448,7 @@ static SwVal sw_view_init(SwiftParser *p, const char *name, int line) {
     sw_view_isolation(p, line);
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "frame");
-    SwVal frame = sw_expr(p, 1);
+    SwVal frame = sw_typed_expr(p, sw_named_type(p, "CGRect"));
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
@@ -4493,6 +4493,12 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
     } else result = sw_objc_send(p, "NSView", selector, obj, args + 2, dimensions + event);
     if (boolean) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result, 1, true)}};
     return sw_void_value();
+}
+
+static SwVal sw_scroller_style(SwiftParser *p, uint16_t obj, int line) {
+    sw_view_isolation(p, line);
+    uint16_t style = sw_objc_send(p, "NSScroller", "scrollerStyle", obj, NULL, 0);
+    return (SwVal){.type = sw_named_type(p, "NSScroller.Style"), .n = 1, .w = {style}};
 }
 
 static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int line) {

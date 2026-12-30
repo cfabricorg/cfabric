@@ -70,6 +70,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"pressureChangeWithEvent:", "NSView", 'v', "@", false},
         {"quickLookWithEvent:", "NSView", 'v', "@", false},
         {"performKeyEquivalent:", "NSView", 'B', "@", false},
+        {"scrollerStyle", "NSScroller", 'q', "", false},
         {"viewDidChangeBackingProperties", "NSView", 'v', "", false},
         {"setFrameSize:", "NSView", 'v', "dd", false},
         {"drawRect:", "NSView", 'v', "dddd", false},

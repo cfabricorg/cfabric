@@ -98,8 +98,22 @@ static void sw_session_disposition(SwiftParser *p, char *name, size_t cap) {
     p->lex = look;
 }
 
+const char *sw_view_type_name(int ref) {
+    return ref == 2 ? "NSScroller" : ref == 1 ? "NSVisualEffectView" : "NSView";
+}
+
 /* Leave member accesses such as .self or .rawValue for their callers. */
 void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
+    if (p->imports_appkit && !strcmp(name, "NSScroller") && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "Style")) {
+            snprintf(name, cap, "NSScroller.Style");
+            sw_next(&look);
+            p->lex = look;
+            return;
+        }
+    }
     if (p->imports_foundation && !strcmp(name, "Foundation") && sw_accept_sym(p, ".")) {
         if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= cap)
             sw_die(p->lex.t.line, "expected a Foundation type name");
@@ -294,6 +308,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_appkit && !strcmp(name, "NSPoint")) return sw_named_type(p, "CGPoint");
     if (p->imports_appkit && !strcmp(name, "NSRect")) return sw_named_type(p, "CGRect");
     if (p->imports_appkit && !strcmp(name, "NSSize")) return sw_named_type(p, "CGSize");
+    if (p->imports_appkit && !strcmp(name, "NSScroller")) return sw_type_intern(p, SW_T_NS_VIEW, 2, 0);
     if (p->imports_appkit && !strcmp(name, "NSVisualEffectView")) return sw_type_intern(p, SW_T_NS_VIEW, 1, 0);
     if (p->imports_appkit && !strcmp(name, "NSView")) return sw_type_intern(p, SW_T_NS_VIEW, 0, 0);
     if (p->imports_foundation && cf_target_darwin()) {
@@ -2036,7 +2051,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_NS_CODER)
         snprintf(out, cap, "%s", ty->ref == 1 ? "NSKeyedArchiver" : ty->ref == 2 ? "NSKeyedUnarchiver" : "NSCoder");
     else if (ty->kind == SW_T_CA_LAYER) snprintf(out, cap, "%s", ty->ref ? "CAMetalLayer" : "CALayer");
-    else if (ty->kind == SW_T_NS_VIEW) snprintf(out, cap, "%s", ty->ref ? "NSVisualEffectView" : "NSView");
+    else if (ty->kind == SW_T_NS_VIEW) snprintf(out, cap, "%s", sw_view_type_name(ty->ref));
     else if (ty->kind == SW_T_ATTRIBUTED_STRING) snprintf(out, cap, "NSAttributedString");
     else if (ty->kind == SW_T_ATTRIBUTE_KEY) snprintf(out, cap, "NSAttributedString.Key");
     else if (ty->kind == SW_T_USER_INFO_KEY) snprintf(out, cap, "CodingUserInfoKey");
