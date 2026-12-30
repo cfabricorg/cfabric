@@ -2292,6 +2292,22 @@ run(emit)
 
 
 def check_generic_defaults():
+    genkeys = r"""
+struct Presses<Key: Hashable> {
+    private var keys: Set<Key> = []
+    mutating func record(_ key: Key) { keys.insert(key) }
+    mutating func finish(_ key: Key) -> Bool { keys.remove(key) != nil }
+    mutating func clear() { keys.removeAll() }
+}
+var presses = Presses<Int>()
+presses.record(42)
+print(presses.finish(42), presses.finish(42))
+presses.record(1)
+presses.clear()
+print(presses.finish(1))
+"""
+    r = compiler("--lang=swift", "-e", genkeys)
+    assert r.returncode == 0 and r.stdout == "true false\nfalse\n", (r.stdout, r.stderr)
     if sys.platform != "darwin":
         return
     source = """struct Store<T> {

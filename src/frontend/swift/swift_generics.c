@@ -222,6 +222,10 @@ int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs) {
         int value = sw_subst_type(p, p->types[t].inner, args, nargs);
         return sw_type_intern(p, SW_T_KEY_PATH, root, value);
     }
+    if (p->types[t].kind == SW_T_SET && sw_is_param(p, p->types[t].inner)) {
+        int elem = sw_subst_type(p, p->types[t].inner, args, nargs);
+        return sw_set_type(p, elem, p->lex.t.line);
+    }
     if (p->types[t].kind == SW_T_VALUE_ARRAY && sw_is_param(p, p->types[t].inner)) {
         int elem = sw_subst_type(p, p->types[t].inner, args, nargs);
         return sw_array_type(p, elem, 0);
@@ -1805,6 +1809,13 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             field->private_set = setter == SW_SET_PRIVATE;
             if (setter == SW_SET_FILE) field->setter_file = sw_source_file(fline);
             if (gt->kind == 1 && sw_accept_sym(p, "=")) {
+                if (field->application.line && !strcmp(field->application.t.text, "Set") &&
+                    sw_accept_sym(p, "[")) {
+                    sw_expect_sym(p, "]");
+                    field->default_kind = SW_SYM;
+                    (void)sw_accept_sym(p, ";");
+                    continue;
+                }
                 sw_contextual_number(&p->lex.t, ftype);
                 if (!((ftype == SW_TYPE_DOUBLE && p->lex.t.kind == SW_DOUBLE) ||
                       (ftype == SW_TYPE_INT && p->lex.t.kind == SW_INT)))
