@@ -4976,8 +4976,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             sw_expect_sym(p, ".");
             SwToken method = p->lex.t;
-            if (strcmp(method.text, "setFrameSize") && strcmp(method.text, "viewDidChangeBackingProperties") &&
-                strcmp(method.text, "layout") && strcmp(method.text, "draw") && strcmp(method.text, "resetCursorRects"))
+            if (!sw_view_update_name(method.text))
                 sw_die(line, "unsupported NSView superclass method '%s'", method.text);
             sw_next(&p->lex);
             uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_read_slot(self->slots[0]), WIRE_NONE, WIRE_NONE, 0);

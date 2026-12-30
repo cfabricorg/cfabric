@@ -4781,12 +4781,12 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         int index = sw_class_method_index(cd, name);
         SwFunc *m = index < 0 ? NULL : &cd->methods[index];
         if (!m || m->is_generic || m->overloaded || m->nparams != (i == SW_VIEW_SIZE || i == SW_VIEW_HIT || i == SW_VIEW_DRAW) ||
-            m->is_getter != (i == SW_VIEW_OPAQUE) || m->setter_core ||
+            m->is_getter != (i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS) || m->setter_core ||
             (i == SW_VIEW_HIT && (m->ptypes[0] != sw_named_type(p, "CGPoint") ||
              !sw_is_optional(p, m->ret_type) || p->types[m->ret_type].inner != sw_named_type(p, "NSView"))) ||
             (i == SW_VIEW_SIZE && m->ptypes[0] != sw_named_type(p, "CGSize")) ||
             (i == SW_VIEW_DRAW && m->ptypes[0] != sw_named_type(p, "CGRect")) ||
-            (i == SW_VIEW_OPAQUE && m->ret_type != SW_TYPE_BOOL) ||
+            (i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS && m->ret_type != SW_TYPE_BOOL) ||
             (i == SW_VIEW_LAYER && m->ret_type != sw_named_type(p, "CALayer")) ||
             (i >= SW_VIEW_BACKING && (m->has_result || p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)))
             sw_die(cd->init.body_line, "invalid NSView override '%s'", name);
@@ -6645,12 +6645,13 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     if (cd->view_dealloc && p->lex.t.kind == SW_ID &&
         (!strcmp(p->lex.t.text, "override") || !strcmp(p->lex.t.text, "required"))) {
         sw_next(&p->lex);
+        sw_access_modifier(p);
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init")) {
             SwLexer look = p->lex;
             sw_next(&look);
             int i = 0;
             while (i < SW_VIEW_OVERRIDE_COUNT && strcmp(look.t.text, sw_view_names[i])) i++;
-            if (i == SW_VIEW_OVERRIDE_COUNT || strcmp(p->lex.t.text, i == SW_VIEW_OPAQUE ? "var" : "func"))
+            if (i == SW_VIEW_OVERRIDE_COUNT || strcmp(p->lex.t.text, i >= SW_VIEW_OPAQUE && i <= SW_VIEW_ACCEPTS ? "var" : "func"))
                 sw_die(look.line, "unsupported NSView override '%s'", look.t.text);
             if (p->collecting_declarations) {
                 if (cd->view_overrides[i] || g_cf.core_count >= MAX_CORES)
@@ -7624,7 +7625,7 @@ void sw_access_modifier(SwiftParser *p) {
     const char *word = p->lex.t.text;
     /* package is contextual. Leave calls and assignments to a variable
      * named package for the ordinary expression parser. */
-    if (!strcmp(word, "package")) {
+    if (!strcmp(word, "package") || !strcmp(word, "open")) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_ID) p->lex = look;

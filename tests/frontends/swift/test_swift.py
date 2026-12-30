@@ -5621,7 +5621,35 @@ enum Test {
 }
 Test.run()
 """
+    lifecycle = r"""
+import AppKit
+open class Pane: NSView {
+    var count = 0
+    public override init(frame: CGRect) { super.init(frame: frame) }
+    public required init?(coder: NSCoder) { super.init(coder: coder) }
+    open override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); count = count + 1 }
+    override open func viewDidUnhide() { count = count + 2 }
+    open override func viewDidChangeEffectiveAppearance() { count = count + 4 }
+    override public func viewWillDraw() { count = count + 8 }
+    open override var isFlipped: Bool { true }
+    open override var acceptsFirstResponder: Bool { true }
+}
+enum Test {
+    @MainActor static func run() {
+        let pane = Pane(frame: CGRect.zero)
+        let view: NSView = pane
+        let start = pane.count
+        view.viewDidMoveToWindow()
+        view.viewDidUnhide()
+        view.viewDidChangeEffectiveAppearance()
+        view.viewWillDraw()
+        print(pane.count - start, view.isFlipped, view.acceptsFirstResponder)
+    }
+}
+Test.run()
+"""
     cases = [
+        ("lifecycle", lifecycle, "15 true true\n"),
         ("inherited", inherited, "5 5 30\n3\n"),
         ("effect", effect, "true\n"),
         ("vaction", vaction, "true\ntrue\n"),

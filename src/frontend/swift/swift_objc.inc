@@ -3176,8 +3176,16 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
 }
 
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
-    "makeBackingLayer", "isOpaque", "hitTest", "viewDidChangeBackingProperties", "setFrameSize", "layout", "draw", "resetCursorRects"
+    "makeBackingLayer", "isOpaque", "isFlipped", "acceptsFirstResponder", "hitTest", "viewDidChangeBackingProperties",
+    "setFrameSize", "layout", "draw", "resetCursorRects", "viewDidMoveToWindow", "viewDidUnhide",
+    "viewDidChangeEffectiveAppearance", "viewWillDraw"
 };
+
+static int sw_view_update_name(const char *field) {
+    for (int i = SW_VIEW_BACKING; i < SW_VIEW_OVERRIDE_COUNT; i++)
+        if (!strcmp(field, sw_view_names[i])) return 1;
+    return 0;
+}
 
 static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
     unsigned id = cd->view_overrides[kind];
@@ -4347,14 +4355,18 @@ static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
     uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->view_dealloc);
     sw_register_actions(p, cd, cls, parent, line);
-    const char *encodings[] = {"@@:", "B@:", "@@:{CGPoint=dd}", "v@:", "v@:{CGSize=dd}", "v@:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}", "v@:"};
+    static const char *const encodings[SW_VIEW_OVERRIDE_COUNT] = {
+        [SW_VIEW_LAYER] = "@@:", [SW_VIEW_OPAQUE] = "B@:", [SW_VIEW_FLIPPED] = "B@:", [SW_VIEW_ACCEPTS] = "B@:",
+        [SW_VIEW_HIT] = "@@:{CGPoint=dd}", [SW_VIEW_SIZE] = "v@:{CGSize=dd}",
+        [SW_VIEW_DRAW] = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
+    };
     for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
         unsigned id = cd->view_overrides[i];
         if (!id) continue;
         uint16_t selector = sw_objc_lookup(p, "sel_registerName", i == SW_VIEW_SIZE ? "setFrameSize:" : i == SW_VIEW_HIT ? "hitTest:" :
                                            i == SW_VIEW_DRAW ? "drawRect:" : sw_view_names[i]);
         uint16_t fn = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
-        uint16_t override[] = {cls, selector, fn, sw_url_cstring(encodings[i])};
+        uint16_t override[] = {cls, selector, fn, sw_url_cstring(encodings[i] ? encodings[i] : "v@:")};
         sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), override, 4), line);
     }
     uint16_t method[] = {cls, sw_objc_lookup(p, "sel_registerName", "dealloc"), imp, sw_url_cstring("v@:")};
@@ -4455,8 +4467,7 @@ static SwVal sw_view_update(SwiftParser *p, uint16_t obj, const char *field, int
 
 static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int line) {
     sw_view_isolation(p, line);
-    if (!strcmp(field, "setFrameSize") || !strcmp(field, "viewDidChangeBackingProperties") ||
-        !strcmp(field, "layout") || !strcmp(field, "draw") || !strcmp(field, "resetCursorRects"))
+    if (sw_view_update_name(field))
         return sw_view_update(p, obj, field, 0, line);
     if (!strcmp(field, "makeBackingLayer") && p->imports_quartzcore) {
         sw_expect_sym(p, "(");
@@ -4469,7 +4480,8 @@ static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int
         sw_owned_result(p, result, line);
         return result;
     }
-    if (!strcmp(field, "isHidden") || !strcmp(field, "isOpaque")) {
+    if (!strcmp(field, "isHidden") || !strcmp(field, "isOpaque") || !strcmp(field, "isFlipped") ||
+        !strcmp(field, "acceptsFirstResponder")) {
         uint16_t hidden = sw_objc_send(p, "NSView", field, obj, NULL, 0);
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(hidden, 1, true)}};
     }
