@@ -275,8 +275,11 @@ first and last bytes.
 For scalar regexes with a required literal, the scanner searches entire
 blocks for that literal. For patterns like `[a-z]+->[a-z]+`, the compiler
 precomputes which bytes can appear immediately before and after the
-literal. Two table lookups then decide each occurrence. Other patterns
-can require a full record match.
+literal. Two table lookups then decide each occurrence. When both sides
+use the same ASCII range and a one-byte separator is frequent, a single
+eight-byte load tests six possible matches, including their neighbors.
+Sparse separators use `memchr`. Other patterns can require a full record
+match.
 Dense keys can trigger record-by-record matching. Alternatives
 such as `(if|while)` can use two pairs when every branch requires one of
 them. The SIMD path can check up to four mandatory prefixes such as

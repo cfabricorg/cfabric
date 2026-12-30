@@ -259,6 +259,7 @@ typedef struct {
     unsigned char head[4], tail[4];
     bool skip_middle, line_pairs, local, flanked;
     uint8_t loop[128], last[256];
+    unsigned char low, high;
 } CfReShift;
 
 /* Find two byte pairs covering every possible start. Walk only the
@@ -380,7 +381,7 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
      * All inner atoms must be the fixed key. Only the outer atoms
      * may repeat, and neither may consume a record separator. */
     len = out->key_len;
-    if (!unanchored || len < 2 || out->pairs || r->atoms != len+2 || r->bytes[10]) return;
+    if (!unanchored || !len || r->atoms != len+2 || r->bytes[10]) return;
     uint64_t last = UINT64_C(1) << (len+1);
     if (literals != last-2 || seq.required != (last << 1)-1 ||
         (r->follow[0] & ~UINT64_C(1)) != 2 || (r->follow[len+1] & ~last)) return;
@@ -389,6 +390,19 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
     for (unsigned c = 0; c < 256; c++)
         out->last[c] = (r->bytes[c] & 1) | ((r->bytes[c] & last) ? 2 : 0);
     out->flanked = true;
+    /* A single ASCII interval on both sides permits an exact word
+     * test even when the separator occurs on almost every byte. */
+    out->high = 0;
+    if (len != 1) return;
+    unsigned lo = 0;
+    while (lo < 128 && !out->last[lo]) lo++;
+    unsigned end = lo;
+    while (end < 128 && out->last[end] == 3) end++;
+    if (end == lo) return;
+    for (unsigned c = end; c < 256; c++)
+        if (out->last[c]) return;
+    out->low = lo;
+    out->high = end-1;
 }
 
 static inline void cf_re_pack_shift(CfReShift *out, const CfReParser *r, CfReSequence seq) {

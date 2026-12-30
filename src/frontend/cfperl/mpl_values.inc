@@ -1198,15 +1198,47 @@ static V count_line_pairs(CfReDfa *d, CfReShift *plan, const char *p, const char
     }
     return hits;
 }
+/* Sparse separators are cheaper to find with memchr. Bound the
+ * sample by both bytes and occurrences, once per input block. */
+static int dense_separator(const char *p, const char *end, unsigned char key) {
+    if (end-p < 1536) return 0;
+    end = p+1536;
+    for (int i = 0; i < 16; i++) {
+        const char *hit = memchr(p, key, end-p);
+        if (!hit) return 0;
+        p = hit+1;
+    }
+    return 1;
+}
 /* A failed flank only rules out this occurrence. Keep overlapping
  * keys and later matches on the same line in play. */
 static V count_flanked(CfReShift *plan, const char *p, const char *end, Collector *out) {
     const char *base = p;
     size_t len = plan->key_len;
     V hits = 0;
+    if (MPL_WORD_SEARCH && plan->high && dense_separator(p, end, plan->key[0])) {
+        uint64_t ones = 0x0101010101010101ULL;
+        uint64_t low = 0x7f7f7f7f7f7f7f7fULL;
+        uint64_t lower = ones * (128-plan->low), upper = ones * (127-plan->high);
+        uint64_t key = ones * plan->key[0];
+        while (end-p >= 8) {
+            uint64_t x;
+            memcpy(&x, p, 8);
+            /* Mask before adding so no carry can cross byte lanes.
+             * The two outside bytes supply context for six centers. */
+            uint64_t a = x & low, z = x ^ key;
+            uint64_t in = (a+lower) & ~(a+upper) & ~x;
+            uint64_t eq = ~(((z & low) + low) | z | low);
+            uint64_t mask = (in << 8) & eq & (in >> 8);
+            if (mask) {
+                hits++;
+                p = finish_match(out, base, p+(__builtin_ctzll(mask) >> 3)+2, end);
+            } else p += 6;
+        }
+    }
     while ((size_t)(end-p) >= len+2) {
-        const char *hit = find_probed(p+1, end-p-2, (const char *)plan->key, len,
-                                      plan->probe_a, plan->probe_b);
+        const char *hit = len == 1 ? memchr(p+1, plan->key[0], end-p-2) :
+            find_probed(p+1, end-p-2, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
         if (!hit) break;
         if ((plan->last[(unsigned char)hit[-1]] & 1) &&
             (plan->last[(unsigned char)hit[len]] & 2)) {
