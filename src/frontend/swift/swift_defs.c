@@ -4452,6 +4452,17 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         m->body_tok = p->lex.t;
         sw_expect_sym(p, "{");
     }
+    if (cd->view_layer || cd->view_opaque) {
+        for (int i = 0; i < 2; i++) {
+            if (!(i ? cd->view_opaque : cd->view_layer)) continue;
+            const char *name = i ? "isOpaque" : "makeBackingLayer";
+            int index = sw_class_method_index(cd, name);
+            SwFunc *m = index < 0 ? NULL : &cd->methods[index];
+            if (!m || m->is_generic || m->overloaded || m->nparams || m->is_getter != i || m->setter_core ||
+                m->ret_type != (i ? SW_TYPE_BOOL : sw_named_type(p, "CALayer")))
+                sw_die(cd->init.body_line, "invalid NSView override '%s'", name);
+        }
+    }
     p->lex = saved;
     p->type_scope = outer;
 }
@@ -6130,8 +6141,18 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     if (cd->view_dealloc && p->lex.t.kind == SW_ID &&
         (!strcmp(p->lex.t.text, "override") || !strcmp(p->lex.t.text, "required"))) {
         sw_next(&p->lex);
-        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init"))
-            sw_die(p->lex.line, "unsupported NSView override '%s'", p->lex.t.text);
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if ((!strcmp(p->lex.t.text, "func") && !strcmp(look.t.text, "makeBackingLayer")) ||
+                (!strcmp(p->lex.t.text, "var") && !strcmp(look.t.text, "isOpaque"))) {
+                if (p->collecting_declarations) {
+                    unsigned *slot = !strcmp(look.t.text, "isOpaque") ? &cd->view_opaque : &cd->view_layer;
+                    if (*slot || g_cf.core_count >= MAX_CORES) sw_die(look.line, "invalid NSView override");
+                    *slot = g_cf.core_count++;
+                }
+            } else sw_die(look.line, "unsupported NSView override '%s'", look.t.text);
+        }
     }
     if (explicit_actor && (p->lex.t.kind != SW_ID ||
         (strcmp(p->lex.t.text, "func") && strcmp(p->lex.t.text, "static") && strcmp(p->lex.t.text, "init"))))

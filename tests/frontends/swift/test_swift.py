@@ -5293,6 +5293,33 @@ Test.run()
                 r = compiler("-o", exe, "--lang=swift", "-e", view_source)
                 assert r.returncode == 0, r.stderr
                 assert subprocess.check_output([exe], text=True, timeout=15) == expected
+            backing = r"""
+import AppKit
+import QuartzCore
+@MainActor final class Surface: NSView {
+    var calls = 0
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func makeBackingLayer() -> CALayer {
+        calls = calls + 1
+        let metal = CAMetalLayer()
+        metal.needsDisplayOnBoundsChange = true
+        return metal
+    }
+    override var isOpaque: Bool { return true }
+}
+enum Test { @MainActor static func run() {
+    let frame = CGRect(origin: CGPoint(x: 0, y: 0), size: CGSize(width: 16, height: 8))
+    let view = Surface(frame: frame)
+    let native: NSView = view
+    let layer = native.makeBackingLayer()
+    print(native.isOpaque, layer.needsDisplayOnBoundsChange, view.calls)
+} }
+Test.run()
+"""
+            r = compiler("-o", exe, "--lang=swift", "-e", backing)
+            assert r.returncode == 0, r.stderr
+            assert subprocess.check_output([exe], text=True, timeout=15) == "true true 1\n"
         archive = r"""
 import Foundation
 let output = NSKeyedArchiver(requiringSecureCoding: true)

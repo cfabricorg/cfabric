@@ -900,6 +900,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         return sw_convert(p, sw_collect_view(p, v, line), want, line);
     if (v.type >= 0) {
         SwType src = p->types[v.type];
+        if (wt->kind == SW_T_NS_VIEW && src.kind == SW_T_CLASS && p->classes[src.ref].view_dealloc) {
+            uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
+            return (SwVal){.type = want, .n = 1, .w = {native}};
+        }
         if ((wt->kind == SW_T_NS_CODER || wt->kind == SW_T_CA_LAYER) && !wt->ref && src.kind == wt->kind) {
             v.type = want;
             return v;

@@ -3144,6 +3144,18 @@ static uint16_t sw_view_state(SwiftParser *p, SwClass *cd, uint16_t obj) {
     return sw_node(OP_ADD, FLAG_PURE, 0, obj, offset, WIRE_NONE, 0);
 }
 
+static void sw_emit_view_override(SwiftParser *p, SwClass *cd, unsigned id, const char *name, int layer) {
+    SwFunc *method = &cd->methods[sw_class_method_index(cd, name)];
+    IPCore *core = sw_url_entry(p, id, 2, TY_I64);
+    snprintf(core->name, sizeof(core->name), "__swift_view_%u", id);
+    uint16_t state = sw_view_state(p, cd, sw_read_slot(0));
+    uint16_t result = sw_call_raw(p, method->core, &state, 1, method->body_line);
+    if (layer) result = sw_objc_send(p, NULL, "autorelease", result, NULL, 0);
+    sw_node(OP_RET, 0, 0, result, WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    sw_batch_boundary();
+}
+
 static void sw_emit_view_dealloc(SwiftParser *p, SwClass *cd) {
     IPCore *core = sw_url_entry(p, cd->view_dealloc, 2, TY_VOID);
     snprintf(core->name, sizeof(core->name), "__swift_view_dealloc_%u", cd->view_dealloc);
@@ -3168,6 +3180,8 @@ void sw_emit_url_callbacks(SwiftParser *p) {
         SwClass *cd = &p->classes[i];
         sw_emit_actions(p, cd);
         if (cd->view_dealloc) sw_emit_view_dealloc(p, cd);
+        if (cd->view_layer) sw_emit_view_override(p, cd, cd->view_layer, "makeBackingLayer", 1);
+        if (cd->view_opaque) sw_emit_view_override(p, cd, cd->view_opaque, "isOpaque", 0);
         if (cd->redirect_core) sw_emit_redirect(p, cd);
         if (!cd->url_callbacks) continue;
         for (int j = 0; j < 5; j++) sw_url_callback(p, cd, j);
@@ -4269,6 +4283,14 @@ uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
                        sw_const(3), sw_url_cstring(encoding)};
     sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
     uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->view_dealloc);
+    for (int i = 0; i < 2; i++) {
+        unsigned id = i ? cd->view_opaque : cd->view_layer;
+        if (!id) continue;
+        uint16_t selector = sw_objc_lookup(p, "sel_registerName", i ? "isOpaque" : "makeBackingLayer");
+        uint16_t fn = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+        uint16_t override[] = {cls, selector, fn, sw_url_cstring(i ? "B@:" : "@@:")};
+        sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), override, 4), line);
+    }
     uint16_t method[] = {cls, sw_objc_lookup(p, "sel_registerName", "dealloc"), imp, sw_url_cstring("v@:")};
     sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
     sw_call_import(p, cf_objc_extern("objc_registerClassPair", 'v', "@"), &cls, 1);
@@ -4330,7 +4352,18 @@ static SwVal sw_view_init(SwiftParser *p, int line) {
 
 static SwVal sw_view_member(SwiftParser *p, uint16_t obj, const char *field, int line) {
     sw_view_isolation(p, line);
-    if (!strcmp(field, "isHidden")) {
+    if (!strcmp(field, "makeBackingLayer") && p->imports_quartzcore) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t layer = sw_objc_send(p, "NSView", field, obj, NULL, 0);
+        sw_objc_reference(p, layer, 1);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        SwVal result = {.type = sw_named_type(p, "CALayer"), .n = 1, .w = {layer}};
+        sw_owned_result(p, result, line);
+        return result;
+    }
+    if (!strcmp(field, "isHidden") || !strcmp(field, "isOpaque")) {
         uint16_t hidden = sw_objc_send(p, "NSView", field, obj, NULL, 0);
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(hidden, 1, true)}};
     }

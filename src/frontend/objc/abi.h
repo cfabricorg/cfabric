@@ -33,6 +33,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"setPresentsWithTransaction:", "CAMetalLayer", 'v', "B", false},
         {"framebufferOnly", "CAMetalLayer", 'B', "", false},
         {"setFramebufferOnly:", "CAMetalLayer", 'v', "B", false},
+        {"makeBackingLayer", "NSView", '@', "", false},
+        {"isOpaque", "NSView", 'B', "", false},
         {"isHidden", "NSView", 'B', "", false},
         {"colorWithWhite:alpha:", "NSColor", '@', "dd", false},
         {"redComponent", NULL, 'd', "", false},
