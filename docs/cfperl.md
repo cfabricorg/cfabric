@@ -358,7 +358,11 @@ and an escaped suffix. Compilation time is excluded.
 Use `--large-file` to compare the default worker limit with `-j 1`,
 ripgrep and bgrep on twelve copies of the tracked source text in one
 file. Add `--lines` or `--numbers` to check byte-for-byte output order
-and `--memory` to report CPU use and peak RSS.
+and `--memory` to report CPU use and peak RSS. Add `--separators` for
+six searches covering identifiers, decimals, assignments, words and field
+accesses. The large-file results divide median wall time by the number of
+input lines and 64-byte units. These figures measure aggregate throughput
+across workers, including process startup and output.
 
 Use `--native --complex` to compare ripgrep, bgrep and compiled `grep.pl`
 on 23 source searches. The extra patterns locate definitions and regex API

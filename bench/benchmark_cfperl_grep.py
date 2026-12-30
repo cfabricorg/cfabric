@@ -24,6 +24,14 @@ PATTERNS = [
     ('Prefix control', '^static '),
     ('Keyword alternatives', '(return|break|continue)[ ;]'),
 ]
+SEPARATOR_PATTERNS = [
+    ('Lowercase identifiers', '[a-z]+_[a-z]+'),
+    ('Uppercase identifiers', '[A-Z]+_[A-Z]+'),
+    ('Decimal values', '[0-9]+[.][0-9]+'),
+    ('Assignments', '[a-z]+=[a-z]+'),
+    ('Adjacent words', '[a-z]+ [a-z]+'),
+    ('Field accesses', '[a-z]+->[a-z]+'),
+]
 EXTRA_PATTERNS = [
     ('CFabric definitions', '^(static +)?(inline +)?[A-Za-z_][A-Za-z0-9_ *]+ +cf_[a-z0-9_]+[(]'),
     ('Regex API references', 'cf_re_(compile|compile_ex|compile_plan|literal_bytes) *[(]'),
@@ -104,10 +112,14 @@ def large_file(work):
                 block.extend(data)
                 if not data.endswith(b"\n"):
                     block.extend(b"\n")
+    copies = 12
     with path.open("wb") as out:
-        for _ in range(12):
+        for _ in range(copies):
             out.write(block)
-    print(f"{path.stat().st_size / 2**20:.2f} MiB in one file")
+    records = copies * block.count(b"\n")
+    size = path.stat().st_size
+    print(f"{size / 2**20:.2f} MiB in one file, {records} input lines")
+    return size, records
 
 
 def commands(work, single, pattern, output="count", builds=None, large=False):
@@ -189,6 +201,8 @@ def main():
     output.add_argument("--numbers", dest="output", action="store_const", const="numbered",
                         help="time printing numbered matches")
     parser.set_defaults(output="count")
+    parser.add_argument("--separators", action="store_true",
+                        help="include regexes with sparse and dense literal separators")
     parser.add_argument("--complex", action="store_true",
                         help="include code navigation, refactoring and more complex regex searches")
     parser.add_argument("--memory", action="store_true",
@@ -204,7 +218,7 @@ def main():
         work = Path(tmp)
         (single_file if args.single else snapshot)(work)
         if args.large_file:
-            large_file(work)
+            input_bytes, input_lines = large_file(work)
         prefix = []
         if args.memory:
             cc = shlex.split(os.environ.get("CC", "cc"))
@@ -219,6 +233,8 @@ def main():
         if args.native:
             builds = {"CFPerl": "./cfgrep"}
         patterns = PATTERNS.copy()
+        if args.separators:
+            patterns.extend(SEPARATOR_PATTERNS)
         if args.complex:
             patterns.extend(EXTRA_PATTERNS)
         if args.single:
@@ -273,6 +289,9 @@ def main():
             medians = {name: statistics.median(times) for name, times in timings.items()}
             for name, ms in medians.items():
                 speed = f"  {medians['rg'] / ms:5.2f}x rg" if "rg" in medians else ""
+                if args.large_file and input_lines:
+                    speed += (f"  {ms * 1e6 / input_lines:6.2f} ns/input line"
+                              f"  {ms * 64e6 / input_bytes:6.2f} ns/64 B")
                 if args.memory:
                     rss, user, system, cpu = map(statistics.median, zip(*resources[name]))
                     speed += (f"  {rss:7.2f} MiB peak RSS  {user:7.2f} ms user"
