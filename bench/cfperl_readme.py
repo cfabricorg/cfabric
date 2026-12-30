@@ -28,6 +28,7 @@ PATTERNS = [
     "(return|break|continue)[ ;]", "(static|extern) [a-z]+",
     "(return|continue)[ ;]", "(TODO|FIXME)[: ]", "[a-z]+->[a-z]+",
     "^[A-Za-z_]", "[a-z]$", "[;{}]$", "^.$", r"\);$",
+    "(if|in)", "(if|in|is|it)", "(==|!=|<=|>=)",
 ]
 TOOLS = ("CFgrep", "bgrep", "ripgrep")
 RUNS = 9
