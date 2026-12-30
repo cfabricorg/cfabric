@@ -1520,6 +1520,39 @@ static void save_gap(void *ctx, const char *p, size_t n) {
     }
     gap->cursor = p+n;
 }
+) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
+/* Probe at candidate starts so the same loads give
+ * the LF mask. Only verified words can suppress a line. Keep the
+ * last seven bytes readable for unaligned eight-byte comparisons. */
+static V count_nonmatching(const char *p, const char *end, CfReLiteral *lit) {
+    size_t len = lit->len, right = lit->probe_b;
+    unsigned a = (unsigned char)lit->text[0], b = (unsigned char)lit->text[right];
+    uint64_t expected = 0, mask = UINT64_MAX >> (64-8*len);
+    memcpy(&expected, lit->text, len);
+    uint64_t valid = UINT64_MAX >> 1, pending = 0;
+    V hits = 0;
+    while (end-p >= 71) {
+        uint64_t lf;
+        uint64_t candidates = __builtin_cf_pair_lines64(p, p+right, a, b, &lf) & valid;
+        lf &= valid;
+        uint64_t matches = candidates;
+        if (len == 2) candidates = 0;
+        while (candidates) {
+            uint64_t word;
+            memcpy(&word, p+__builtin_ctzll(candidates), 8);
+            if ((word & mask) != expected) matches &= ~(candidates & -candidates);
+            candidates &= candidates-1;
+        }
+        uint64_t sum = (valid ^ lf) + matches + pending;
+        hits += __builtin_popcountll(lf & ~sum);
+        pending = sum >> 63;
+        p += 63;
+    }
+    if (pending) p = finish_match(0, p, p, end);
+    return hits + count_lf(p, end) + (p < end && end[-1] != 10)
+        - count_literal(p, end, lit->text, len, lit->probe_a, right, 0);
+}
+) "#endif\n" MPL_C(
 static void prepare_query(Query *q) {
     CountPattern *shared = inherited_pattern;
     if (same_pattern(shared, q->pattern, q->fold))
@@ -1541,8 +1574,10 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
 ) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
     if (!cache->literal && shift->interval)
         return count_interval(p, end, shift->low, shift->high-shift->low, invert, out);
-    if (invert && cache->literal && lit->len == 1 && !lit->anchored && !lit->end)
-        return count_interval(p, end, (unsigned char)*lit->text, 0, 1, out);
+    if (invert && cache->literal && cache->mode != MATCH_FOLD && !lit->anchored && !lit->end) {
+        if (lit->len == 1) return count_interval(p, end, (unsigned char)*lit->text, 0, 1, out);
+        if (!out && lit->len >= 2 && lit->len <= 8) return count_nonmatching(p, end, lit);
+    }
 ) "#endif\n" MPL_C(
     if (invert && !out)
         return count_lf(p, end) + (p < end && end[-1] != 10) - count_pattern(ctx, p, end, 0, 0);

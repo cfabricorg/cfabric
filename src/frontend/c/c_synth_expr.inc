@@ -3195,10 +3195,12 @@ static ExprVal synth_scalar_bytes(uint16_t p, uint16_t q, const uint16_t *keys,
 /* Form one mask for up to four pairs. Keep the two input streams
  * independent so the caller can probe arbitrary byte positions. */
 static uint16_t synth_pair_mask(uint16_t p, uint16_t q, int off,
-                                const uint16_t *keys, unsigned n, bool arm, bool masked) {
+                                const uint16_t *keys, unsigned n, bool arm, bool masked,
+                                uint16_t *lf, uint16_t newline) {
     uint8_t vec = FLAG_PURE | FLAG_FLOAT;
     uint16_t left = emit_node(OP_VLOAD, vec, VEC_I8x16, p, WIRE_NONE, WIRE_NONE, off);
     uint16_t right = emit_node(OP_VLOAD, vec, VEC_I8x16, q, WIRE_NONE, WIRE_NONE, off);
+    if (lf) *lf = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, left, newline, WIRE_NONE, 0);
     if (masked) {
         /* Discard only the bits selected by the caller, independently
          * for each input. A folded letter may border punctuation. */
@@ -3250,6 +3252,19 @@ static uint16_t synth_arm_byte_mask(uint16_t masks[4], uint16_t weights) {
     return emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, packed, WIRE_NONE, WIRE_NONE, 4);
 }
 
+static uint16_t synth_lf_output(uint32_t line) {
+    expect_tok(TOK_COMMA, "',' before LF mask");
+    ExprVal out = synth_assign();
+    if (out.type.ptr_depth != 1 || out.type.is_array || cf_deref_type(out.type).base != TY_U64)
+        cf_die((int)line, "LF mask requires a pointer to uint64_t");
+    return out.wire;
+}
+
+static void synth_store_lf(uint16_t dest, uint16_t lf[4], uint16_t weights) {
+    LVal lv = {LV_MEM, 0, dest, WIRE_NONE, 0, 0, make_type(TY_U64)};
+    emit_mem_store(lv, synth_arm_byte_mask(lf, weights));
+}
+
 /* Each 16-byte load supplies the unsigned interval, optional separator
  * and optional LF masks. Pack in address order before shifting so the
  * neighbors of a separator can lie in different NEON vectors. */
@@ -3278,11 +3293,7 @@ static ExprVal synth_scan_mask64(uint32_t line, bool flanked) {
     }
     uint16_t dest = WIRE_NONE, newline = WIRE_NONE;
     if (peek_kind() == TOK_COMMA) {
-        expect_tok(TOK_COMMA, "',' before LF mask");
-        ExprVal out = synth_assign();
-        if (out.type.ptr_depth != 1 || out.type.is_array || cf_deref_type(out.type).base != TY_U64)
-            cf_die((int)line, "LF mask requires a pointer to uint64_t");
-        dest = out.wire;
+        dest = synth_lf_output(line);
         newline = emit_node(OP_VSPLAT, vec, VEC_I8x16, emit_const_int(10), WIRE_NONE, WIRE_NONE, 0);
     }
     expect_tok(TOK_RPAREN, "')' after byte mask");
@@ -3294,10 +3305,7 @@ static ExprVal synth_scan_mask64(uint32_t line, bool flanked) {
         in[i] = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, keys[2], diff, WIRE_NONE, 1);
     }
     uint16_t weights = synth_arm_lane_weights();
-    if (dest != WIRE_NONE) {
-        LVal lv = {LV_MEM, 0, dest, WIRE_NONE, 0, 0, make_type(TY_U64)};
-        emit_mem_store(lv, synth_arm_byte_mask(lf, weights));
-    }
+    if (dest != WIRE_NONE) synth_store_lf(dest, lf, weights);
     uint16_t classes = synth_arm_byte_mask(in, weights);
     if (!flanked) return (ExprVal){classes, make_type(TY_U64)};
     uint16_t centers = synth_arm_byte_mask(eq, weights);
@@ -3309,9 +3317,13 @@ static ExprVal synth_scan_mask64(uint32_t line, bool flanked) {
     return (ExprVal){emit_node(OP_AND, FLAG_PURE, 0, both, centers, WIRE_NONE, 0), make_type(TY_U64)};
 }
 
-/* Return the first matching lane, or the input width. Both pointers
- * must address the full 16 or 64 readable bytes. */
-static ExprVal synth_pair_search(uint32_t line, bool bulk, bool masked) {
+/* Return the first matching lane or the input width. PAIR_LINES64
+ * returns all matching lanes and stores the first stream's LF mask.
+ * Both pointers must address the full 16 or 64 readable bytes. */
+enum PairSearch { PAIR_FIRST16, PAIR_FIRST64, PAIR_MASKED64, PAIR_LINES64 };
+static ExprVal synth_pair_search(uint32_t line, enum PairSearch mode) {
+    bool bulk = mode != PAIR_FIRST16, masked = mode == PAIR_MASKED64;
+    bool lines = mode == PAIR_LINES64;
     bool arm = g_cf.target_arch == ARCH_ARM64;
     if ((!arm && g_cf.target_arch != ARCH_X64) || (g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP)))
         cf_die((int)line, "byte pair search requires ARM64 or x86-64");
@@ -3330,7 +3342,13 @@ static ExprVal synth_pair_search(uint32_t line, bool bulk, bool masked) {
         /* VSPLAT.16B reads just the low byte of an integer. */
         bytes[n++] = ty_is_float(x.type) ? coerce_wire(x.wire, x.type, make_type(TY_U8)) : x.wire;
         bytes[n++] = ty_is_float(y.type) ? coerce_wire(y.wire, y.type, make_type(TY_U8)) : y.wire;
-    } while (n < 8 && peek_kind() == TOK_COMMA);
+    } while (!lines && n < 8 && peek_kind() == TOK_COMMA);
+    uint16_t dest = WIRE_NONE, newline = WIRE_NONE, lf[4];
+    if (lines) {
+        if (!arm || g_cf.no_simd) cf_die((int)line, "pair line mask requires ARM64 SIMD");
+        dest = synth_lf_output(line);
+        newline = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, emit_const_int(10), WIRE_NONE, WIRE_NONE, 0);
+    }
     expect_tok(TOK_RPAREN, "')' after byte pairs");
     if (masked && (n != 4 || g_cf.no_simd))
         cf_die((int)line, "masked pair requires SIMD, two bytes and two masks");
@@ -3341,7 +3359,7 @@ static ExprVal synth_pair_search(uint32_t line, bool bulk, bool masked) {
                             bytes[i], WIRE_NONE, WIRE_NONE, 0);
     uint16_t masks[4];
     for (unsigned i = 0; i < (bulk ? 4u : 1u); i++)
-        masks[i] = synth_pair_mask(p.wire, q.wire, i*16, keys, n, arm, masked);
+        masks[i] = synth_pair_mask(p.wire, q.wire, i*16, keys, n, arm, masked, lines ? &lf[i] : NULL, newline);
     /* ARM64 returns a nibble per comparison, PMOVMSKB a single bit. */
     if (!bulk) {
         uint16_t bits = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, masks[0], WIRE_NONE, WIRE_NONE, arm ? 4 : 0);
@@ -3349,7 +3367,10 @@ static ExprVal synth_pair_search(uint32_t line, bool bulk, bool masked) {
     }
 
     if (arm) {
-        uint16_t bits = synth_arm_byte_mask(masks, synth_arm_lane_weights());
+        uint16_t weights = synth_arm_lane_weights();
+        if (lines) synth_store_lf(dest, lf, weights);
+        uint16_t bits = synth_arm_byte_mask(masks, weights);
+        if (lines) return (ExprVal){bits, make_type(TY_U64)};
         uint16_t lane = emit_node(OP_CTZ, FLAG_PURE | FLAG_NONNEG, 0, bits, WIRE_NONE, WIRE_NONE, 0);
         return (ExprVal){lane, cf_int_type(false)};
     }
@@ -3883,11 +3904,13 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_flanked_mask64")))
         return synth_scan_mask64(line, true);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_first_pair16")))
-        return synth_pair_search(line, false, false);
+        return synth_pair_search(line, PAIR_FIRST16);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_first_pair64")))
-        return synth_pair_search(line, true, false);
+        return synth_pair_search(line, PAIR_FIRST64);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_masked_pair64")))
-        return synth_pair_search(line, true, true);
+        return synth_pair_search(line, PAIR_MASKED64);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_pair_lines64")))
+        return synth_pair_search(line, PAIR_LINES64);
     if (cf_str_eq(name, CF_STR_LIT("sqrt")) || cf_str_eq(name, CF_STR_LIT("sqrtf"))) {
         bool f32 = name.len == sizeof("sqrtf") - 1;
         CType ty = make_type(f32 ? TY_F32 : TY_F64);

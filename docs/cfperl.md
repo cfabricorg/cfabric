@@ -313,7 +313,10 @@ A newline resets matching. The scanner can choose between a fixed
 `index` test, a folded regex and a plain regex once per scan when the
 subject, pattern and mode flags stay invariant within the test. Fixed
 strings containing LF still need record boundaries. ARM64 can invert a
-range test directly in its newline mask. Other inverted counts subtract
+range test directly in its newline mask. For inverted counts of two- to
+eight-byte literals, it builds the newline and candidate masks from
+the same input loads. Two-byte probes are exact. Longer candidates need
+one masked word comparison. Other inverted counts subtract
 positive hits from the record count. For inverted literal output, the
 scanner forwards the records between positive matches in order.
 
