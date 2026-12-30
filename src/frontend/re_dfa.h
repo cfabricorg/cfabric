@@ -247,7 +247,7 @@ static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anc
 }
 
 typedef struct {
-    unsigned char head[4], tail[4], count, distance;
+    unsigned char head[4], tail[4], count, distance, offset;
 } CfReFilter;
 
 /* Pack independent fixed alternatives into one Shift-And word. Duplicate
@@ -367,16 +367,25 @@ static inline void cf_re_filters(CfReShift *out, const CfReParser *r, CfReSequen
     }
     uint64_t literal = seen & ~multi & ~r->bytes[10];
     uint64_t front = seq.first;
+    /* Before a branch or loop every crossing occurs at the same
+     * distance from the match start. Include the first alternatives
+     * themselves, then fall back to whole-record verification. */
+    bool fixed = true;
     for (unsigned i = 0; i < r->atoms; i++) {
         if (front && !(front & ~literal) && !(front & seq.last)) {
             for (unsigned distance = 1; distance <= 2; distance++) {
                 if (out->filter_count == sizeof(out->filters)/sizeof(out->filters[0])) return;
                 CfReFilter *f = &out->filters[out->filter_count];
                 cf_re_add_filter(f, r, front, seq.last, literal, value, distance);
-                if (f->count) out->filter_count++;
+                if (f->count) {
+                    f->offset = fixed ? i : 255;
+                    out->filter_count++;
+                }
             }
         }
         if (seq.last & (UINT64_C(1) << i)) break;
+        uint64_t bit = UINT64_C(1) << i;
+        if (front != bit || (r->follow[i] & (bit | (bit-1)))) fixed = false;
         front = (front | r->follow[i]) & (UINT64_MAX << (i+1));
     }
 }

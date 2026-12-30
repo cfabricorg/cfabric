@@ -1483,14 +1483,15 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
     const char *base = p;
     unsigned candidates = 0;
     size_t len = plan->key_len;
-    int prefix = !filter && plan->key_prefix;
+    int prefix = filter ? filter->offset != 255 && !cache->d->anchored : plan->key_prefix;
+    size_t off = filter && prefix ? filter->offset : 0;
 ) "#ifndef MPL_VECTOR_SEARCH\n" MPL_C(
     if (MPL_WORD_SEARCH && plan->pairs) prefix = 0;
 ) "#endif\n" MPL_C(
     while (p < end) {
         const char *hit =
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
-            filter ? skip_pairs(p, end, 0, filter->distance, filter->head, filter->tail, filter->count) :
+            filter ? skip_pairs(p, end, off, off+filter->distance, filter->head, filter->tail, filter->count) :
 ) "#endif\n" MPL_C(
             MPL_WORD_SEARCH && plan->pairs ? find_pair(plan, p, end) :
             find_probed(p, end-p, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
