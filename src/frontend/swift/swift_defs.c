@@ -6531,7 +6531,7 @@ static int sw_objc_action(SwiftParser *p, SwClass *cd) {
     SwLexer look = p->lex;
     sw_next(&look);
     if (look.t.kind != SW_ID || strcmp(look.t.text, "objc")) return 0;
-    if (!cd->nsobject || cd->url_protocol || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+    if ((!cd->nsobject && !cd->view_dealloc) || cd->url_protocol || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(look.line, "@objc action requires an NSObject subclass on macOS");
     p->lex = look;
     sw_next(&p->lex);

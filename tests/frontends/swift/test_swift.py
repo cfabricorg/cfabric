@@ -6086,6 +6086,27 @@ Test.run()
 """
         r = compiler("--lang=swift", "-e", effect)
         assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+        vaction = r"""
+import AppKit
+final class Caret: NSVisualEffectView {
+    var matched = false
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    @objc fileprivate func nextTapped() { matched = true }
+    func check() { print(self.responds(to: #selector(nextTapped))) }
+}
+enum Test {
+    @MainActor static func run() {
+        let caret = Caret(frame: CGRect.zero)
+        caret.check()
+        caret.performSelector(onMainThread: #selector(Caret.nextTapped), with: nil, waitUntilDone: true)
+        print(caret.matched)
+    }
+}
+Test.run()
+"""
+        r = compiler("--lang=swift", "-e", vaction)
+        assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

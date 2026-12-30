@@ -9460,19 +9460,19 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 continue;
             }
             int mi = sw_class_method_index(cd, field);
-            if (mi < 0 && cd->view_dealloc) {
-                uint16_t receiver = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
-                v = sw_view_member(p, receiver, field, line);
-                continue;
-            }
-            if (mi < 0 && cd->nsobject && (!strcmp(field, "responds") || !strcmp(field, "performSelector"))) {
+            if (mi < 0 && (cd->nsobject || cd->view_dealloc) && (!strcmp(field, "responds") || !strcmp(field, "performSelector"))) {
+                uint16_t receiver = v.w[0];
+                if (cd->view_dealloc) {
+                    sw_view_isolation(p, line);
+                    receiver = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), receiver, WIRE_NONE, WIRE_NONE, 0);
+                }
                 int responds = !strcmp(field, "responds");
                 sw_expect_sym(p, "(");
                 sw_foundation_label(p, responds ? "to" : "onMainThread");
                 uint16_t args[3] = {sw_parse_selector(p, cd, line)};
                 if (responds) {
                     sw_expect_sym(p, ")");
-                    uint16_t ok = sw_objc_send(p, NULL, "respondsToSelector:", v.w[0], args, 1);
+                    uint16_t ok = sw_objc_send(p, NULL, "respondsToSelector:", receiver, args, 1);
                     v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(ok, 1, true)}};
                 } else {
                     sw_expect_sym(p, ",");
@@ -9481,15 +9481,22 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                     if (sender.type == SW_TYPE_NIL) args[1] = sw_const(0);
                     else if (sw_is_class(p, sender.type) && p->classes[p->types[sender.type].ref].nsobject)
                         args[1] = sender.w[0];
+                    else if (sw_is_class(p, sender.type) && p->classes[p->types[sender.type].ref].view_dealloc)
+                        args[1] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sender.w[0], WIRE_NONE, WIRE_NONE, 0);
                     else sw_die(line, "expected NSObject action sender");
                     sw_expect_sym(p, ",");
                     sw_foundation_label(p, "waitUntilDone");
                     sw_expect_word(p, "true");
                     sw_expect_sym(p, ")");
                     args[2] = sw_const(1);
-                    sw_objc_send(p, NULL, "performSelectorOnMainThread:withObject:waitUntilDone:", v.w[0], args, 3);
+                    sw_objc_send(p, NULL, "performSelectorOnMainThread:withObject:waitUntilDone:", receiver, args, 3);
                     v = sw_void_value();
                 }
+                continue;
+            }
+            if (mi < 0 && cd->view_dealloc) {
+                uint16_t receiver = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);
+                v = sw_view_member(p, receiver, field, line);
                 continue;
             }
             if (mi < 0 && cd->nsobject && !strcmp(field, "conforms")) {

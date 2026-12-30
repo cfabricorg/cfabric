@@ -2216,8 +2216,10 @@ static uint16_t sw_parse_selector(SwiftParser *p, SwClass *cd, int line) {
     sw_expect_sym(p, "#");
     sw_expect_word(p, "selector");
     sw_expect_sym(p, "(");
-    sw_expect_word(p, cd->name);
-    sw_expect_sym(p, ".");
+    if (p->type_scope != cd->type_id || (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, cd->name))) {
+        sw_expect_word(p, cd->name);
+        sw_expect_sym(p, ".");
+    }
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected action method name");
     SwToken name = p->lex.t;
     sw_next(&p->lex);
@@ -2244,6 +2246,14 @@ static uint16_t sw_parse_selector(SwiftParser *p, SwClass *cd, int line) {
     return sw_action_selector(p, match);
 }
 
+/* An NSView has private ivars before our Swift fields. Use the runtime's
+ * offset, and keep the native receiver in the first word of the Swift state. */
+static uint16_t sw_view_state(SwiftParser *p, SwClass *cd, uint16_t obj) {
+    uint16_t offset = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(cd->objc_class_off),
+                              WIRE_NONE, WIRE_NONE, 8);
+    return sw_node(OP_ADD, FLAG_PURE, 0, obj, offset, WIRE_NONE, 0);
+}
+
 static void sw_emit_actions(SwiftParser *p, SwClass *cd) {
     for (int i = 0; i < cd->nmethods; i++) {
         if (!cd->objc_actions[i]) continue;
@@ -2253,6 +2263,7 @@ static void sw_emit_actions(SwiftParser *p, SwClass *cd) {
         /* The Objective-C caller supplies self, _cmd and an optional borrowed
          * sender. Swift receives self and the sender's three-word Any value. */
         uint16_t args[4] = {sw_read_slot(0)};
+        if (cd->view_dealloc) args[0] = sw_view_state(p, cd, args[0]);
         if (m->nparams) {
             args[1] = sw_const(sw_type_intern(p, SW_T_NATIVE_DELEGATE, 0, 0));
             args[2] = sw_read_slot(2);
@@ -2262,6 +2273,20 @@ static void sw_emit_actions(SwiftParser *p, SwClass *cd) {
         sw_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
         core->end_node = g_cf.node_count;
         sw_batch_boundary();
+    }
+}
+
+static void sw_register_actions(SwiftParser *p, SwClass *cd, uint16_t cls, uint16_t parent, int line) {
+    for (int i = 0; i < cd->nmethods; i++) {
+        if (!cd->objc_actions[i]) continue;
+        SwFunc *m = &cd->methods[i];
+        uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->objc_actions[i]);
+        uint16_t method[] = {cls, sw_action_selector(p, m), imp, sw_url_cstring(m->nparams ? "v@:@" : "v@:")};
+        /* These actions are new methods. Never replace an inherited IMP. */
+        uint16_t inherited[] = {parent, method[1]};
+        uint16_t prior = sw_call_import(p, cf_objc_extern("class_getInstanceMethod", '@', "@@"), inherited, 2);
+        sw_require_objc(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, prior, sw_const(0), WIRE_NONE, 0), line);
+        sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
     }
 }
 
@@ -2286,17 +2311,7 @@ uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line) {
         sw_require_objc(params[1], line);
         sw_call_import(p, cf_objc_extern("class_addProtocol", 'B', "@@"), params, 2);
     }
-    for (int i = 0; i < cd->nmethods; i++) {
-        if (!cd->objc_actions[i]) continue;
-        SwFunc *m = &cd->methods[i];
-        uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->objc_actions[i]);
-        uint16_t method[] = {cls, sw_action_selector(p, m), imp, sw_url_cstring(m->nparams ? "v@:@" : "v@:")};
-        /* These actions are new methods. Never replace an inherited IMP. */
-        uint16_t inherited[] = {args[0], method[1]};
-        uint16_t prior = sw_call_import(p, cf_objc_extern("class_getInstanceMethod", '@', "@@"), inherited, 2);
-        sw_require_objc(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, prior, sw_const(0), WIRE_NONE, 0), line);
-        sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
-    }
+    sw_register_actions(p, cd, cls, args[0], line);
     sw_register_redirect(p, cd, cls, line);
     sw_call_import(p, cf_objc_extern("objc_registerClassPair", 'v', "@"), &cls, 1);
     uint16_t size = sw_call_import(p, cf_objc_extern("class_getInstanceSize", 'Q', "@"), &cls, 1);
@@ -3143,14 +3158,6 @@ static void sw_url_callback(SwiftParser *p, SwClass *cd, int which) {
     sw_node(OP_RET, 0, 0, result, WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
     sw_batch_boundary();
-}
-
-/* An NSView has private ivars before our Swift fields. Use the runtime's
- * offset, and keep the native receiver in the first word of the Swift state. */
-static uint16_t sw_view_state(SwiftParser *p, SwClass *cd, uint16_t obj) {
-    uint16_t offset = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(cd->objc_class_off),
-                              WIRE_NONE, WIRE_NONE, 8);
-    return sw_node(OP_ADD, FLAG_PURE, 0, obj, offset, WIRE_NONE, 0);
 }
 
 const char *const sw_view_names[SW_VIEW_OVERRIDE_COUNT] = {
@@ -4315,6 +4322,7 @@ uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
                        sw_const(3), sw_url_cstring(encoding)};
     sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
     uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->view_dealloc);
+    sw_register_actions(p, cd, cls, parent, line);
     const char *encodings[] = {"@@:", "B@:", "@@:{CGPoint=dd}", "v@:", "v@:{CGSize=dd}", "v@:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}", "v@:"};
     for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
         unsigned id = cd->view_overrides[i];
