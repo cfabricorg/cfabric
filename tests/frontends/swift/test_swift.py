@@ -5179,6 +5179,18 @@ if let gpu = MTLCreateSystemDefaultDevice() {
         assert r.returncode == 0, r.stderr
         output = subprocess.check_output([exe], text=True, timeout=15)
         assert output in ("unavailable\n", "256 true\n"), output
+        attributes = r"""
+import AppKit
+struct Run {
+    let attributes: [NSAttributedString.Key: Int]
+}
+let font = NSAttributedString.Key("NSFont")
+let run = Run(attributes: [.font: 13, .foregroundColor: 42])
+print(font == NSAttributedString.Key.font, NSAttributedString.Key.foregroundColor.rawValue)
+print(run.attributes[font] ?? 0, run.attributes[.foregroundColor] ?? 0)
+"""
+        r = compiler("--lang=swift", "-e", attributes)
+        assert r.returncode == 0 and r.stdout == "true NSColor\n13 42\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

@@ -389,7 +389,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     if (t->kind == SW_T_DECODER || t->kind == SW_T_SINGLE_DECODING)
         return cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG) ? 1 : 2;
     if (t->kind == SW_T_UT_TYPE) return 2; /* identifier string */
-    if (t->kind == SW_T_CHARACTER_SET || t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_USER_INFO_KEY || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
+    if (t->kind == SW_T_CHARACTER_SET || t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_USER_INFO_KEY || t->kind == SW_T_ATTRIBUTE_KEY || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
 
@@ -1573,6 +1573,11 @@ int sw_parse_base_type(SwiftParser *p) {
                 }
             }
         }
+        if (!resolved && p->imports_foundation && !strcmp(name, "NSAttributedString") && sw_accept_sym(p, ".")) {
+            sw_expect_word(p, "Key");
+            t = sw_type_intern(p, SW_T_ATTRIBUTE_KEY, 0, 0);
+            resolved = 1;
+        }
         if (!resolved && !strcmp(name, "ContinuousClock") && cf_target_darwin()) {
             SwTKind kind = SW_T_CLOCK;
             if (sw_accept_sym(p, ".")) {
@@ -1920,6 +1925,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_RANGE) snprintf(out, cap, "%sRange<%s>", ty->inner ? "Closed" : "",
                                              ty->ref == SW_TYPE_DOUBLE ? "Double" : ty->ref == SW_TYPE_FLOAT ? "Float" :
                                              ty->ref == SW_TYPE_INT ? "Int" : p->types[ty->ref].kind == SW_T_UINT32 ? "UInt32" : "String.Index");
+    else if (ty->kind == SW_T_ATTRIBUTE_KEY) snprintf(out, cap, "NSAttributedString.Key");
     else if (ty->kind == SW_T_USER_INFO_KEY) snprintf(out, cap, "CodingUserInfoKey");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");
     else if (ty->kind == SW_T_CLOCK) snprintf(out, cap, "ContinuousClock");

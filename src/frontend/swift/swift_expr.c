@@ -2746,7 +2746,8 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
          * shorthand cases even when the array has no declared type. */
         int inferred = n && context < 0 && sw_is_enum(p, items[0].type) &&
                        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
-        SwVal item = inferred ? sw_typed_expr(p, items[0].type) :
+        SwVal item = context >= 0 && p->types[context].kind == SW_T_DICT ? sw_typed_expr(p, p->types[context].ref) :
+                     inferred ? sw_typed_expr(p, items[0].type) :
                      context >= 0 && p->types[context].kind == SW_T_ANY ? sw_typed_expr(p, context) :
                      context >= 0 && (p->types[context].kind == SW_T_VALUE_ARRAY || p->types[context].kind == SW_T_SET) &&
                      (p->types[p->types[context].inner].kind == SW_T_VALUE_ARRAY ||
@@ -2767,7 +2768,7 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
             for (;;) {
                 sw_dict_access(p, sw_read_var(p, &temp), item, &value, line);
                 if (!sw_accept_sym(p, ",") || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "]"))) break;
-                item = sw_expr(p, 1);
+                item = sw_typed_expr(p, p->types[type].ref);
                 sw_expect_sym(p, ":");
                 value = sw_typed_expr(p, p->types[type].inner);
             }
@@ -3729,11 +3730,39 @@ static SwVal sw_float_constant(SwiftParser *p, int type, int line) {
     return (SwVal){.type = type, .n = 1, .w = {sw_const(bits)}};
 }
 
+static SwVal sw_attribute_key(SwiftParser *p, int line) {
+    static const struct { const char *name, *raw; } keys[] = {
+        {"font", "NSFont"}, {"foregroundColor", "NSColor"}, {"backgroundColor", "NSBackgroundColor"},
+        {"underlineStyle", "NSUnderline"}, {"underlineColor", "NSUnderlineColor"},
+        {"strikethroughStyle", "NSStrikethrough"}, {"strikethroughColor", "NSStrikethroughColor"},
+        {"link", "NSLink"}, {"kern", "NSKern"}, {"paragraphStyle", "NSParagraphStyle"},
+        {"writingDirection", "NSWritingDirection"}, {"ligature", "NSLigature"}
+    };
+    SwVal value;
+    if (sw_accept_sym(p, "(")) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "rawValue")) sw_foundation_label(p, "rawValue");
+        value = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ")");
+    } else {
+        sw_expect_sym(p, ".");
+        const char *raw = NULL;
+        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+            if (!strcmp(p->lex.t.text, keys[i].name)) raw = keys[i].raw;
+        if (!raw || !p->imports_appkit || p->lex.t.kind != SW_ID)
+            sw_die(line, "unknown NSAttributedString.Key '%s'", p->lex.t.text);
+        sw_next(&p->lex);
+        value = sw_string_value(p, raw, (int)strlen(raw), line);
+    }
+    value.type = sw_type_intern(p, SW_T_ATTRIBUTE_KEY, 0, 0);
+    return value;
+}
+
 SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (type >= 0 && p->types[type].kind == SW_T_DATE && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_date_init(p, p->lex.t.line);
     if (type >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         int base = sw_is_optional(p, type) ? p->types[type].inner : type;
+        if (p->types[base].kind == SW_T_ATTRIBUTE_KEY) return sw_attribute_key(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_COCOA_CODE) return sw_cocoa_error_code(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_URL_ERROR_CODE) return sw_url_error_code(p, p->lex.t.line);
     }
@@ -3843,7 +3872,8 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         !strcmp(p->lex.t.text, "[") && sw_transformed_literal(p->lex))
         return sw_expr_expected(p, 1, type);
     if (target >= 0 && (p->types[target].kind == SW_T_DICT || p->types[target].kind == SW_T_VALUE_ARRAY) &&
-        (sw_is_enum(p, p->types[target].inner) || sw_is_protocol(p, p->types[target].inner)) &&
+        (sw_is_enum(p, p->types[target].inner) || sw_is_protocol(p, p->types[target].inner) ||
+         (p->types[target].kind == SW_T_DICT && p->types[p->types[target].ref].kind == SW_T_ATTRIBUTE_KEY)) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
         return sw_contextual_literal(p, target, 1);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
@@ -4869,6 +4899,12 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_os && !strcmp(tok.text, "Logger") && !sw_find_var(p, tok.text))
             return sw_logger_init(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "NSAttributedString")) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "Key");
+            return sw_attribute_key(p, line);
+        }
         if (p->imports_foundation && !strcmp(tok.text, "NSMapTable") && !sw_gen_type_find(p, tok.text))
             return sw_map_table_init(p, line);
         if (p->imports_metalkit && !strcmp(tok.text, "MTKTextureLoader"))
@@ -8577,7 +8613,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             else v = sw_url_member(p, v, field, line);
             continue;
         }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_USER_INFO_KEY && !strcmp(field, "rawValue")) {
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_USER_INFO_KEY || p->types[v.type].kind == SW_T_ATTRIBUTE_KEY) && !strcmp(field, "rawValue")) {
             v = (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {v.w[0], v.w[1]}};
             continue;
         }
@@ -9956,7 +9992,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
         (sw_is_range(p, left.type) || p->types[left.type].kind == SW_T_OPAQUE_POINTER ||
-         p->types[left.type].kind == SW_T_DATA || p->types[left.type].kind == SW_T_USER_INFO_KEY ||
+         p->types[left.type].kind == SW_T_DATA || p->types[left.type].kind == SW_T_USER_INFO_KEY || p->types[left.type].kind == SW_T_ATTRIBUTE_KEY ||
          p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
          p->types[left.type].kind == SW_T_DICT || p->types[left.type].kind == SW_T_SET ||
          p->types[left.type].kind == SW_T_VALUE_ARRAY ||
