@@ -7041,8 +7041,6 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
-            if (sw_class_member_index(cd, fname, 0) >= 0)
-                sw_die(fline, "stored field '%s' conflicts with a method", fname);
             if (extension) sw_die(fline, "stored properties are not allowed in class extensions");
             if (cd->nfields == SW_MAX_CLASS_FIELDS)
                 sw_die(fline, "too many fields in class '%s'", cd->name);
@@ -7102,7 +7100,6 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             char mname[48];
             cf_str_copy(mname, sizeof(mname), p->lex.t.text);
             sw_next(&p->lex);
-            if (sw_class_field_index(cd, mname) >= 0) sw_die(mline, "method '%s' conflicts with a stored field", mname);
             int prior = sw_class_member_index(cd, mname, 0);
             if (prior >= 0) cd->methods[prior].overloaded = 1;
             sw_reserve_class_method(cd, mline);

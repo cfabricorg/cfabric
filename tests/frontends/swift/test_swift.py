@@ -6593,6 +6593,19 @@ print(Limits().model, Limits(model: 3).model, Limits().calls, turns)
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
 def check_getter_callback():
+    storedname = r"""
+final class Cache {
+    var values = 7
+    func values(for key: Int) -> Int { return values + key }
+    func size(for key: Int) -> Int { return size * key }
+    var size = 8
+    func total() -> Int { return values(for: 1) + size(for: 2) }
+}
+let cache = Cache()
+print(cache.values, cache.values(for: 3), cache.size, cache.size(for: 3), cache.total())
+"""
+    r = compiler("--lang=swift", "-e", storedname)
+    assert r.returncode == 0 and r.stdout == "7 10 8 24 24\n", (r.stdout, r.stderr)
     grid = r"""
 final class Grid {
     func gridSize(for width: Int) -> Int { return width / 2 }
