@@ -316,7 +316,9 @@ static unsigned gfx_note(void) {
     s_gpu_src[p++] = (char)0x83;
     gfx_string(&p,"amdhsa.version");
     s_gpu_src[p++] = (char)0x92; s_gpu_src[p++] = 1; s_gpu_src[p++] = 1;
-    gfx_string(&p,"amdhsa.target"); gfx_string(&p,"amdgcn-amd-amdhsa--gfx1030");
+    char target[] = "amdgcn-amd-amdhsa--gfx1030";
+    target[sizeof(target)-2] += g_cf.gpu_gfx103x - 1;
+    gfx_string(&p,"amdhsa.target"); gfx_string(&p,target);
     gfx_string(&p,"amdhsa.kernels");
     s_gpu_src[p++] = (char)0x91; s_gpu_src[p++] = (char)0x8b;
     gfx_string(&p,".name"); gfx_string(&p,"cf_k_0");
@@ -347,7 +349,9 @@ static void gfx1030_emit(void) {
     memset(s_gpu_src,0,s_gpu_len);
     memcpy(s_gpu_src,"\177ELF\002\001\001\100\002",9);
     gfx_put(16,3,2); gfx_put(18,224,2); gfx_put(20,1,4);
-    gfx_put(32,64,8); gfx_put(40,8192,8); gfx_put(48,0x36,4);
+    /* EF_AMDGPU_MACH_AMDGCN_GFX103x is not sequential after gfx1033. */
+    static const uint8_t machines[] = {0x36,0x37,0x38,0x39,0x3e,0x3d,0x45};
+    gfx_put(32,64,8); gfx_put(40,8192,8); gfx_put(48,machines[g_cf.gpu_gfx103x-1],4);
     gfx_put(52,64,2); gfx_put(54,56,2); gfx_put(56,4,2);
     gfx_put(58,64,2); gfx_put(60,10,2); gfx_put(62,8,2);
     /* Tag the otherwise unused gap after the program headers so static

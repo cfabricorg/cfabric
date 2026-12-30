@@ -1362,7 +1362,7 @@ typedef struct {
     bool      gpu_packed_mma;  /* prepacked 16 x 16 weight tiles */
     bool      gpu_tensor_cores; /* opt-in Chapel matrix projections with rounded inputs */
     bool      gpu_bf16_batch;   /* Resolved dense x, w, y, rows, cols, batch grid */
-    bool      gpu_gfx1030;      /* Native HSA code object, grouped Chapel matrix ABI */
+    uint8_t   gpu_gfx103x;      /* RDNA2 stepping + 1, zero for HIP source */
     unsigned  gpu_required_threads; /* Optional one-dimensional CUDA .reqntid */
     bool      gpu_inline_args;  /* CUDA source ABI for by-value argument slots */
     bool      size_report;      /* --size-report: rank emitted functions by code size */

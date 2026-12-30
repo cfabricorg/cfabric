@@ -19,7 +19,7 @@ static void hip_matrix(Parser *p, Stmt *entry) {
     }
     for (int i = 0; i < 6; i++) if (slots[i] < 0) return;
 
-    if (g_cf.gpu_gfx1030) {
+    if (g_cf.gpu_gfx103x) {
         if (!packed || half || slot != 6 || plan.dot != out) return;
         for (int i = 0; i < 6; i++) if (slots[i] != i) return;
         /* The native backend consumes this resolved grid shape directly. */

@@ -1881,9 +1881,9 @@ void cf_gpu_emit_source(void) {
     s_msl = (g_cf.target_arch == ARCH_METAL);
     s_hip = (g_cf.target_arch == ARCH_HIP);
     select_entry_core();
-    if (g_cf.gpu_gfx1030) {
+    if (g_cf.gpu_gfx103x) {
         if (!g_cf.gpu_bf16_batch)
-            cf_die(0, "gfx1030 requires a dense Chapel (x, bf16 weights, y, rows, cols, batch) projection");
+            cf_die(0, "gfx103x requires a dense Chapel (x, bf16 weights, y, rows, cols, batch) projection");
         gfx1030_emit();
         return;
     }

@@ -276,6 +276,14 @@ class Chapel(unittest.TestCase):
             self.assertEqual(code.count(bytes.fromhex("0000ccda")), 10 + 2*4)  # plus codebook reads
             for mask in (8, 4, 2, 1):
                 self.assertEqual(code.count(struct.pack("<I", 0xff016004 | mask << 8)), 4)
+            for step, machine in enumerate((0x36, 0x37, 0x38, 0x39, 0x3e, 0x3d, 0x45)):
+                target = f"gfx103{step}"
+                result = run("--gpu="+target, "--gpu-auto-loop", src, "-o", obj)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                variant = obj.read_bytes()
+                self.assertIn(b"amdgcn-amd-amdhsa--"+target.encode(), variant)
+                self.assertEqual(struct.unpack_from("<I", variant, 48)[0], machine)
+                self.assertEqual(variant[text:text+size], code)
             for opt in ("-sweightFormat=FP32", "--gpu-run"):
                 self.assertNotEqual(run(*flags, opt, src, "-o", obj).returncode, 0)
 
