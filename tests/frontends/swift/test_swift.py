@@ -5097,6 +5097,19 @@ void _os_log_impl(void *dso, void *log, unsigned char level, const char *fmt, co
         subprocess.run(["cc", obj, capture, "-framework", "Foundation", "-lobjc", "-o", exe], check=True)
         output = subprocess.check_output([exe], text=True, timeout=15)
         assert output == "0 %{public}s atlas gray 128 <private> <private>\ndone\n", output
+        flags = r"""
+import Foundation
+final class Profile {
+    static let enabled = ProcessInfo.processInfo.environment["SWIFTTERM_PROFILE"] == "1"
+    static let off: Bool = ProcessInfo.processInfo.environment["SWIFTTERM_PROFILE"] != "1"
+}
+print(Profile.enabled, Profile.off)
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", flags)
+        assert r.returncode == 0, r.stderr
+        for flag, expected in (("1", "true false\n"), ("0", "false true\n")):
+            env = dict(os.environ, SWIFTTERM_PROFILE=flag)
+            assert subprocess.check_output([exe], text=True, env=env, timeout=15) == expected
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

@@ -555,7 +555,7 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     sw_cleanup_begin(p, &scope);
     SwVal value = source ? sw_static_map(p, source, body, item->type, line)
                        : body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
-                       : sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET ||
+                       : item->type == SW_TYPE_BOOL || sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET ||
                          p->types[item->type].kind == SW_T_VALUE_ARRAY ||
                          (sw_is_enum(p, item->type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))
                            ? sw_typed_expr(p, item->type) : sw_expr(p, 6);
@@ -830,7 +830,18 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         }
     }
     char inferred_member[48] = {0};
-    if (!raw_map && !map_source[0] && literal.kind == SW_ID && !minus && !deferred.line) {
+    int environment_flag = !minus && !deferred.line && sw_environment_expr(p);
+    if (environment_flag) {
+        sw_expect_sym(p, "[");
+        if (p->lex.t.kind != SW_STR || p->lex.t.interp) sw_die(member.line, "expected literal environment key");
+        sw_next(&p->lex);
+        sw_expect_sym(p, "]");
+        if (!sw_accept_sym(p, "==") && !sw_accept_sym(p, "!="))
+            sw_die(member.line, "expected environment comparison");
+        if (p->lex.t.kind != SW_STR || p->lex.t.interp) sw_die(member.line, "expected literal environment value");
+        sw_next(&p->lex);
+    }
+    if (!environment_flag && !raw_map && !map_source[0] && literal.kind == SW_ID && !minus && !deferred.line) {
         SwLexer look = p->lex;
         sw_next(&look);
         /* A bare sibling reference uses the same deferred type lookup as
@@ -890,7 +901,12 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             } while (look.t.kind == SW_SYM && !strcmp(look.t.text, "+"));
         }
     }
-    if (raw_map || concat) {
+    if (environment_flag) {
+        literal.kind = SW_STATIC_INIT;
+        literal.value = p->nstatic_lets;
+        type = SW_TYPE_BOOL;
+        bare = 1;
+    } else if (raw_map || concat) {
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
         type = concat ? SW_TYPE_STRING : sw_array_type(p, SW_TYPE_STRING, literal.line);
