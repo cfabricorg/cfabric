@@ -5583,7 +5583,46 @@ func check(_ event: NSEvent) {
 }
 check(event)
 """
+    inherited = r"""
+import AppKit
+final class Local: Base {
+    var extra = 20
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        extra = extra + 1
+    }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        extra = extra + count
+    }
+}
+class Base: NSView {
+    var count = 2
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        count = count + 1
+    }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+    override func resetCursorRects() { count = count + 1 }
+    func read() -> Int { count }
+}
+enum Test {
+    @MainActor static func run() {
+        let local = Local(frame: CGRect.zero)
+        let base: Base = local
+        let view: NSView = base
+        view.resetCursorRects()
+        base.resetCursorRects()
+        print(local.read(), base.count, local.extra)
+        let other = Base(frame: CGRect.zero)
+        print(other.read())
+    }
+}
+Test.run()
+"""
     cases = [
+        ("inherited", inherited, "5 5 30\n3\n"),
         ("effect", effect, "true\n"),
         ("vaction", vaction, "true\ntrue\n"),
         ("carbon", carbon, "1 2 0 123 126\n"),

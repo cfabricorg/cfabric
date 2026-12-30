@@ -335,8 +335,9 @@ runs the object. The broader framework tests live in
   changes. Subclasses inherit main actor isolation. Native callbacks and
   `@objc` actions use Objective-C dispatch. Direct calls to a Swift coder
   initializer do not establish that AppKit can instantiate the subclass
-  from a nib. Inheriting from another Swift-defined view still requires
-  compiler work.
+  from a nib. Swift view subclasses can inherit fields and methods from a
+  Swift-defined view, forward frame and coder initializers, and override
+  supported AppKit callbacks. General Swift virtual methods are unsupported.
 * NSEvent supports key codes, repeat state and optional character strings.
   The key event factory accepts key-down and key-up events with empty
   modifier flags and a nil graphics context. Importing Carbon.HIToolbox

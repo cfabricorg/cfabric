@@ -3207,6 +3207,10 @@ static void sw_emit_view_override(SwiftParser *p, SwClass *cd, int kind) {
 }
 
 static uint16_t sw_view_parent(SwiftParser *p, SwClass *cd) {
+    if (cd->view_parent) {
+        SwClass *base = &p->classes[p->types[cd->view_parent].ref];
+        return sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(base->objc_class_off), WIRE_NONE, WIRE_NONE, 0);
+    }
     return sw_objc_lookup(p, "objc_getClass", p->types[cd->view_base].ref ? "NSVisualEffectView" : "NSView");
 }
 
@@ -4319,7 +4323,7 @@ static uint16_t sw_view_frame(SwiftParser *p, uint16_t obj, SwVal frame, int lin
     return sw_objc_send(p, "NSView", "initWithFrame:", obj, args, 4);
 }
 
-uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
+static uint16_t sw_view_class(SwiftParser *p, SwClass *cd, int line) {
     sw_view_isolation(p, line);
     uint16_t slot = sw_glob_addr(cd->objc_class_off);
     uint16_t cls = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
@@ -4328,14 +4332,19 @@ uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
     sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
     char name[96], encoding[32];
     snprintf(name, sizeof(name), "CFabricView_%d_%s", cd->type_id, cd->name);
-    snprintf(encoding, sizeof(encoding), "[%dQ]", cd->total_nvals);
-    uint16_t parent = sw_view_parent(p, cd);
+    SwClass *base = cd->view_parent ? &p->classes[p->types[cd->view_parent].ref] : NULL;
+    int prefix = base ? base->total_nvals : 0;
+    int words = cd->total_nvals - prefix;
+    snprintf(encoding, sizeof(encoding), "[%dQ]", words);
+    uint16_t parent = base ? sw_view_class(p, base, line) : sw_view_parent(p, cd);
     uint16_t args[] = {parent, sw_url_cstring(name), sw_const(0)};
     cls = sw_call_import(p, cf_objc_extern("objc_allocateClassPair", '@', "@*Q"), args, 3);
     sw_require_objc(cls, line);
-    uint16_t ivar[] = {cls, sw_url_cstring("_cfSwiftState"), sw_const(cd->total_nvals * 8),
-                       sw_const(3), sw_url_cstring(encoding)};
-    sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
+    char field_name[48] = "_cfSwiftState";
+    if (base) snprintf(field_name, sizeof(field_name), "_cfSwiftFields_%d", cd->type_id);
+    uint16_t ivar[] = {cls, sw_url_cstring(field_name), sw_const(words * 8), sw_const(3), sw_url_cstring(encoding)};
+    if (words)
+        sw_require_objc(sw_call_import(p, cf_objc_extern("class_addIvar", 'B', "@*QB*"), ivar, 5), line);
     uint16_t imp = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cd->view_dealloc);
     sw_register_actions(p, cd, cls, parent, line);
     const char *encodings[] = {"@@:", "B@:", "@@:{CGPoint=dd}", "v@:", "v@:{CGSize=dd}", "v@:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}", "v@:"};
@@ -4351,13 +4360,26 @@ uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
     uint16_t method[] = {cls, sw_objc_lookup(p, "sel_registerName", "dealloc"), imp, sw_url_cstring("v@:")};
     sw_require_objc(sw_call_import(p, cf_objc_extern("class_addMethod", 'B', "@@**"), method, 4), line);
     sw_call_import(p, cf_objc_extern("objc_registerClassPair", 'v', "@"), &cls, 1);
-    uint16_t field = sw_call_import(p, cf_objc_extern("class_getInstanceVariable", '@', "@*"), ivar, 2);
-    sw_require_objc(field, line);
-    uint16_t offset = sw_call_import(p, cf_objc_extern("ivar_getOffset", 'q', "@"), &field, 1);
+    uint16_t offset = WIRE_NONE;
+    if (base) offset = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(base->objc_class_off), WIRE_NONE, WIRE_NONE, 8);
+    if (words) {
+        uint16_t field = sw_call_import(p, cf_objc_extern("class_getInstanceVariable", '@', "@*"), ivar, 2);
+        sw_require_objc(field, line);
+        uint16_t actual = sw_call_import(p, cf_objc_extern("ivar_getOffset", 'q', "@"), &field, 1);
+        if (!base) offset = actual;
+        else {
+            uint16_t expected = sw_node(OP_ADD, FLAG_PURE, 0, offset, sw_const(prefix * 8), WIRE_NONE, 0);
+            sw_require_objc(sw_compare(CC_EQ, actual, expected), line);
+        }
+    }
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, offset, 8);
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, cls, 0);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
-    cls = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+    return sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+}
+
+uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
+    uint16_t cls = sw_view_class(p, cd, line);
     uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
     sw_require_objc(obj, line);
     uint16_t state = sw_view_state(p, cd, obj);
@@ -4365,7 +4387,7 @@ uint16_t sw_view_instance(SwiftParser *p, SwClass *cd, int line) {
     return state;
 }
 
-void sw_view_super_init(SwiftParser *p, int coder, int line) {
+static void sw_native_view_init(SwiftParser *p, int coder, int line) {
     sw_expect_word(p, "super");
     sw_expect_sym(p, ".");
     sw_expect_word(p, "init");

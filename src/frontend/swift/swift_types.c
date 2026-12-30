@@ -934,6 +934,11 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         return sw_convert(p, sw_collect_view(p, v, line), want, line);
     if (v.type >= 0) {
         SwType src = p->types[v.type];
+        if (wt->kind == SW_T_CLASS && src.kind == SW_T_CLASS) {
+            for (int base = p->classes[src.ref].view_parent; base; base = p->classes[p->types[base].ref].view_parent) {
+                if (base == want) { v.type = want; return v; }
+            }
+        }
         if (wt->kind == SW_T_NS_VIEW && src.kind == SW_T_CLASS && p->classes[src.ref].view_dealloc &&
             (!wt->ref || want == p->classes[src.ref].view_base)) {
             uint16_t native = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), v.w[0], WIRE_NONE, WIRE_NONE, 0);

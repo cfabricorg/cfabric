@@ -442,7 +442,8 @@ typedef struct {
     int main_actor, observable, url_protocol, nsobject, nonisolated_deinit;
     uint32_t objc_class_off;
     unsigned url_callbacks, redirect_core, view_dealloc;
-    int view_base;
+    int view_base, view_parent, inherited_fields;
+    char view_parent_name[48];
     unsigned view_overrides[SW_VIEW_OVERRIDE_COUNT];
     unsigned objc_actions[SW_MAX_CLASS_METHODS];
     int redirect_method;
@@ -739,6 +740,8 @@ typedef struct {
     SwCleanup *cleanup;
     unsigned break_vars[SW_MAX_BREAK];
     int class_count;
+    int view_headers_scanned, view_header_count;
+    struct { char name[48], parent[48]; } view_headers[SW_MAX_CLASSES];
     SwClass *classes;
     int protocol_count, collecting_declarations;
     SwProtocol *protocols;

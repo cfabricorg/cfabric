@@ -328,7 +328,7 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
                                     SwVal *args, unsigned nargs, int line);
 
 static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int line) {
-    for (int i = 0; i < cd->nfields; i++) {
+    for (int i = 0; i < cd->nfields - cd->inherited_fields; i++) {
         if (!(cd->default_mask & (UINT64_C(1) << i))) continue;
         /* The zero-filled object already contains the empty (base, count) pair. */
         if (!cd->field_core[i] && p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
@@ -483,6 +483,33 @@ static SwFunc *sw_class_init_arguments(SwiftParser *p, SwClass *cd, SwVal *args,
     if (!chosen) sw_die(line, "no matching initializer for '%s'", cd->name);
     *nargs = sw_labeled_defaults(p, chosen, expected, labels, args, *nargs, line);
     return chosen;
+}
+
+void sw_view_super_init(SwiftParser *p, int coder, int line) {
+    SwClass *cd = &p->classes[p->types[p->type_scope].ref];
+    if (!cd->view_parent) {
+        sw_native_view_init(p, coder, line);
+        return;
+    }
+    SwClass *base = &p->classes[p->types[cd->view_parent].ref];
+    sw_expect_word(p, "super");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "init");
+    SwVal args[16];
+    unsigned n = 0;
+    SwFunc *init = sw_class_init_arguments(p, base, args, &n, line);
+    if (init->is_convenience || init->is_generic || (init->is_failable && !coder))
+        sw_die(line, "expected compatible designated superclass initializer");
+    uint16_t state = sw_read_slot(0);
+    sw_init_class_fields(p, base, state, line);
+    SwVal status = sw_invoke_initializer(p, base, init, state, args, n, 1, line);
+    if (init->is_failable) {
+        uint32_t ok = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, status.w[0], WIRE_NONE, WIRE_NONE, ok);
+        sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+    }
+    (void)sw_accept_sym(p, ";");
 }
 
 /* A forwarding convenience initializer passes its allocated receiver to
@@ -1147,6 +1174,17 @@ SwVal sw_class_subscript(SwiftParser *p, SwVal base, int write, int line) {
 
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
                                   uint16_t self_wire, int line) {
+    /* Dispatch AppKit overrides through the concrete Objective-C class,
+     * including calls made through a Swift superclass reference. */
+    if (cd->view_dealloc) {
+        for (SwClass *base = cd; base; base = base->view_parent ? &p->classes[p->types[base->view_parent].ref] : NULL) {
+            for (int i = 0; i < SW_VIEW_OVERRIDE_COUNT; i++) {
+                if (!base->view_overrides[i] || strcmp(m->name, sw_view_names[i])) continue;
+                uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), self_wire, WIRE_NONE, WIRE_NONE, 0);
+                return sw_view_member(p, obj, m->name, line);
+            }
+        }
+    }
     SwCaptureUpdates updates = {0};
     SwVal args[64];
     unsigned nargs = 0;

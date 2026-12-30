@@ -4870,6 +4870,43 @@ static void sw_resolve_actor_method(SwiftParser *p, SwActor *ac, int mi) {
 }
 
 
+/* A Swift view reference always points at the first Swift ivar in the
+ * hierarchy. Each descendant adds storage after the inherited prefix. */
+static void sw_inherit_view(SwiftParser *p, SwClass *cd) {
+    if (!cd->view_parent_name[0] || cd->view_parent) return;
+    int line = cd->init.body_line;
+    SwClass *base = sw_class_find(p, cd->view_parent_name);
+    if (!base || !base->view_dealloc || base->view_base != cd->view_base)
+        sw_die(line, "invalid view superclass '%s'", cd->view_parent_name);
+    sw_inherit_view(p, base);
+    cd->view_parent = base->type_id;
+    int prefix = base->total_nvals - 1;
+    if (cd->total_nvals + prefix > SW_MAX_WIRES || cd->nfields + base->nfields > SW_MAX_CLASS_FIELDS)
+        sw_die(line, "inherited view fields exceed storage limits");
+    cd->total_nvals += prefix;
+    for (int i = 0; i < cd->nfields; i++) cd->field_off[i] += prefix;
+    cd->inherited_fields = base->nfields;
+    for (int i = 0; i < base->nfields; i++) {
+        if (sw_class_field_index(cd, base->fields[i].name) >= 0)
+            sw_die(line, "duplicate inherited field '%s'", base->fields[i].name);
+        int j = cd->nfields++;
+        cd->fields[j] = base->fields[i];
+        cd->field_off[j] = base->field_off[i];
+        cd->default_mask |= UINT64_C(1) << j;
+    }
+    int own = cd->nmethods;
+    for (int i = 0; i < base->nmethods; i++) {
+        SwFunc *m = &base->methods[i];
+        if (!strcmp(m->name, "init")) continue;
+        int prior = sw_class_method_index(cd, m->name);
+        if (prior >= 0 && prior < own) continue;
+        sw_reserve_class_method(cd, line);
+        int j = cd->nmethods++;
+        cd->methods[j] = *m;
+        memcpy(cd->method_labels[j], base->method_labels[i], sizeof(cd->method_labels[j]));
+    }
+}
+
 void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->protocol_count; i++) {
         SwProtocol *pr = &p->protocols[i];
@@ -5061,6 +5098,8 @@ void sw_resolve_protocols(SwiftParser *p) {
     p->lex = saved;
     for (int i = 0; i < p->class_count; i++)
         sw_resolve_class_members(p, &p->classes[i]);
+    for (int i = 0; i < p->class_count; i++)
+        sw_inherit_view(p, &p->classes[i]);
     for (int i = 0; i < p->struct_count; i++)
         sw_derive_struct(p, &p->structs[i]);
     for (int i = 0; i < p->class_count; i++)
@@ -6711,6 +6750,49 @@ void sw_reserve_class_method(SwClass *cd, int line) {
     cd->method_capacity = capacity;
 }
 
+/* Find view superclasses even when the source module lists children first.
+ * Only top-level class headers participate in this lookup. */
+static int sw_view_root(SwiftParser *p, const char *name) {
+    if (!p->view_headers_scanned) {
+        p->view_headers_scanned = 1;
+        SwLexer scan = p->lex;
+        int depth = 0;
+        while (scan.t.kind != SW_EOF) {
+            if (scan.t.kind == SW_SYM) {
+                if (!strcmp(scan.t.text, "{")) depth++;
+                if (!strcmp(scan.t.text, "}")) depth--;
+            } else if (!depth && scan.t.kind == SW_ID && !strcmp(scan.t.text, "class")) {
+                SwLexer look = scan;
+                sw_next(&look);
+                if (look.t.kind == SW_ID) {
+                    SwToken cls = look.t;
+                    sw_next(&look);
+                    if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) {
+                        sw_next(&look);
+                        if (look.t.kind == SW_ID && p->view_header_count < SW_MAX_CLASSES) {
+                            int i = p->view_header_count++;
+                            cf_str_copy(p->view_headers[i].name, 48, cls.text);
+                            cf_str_copy(p->view_headers[i].parent, 48, look.t.text);
+                        }
+                    }
+                }
+            }
+            sw_next(&scan);
+        }
+    }
+    for (int n = 0; n <= p->view_header_count; n++) {
+        if (!strcmp(name, "NSView") || !strcmp(name, "NSVisualEffectView"))
+            return sw_named_type(p, name);
+        SwClass *known = sw_class_find(p, name);
+        if (known) return known->view_dealloc ? known->view_base : -1;
+        int i = 0;
+        while (i < p->view_header_count && strcmp(p->view_headers[i].name, name)) i++;
+        if (i == p->view_header_count) break;
+        name = p->view_headers[i].parent;
+    }
+    return -1;
+}
+
 void sw_class_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* class */
@@ -6745,6 +6827,14 @@ void sw_class_def(SwiftParser *p) {
     p->class_count++;
     if (sw_accept_sym(p, ":")) {
         int base = p->imports_appkit && p->lex.t.kind == SW_ID ? sw_named_type(p, p->lex.t.text) : -1;
+        if (p->imports_appkit && !outer && p->lex.t.kind == SW_ID &&
+            (base < 0 || p->types[base].kind == SW_T_CLASS)) {
+            int root = sw_view_root(p, p->lex.t.text);
+            if (root >= 0) {
+                cf_str_copy(cd->view_parent_name, sizeof(cd->view_parent_name), p->lex.t.text);
+                base = root;
+            }
+        }
         if (base >= 0 && p->types[base].kind == SW_T_NS_VIEW) {
             if (g_cf.target_arch != ARCH_ARM64 || (g_cf.cli_flags & CLI_VERILOG))
                 sw_die(line, "NSView subclasses require Apple Silicon");
