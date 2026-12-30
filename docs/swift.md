@@ -1292,7 +1292,7 @@ S2 additions:
   spelling without Swift's module-qualified reflection prefix.
 
 Flattened values including optional tags are limited to 768 words. Concrete
-structs allow 64 fields and enums allow 64 cases. Native struct and enum
+structs allow 64 fields and enums allow 128 cases. Native struct and enum
 methods pass individual receivers or arguments wider than 127 words by
 address and copy them into private callee slots. This also applies to
 calls through value witnesses. The combined argument count after this

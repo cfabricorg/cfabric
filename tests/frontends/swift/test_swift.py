@@ -2486,10 +2486,10 @@ print(text, (keep ?? "").uppercased().count)
 
 
 def check_enum_all_cases():
-    cases = ", ".join(f"v{i}" for i in range(64))
+    cases = ", ".join(f"v{i}" for i in range(128))
     source = f"enum E: String, CaseIterable {{ case {cases} }}"
-    r = compiler("--lang=swift", "-e", source + "; print(E.allCases.count, E.allCases[63].rawValue)")
-    assert r.returncode == 0 and r.stdout == "64 v63\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "; print(E.allCases.count, E.allCases[127].rawValue)")
+    assert r.returncode == 0 and r.stdout == "128 v127\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", f"enum E {{ case {cases}, extra }}")
     assert r.returncode != 0 and "too many enum cases" in r.stderr, r.stderr
     source = """enum Status: String, CaseIterable {
