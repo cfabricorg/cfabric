@@ -4791,6 +4791,21 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
             assert output.splitlines() == ["true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
+        usage = r"""
+import AppKit
+let key = "cfabric-test-" + UUID().uuidString
+UserDefaults.standard.set(true, forKey: key)
+print(UserDefaults.standard.bool(forKey: key))
+UserDefaults.standard.set(false, forKey: key)
+print(UserDefaults.standard.bool(forKey: key))
+UserDefaults.standard.removeObject(forKey: key)
+FileHandle.standardError.write(Data("usage\n".utf8))
+exit(2)
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", usage)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=15)
+        assert (r.returncode, r.stdout, r.stderr) == (2, "true\nfalse\n", "usage\n"), r
     invalid = source.replace("print(Options.text(), Options.contains(3))",
                              'func invalid() -> Message { Message("bad") }')
     r = compiler("--lang=swift", "--emit-only", "-e", invalid)

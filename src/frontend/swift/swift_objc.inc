@@ -222,7 +222,11 @@ static SwVal sw_defaults_member(SwiftParser *p, uint16_t defaults, const char *f
     SwVal key = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
     sw_expect_sym(p, ")");
     int data = write ? value.type >= 0 && p->types[value.type].kind == SW_T_DATA : !strcmp(field, "data");
-    if (!data && !remove) {
+    const char *scalar = !write ? NULL : value.type == SW_TYPE_BOOL ? "setBool:forKey:" :
+        value.type == SW_TYPE_INT ? "setInteger:forKey:" :
+        value.type == SW_TYPE_DOUBLE ? "setDouble:forKey:" : NULL;
+    int string = write && value.type == SW_TYPE_STRING;
+    if (!data && !remove && !scalar && !string) {
         if (!write) {
             sw_expect_word(p, "as");
             sw_expect_sym(p, "?");
@@ -238,9 +242,15 @@ static SwVal sw_defaults_member(SwiftParser *p, uint16_t defaults, const char *f
     uint16_t name = sw_nsstring_object(p, key, line);
     SwVal result = sw_void_value();
     if (remove) sw_objc_send(p, NULL, "removeObjectForKey:", defaults, &name, 1);
-    else if (write) {
-        uint16_t args[] = {data ? sw_nsdata_object(p, value, line) : sw_property_dictionary(p, value, line), name};
+    else if (scalar) {
+        uint16_t args[] = {value.type == SW_TYPE_DOUBLE ? sw_double_bits(p, value.w[0], 1) : value.w[0], name};
+        sw_objc_send(p, NULL, scalar, defaults, args, 2);
+    } else if (write) {
+        uint16_t obj = string ? sw_nsstring_object(p, value, line) :
+                       data ? sw_nsdata_object(p, value, line) : sw_property_dictionary(p, value, line);
+        uint16_t args[] = {obj, name};
         sw_objc_send(p, NULL, "setObject:forKey:", defaults, args, 2);
+        if (string) sw_objc_reference(p, obj, 0);
     } else if (data) {
         uint16_t obj = sw_objc_send(p, NULL, "dataForKey:", defaults, &name, 1);
         result = sw_native_bytes_optional(p, obj, 0, line);

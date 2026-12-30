@@ -4802,6 +4802,17 @@ SwVal sw_primary(SwiftParser *p) {
             sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
             return identifier;
         }
+        if ((p->imports_darwin || p->imports_foundation) && !(g_cf.cli_flags & CLI_VERILOG) &&
+            !strcmp(tok.text, "exit") && !sw_func(p, tok.text) && !sw_find_var(p, tok.text)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            int i32 = sw_type_intern(p, SW_T_INT32, 0, 0);
+            SwVal code = sw_convert(p, sw_typed_expr(p, i32), i32, line);
+            sw_expect_sym(p, ")");
+            CType status = {.base = TY_I32};
+            sw_extern_call(p, "exit", (CType){.base = TY_VOID}, code.w, 1, &status, line);
+            return sw_void_value();
+        }
         if (p->imports_appkit && (!strcmp(tok.text, "NSColor") || !strcmp(tok.text, "NSFont")) &&
             !sw_find_var(p, tok.text)) return sw_appkit_factory(p, tok.text, line);
         if (p->imports_coretext && !strcmp(tok.text, "CTFontGetSize") && !sw_func(p, tok.text)) {
