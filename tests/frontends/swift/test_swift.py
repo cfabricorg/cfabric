@@ -5470,6 +5470,31 @@ Test.run()
             r = compiler("-o", exe, "--lang=swift", "-e", resize)
             assert r.returncode == 0, r.stderr
             assert subprocess.check_output([exe], text=True, timeout=15) == "1 true true\n"
+            progress = r"""
+import AppKit
+import QuartzCore
+typealias Base = NSView
+final class Progress: Base {
+    let bar = CALayer()
+    let duration: CFTimeInterval = 0.2
+    override init(frame: CGRect) { super.init(frame: frame) }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+}
+enum Test { @MainActor static func run() {
+    let frame = CGRect(origin: CGPoint(x: 0, y: 0), size: CGSize(width: 16, height: 8))
+    let first = Progress(frame: frame)
+    let second = Progress(frame: frame)
+    let layer = first.bar
+    layer.needsDisplayOnBoundsChange = true
+    print(first.bar.needsDisplayOnBoundsChange, second.bar.needsDisplayOnBoundsChange, first.duration == 0.2)
+} }
+Test.run()
+"""
+            r = compiler("-o", exe, "--lang=swift", "-e", progress)
+            assert r.returncode == 0, r.stderr
+            assert subprocess.check_output([exe], text=True, timeout=15) == "true false true\n"
+            r = compiler("--lang=swift", "-e", progress + "func invalid(_ p: Progress) -> Double { p.duration }")
+            assert r.returncode != 0 and "main actor isolation" in r.stderr, r.stderr
         archive = r"""
 import Foundation
 let output = NSKeyedArchiver(requiringSecureCoding: true)

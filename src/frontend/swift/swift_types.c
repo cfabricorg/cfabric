@@ -307,6 +307,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && (!strcmp(name, "NSLock") || !strcmp(name, "NSRecursiveLock")))
         return sw_type_intern(p, SW_T_LOCK, !strcmp(name, "NSRecursiveLock"), 0);
     if (!strcmp(name, "Float")) return SW_TYPE_FLOAT;
+    if (p->imports_foundation && !strcmp(name, "CFTimeInterval")) return SW_TYPE_DOUBLE;
     if (!strcmp(name, "Double") || (p->imports_graphics && !strcmp(name, "CGFloat"))) return SW_TYPE_DOUBLE;
     if (!strcmp(name, "UInt16")) return sw_type_intern(p, SW_T_UINT16, 0, 0);
     if (!strcmp(name, "UInt8")) return sw_type_intern(p, SW_T_UINT8, 0, 0);

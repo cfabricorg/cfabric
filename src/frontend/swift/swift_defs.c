@@ -6207,7 +6207,8 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
     } else if (cd && p->imports_foundation && cf_target_darwin() && p->lex.t.kind == SW_ID &&
-               (!strcmp(p->lex.t.text, "DispatchQueue") || !strcmp(p->lex.t.text, "NSMapTable"))) {
+               (!strcmp(p->lex.t.text, "DispatchQueue") || !strcmp(p->lex.t.text, "NSMapTable") ||
+                (p->imports_quartzcore && (!strcmp(p->lex.t.text, "CALayer") || !strcmp(p->lex.t.text, "CAMetalLayer"))))) {
         inferred = sw_parse_type(p);
         sw_skip_parameters(p);
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
@@ -6429,8 +6430,9 @@ void sw_class_def(SwiftParser *p) {
     if (sw_accept_sym(p, ":")) {
         int base = p->imports_appkit && p->lex.t.kind == SW_ID ? sw_named_type(p, p->lex.t.text) : -1;
         if (base >= 0 && p->types[base].kind == SW_T_NS_VIEW) {
-            if (g_cf.target_arch != ARCH_ARM64 || !cd->main_actor || (g_cf.cli_flags & CLI_VERILOG))
-                sw_die(line, "NSView subclasses require @MainActor on Apple Silicon");
+            if (g_cf.target_arch != ARCH_ARM64 || (g_cf.cli_flags & CLI_VERILOG))
+                sw_die(line, "NSView subclasses require Apple Silicon");
+            cd->main_actor = 1;
             if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many NSView subclasses");
             cd->view_dealloc = g_cf.core_count++;
             p->has_deinit = 1;
