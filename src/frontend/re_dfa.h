@@ -257,7 +257,7 @@ typedef struct {
     uint64_t first[2], second[2];
     unsigned distance, branches, offset;
     unsigned char head[4], tail[4];
-    bool skip_middle;
+    bool skip_middle, line_pairs;
     uint8_t loop[128], last[256];
 } CfReShift;
 
@@ -452,6 +452,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     d->first_byte = 0;
     if (shift) {
         shift->skip_middle = false;
+        shift->line_pairs = false;
         shift->starts = 0;
         shift->key_len = 0;
         shift->pairs = 0;
@@ -476,9 +477,10 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     uint64_t start = seq.first | (seq.min_len ? 0 : accept);
     uint64_t states[128] = {0, start}, columns[256];
     d->width = 0;
-    unsigned first = 0, starts = 0;
+    unsigned first = 0, starts = 0, low = 0;
     for (unsigned c = 0; c < 256; c++) {
         if (r.bytes[c] & seq.first) {
+            if (!starts) low = c;
             first = c;
             starts++;
         }
@@ -488,6 +490,16 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         d->classes[c] = k;
     }
     if (seq.min_len && starts == 1) d->first_byte = first;
+    /* A nonempty anchored match must start at the block boundary or
+     * immediately after LF. Avoid probing common indentation bytes. */
+    if (shift && (options & CF_RE_BYTES) && d->anchored && seq.min_len &&
+        starts && starts <= 2 && low > 32) {
+        uint64_t ones = 0x0101010101010101ULL;
+        shift->line_pairs = true;
+        shift->first[0] = shift->first[1] = ones * 10;
+        shift->second[0] = ones * low;
+        shift->second[1] = ones * first;
+    }
     d->initial = seq.min_len ? 1 : 129;
     d->count = 2;
     memset(d->next, 0, d->width);

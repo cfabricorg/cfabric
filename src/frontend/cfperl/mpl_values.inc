@@ -1150,6 +1150,28 @@ static V count_suffix(CfReDfa *d, CfReShift *plan, const char *p, const char *en
 ) MPL_COUNT_RECORDS("hit=cf_re_test_record(d,plan,(const unsigned char *)p,(const unsigned char *)next);") MPL_C(
 static V count_records(Pattern *cache, const char *p, const char *end, int invert, Collector *out) {
 ) MPL_COUNT_RECORDS("hit=match_span(cache,p,next);") MPL_C(
+/* The first record has no preceding LF. Later probes include the LF
+ * that terminated the previous candidate, so adjacent hits survive. */
+static V count_line_pairs(CfReDfa *d, CfReShift *plan, const char *p, const char *end, Collector *out) {
+    V hits = 0;
+    const char *base = p;
+    unsigned candidates = 0;
+    while (p < end) {
+        const char *nl = memchr(p, 10, end-p);
+        const char *next = nl ? nl+1 : end;
+        if (cf_re_test_record(d, plan, (const unsigned char *)p, (const unsigned char *)next)) {
+            hits++;
+            if (out) out->save(out->array, p, next-p);
+        }
+        if (!nl) break;
+        if (++candidates == 8 && next-base < 1024)
+            return hits+count_suffix(d, plan, next, end, 0, out);
+        const char *pair = find_pair(plan, nl, end);
+        if (!pair) break;
+        p = pair+1;
+    }
+    return hits;
+}
 /* Search complete blocks for mandatory bytes, then verify the candidate
  * record with the full matcher. No key contains a record separator. */
 static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const char *end, Collector *out) {
@@ -1196,6 +1218,8 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
         return count_literal(p, end, lit->text, lit->len, lit->probe_a, lit->probe_b, out);
     }
     CfReDfa *d = cache->d;
+    if (MPL_WORD_SEARCH && !invert && !cache->literal && shift->line_pairs)
+        return count_line_pairs(d, shift, p, end, out);
     if (!cache->literal && shift->skip_middle)
         return count_suffix(d, shift, p, end, invert, out);
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(

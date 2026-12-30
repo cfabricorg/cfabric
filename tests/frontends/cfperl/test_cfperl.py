@@ -611,6 +611,18 @@ def check(tmp):
     scalar_search = Path(tmp) / "grep-scalar"
     r = compiler("--exe", "--no-simd", "-o", scalar_search, examples / "grep.pl")
     assert r.returncode == 0, r
+    # Anchored probes must include the first record, adjacent starts,
+    # false positives, a dense block and a final line without LF.
+    anchored = [b"static a", b"extern b", b"", b"xstatic c", b"error d"]
+    anchored += [b"x" * i for i in range(128)] + [b"static f"] * 16 + [b"extern z"]
+    (corpus / "anchored").write_bytes(b"\n".join(anchored))
+    for pat in ("^static [a-z]", "^(static|extern) [a-z]$", "^[es].+ z$", "^(static|extern)?$"):
+        expected = b"".join(f"anchored:{i}:".encode() + s + b"\n"
+                            for i, s in enumerate(anchored, 1) if re.search(pat.encode(), s))
+        for binary in (search, scalar_search):
+            r = subprocess.run([binary, "-n", pat, "anchored"], cwd=corpus, capture_output=True, timeout=10)
+            assert (r.returncode, r.stdout, r.stderr) == (0, expected, b""), pat
+            count += 1
     # Put LF on both sides of and exactly at range boundaries. Also cover
     # empty ranges inside one very long line and a final record without LF.
     block = 262144

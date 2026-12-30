@@ -262,6 +262,7 @@ search plans. The frontend owns Perl's record and final-newline semantics.
 |---|---|
 | `^static ` | Check the first record separately, then search for LF followed by `s` and verify the whole prefix |
 | `\.c$` | Search for `c` followed by LF and check the suffix, including a separate test at an unterminated EOF |
+| `^(static\|extern) ` | Probe LF followed by either `s` or `e`, then verify the candidate record with the DFA |
 | `^OK$` | Check both boundaries and the literal bytes |
 | `cf_re_[a-z]+` | Look for a mandatory run of bytes, then run the full matcher only on candidate records |
 | `ms=[89]` | Filter on either `=8` or `=9` when the field name is common |
