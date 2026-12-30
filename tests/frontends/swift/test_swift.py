@@ -3389,6 +3389,19 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    mask = r"""
+struct Packed {
+    static let offset: UInt64 = 61
+    static let mask: UInt64 = ((1 << 3) - 1) << offset
+    static let flag: UInt64 = 1 << offset
+    static let low: UInt64 = 0xffff_ffff_ffff_ffff >> 60
+}
+print(Packed.mask == 0xe000_0000_0000_0000, Packed.flag == 0x2000_0000_0000_0000, Packed.low == 15)
+"""
+    r = compiler("--lang=swift", "-e", mask)
+    assert r.returncode == 0 and r.stdout == "true true true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "enum Bad { static let mask: UInt64 = 0 - 1 }")
+    assert r.returncode != 0 and "overflow in static expression" in r.stderr, r.stderr
     layout = r"""
 enum Layout {
     static let wordWidth = MemoryLayout<UInt64>.size

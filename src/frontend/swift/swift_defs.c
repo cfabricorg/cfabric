@@ -652,6 +652,64 @@ static int sw_static_numeric_tuple(SwiftParser *p, int line) {
     return -1;
 }
 
+/* Like sw_static_integer, leave the lexer on the final operand. Keep
+ * unsigned arithmetic separate so masks can use all 64 bits. */
+static uint64_t sw_static_u64(SwiftParser *p, int owner, int min_prec) {
+    int line = p->lex.t.line;
+    sw_nest_enter(p, line);
+    uint64_t lhs;
+    if (sw_accept_sym(p, "(")) {
+        lhs = sw_static_u64(p, owner, 6);
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")")) sw_die(line, "expected ')'");
+    } else if (p->lex.t.kind == SW_ID) {
+        SwStaticLet *item = sw_static_let(p, owner, p->lex.t.text);
+        if (!item || item->init_core || item->main_actor || item->type < 0 ||
+            p->types[item->type].kind != SW_T_UINT64)
+            sw_die(line, "expected a static UInt64 constant");
+        lhs = item->literal.value;
+    } else {
+        if (p->lex.t.kind != SW_INT && p->lex.t.kind != SW_UINT)
+            sw_die(line, "expected UInt64 literal");
+        lhs = p->lex.t.value;
+    }
+    int shifted = 0;
+    for (;;) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind != SW_SYM || look.t.text[1]) break;
+        char op = look.t.text[0];
+        int shift = (op == '<' || op == '>') && look.src[look.pos] == op;
+        int prec = shift ? 8 : sw_precedence(look.t.text);
+        if (prec < min_prec) break;
+        if (shift && shifted) sw_die(line, "consecutive shifts require parentheses");
+        shifted = shift;
+        if (shift) look.pos++;
+        p->lex = look;
+        sw_next(&p->lex);
+        uint64_t rhs = sw_static_u64(p, owner, prec + 1);
+        int overflow = 0;
+        switch (op) {
+        case '<': lhs = rhs >= 64 ? 0 : lhs << rhs; break;
+        case '>': lhs = rhs >= 64 ? 0 : lhs >> rhs; break;
+        case '+': overflow = __builtin_add_overflow(lhs, rhs, &lhs); break;
+        case '-': overflow = __builtin_sub_overflow(lhs, rhs, &lhs); break;
+        case '*': overflow = __builtin_mul_overflow(lhs, rhs, &lhs); break;
+        case '&': lhs &= rhs; break;
+        case '|': lhs |= rhs; break;
+        case '^': lhs ^= rhs; break;
+        case '/': case '%':
+            if (!rhs) sw_die(line, "division by zero in static expression");
+            lhs = op == '/' ? lhs / rhs : lhs % rhs;
+            break;
+        default: sw_die(line, "unsupported static operator");
+        }
+        if (overflow) sw_die(line, "overflow in static expression");
+    }
+    sw_nest_leave(p);
+    return lhs;
+}
+
 static int64_t sw_static_integer(SwiftParser *p, int min_prec) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
@@ -976,14 +1034,14 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             sw_die(literal.line, "empty static array requires a type");
     } else if (literal.kind == SW_DOUBLE) {
         type = SW_TYPE_DOUBLE;
-    } else if (literal.kind == SW_UINT) {
-        if (minus || annotation < 0 || p->types[annotation].kind != SW_T_UINT64)
-            sw_die(literal.line, "integer literal is too large for Int");
-        type = annotation;
-    } else if (literal.kind == SW_INT || (literal.kind == SW_SYM && !strcmp(literal.text, "("))) {
-        if (annotation >= 0 && p->types[annotation].kind == SW_T_UINT64 && !minus)
+    } else if (literal.kind == SW_UINT || literal.kind == SW_INT ||
+               (literal.kind == SW_SYM && !strcmp(literal.text, "("))) {
+        if (annotation >= 0 && p->types[annotation].kind == SW_T_UINT64 && !minus) {
             type = annotation;
-        else {
+            literal.kind = SW_UINT;
+            literal.value = sw_static_u64(p, owner, 6);
+        } else {
+            if (literal.kind == SW_UINT) sw_die(literal.line, "integer literal is too large for Int");
             literal.kind = SW_INT;
             literal.value = sw_static_integer(p, 6);
             type = sw_integer_field_type(p, annotation, literal);
@@ -1069,22 +1127,6 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
                 }
             }
             if (depth) sw_next(&p->lex);
-        }
-    }
-    if ((literal.kind == SW_INT || literal.kind == SW_UINT) && type >= 0 &&
-        p->types[type].kind == SW_T_UINT64 && !minus) {
-        SwLexer look = p->lex;
-        sw_next(&look);
-        if (look.t.kind == SW_SYM && (!strcmp(look.t.text, "<") || !strcmp(look.t.text, ">")) &&
-            look.src[look.pos] == look.t.text[0]) {
-            int left = look.t.text[0] == '<';
-            look.pos++;
-            sw_next(&look);
-            if (look.t.kind != SW_INT) sw_die(look.line, "expected literal shift count");
-            uint64_t bits = literal.value;
-            uint64_t count = look.t.value;
-            literal.value = count >= 64 ? 0 : left ? bits << count : bits >> count;
-            p->lex = look;
         }
     }
     if (array && literal.kind == SW_STATIC_INIT && (annotation >= 0 || deferred_array) && !bare) {
