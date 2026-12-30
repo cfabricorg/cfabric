@@ -83,6 +83,8 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
     char max_errors_arg[32];
     max_errors_arg[0] = '\0';
     n = cfpkg_append_check_flags(argv, n, r, max_errors_arg, sizeof(max_errors_arg));
+    int check_frontend_only = r->check_only && !multi &&
+        (!strcmp(lang, "c") || !strcmp(lang, "cpp"));
 #ifdef __APPLE__
     /* Check cross-language symbols with a real link in a private directory. */
     char dir[] = "/tmp/cfpkg-check.XXXXXX", binary[sizeof(dir) + 8];
@@ -98,8 +100,6 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
         argv[n++] = binary;
     } else
 #endif
-    int check_frontend_only = r->check_only && !multi &&
-        (!strcmp(lang, "c") || !strcmp(lang, "cpp"));
     if (check_frontend_only) argv[n++] = "--check-only";
     else if (r->check_only) argv[n++] = "--emit-only";
     else {
