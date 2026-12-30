@@ -1602,9 +1602,6 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
                 sw_die(cline, "enum case conflicts with static constant '%s'", cname);
             if (en->ncases == SW_MAX_ENUM_CASES)
                 sw_die(cline, "too many enum cases");
-            for (int i = 0; i < en->ncases; i++)
-                if (!strcmp(en->cases[i].name, cname))
-                    sw_die(cline, "duplicate enum case '%s'", cname);
             SwEnumCase *ec = &en->cases[en->ncases];
             memset(ec, 0, sizeof(*ec));
             ec->value = en->ncases;
@@ -1685,6 +1682,13 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
                 }
                 sw_expect_sym(p, ")");
                 if (ec->nfields > 0) en->has_payload = en->pending_layout = 1;
+            }
+            for (int i = 0; i < en->ncases; i++) {
+                SwEnumCase *other = &en->cases[i];
+                if (strcmp(other->name, cname) || other->nfields != ec->nfields) continue;
+                int j = 0;
+                while (j < ec->nfields && !strcmp(other->field_names[j], ec->field_names[j])) j++;
+                if (j == ec->nfields) sw_die(cline, "duplicate enum case '%s'", cname);
             }
             en->ncases++;
             if (!sw_accept_sym(p, ",")) break;

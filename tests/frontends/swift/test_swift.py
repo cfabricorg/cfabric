@@ -13733,6 +13733,21 @@ print(a.active)
 
 
 def check_enum_equality():
+    overcase = r"""
+enum Request: Equatable {
+    case resize(cols: Int, rows: Int)
+    case resize(lines: Int)
+    case resize(width: Int)
+}
+let a = Request.resize(cols: 2, rows: 4)
+let b: Request = .resize(lines: 2)
+let c = Request.resize(width: 2)
+print(a != b, b != c, b == Request.resize(lines: 2))
+"""
+    r = compiler("--lang=swift", "-e", overcase)
+    assert r.returncode == 0 and r.stdout == "true true true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", overcase.replace("case resize(width: Int)", "case resize(lines: Int)"))
+    assert r.returncode != 0 and "duplicate enum case" in r.stderr, r.stderr
     source = """enum Decision: Equatable, Sendable {
     case compact, clearChat, cancelRun
 }

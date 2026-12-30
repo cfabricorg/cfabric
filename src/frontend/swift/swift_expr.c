@@ -2705,8 +2705,32 @@ static SwVal sw_enum_all_cases(SwiftParser *p, SwEnum *en, int line) {
     return (SwVal){.type = type, .n = 2, .w = {base, count}};
 }
 
+/* Select an overloaded case by argument labels before evaluating payloads. */
+static int sw_enum_constructor(SwiftParser *p, SwEnum *en, int ci, int line) {
+    const char *name = en->cases[ci].name;
+    int count = 0;
+    for (int i = 0; i < en->ncases; i++) count += !strcmp(en->cases[i].name, name);
+    if (count < 2) return ci;
+    SwLexer look = p->lex;
+    int call = look.t.kind == SW_SYM && !strcmp(look.t.text, "(");
+    if (call) sw_next(&look);
+    for (int i = 0; i < en->ncases; i++) {
+        SwEnumCase *item = &en->cases[i];
+        if (strcmp(item->name, name)) continue;
+        if (!call && !item->nfields) return i;
+        if (!call || !item->nfields) continue;
+        char labels[SW_MAX_FIELDS][48];
+        for (int j = 0; j < item->nfields; j++)
+            strcpy(labels[j], item->field_names[j][0] ? item->field_names[j] : "_");
+        if (sw_call_matches(look, item->nfields, labels, NULL, NULL)) return i;
+    }
+    sw_die(line, "no matching overload of enum case '%s'", name);
+    return -1;
+}
+
 SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line) {
     if (en->pending_layout) sw_layout_enum(p, en);
+    ci = sw_enum_constructor(p, en, ci, line);
     SwEnumCase *ec = &en->cases[ci];
     SwVal v;
     memset(&v, 0, sizeof(v));
@@ -5010,7 +5034,7 @@ SwVal sw_primary(SwiftParser *p) {
         for (int i = 0; i < p->enum_count; i++)
             for (int j = 0; j < p->enums[i].ncases; j++)
                 if (!strcmp(p->enums[i].cases[j].name, name)) {
-                    if (found >= 0) sw_die(ln, "ambiguous enum case '.%s'", name);
+                    if (found >= 0 && found != i) sw_die(ln, "ambiguous enum case '.%s'", name);
                     found = i;
                     found_ci = j;
                 }
