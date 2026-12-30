@@ -5,6 +5,8 @@
 ChapelOptions chapel_options;
 #endif
 #include "cfabric_ir.h"
+#include "analysis.h"
+#include "diag.h"
 
 #if CF_FRONTEND_FAB
 #include "fab/fab.h"
@@ -31,7 +33,7 @@ static const Language languages[] = {
     [CF_LANG_VALA]    = {"vala",       {".vala"}, {"microvala"}},
     [CF_LANG_PYTHON]  = {"python",      {".py"}, {"py"}},
     [CF_LANG_MICROPYTHON] = {"micropython", {0}, {"micropy"}},
-    [CF_LANG_RUST]    = {"microrust",   {".rs"}, {"rs", "rust"}},
+    [CF_LANG_RUST]    = {"rust",        {".rs"}, {"rs", "microrust"}},
     [CF_LANG_GO]      = {"microgo",     {".go"}, {"go"}},
     [CF_LANG_JS]      = {"microjs",     {".js"}, {"js"}},
     [CF_LANG_JAVA]    = {"microjava",   {".java"}, {"java"}},
@@ -211,6 +213,29 @@ bool cf_frontend_enabled(CfLanguage language) {
     }
 }
 
+bool cf_frontend_supports_stage(CfLanguage language, CfStage stage) {
+    if (!cf_frontend_enabled(language)) return false;
+    if (stage == CF_STAGE_EMIT) return true;
+    switch (language) {
+#if CF_FRONTEND_RUST
+    case CF_LANG_RUST:
+        return true;
+#endif
+#if CF_FRONTEND_CPP
+    case CF_LANG_CPP:
+        return stage == CF_STAGE_PARSE || stage == CF_STAGE_CHECK ||
+               stage == CF_STAGE_LOWER || stage == CF_STAGE_CODEGEN;
+#endif
+#if CF_FRONTEND_C
+    case CF_LANG_C:
+        return stage == CF_STAGE_CHECK || stage == CF_STAGE_LOWER ||
+               stage == CF_STAGE_CODEGEN;
+#endif
+    default:
+        return false;
+    }
+}
+
 /* A link input must have a known suffix. Falling back to C here would
  * silently compile unknown or misspelled source types as C. */
 CfLanguage cf_link_source_language(const char *path) {
@@ -290,6 +315,14 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
         cf_die(0, "--overflow-checks requires the ordinary C frontend, Chapel or TForth and cannot be combined with --checked");
     if (!cf_frontend_enabled(language))
         cf_die(0, "frontend '%s' was disabled at build time", cf_frontend_name(language));
+    {
+        CfStage stop_stage;
+        if (cf_driver_effective_stop_stage(&stop_stage) &&
+            !cf_frontend_supports_stage(language, stop_stage))
+            cf_die(0, "frontend '%s' does not support stopping after stage '%s'",
+                   cf_frontend_name(language),
+                   cf_driver_stage_name(stop_stage));
+    }
     if (CF_DEBUG) CF_DEBUG->generated = language != CF_LANG_C;
     switch (language) {
 #if CF_FRONTEND_HOLYC
@@ -298,7 +331,21 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
     case CF_LANG_OBJC: cf_die(0, "Objective-C requires a hosted file build"); return;
     case CF_LANG_ASM: cf_assemble(source, path); return;
 #if CF_FRONTEND_C
-    case CF_LANG_C: cf_compile_pipeline(source); return;
+    case CF_LANG_C:
+        if (cf_driver_should_stop(CF_STAGE_CHECK) ||
+            cf_driver_should_stop(CF_STAGE_LOWER)) {
+            cf_micro_diag_set_source("c", path, source);
+            cf_diag_set_context(cf_driver_should_stop(CF_STAGE_LOWER)
+                                    ? "lower" : "check",
+                                path, NULL);
+            int rc = cf_analyze_c(source);
+            cf_diag_clear_context();
+            cf_micro_diag_clear_source();
+            if (rc != 0) cf_die(0, "C frontend analysis failed");
+            return;
+        }
+        cf_compile_pipeline(source);
+        return;
 #endif
 #if CF_FRONTEND_CHAPEL
     case CF_LANG_CHAPEL: chapel_compile_pipeline(source, path, &chapel_options); return;

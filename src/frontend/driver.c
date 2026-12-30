@@ -1,0 +1,213 @@
+#include "driver.h"
+#include "frontend.h"
+#include "cfabric_ir.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+static CfDriverOptions s_driver_opts = {
+    .diag_format = CF_DIAG_FORMAT_HUMAN,
+    .max_errors = 1
+};
+
+CfDriverOptions *cf_driver_options(void) {
+    return &s_driver_opts;
+}
+
+bool cf_driver_parse_stage(const char *name, CfStage *out) {
+    if (!name || !*name || !out) return false;
+    if (!strcmp(name, "parse")) { *out = CF_STAGE_PARSE; return true; }
+    if (!strcmp(name, "resolve") || !strcmp(name, "mono")) {
+        *out = CF_STAGE_RESOLVE;
+        return true;
+    }
+    if (!strcmp(name, "check") || !strcmp(name, "sema") ||
+        !strcmp(name, "typecheck")) {
+        *out = CF_STAGE_CHECK;
+        return true;
+    }
+    if (!strcmp(name, "lower") || !strcmp(name, "lowering")) {
+        *out = CF_STAGE_LOWER;
+        return true;
+    }
+    if (!strcmp(name, "codegen") || !strcmp(name, "backend")) {
+        *out = CF_STAGE_CODEGEN;
+        return true;
+    }
+    if (!strcmp(name, "emit") || !strcmp(name, "link")) {
+        *out = CF_STAGE_EMIT;
+        return true;
+    }
+    return false;
+}
+
+const char *cf_driver_stage_name(CfStage stage) {
+    switch (stage) {
+    case CF_STAGE_PARSE: return "parse";
+    case CF_STAGE_RESOLVE: return "resolve";
+    case CF_STAGE_CHECK: return "check";
+    case CF_STAGE_LOWER: return "lower";
+    case CF_STAGE_CODEGEN: return "codegen";
+    case CF_STAGE_EMIT: return "emit";
+    }
+    return "unknown";
+}
+
+bool cf_driver_parse_diag_format(const char *name, CfDiagFormat *out) {
+    if (!name || !*name || !out) return false;
+    if (!strcmp(name, "human") || !strcmp(name, "text")) {
+        *out = CF_DIAG_FORMAT_HUMAN;
+        return true;
+    }
+    if (!strcmp(name, "jsonl") || !strcmp(name, "json")) {
+        *out = CF_DIAG_FORMAT_JSONL;
+        return true;
+    }
+    return false;
+}
+
+static const char *need_value(int argc, char **argv, int *index,
+                              const char *arg, const char *name) {
+    size_t nl = strlen(name);
+    if (!strncmp(arg, name, nl) && arg[nl] == '=') {
+        if (!arg[nl + 1])
+            cf_die(0, "%s requires a value", name);
+        return arg + nl + 1;
+    }
+    if (!strcmp(arg, name)) {
+        if (*index + 1 >= argc)
+            cf_die(0, "%s requires a value", name);
+        return argv[++(*index)];
+    }
+    return NULL;
+}
+
+bool cf_driver_parse_option(int argc, char **argv, int *index) {
+    const char *arg = argv[*index];
+    if (!strcmp(arg, "--check-only")) {
+        s_driver_opts.check_only = true;
+        return true;
+    }
+    if (!strcmp(arg, "--recover-check")) {
+        s_driver_opts.recover_check = true;
+        return true;
+    }
+    const char *val = need_value(argc, argv, index, arg, "--stop-after");
+    if (val) {
+        CfStage stage;
+        if (!cf_driver_parse_stage(val, &stage))
+            cf_die(0, "invalid --stop-after stage '%s' "
+                      "(expected parse, resolve, check, lower, codegen or emit)",
+                   val);
+        s_driver_opts.has_stop_after = true;
+        s_driver_opts.stop_after = stage;
+        return true;
+    }
+    val = need_value(argc, argv, index, arg, "--diag-format");
+    if (val) {
+        CfDiagFormat format;
+        if (!cf_driver_parse_diag_format(val, &format))
+            cf_die(0, "invalid --diag-format '%s' (expected human or jsonl)", val);
+        s_driver_opts.diag_format = format;
+        return true;
+    }
+    val = need_value(argc, argv, index, arg, "--filter-file");
+    if (val) { s_driver_opts.filter_file = val; return true; }
+    val = need_value(argc, argv, index, arg, "--filter-unit");
+    if (val) { s_driver_opts.filter_unit = val; return true; }
+    val = need_value(argc, argv, index, arg, "--filter-symbol");
+    if (val) { s_driver_opts.filter_symbol = val; return true; }
+    val = need_value(argc, argv, index, arg, "--max-errors");
+    if (val) {
+        char *end = NULL;
+        errno = 0;
+        long parsed = strtol(val, &end, 10);
+        if (errno || !end || *end || parsed <= 0 || parsed > 100000)
+            cf_die(0, "--max-errors requires a positive integer");
+        s_driver_opts.max_errors = (int)parsed;
+        return true;
+    }
+    val = need_value(argc, argv, index, arg, "--trace-unit");
+    if (val) { s_driver_opts.trace_unit = val; return true; }
+    val = need_value(argc, argv, index, arg, "--probe-unit");
+    if (val) { s_driver_opts.probe_unit = val; return true; }
+    val = need_value(argc, argv, index, arg, "--probe-file");
+    if (val) { s_driver_opts.probe_file = val; return true; }
+    return false;
+}
+
+bool cf_driver_check_only(void) {
+    return s_driver_opts.check_only;
+}
+
+bool cf_driver_has_stop_after(void) {
+    return s_driver_opts.has_stop_after;
+}
+
+bool cf_driver_effective_stop_stage(CfStage *out) {
+    if (s_driver_opts.has_stop_after) {
+        if (out) *out = s_driver_opts.stop_after;
+        return true;
+    }
+    if (s_driver_opts.check_only) {
+        if (out) *out = CF_STAGE_CHECK;
+        return true;
+    }
+    return false;
+}
+
+bool cf_driver_should_stop(CfStage stage) {
+    CfStage stop;
+    if (!cf_driver_effective_stop_stage(&stop)) return false;
+    return stop == stage;
+}
+
+bool cf_driver_json_diag(void) {
+    return s_driver_opts.diag_format == CF_DIAG_FORMAT_JSONL;
+}
+
+bool cf_driver_filter_active(void) {
+    return s_driver_opts.filter_file || s_driver_opts.filter_unit ||
+           s_driver_opts.filter_symbol;
+}
+
+static bool contains_ci(const char *haystack, const char *needle) {
+    if (!needle || !*needle) return true;
+    if (!haystack) return false;
+    return strstr(haystack, needle) != NULL;
+}
+
+bool cf_driver_match(const char *unit, const char *path, const char *symbol) {
+    if (s_driver_opts.filter_unit &&
+        !contains_ci(unit, s_driver_opts.filter_unit))
+        return false;
+    if (s_driver_opts.filter_file &&
+        !contains_ci(path, s_driver_opts.filter_file))
+        return false;
+    if (s_driver_opts.filter_symbol &&
+        !contains_ci(symbol, s_driver_opts.filter_symbol))
+        return false;
+    return true;
+}
+
+void cf_driver_print_frontend_info(FILE *out) {
+    static const CfStage stages[] = {
+        CF_STAGE_PARSE, CF_STAGE_RESOLVE, CF_STAGE_CHECK,
+        CF_STAGE_LOWER, CF_STAGE_CODEGEN, CF_STAGE_EMIT
+    };
+    for (int li = 1; li <= CF_LANG_QASM; li++) {
+        CfLanguage lang = (CfLanguage)li;
+        if (!cf_frontend_enabled(lang)) continue;
+        fprintf(out, "{\"frontend\":\"%s\",\"stages\":[",
+                cf_frontend_name(lang));
+        bool first = true;
+        for (size_t si = 0; si < sizeof(stages) / sizeof(stages[0]); si++) {
+            if (!cf_frontend_supports_stage(lang, stages[si])) continue;
+            if (!first) fputc(',', out);
+            first = false;
+            fprintf(out, "\"%s\"", cf_driver_stage_name(stages[si]));
+        }
+        fputs("]}\n", out);
+    }
+}

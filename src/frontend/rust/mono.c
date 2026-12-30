@@ -200,6 +200,36 @@ static RsParam mono_capture_param(RsModule *mod, RsParam param, size_t index) {
     param.is_closure_capture = true;
     return param;
 }
+/* When a closure is forwarded from a specialized host whose own capture
+ * parameters were renamed (__cf_cap_<n>_<orig>), forward the renamed
+ * local rather than the closure's original capture name. */
+static void mono_capture_forward_var(const RsMonoCtx *ctx,
+                                     const RsParam *cap,
+                                     const char **out_name,
+                                     size_t *out_len) {
+    *out_name = cap->name;
+    *out_len = cap->name_len;
+    for (size_t i = ctx->sym_count; i > 0; i--) {
+        const RsMonoSym *ms = &ctx->syms[i - 1];
+        if (rs_slice_eq(ms->name, ms->len, cap->name, cap->name_len))
+            return;
+    }
+    for (size_t i = ctx->sym_count; i > 0; i--) {
+        const RsMonoSym *ms = &ctx->syms[i - 1];
+        if (ms->len <= 9 || memcmp(ms->name, "__cf_cap_", 9) != 0)
+            continue;
+        size_t p = 10;
+        while (p < ms->len && ms->name[p] >= '0' && ms->name[p] <= '9') p++;
+        if (p >= ms->len || ms->name[p] != '_') continue;
+        size_t off = p + 1;
+        if (ms->len - off == cap->name_len &&
+            memcmp(ms->name + off, cap->name, cap->name_len) == 0) {
+            *out_name = ms->name;
+            *out_len = ms->len;
+            return;
+        }
+    }
+}
 
 static int mono_fn_ptr_type(RsModule *mod, const RsFn *cf) {
 
@@ -9063,11 +9093,7 @@ static void specialize_host_closures(RsModule *mod, RsFn *inst,
 
 
 
-            mod->fns = (RsFn *)realloc(mod->fns, ncap * sizeof(RsFn));
-
-
-
-            mod->fn_cap = ncap;
+            (void)rs_module_realloc_fns(mod, ncap);
 
 
 
@@ -11474,7 +11500,7 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
-        mod->fns = (RsFn *)realloc(mod->fns, ncap * sizeof(RsFn));
+        (void)rs_module_realloc_fns(mod, ncap);
 
 
 
@@ -15281,7 +15307,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                        ctx->mod->fns = (RsFn *)realloc(ctx->mod->fns, ncap * sizeof(RsFn));
+                        (void)rs_module_realloc_fns(ctx->mod, ncap);
 
 
 
@@ -15357,11 +15383,14 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    cv->u.var.name = caps[ci].name;
+                    const char *cn = NULL;
+                    size_t cl = 0;
+                    mono_capture_forward_var(ctx, &caps[ci], &cn, &cl);
+                    cv->u.var.name = cn;
 
 
 
-                    cv->u.var.len = caps[ci].name_len;
+                    cv->u.var.len = cl;
 
 
 
@@ -17923,7 +17952,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                        ctx->mod->fns = (RsFn *)realloc(ctx->mod->fns, ncap * sizeof(RsFn));
+                        (void)rs_module_realloc_fns(ctx->mod, ncap);
 
 
 
@@ -18003,11 +18032,14 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    cv->u.var.name = caps[ci].name;
+                    const char *cn = NULL;
+                    size_t cl = 0;
+                    mono_capture_forward_var(ctx, &caps[ci], &cn, &cl);
+                    cv->u.var.name = cn;
 
 
 
-                    cv->u.var.len = caps[ci].name_len;
+                    cv->u.var.len = cl;
 
 
 

@@ -230,7 +230,13 @@ static Type variant_type(const RsEnumVariant *v) {
 static Type element(Lower *l, Type t) {
     if (t.kind == RS_TY_SLICE) {
         const RsSliceDef *s = &l->mod->slices[t.id];
-        return type(s->elem_type, s->elem_struct_id);
+        Type et = type(s->elem_type, s->elem_struct_id);
+        if (s->elem_type == RS_TY_ARRAY) {
+            et.elem = s->arr_elem_type;
+            et.elem_id = s->arr_elem_sid;
+            et.len = s->arr_len;
+        }
+        return et;
     }
     if (t.kind == RS_TY_PTR) {
         const RsPtrDef *p = &l->mod->ptrs[t.id];

@@ -62,6 +62,7 @@ static const RsTok *cur(const RsParser *p) {
     return &p->lex.cur;
 }
 static RsAttr *parse_attrs(RsParser *p, int *out_enabled);
+static RsExpr *cp_cmp_minmax(RsParser *p, RsSpan span, RsExpr *a, RsExpr *b, bool is_min);
 static void skip_parser_braces(RsParser *p);
 static void parse_type_alias_item(RsParser *p);
 static RsExpr *parse_pattern_expr(RsParser *p);
@@ -182,12 +183,15 @@ static RsTypeAlias s_type_aliases[1024];
 static size_t s_type_alias_count = 0;
 /* Aliases at indices >= this are local to the innermost block
  * currently being parsed (fn/block-local type aliases). */
-static size_t s_local_alias_base = 0;
+static size_t s_local_alias_base = (size_t)-1;
 static bool is_builtin_trait_name(const char *name, size_t len);
 static const char *s_impl_self_name = NULL;
+static bool s_impl_header_self_ok = false;
 static int s_parse_unsafe_depth = 0;
 static const char *s_impl_trait_name = NULL;
 static size_t s_impl_trait_len = 0;
+static int s_predeclare_types_mode = 0;
+static bool s_prepass_enums = false;
 static const RsTypeParam *s_active_tps = NULL;
 static size_t s_active_tp_count = 0;
 static int rs_active_tp_index(const char *name, size_t len) {
@@ -201,6 +205,18 @@ static const RsTypeParam *s_active_fn_tps = NULL;
 static size_t s_active_fn_tp_count = 0;
 static int s_no_pipe_binary = 0;
 static bool s_parsing_pattern = false;
+static bool s_stop_before_let_and = false;
+typedef struct {
+    bool is_let;
+    RsExpr *pat;
+    RsExpr *expr;
+} RsCondTerm;
+static size_t parse_cond_terms(RsParser *p, RsCondTerm terms[16],
+                               size_t *saved_locals);
+static RsExpr *build_cond_chain(RsParser *p, const RsCondTerm *terms,
+                                size_t nterms, RsBlock then_blk,
+                                RsBlock else_blk, bool has_else, RsSpan span);
+static RsExpr *make_block_expr(RsArena *arena, RsBlock blk, RsSpan span);
 /* True while parsing a match/if/while scrutinee or condition, where
  * struct literals are not allowed (the following `{` opens the body). */
 static bool s_no_struct_lit = false;
@@ -771,6 +787,23 @@ static int intern_opaque_builtin_struct(RsModule *mod, const char *name,
         sd.fields[1].name_len = 3;
         sd.fields[1].type = RS_TY_INFER;
         sd.fields[1].struct_id = rs_type_param_sid(0);
+    } else if ((RS_STR_EQ(name, len, "RangeFrom") && tp_count >= 1) ||
+               (RS_STR_EQ(name, len, "RangeToInclusive") && tp_count >= 1)) {
+        sd.field_count = 1;
+        sd.fields = (RsStructField *)rs_alloc(&mod->arena, sizeof(RsStructField));
+        memset(sd.fields, 0, sizeof(RsStructField));
+        sd.fields[0].name = RS_STR_EQ(name, len, "RangeFrom") ? "start" : "end";
+        sd.fields[0].name_len = RS_STR_EQ(name, len, "RangeFrom") ? 5 : 3;
+        sd.fields[0].type = RS_TY_INFER;
+        sd.fields[0].struct_id = rs_type_param_sid(0);
+    } else if (RS_STR_EQ(name, len, "RangeTo") && tp_count >= 1) {
+        sd.field_count = 1;
+        sd.fields = (RsStructField *)rs_alloc(&mod->arena, sizeof(RsStructField));
+        memset(sd.fields, 0, sizeof(RsStructField));
+        sd.fields[0].name = "end";
+        sd.fields[0].name_len = 3;
+        sd.fields[0].type = RS_TY_INFER;
+        sd.fields[0].struct_id = rs_type_param_sid(0);
     } else if (RS_STR_EQ(name, len, "RangeInclusive") && tp_count >= 1) {
         sd.field_count = 3;
         sd.fields = (RsStructField *)rs_alloc(&mod->arena, 3 * sizeof(RsStructField));
@@ -965,6 +998,56 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
         size_t nlen = e->u.path.member ? e->u.path.member_len
                                        : e->u.path.type_len;
         if (!name || nlen == 0) return false;
+        if (e->u.path.member && e->u.path.type_name && e->u.path.type_len) {
+            const char *tn = e->u.path.type_name;
+            size_t tnl = e->u.path.type_len;
+            if (RS_STR_EQ(tn, tnl, "Self") || tnl == 4 &&
+                (memcmp(tn, "Self", 4) == 0)) {
+                if (s_impl_self_name) {
+                    tn = s_impl_self_name;
+                    tnl = s_impl_self_len;
+                }
+            }
+            const char *seg = tn;
+            size_t segl = tnl;
+            for (size_t i = 0; i + 2 < tnl; i++)
+                if (tn[i] == '_' && tn[i + 1] == '_') {
+                    seg = tn + i + 2;
+                    segl = tnl - i - 2;
+                }
+            if (RS_STR_EQ(name, nlen, "MAX") ||
+                RS_STR_EQ(name, nlen, "MIN")) {
+                bool is_min = RS_STR_EQ(name, nlen, "MIN");
+                RsTypeKind pk = rs_parse_type_name(seg, segl);
+                int64_t kv = 0;
+                bool ok = true;
+                if (pk == RS_TY_U8) kv = is_min ? 0 : 255;
+                else if (pk == RS_TY_U16) kv = is_min ? 0 : 65535;
+                else if (pk == RS_TY_U32) kv = is_min ? 0 : 4294967295LL;
+                else if (pk == RS_TY_U64 || pk == RS_TY_USIZE)
+                    kv = is_min ? 0 : (int64_t)UINT64_MAX;
+                else if (pk == RS_TY_I8) kv = is_min ? -128 : 127;
+                else if (pk == RS_TY_I16) kv = is_min ? -32768 : 32767;
+                else if (pk == RS_TY_I32) kv = is_min ? -2147483648LL : 2147483647LL;
+                else if (pk == RS_TY_I64 || pk == RS_TY_ISIZE)
+                    kv = is_min ? INT64_MIN : INT64_MAX;
+                else ok = false;
+                if (ok) {
+                    *out = (uint64_t)kv;
+                    return true;
+                }
+            }
+            /* Prefer an exact `Type__Assoc` impl const (e.g. Self::MAX_STR_LEN)
+             * before falling back to suffix matching. */
+            for (size_t ci = 0; ci < mod->const_count; ci++) {
+                const RsConstDef *cd = &mod->consts[ci];
+                if (cd->name_len == segl + 2 + nlen &&
+                    memcmp(cd->name, seg, segl) == 0 &&
+                    cd->name[segl] == '_' && cd->name[segl + 1] == '_' &&
+                    memcmp(cd->name + segl + 2, name, nlen) == 0)
+                    return eval_const_usize_expr(mod, cd->value, out, depth + 1);
+            }
+        }
         for (size_t ci = 0; ci < mod->const_count; ci++) {
             const RsConstDef *cd = &mod->consts[ci];
             if (cd->name_len != nlen &&
@@ -1042,6 +1125,32 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
     case RS_EXPR_BOOL:
         *out = e->u.bool_val ? 1 : 0;
         return true;
+    case RS_EXPR_METHOD_CALL: {
+        const char *mn = e->u.method_call.name;
+        size_t ml = e->u.method_call.name_len;
+        if (RS_STR_EQ(mn, ml, "ilog10") && e->u.method_call.args.count == 0) {
+            const RsExpr *rv = e->u.method_call.receiver;
+            /* u128::MAX / i128::MAX do not fit u64; their base-10 log is 38. */
+            if (rv && rv->kind == RS_EXPR_PATH && rv->u.path.member &&
+                RS_STR_EQ(rv->u.path.member, rv->u.path.member_len, "MAX")) {
+                const char *tn = rv->u.path.type_name;
+                size_t tnl = rv->u.path.type_len;
+                if ((tnl == 4 && memcmp(tn, "u128", 4) == 0) ||
+                    (tnl == 4 && memcmp(tn, "i128", 4) == 0)) {
+                    *out = 38;
+                    return true;
+                }
+            }
+            uint64_t v = 0;
+            if (!eval_const_usize_expr(mod, rv, &v, depth + 1)) return false;
+            if (v == 0) return false;
+            uint64_t lg = 0;
+            while (v >= 10) { v /= 10; lg++; }
+            *out = lg;
+            return true;
+        }
+        return false;
+    }
     case RS_EXPR_CAST: {
         if (!eval_const_usize_expr(mod, e->u.cast.expr, out, depth + 1))
             return false;
@@ -1102,8 +1211,118 @@ parse_general:;
         *out_len = (size_t)v;
         return true;
     }
+    if (s_prepass_enums) {
+        *out_len = 0;
+        return true;
+    }
     p->lex = saved;
     return false;
+}
+typedef struct {
+    RsTok toks[256];
+    size_t count;
+    size_t pos;
+    bool failed;
+} ConstGenParser;
+
+static bool cg_text_is(const RsTok *t, const char *s) {
+    size_t n = strlen(s);
+    return t && t->text && t->text_len == n && !memcmp(t->text, s, n);
+}
+static uint64_t cg_parse_or(ConstGenParser *c);
+static uint64_t cg_parse_unary(ConstGenParser *c) {
+    if (c->pos >= c->count) { c->failed = true; return 0; }
+    RsTok t = c->toks[c->pos++];
+    if (cg_text_is(&t, "-")) return (uint64_t)(-(int64_t)cg_parse_unary(c));
+    if (cg_text_is(&t, "+")) return cg_parse_unary(c);
+    if (cg_text_is(&t, "!")) return ~cg_parse_unary(c);
+    if (cg_text_is(&t, "(")) {
+        uint64_t v = cg_parse_or(c);
+        if (c->pos >= c->count || !cg_text_is(&c->toks[c->pos], ")")) {
+            c->failed = true;
+            return v;
+        }
+        c->pos++;
+        return v;
+    }
+    if (t.kind == RS_TOK_INT) return t.int_val;
+    if (cg_text_is(&t, "true")) return 1;
+    if (cg_text_is(&t, "false")) return 0;
+    if (t.kind == RS_TOK_ID) {
+        size_t val = 0;
+        int idx = -1;
+        if (active_const_param_value(t.text, t.text_len, &val, &idx))
+            return val;
+    }
+    c->failed = true;
+    return 0;
+}
+static uint64_t cg_parse_mul(ConstGenParser *c) {
+    uint64_t v = cg_parse_unary(c);
+    while (!c->failed && c->pos < c->count) {
+        if (cg_text_is(&c->toks[c->pos], "*")) { c->pos++; v *= cg_parse_unary(c); }
+        else if (cg_text_is(&c->toks[c->pos], "/")) {
+            c->pos++; uint64_t r = cg_parse_unary(c);
+            v = r ? v / r : 0;
+        } else if (cg_text_is(&c->toks[c->pos], "%")) {
+            c->pos++; uint64_t r = cg_parse_unary(c);
+            v = r ? v % r : 0;
+        } else break;
+    }
+    return v;
+}
+static uint64_t cg_parse_add(ConstGenParser *c) {
+    uint64_t v = cg_parse_mul(c);
+    while (!c->failed && c->pos < c->count) {
+        if (cg_text_is(&c->toks[c->pos], "+")) { c->pos++; v += cg_parse_mul(c); }
+        else if (cg_text_is(&c->toks[c->pos], "-")) { c->pos++; v -= cg_parse_mul(c); }
+        else break;
+    }
+    return v;
+}
+static uint64_t cg_parse_shift(ConstGenParser *c) {
+    uint64_t v = cg_parse_add(c);
+    while (!c->failed && c->pos < c->count) {
+        RsTokKind k = c->toks[c->pos].kind;
+        if (k == RS_TOK_SHL || cg_text_is(&c->toks[c->pos], "<<")) {
+            if (c->toks[c->pos].kind != RS_TOK_SHL) c->pos++;
+            else c->pos++;
+            uint64_t r = cg_parse_add(c);
+            v = r < 64 ? v << r : 0;
+        } else if (k == RS_TOK_SHR || cg_text_is(&c->toks[c->pos], ">>")) {
+            c->pos++;
+            uint64_t r = cg_parse_add(c);
+            v = r < 64 ? v >> r : 0;
+        } else break;
+    }
+    return v;
+}
+static uint64_t cg_parse_and(ConstGenParser *c) {
+    uint64_t v = cg_parse_shift(c);
+    while (!c->failed && c->pos < c->count &&
+           cg_text_is(&c->toks[c->pos], "&")) {
+        c->pos++;
+        v &= cg_parse_shift(c);
+    }
+    return v;
+}
+static uint64_t cg_parse_xor(ConstGenParser *c) {
+    uint64_t v = cg_parse_and(c);
+    while (!c->failed && c->pos < c->count &&
+           cg_text_is(&c->toks[c->pos], "^")) {
+        c->pos++;
+        v ^= cg_parse_and(c);
+    }
+    return v;
+}
+static uint64_t cg_parse_or(ConstGenParser *c) {
+    uint64_t v = cg_parse_xor(c);
+    while (!c->failed && c->pos < c->count &&
+           cg_text_is(&c->toks[c->pos], "|")) {
+        c->pos++;
+        v |= cg_parse_xor(c);
+    }
+    return v;
 }
 static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[8],
                                   int out_sids[8], size_t out_consts[8]) {
@@ -1127,7 +1346,28 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[8],
         s_last_arg_elem_types[count] = RS_TY_INFER;
         s_last_arg_elem_sids[count] = -1;
         if (out_consts) out_consts[count] = 0;
-        if (cur(p)->kind == RS_TOK_INT) {
+        if (cur(p)->kind == RS_TOK_LBRACE) {
+            ConstGenParser cg;
+            memset(&cg, 0, sizeof(cg));
+            advance(p);
+            int depth = 1;
+            while (cur(p)->kind != RS_TOK_EOF && depth > 0) {
+                RsTok t = *cur(p);
+                if (t.kind == RS_TOK_LBRACE) {
+                    depth++;
+                } else if (t.kind == RS_TOK_RBRACE) {
+                    depth--;
+                    if (depth == 0) { advance(p); break; }
+                }
+                if (cg.count < sizeof(cg.toks) / sizeof(cg.toks[0]))
+                    cg.toks[cg.count++] = t;
+                advance(p);
+            }
+            uint64_t cv = cg.failed ? 0 : cg_parse_or(&cg);
+            if (out_consts) out_consts[count] = (size_t)cv;
+            out_types[count] = RS_TY_USIZE;
+            out_sids[count] = -1;
+        } else if (cur(p)->kind == RS_TOK_INT) {
             if (out_consts) out_consts[count] = (size_t)cur(p)->int_val;
             out_types[count] = RS_TY_USIZE;
             advance(p);
@@ -1146,6 +1386,44 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[8],
                 if (out_consts) out_consts[count] = cval;
                 advance(p);
                 goto arg_done;
+            }
+            if (cur(p)->kind == RS_TOK_ID &&
+                rs_parse_type_name(cur(p)->text, cur(p)->text_len) == RS_TY_INFER) {
+                const char *csegs[1] = { cur(p)->text };
+                size_t clens[1] = { cur(p)->text_len };
+                RsMgResolved cres;
+                char cerr[192];
+                cerr[0] = '\0';
+                if (mg_lookup_path(s_parse_module_id, csegs, clens, 1,
+                                   &cres, cerr, sizeof(cerr)) > 0 &&
+                    cres.kind == RS_MG_ITEM_CONST) {
+                    int ccid = rs_find_const(p->mod, cres.mangled, cres.mlen);
+                    if (ccid < 0) {
+                        for (size_t ci = 0; ci < p->mod->const_count; ci++) {
+                            const RsConstDef *cd = &p->mod->consts[ci];
+                            if (rs_slice_eq(cd->name, cd->name_len,
+                                            cur(p)->text, cur(p)->text_len) ||
+                                (cd->name_len > cur(p)->text_len + 2 &&
+                                 memcmp(cd->name + cd->name_len - cur(p)->text_len,
+                                        cur(p)->text, cur(p)->text_len) == 0 &&
+                                 cd->name[cd->name_len - cur(p)->text_len - 2] == '_' &&
+                                 cd->name[cd->name_len - cur(p)->text_len - 1] == '_')) {
+                                ccid = (int)ci;
+                                break;
+                            }
+                        }
+                    }
+                    uint64_t ccv = 0;
+                    if (ccid >= 0 &&
+                        eval_const_usize_expr(p->mod, p->mod->consts[ccid].value,
+                                              &ccv, 0)) {
+                        out_types[count] = RS_TY_USIZE;
+                        out_sids[count] = -1;
+                        if (out_consts) out_consts[count] = (size_t)ccv;
+                        advance(p);
+                        goto arg_done;
+                    }
+                }
             }
             size_t alen = 0, ainner = 0;
             RsTypeKind ety = RS_TY_INFER;
@@ -2094,6 +2372,7 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
                                    args, arg_sids, arg_elem_types,
                                    arg_elem_sids, arg_arr_lens,
                                    arg_count, span, 0);
+                cur_tpl = &mod->structs[tpl_sid];
                 if (cur_tpl->fields[i].type == RS_TY_INFER) {
                     int pi = rs_type_param_sid_index(cur_tpl->fields[i].struct_id);
                     if (pi >= 0 && (size_t)pi < arg_count &&
@@ -2588,6 +2867,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                                      RsTypeKind *out_elem_type, int *out_elem_sid,
                                      size_t *out_arr_len,
                                      size_t *out_arr_inner_len) {
+    if (cur(p)) rs_lookup_line = cur(p)->span.line;
     if (out_struct_id) *out_struct_id = -1;
     if (out_elem_type) *out_elem_type = RS_TY_INFER;
     if (out_elem_sid) *out_elem_sid = -1;
@@ -2630,7 +2910,8 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
     }
     /* Fn/block-local type alias shadows outer types of the same
      * name within its block. */
-    if (cur(p)->kind == RS_TOK_ID && s_local_alias_base < s_type_alias_count &&
+    if (cur(p)->kind == RS_TOK_ID && s_local_alias_base != (size_t)-1 &&
+        s_local_alias_base < s_type_alias_count &&
         !(s_active_tps && rs_active_tp_index(cur(p)->text,
                                             cur(p)->text_len) >= 0)) {
         for (size_t ai = s_local_alias_base; ai < s_type_alias_count; ai++) {
@@ -3481,7 +3762,11 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         }
         if (match(p, RS_TOK_LBRACKET)) {
             int esid = -1;
-            RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);
+            RsTypeKind ety_elem = RS_TY_INFER;
+            int ety_esid = -1;
+            size_t ety_alen = 0, ety_ainner = 0;
+            RsTypeKind ety = parse_type_full_ex(p, &esid, &ety_elem, &ety_esid,
+                                                &ety_alen, &ety_ainner);
             if (match(p, RS_TOK_SEMI)) {
                 /* `&[T; N]` is a reference to an array, not a slice. */
                 size_t alen = 0;
@@ -3509,7 +3794,10 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
             expect(p, RS_TOK_RBRACKET);
             if (out_elem_type) *out_elem_type = ety;
             if (out_elem_sid) *out_elem_sid = esid;
-            int sl_id = rs_intern_slice(p->mod, ety, esid, is_mut_slice);
+            int sl_id = (ety == RS_TY_ARRAY)
+                ? rs_intern_slice_full(p->mod, ety, esid, is_mut_slice,
+                                       ety_elem, ety_esid, ety_alen, ety_ainner)
+                : rs_intern_slice(p->mod, ety, esid, is_mut_slice);
             if (out_struct_id) *out_struct_id = sl_id;
             return RS_TY_SLICE;
         }
@@ -3534,7 +3822,12 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                 sl_id = rs_intern_slice(p->mod, iety, iesid, is_mut_slice);
             } else if (isid >= 0 && (size_t)isid < p->mod->slice_count) {
                 const RsSliceDef *sl = &p->mod->slices[isid];
-                sl_id = rs_intern_slice(p->mod, sl->elem_type, sl->elem_struct_id, is_mut_slice);
+                sl_id = (sl->elem_type == RS_TY_ARRAY)
+                    ? rs_intern_slice_full(p->mod, sl->elem_type, sl->elem_struct_id,
+                                           is_mut_slice, sl->arr_elem_type,
+                                           sl->arr_elem_sid, sl->arr_len,
+                                           sl->arr_inner_len)
+                    : rs_intern_slice(p->mod, sl->elem_type, sl->elem_struct_id, is_mut_slice);
             }
             if (out_struct_id) *out_struct_id = sl_id;
             return RS_TY_SLICE;
@@ -3570,7 +3863,12 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         if (match(p, RS_TOK_RBRACKET)) {
             if (out_elem_type) *out_elem_type = ety;
             if (out_elem_sid) *out_elem_sid = esid;
-            if (out_struct_id) *out_struct_id = rs_intern_slice(p->mod, ety, esid, false);
+            int sl_id = (ety == RS_TY_ARRAY)
+                ? rs_intern_slice_full(p->mod, ety, esid, false,
+                                       inner_elem, inner_esid,
+                                       inner_arr_len, inner_inner_len)
+                : rs_intern_slice(p->mod, ety, esid, false);
+            if (out_struct_id) *out_struct_id = sl_id;
             return RS_TY_SLICE;
         }
         expect(p, RS_TOK_SEMI);
@@ -3791,6 +4089,15 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         }
     }
     bool is_self_type = false;
+    if (!s_impl_self_name && !s_in_trait_body && s_impl_header_self_ok &&
+        RS_STR_EQ(id.text, id.text_len, "Self")) {
+        if (match(p, RS_TOK_COLONCOLON)) {
+            if (cur(p)->kind == RS_TOK_ID) advance(p);
+            skip_angle_args_if_any(p);
+        }
+        if (out_struct_id) *out_struct_id = -1;
+        return RS_TY_INFER;
+    }
     if ((s_impl_self_name || s_in_trait_body) &&
         RS_STR_EQ(id.text, id.text_len, "Self")) {
         if (match(p, RS_TOK_COLONCOLON)) {
@@ -4191,6 +4498,14 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
             err[0] = '\0';
             rc = mg_lookup_path(s_parse_module_id, path.segs, path.lens,
                                 path.count, &res, err, sizeof(err));
+            if (rc > 0 && res.kind != RS_MG_ITEM_STRUCT &&
+                res.kind != RS_MG_ITEM_ENUM && res.kind != RS_MG_ITEM_ALIAS &&
+                res.kind != RS_MG_ITEM_TRAIT && res.kind != RS_MG_ITEM_BUILTIN &&
+                res.kind != RS_MG_ITEM_PRIMITIVE) {
+                rc = 0;
+                err[0] = '\0';
+                memset(&res, 0, sizeof(res));
+            }
         }
         if (rc < 0)
             cf_micro_diag_error_at(id.span.line, id.span.col, "%s",
@@ -4262,11 +4577,13 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                     (RS_STR_EQ(res.mangled, res.mlen, "Poll")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Bound")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Ordering")) ||
+                    (RS_STR_EQ(res.mangled, res.mlen, "ErrorKind")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "SeekFrom")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Box")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Vec")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "String")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "OsString")) ||
+                    (RS_STR_EQ(res.mangled, res.mlen, "Stdio")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "PathBuf")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "Utf8Error")) ||
                     (RS_STR_EQ(res.mangled, res.mlen, "FromUtf8Error")) ||
@@ -4602,6 +4919,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                         return prim_shadow;
                     }
                 }
+                if (s_predeclare_types_mode) return RS_TY_INFER;
                 cf_micro_diag_error_at(id.span.line, id.span.col,
                                        "'%s' is not a type", raw_path);
             }
@@ -4673,6 +4991,15 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         if (out_struct_id) *out_struct_id = -1;
         return RS_TY_INFER;
     }
+    if (!is_self_type && resolved_name &&
+        (RS_STR_EQ(resolved_name, resolved_len, "Path") ||
+         RS_STR_EQ(resolved_name, resolved_len, "OsStr"))) {
+        if (out_struct_id)
+            *out_struct_id = rs_intern_str_slice(p->mod, false);
+        if (out_elem_type) *out_elem_type = RS_TY_U8;
+        if (out_elem_sid) *out_elem_sid = -1;
+        return RS_TY_SLICE;
+    }
     if (!resolved_name && !is_self_type) {
         RsTypeKind prim = rs_parse_type_name(id.text, id.text_len);
         if (prim != RS_TY_INFER) return prim;
@@ -4687,6 +5014,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         resolved_len = id.text_len;
     }
     if (!resolved_name) {
+        if (s_predeclare_types_mode) return RS_TY_INFER;
         if (cf_safe_getenv("CF_RUST_TRACE")) {
             RsMgResolved dbg_res;
             char dbg_err[192] = "";
@@ -4715,6 +5043,12 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
             const char *inner = resolved_name + 1;
             size_t inner_len = resolved_len - 2;
             RsTypeKind elem = rs_parse_type_name(inner, inner_len);
+            if (elem == RS_TY_INFER) {
+                if (RS_STR_EQ(inner, inner_len, "tuple")) elem = RS_TY_TUPLE;
+                else if (RS_STR_EQ(inner, inner_len, "slice")) elem = RS_TY_SLICE;
+                else if (RS_STR_EQ(inner, inner_len, "array")) elem = RS_TY_ARRAY;
+                else if (RS_STR_EQ(inner, inner_len, "dyn")) elem = RS_TY_DYN;
+            }
             int esid = -1;
             if (elem == RS_TY_INFER) {
                 esid = rs_find_struct(p->mod, inner, inner_len);
@@ -5021,6 +5355,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                                    return aty;
                                }
                            }
+    if (s_predeclare_types_mode) return RS_TY_INFER;
     cf_micro_diag_error_at(id.span.line, id.span.col,
                            "unknown type '%s'", raw_path);
     if (out_struct_id) *out_struct_id = -1;
@@ -5849,6 +6184,7 @@ for (;;) {
     }
     RsFn fn;
     memset(&fn, 0, sizeof(fn));
+    fn.template_fidx = -1;
     char *mangled = (char *)rs_alloc(&p->mod->arena, 40);
     size_t mlen = (size_t)snprintf(mangled, 40, "_rs_closure_%zu", ++s_closure_seq);
     fn.name = mangled;
@@ -5970,10 +6306,20 @@ for (;;) {
     }
     (void)blk;
 }
+static size_t rs_strip_hyg_suffix(const char *s, size_t len) {
+    size_t p = len;
+    while (p > 0 && s[p - 1] >= '0' && s[p - 1] <= '9') p--;
+    if (p < len && p >= 2 && s[p - 1] == 'h' && s[p - 2] == '_') {
+        if (p >= 3 && s[p - 3] == '_') return p - 3;
+        return p - 2;
+    }
+    return len;
+}
 static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
                                      size_t tlen, RsSpan span) {
     advance(p); /* '{' */
-    RsFieldInit tmp[64];
+    RsFieldInit *tmp = NULL;
+    size_t tmp_cap = 0;
     size_t count = 0;
     RsExpr *update_base = NULL;
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
@@ -6003,9 +6349,12 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
             (void)match(p, RS_TOK_COMMA);
             break;
         }
-        if (count >= 64) {
-            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
-                                   "too many struct field initializers (max 64)");
+        if (count >= tmp_cap) {
+            size_t ncap = tmp_cap ? tmp_cap * 2 : 16;
+            RsFieldInit *grown = (RsFieldInit *)realloc(tmp, ncap * sizeof(*grown));
+            if (!grown) cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col, "out of memory");
+            tmp = grown;
+            tmp_cap = ncap;
         }
         bool field_is_mut = false;
         bool field_is_ref = false;
@@ -6024,6 +6373,8 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
         } else {
             fname = expect(p, RS_TOK_ID);
         }
+        size_t fname_len = cur(p)->kind == RS_TOK_INT ? fname.text_len :
+            rs_strip_hyg_suffix(fname.text, fname.text_len);
         RsExpr *fval = NULL;
         if (match(p, RS_TOK_COLON)) {
             if (match(p, RS_TOK_MUT)) field_is_mut = true;
@@ -6040,7 +6391,7 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
         }
         tmp[count++] = (RsFieldInit){
             .name = fname.text,
-            .name_len = fname.text_len,
+            .name_len = fname_len,
             .value = fval,
             .span = fname.span
         };
@@ -6049,7 +6400,7 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
     expect(p, RS_TOK_RBRACE);
     if (update_base && sid >= 0 && (size_t)sid < p->mod->struct_count) {
         const RsStructDef *sd = &p->mod->structs[sid];
-        for (size_t fi = 0; fi < sd->field_count && count < 64; fi++) {
+        for (size_t fi = 0; fi < sd->field_count; fi++) {
             const RsStructField *sf = &sd->fields[fi];
             bool found = false;
             for (size_t k = 0; k < count; k++) {
@@ -6074,6 +6425,13 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
                     fe->u.field.name_len = sf->name_len;
                     fe->struct_id = -1;
                 }
+                if (count >= tmp_cap) {
+                    size_t ncap = tmp_cap ? tmp_cap * 2 : 16;
+                    RsFieldInit *grown = (RsFieldInit *)realloc(tmp, ncap * sizeof(*grown));
+                    if (!grown) cf_micro_diag_error_at(span.line, span.col, "out of memory");
+                    tmp = grown;
+                    tmp_cap = ncap;
+                }
                 tmp[count++] = (RsFieldInit){
                     .name = sf->name,
                     .name_len = sf->name_len,
@@ -6095,22 +6453,20 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
             &p->mod->arena, count * sizeof(RsFieldInit));
         memcpy(e->u.struct_lit.fields, tmp, count * sizeof(RsFieldInit));
     }
+    free(tmp);
     return e;
 }
 static RsExpr *parse_tuple_struct_lit_body(RsParser *p, int sid,
                                             const char *tname, size_t tlen,
                                             RsSpan span) {
     expect(p, RS_TOK_LPAREN);
-    RsFieldInit tmp[64];
+    RsFieldInit *tmp = NULL;
+    size_t tmp_cap = 0;
     size_t count = 0;
     size_t written = 0;
     const RsStructDef *sd = (sid >= 0 && (size_t)sid < p->mod->struct_count)
                                 ? &p->mod->structs[sid] : NULL;
     while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
-        if (count >= 64) {
-            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
-                                   "too many tuple struct fields (max 64)");
-        }
         bool is_rest = s_parsing_pattern &&
                        cur(p)->kind == RS_TOK_DOTDOT;
         RsExpr *val = parse_expr(p);
@@ -6141,6 +6497,13 @@ static RsExpr *parse_tuple_struct_lit_body(RsParser *p, int sid,
              * consumes the marker without inventing a field. */
             count++;
         } else {
+            if (written >= tmp_cap) {
+                size_t ncap = tmp_cap ? tmp_cap * 2 : 16;
+                RsFieldInit *grown = (RsFieldInit *)realloc(tmp, ncap * sizeof(*grown));
+                if (!grown) cf_micro_diag_error_at(val->span.line, val->span.col, "out of memory");
+                tmp = grown;
+                tmp_cap = ncap;
+            }
             tmp[written++] = (RsFieldInit){
                 .name = fname,
                 .name_len = flen,
@@ -6165,6 +6528,7 @@ static RsExpr *parse_tuple_struct_lit_body(RsParser *p, int sid,
             &p->mod->arena, written * sizeof(RsFieldInit));
         memcpy(e->u.struct_lit.fields, tmp, written * sizeof(RsFieldInit));
     }
+    free(tmp);
     return e;
 }
 static bool parse_local_shadowed(const char *name, size_t len) {
@@ -6492,12 +6856,14 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         bool is_variant = mg_find_var_alias(s_parse_module_id, path->segs[0],
                                             path->lens[0]) != NULL;
         if (!is_variant) {
-            for (size_t ei9 = 0; ei9 < p->mod->enum_count && !is_variant; ei9++)
+            for (size_t ei9 = 0; ei9 < p->mod->enum_count && !is_variant; ei9++) {
+                if (!p->mod->enums[ei9].variants) continue;
                 for (size_t vi9 = 0; vi9 < p->mod->enums[ei9].variant_count; vi9++)
                     if (rs_slice_eq(p->mod->enums[ei9].variants[vi9].name, p->mod->enums[ei9].variants[vi9].name_len, path->segs[0], path->lens[0])) {
                         is_variant = true;
                         break;
                     }
+            }
         }
         for (int pass = 0; pass < 2 && (!std_struct || val_shadow) &&
              !is_variant; pass++)
@@ -6646,6 +7012,100 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
             break;
         }
     }
+    if (path->count >= 2 &&
+        (mg_text_eq(path->segs[path->count - 2], path->lens[path->count - 2], "OsStr") ||
+         mg_text_eq(path->segs[path->count - 2], path->lens[path->count - 2], "Path"))) {
+        RsExpr *pe = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+        pe->struct_id = -1;
+        pe->u.path.type_name = path->segs[path->count - 2];
+        pe->u.path.type_len = path->lens[path->count - 2];
+        pe->u.path.member = path->segs[path->count - 1];
+        pe->u.path.member_len = path->lens[path->count - 1];
+        if (cur(p)->kind == RS_TOK_LPAREN) {
+            advance(p);
+            pe->u.path.is_call = true;
+            parse_call_args_list(p, &pe->u.path.args);
+        }
+        return pe;
+    }
+    if (path->count == 4 &&
+        (mg_text_eq(path->segs[0], path->lens[0], "core") ||
+         mg_text_eq(path->segs[0], path->lens[0], "std")) &&
+        mg_text_eq(path->segs[1], path->lens[1], "mem") &&
+        (mg_text_eq(path->segs[2], path->lens[2], "MaybeUninit") ||
+         mg_text_eq(path->segs[2], path->lens[2], "ManuallyDrop"))) {
+        bool is_md = mg_text_eq(path->segs[2], path->lens[2], "ManuallyDrop");
+        const char *mth = path->segs[3];
+        size_t mthl = path->lens[3];
+        RsExprList margs;
+        memset(&margs, 0, sizeof(margs));
+        if (cur(p)->kind == RS_TOK_LPAREN) {
+            advance(p);
+            parse_call_args_list(p, &margs);
+        }
+        if (margs.count >= 1) {
+            if ((is_md && RS_STR_EQ(mth, mthl, "new")) ||
+                (!is_md && (RS_STR_EQ(mth, mthl, "new") ||
+                            RS_STR_EQ(mth, mthl, "assume_init") ||
+                            RS_STR_EQ(mth, mthl, "write"))))
+                return margs.items[0];
+            if (is_md && RS_STR_EQ(mth, mthl, "take")) {
+                RsExpr *d = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, span);
+                d->u.unary.op = RS_UN_DEREF;
+                d->u.unary.operand = margs.items[0];
+                d->struct_id = -1;
+                return d;
+            }
+        }
+        if (is_md && RS_STR_EQ(mth, mthl, "drop")) {
+            RsExpr *d = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+            d->type = RS_TY_VOID;
+            d->struct_id = -1;
+            return d;
+        }
+        RsExpr *d = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+        d->type = RS_TY_INFER;
+        d->struct_id = -1;
+        return d;
+    }
+    MgPath prim_norm;
+    if (path->count == 3 &&
+        (mg_text_eq(path->segs[0], path->lens[0], "core") ||
+         mg_text_eq(path->segs[0], path->lens[0], "std")) &&
+        rs_parse_type_name(path->segs[1], path->lens[1]) != RS_TY_INFER) {
+        memset(&prim_norm, 0, sizeof(prim_norm));
+        prim_norm.segs[0] = path->segs[1];
+        prim_norm.lens[0] = path->lens[1];
+        prim_norm.segs[1] = path->segs[2];
+        prim_norm.lens[1] = path->lens[2];
+        prim_norm.count = 2;
+        path = &prim_norm;
+    }
+    if (path->count == 3 && cur(p)->kind == RS_TOK_LPAREN &&
+        (mg_text_eq(path->segs[0], path->lens[0], "core") ||
+         mg_text_eq(path->segs[0], path->lens[0], "std")) &&
+        mg_text_eq(path->segs[1], path->lens[1], "cmp") &&
+        ((mg_text_eq(path->segs[2], path->lens[2], "min")) ||
+         (mg_text_eq(path->segs[2], path->lens[2], "max")))) {
+        bool is_min = mg_text_eq(path->segs[2], path->lens[2], "min");
+        advance(p);
+        RsExpr *a = NULL, *b = NULL;
+        if (cur(p)->kind != RS_TOK_RPAREN) {
+            a = parse_expr(p);
+            while (match(p, RS_TOK_COMMA)) {
+                if (cur(p)->kind == RS_TOK_RPAREN) break;
+                RsExpr *arg = parse_expr(p);
+                if (!b) b = arg;
+            }
+        }
+        expect(p, RS_TOK_RPAREN);
+        if (a && b)
+            return cp_cmp_minmax(p, span, a, b, is_min);
+        RsExpr *de = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+        de->type = RS_TY_INFER;
+        de->struct_id = -1;
+        return de;
+    }
     /* Bare `transmute(x)` via fn-local `use std::mem::transmute;`
      * (path already rewritten to [std, mem, transmute] above). */
     if (path->count == 3 && !s_parsing_pattern &&
@@ -6667,6 +7127,40 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         cast9->type = RS_TY_INFER;
         cast9->struct_id = -1;
         return cast9;
+    }
+    if (path->count >= 2 && s_local_alias_base != (size_t)-1 &&
+        s_local_alias_base < s_type_alias_count) {
+        for (size_t ai = s_local_alias_base; ai < s_type_alias_count; ai++) {
+            RsTypeAlias *al = &s_type_aliases[ai];
+            bool eq = (al->raw_name &&
+                       rs_slice_eq(al->raw_name, al->raw_len,
+                                   path->segs[0], path->lens[0])) ||
+                      (al->len == path->lens[0] &&
+                       memcmp(al->name, path->segs[0], path->lens[0]) == 0) ||
+                      (al->len > path->lens[0] &&
+                       memcmp(al->name + al->len - path->lens[0],
+                              path->segs[0], path->lens[0]) == 0 &&
+                       (al->name[al->len - path->lens[0] - 1] == '_' ||
+                        al->name[al->len - path->lens[0] - 1] == ':'));
+            if (!eq) continue;
+            if (al->type == RS_TY_STRUCT && al->struct_id >= 0 &&
+                (size_t)al->struct_id < p->mod->struct_count) {
+                path->segs[0] = p->mod->structs[al->struct_id].name;
+                path->lens[0] = p->mod->structs[al->struct_id].name_len;
+            } else if (al->type == RS_TY_ENUM && al->struct_id >= 0 &&
+                       (size_t)al->struct_id < p->mod->enum_count) {
+                path->segs[0] = p->mod->enums[al->struct_id].name;
+                path->lens[0] = p->mod->enums[al->struct_id].name_len;
+            } else if (!rs_type_is_unresolved(al->type) &&
+                       al->type != RS_TY_ARRAY && al->type != RS_TY_TUPLE) {
+                const char *tn = rs_type_name(al->type);
+                if (tn) {
+                    path->segs[0] = tn;
+                    path->lens[0] = strlen(tn);
+                }
+            }
+            break;
+        }
     }
     if (path->count == 2) {
         RsTypeKind pty0 = rs_parse_type_name(path->segs[0], path->lens[0]);
@@ -7165,6 +7659,21 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 return parse_tuple_struct_lit_body(p, stsid, stn, stl, span);
             return parse_struct_lit_body(p, stsid, stn, stl, span);
         }
+        if (s_parsing_pattern && cur(p)->kind == RS_TOK_LBRACE) {
+            RsExpr *lit = parse_struct_lit_body(p, -1, path->segs[0],
+                                                path->lens[0], span);
+            RsExpr *pe = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+            pe->struct_id = -1;
+            pe->u.path.type_name = path->segs[0];
+            pe->u.path.type_len = path->lens[0];
+            pe->u.path.member = path->segs[0];
+            pe->u.path.member_len = path->lens[0];
+            pe->u.path.is_struct_lit = true;
+            pe->u.path.fields = lit->u.struct_lit.fields;
+            pe->u.path.field_count = lit->u.struct_lit.field_count;
+            pe->type = RS_TY_ENUM;
+            return pe;
+        }
     }
     RsMgResolved full;
     char err[192];
@@ -7265,6 +7774,9 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         } else if (RS_STR_EQ(last, ll, "vars_os")) {
             env_synth = "__cf_env_vars_os";
             env_synth_len = 16;
+        } else if (RS_STR_EQ(last, ll, "split_paths")) {
+            env_synth = "__cf_env_split_paths";
+            env_synth_len = 20;
         }
         is_std_env_var = env_synth != NULL;
     }
@@ -7803,6 +8315,36 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                     return e;
                 }
             }
+            if (s_parsing_pattern && tkind == RS_TY_ENUM &&
+                cur(p)->kind == RS_TOK_LBRACE &&
+                !e->u.path.is_struct_lit) {
+                int esid = tsid;
+                if (esid < 0) {
+                    for (size_t ei = 0; ei < p->mod->enum_count; ei++) {
+                        const RsEnumDef *ed = &p->mod->enums[ei];
+                        if (ed->is_instance) continue;
+                        if (rs_slice_eq(ed->name, ed->name_len, tname, tlen)) {
+                            esid = (int)ei;
+                            break;
+                        }
+                    }
+                }
+                int psid2 = -1;
+                if (esid >= 0 && (size_t)esid < p->mod->enum_count) {
+                    int vid2 = rs_find_enum_variant(&p->mod->enums[esid],
+                                                   path->segs[path->count - 1],
+                                                   path->lens[path->count - 1]);
+                    if (vid2 >= 0)
+                        psid2 = p->mod->enums[esid].variants[vid2].payload_struct_id;
+                }
+                RsExpr *lit = parse_struct_lit_body(p, psid2, tname, tlen, span);
+                e->u.path.is_struct_lit = true;
+                e->u.path.fields = lit->u.struct_lit.fields;
+                e->u.path.field_count = lit->u.struct_lit.field_count;
+                e->type = RS_TY_ENUM;
+                e->struct_id = esid;
+                return e;
+            }
             if (e->u.path.is_call && tkind == RS_TY_STRUCT && tsid >= 0 &&
                 (size_t)tsid < p->mod->struct_count &&
                 p->mod->structs[tsid].type_param_count == 1 &&
@@ -7960,6 +8502,26 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 e->u.float_lit.suffix = pty;
                 return e;
             }
+        }
+        if (path->count >= 3 &&
+            (mg_text_eq(path->segs[0], path->lens[0], "core") ||
+             mg_text_eq(path->segs[0], path->lens[0], "std") ||
+             mg_text_eq(path->segs[0], path->lens[0], "alloc")) &&
+            mg_text_eq(path->segs[path->count - 2], path->lens[path->count - 2], "Entry") &&
+            (mg_text_eq(path->segs[path->count - 1], path->lens[path->count - 1], "Vacant") ||
+             mg_text_eq(path->segs[path->count - 1], path->lens[path->count - 1], "Occupied"))) {
+            RsExpr *pe = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+            pe->struct_id = -1;
+            pe->u.path.type_name = "hash_map::Entry";
+            pe->u.path.type_len = 15;
+            pe->u.path.member = path->segs[path->count - 1];
+            pe->u.path.member_len = path->lens[path->count - 1];
+            if (cur(p)->kind == RS_TOK_LPAREN) {
+                advance(p);
+                pe->u.path.is_call = true;
+                parse_call_args_list(p, &pe->u.path.args);
+            }
+            return pe;
         }
         if (cf_safe_getenv("CF_TRACE_SELF") && strstr(raw, "Self")) {
             fprintf(stderr, "TRACE unknown-self path=%s mod=%d self=%.*s trait=%.*s intrait=%d assocs=%zu\n",
@@ -8435,14 +8997,19 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
     size_t const_args[8] = {0};
     size_t ac = parse_type_arg_list(p, args, arg_sids, const_args);
     if (tkind == RS_TY_STRUCT) {
-        if (tsid < 0 || (size_t)tsid >= p->mod->struct_count ||
-            p->mod->structs[tsid].type_param_count == 0)
+        if (tsid < 0 || (size_t)tsid >= p->mod->struct_count)
+            cf_micro_diag_error_at(span.line, span.col,
+                                   "unknown struct '%s'", raw);
+        int sid = tsid;
+        if (ac > 0 && p->mod->structs[tsid].type_param_count == 0)
             cf_micro_diag_error_at(span.line, span.col,
                                    "'%s' is not a generic struct", raw);
-        int sid = instantiate_generic_struct(p->mod, tsid, args, arg_sids,
+        if (p->mod->structs[tsid].type_param_count > 0) {
+            sid = instantiate_generic_struct(p->mod, tsid, args, arg_sids,
                                              const_args, ac, span);
-        tname = p->mod->structs[sid].name;
-        tlen = p->mod->structs[sid].name_len;
+            tname = p->mod->structs[sid].name;
+            tlen = p->mod->structs[sid].name_len;
+        }
         if (cur(p)->kind == RS_TOK_LBRACE)
             return parse_struct_lit_body(p, sid, tname, tlen, span);
         if (cur(p)->kind == RS_TOK_LPAREN) {
@@ -8684,7 +9251,100 @@ static RsExpr *parse_format_macro_call(RsParser *p, RsTok tok, bool is_format) {
     expect(p, RS_TOK_RPAREN);
     return e;
 }
+static double rv_read_version(RsParser *p) {
+    char buf[64];
+    size_t n = 0;
+    buf[0] = '\0';
+    while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_COMMA &&
+           cur(p)->kind != RS_TOK_EOF) {
+        if (cur(p)->text && cur(p)->text_len) {
+            size_t take = cur(p)->text_len;
+            if (n + take >= sizeof(buf)) take = sizeof(buf) - n - 1;
+            memcpy(buf + n, cur(p)->text, take);
+            n += take;
+            buf[n] = '\0';
+        }
+        advance(p);
+    }
+    return strtod(buf, NULL);
+}
+static int rv_eval_pred(RsParser *p) {
+    if (cur(p)->kind != RS_TOK_ID) return 0;
+    char word[32];
+    size_t wl = cur(p)->text_len < sizeof(word) - 1 ? cur(p)->text_len
+                                                   : sizeof(word) - 1;
+    memcpy(word, cur(p)->text, wl);
+    word[wl] = '\0';
+    advance(p);
+    if (!strcmp(word, "stable")) return 1;
+    if (!strcmp(word, "nightly") || !strcmp(word, "unstable")) return 0;
+    if (!strcmp(word, "all") || !strcmp(word, "any")) {
+        bool is_all = word[0] == 'a' && word[1] == 'l';
+        expect(p, RS_TOK_LPAREN);
+        int result = is_all ? 1 : 0;
+        while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
+            int v = rv_eval_pred(p);
+            if (is_all) result = result && v;
+            else result = result || v;
+            if (!match(p, RS_TOK_COMMA)) break;
+        }
+        expect(p, RS_TOK_RPAREN);
+        return result;
+    }
+    if (!strcmp(word, "not")) {
+        expect(p, RS_TOK_LPAREN);
+        int v = rv_eval_pred(p);
+        expect(p, RS_TOK_RPAREN);
+        return !v;
+    }
+    if (!strcmp(word, "since") || !strcmp(word, "before")) {
+        expect(p, RS_TOK_LPAREN);
+        double ver = rv_read_version(p);
+        expect(p, RS_TOK_RPAREN);
+        double curver = 1.96 + 1e-9;
+        if (!strcmp(word, "since")) return curver >= ver;
+        return curver < ver;
+    }
+    return 0;
+}
+
+static void skip_disabled_comma_item(RsParser *p, RsTokKind close) {
+    int depth = 0;
+    while (cur(p)->kind != RS_TOK_EOF) {
+        RsTokKind k = cur(p)->kind;
+        if (depth == 0 && (k == RS_TOK_COMMA || k == close)) return;
+        if (k == RS_TOK_LPAREN || k == RS_TOK_LBRACKET || k == RS_TOK_LBRACE)
+            depth++;
+        else if ((k == RS_TOK_RPAREN || k == RS_TOK_RBRACKET ||
+                  k == RS_TOK_RBRACE) && depth > 0)
+            depth--;
+        advance(p);
+    }
+}
+static void parse_vec_list_elems(RsParser *p, RsExpr *ve, RsTokKind close) {
+    bool first = true;
+    while (cur(p)->kind != close && cur(p)->kind != RS_TOK_EOF) {
+        int en = 1;
+        (void)parse_attrs(p, &en);
+        if (cur(p)->kind == close) break;
+        if (!en) {
+            skip_disabled_comma_item(p, close);
+        } else {
+            RsExpr *el = parse_expr(p);
+            if (first && match(p, RS_TOK_SEMI)) {
+                ve->u.vec_lit.is_repeat = true;
+                ve->u.vec_lit.repeat_val = el;
+                ve->u.vec_lit.repeat_count = parse_expr(p);
+                break;
+            }
+            rs_expr_list_push(&p->mod->arena, &ve->u.vec_lit.elems, el);
+        }
+        first = false;
+        if (!match(p, RS_TOK_COMMA)) break;
+    }
+}
 static RsExpr *parse_primary(RsParser *p) {
+    if (cur(p)) rs_lookup_line = cur(p)->span.line;
     if (cur(p)->kind == RS_TOK_SHL) split_shl_to_lt(p);
     RsTok tok = *cur(p);
     if (s_parsing_pattern && tok.kind == RS_TOK_MINUS) {
@@ -9152,6 +9812,7 @@ static RsExpr *parse_primary(RsParser *p) {
         }
         RsFn fn;
         memset(&fn, 0, sizeof(fn));
+        fn.template_fidx = -1;
         char *mangled = (char *)rs_alloc(&p->mod->arena, 40);
         size_t mlen = (size_t)snprintf(mangled, 40, "_rs_closure_%zu", ++s_closure_seq);
         fn.name = mangled;
@@ -9303,12 +9964,39 @@ static RsExpr *parse_primary(RsParser *p) {
     }
     if (tok.kind == RS_TOK_LABEL) {
         advance(p);
-        if (match(p, RS_TOK_COLON) && cur(p)->kind == RS_TOK_LBRACE) {
+        expect(p, RS_TOK_COLON);
+        if (cur(p)->kind == RS_TOK_LBRACE) {
             RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
             blk->type = RS_TY_INFER;
             blk->label = tok.text;
             blk->label_len = tok.text_len;
             parse_block(p, &blk->u.if_expr.then_blk);
+            return blk;
+        }
+        if (match(p, RS_TOK_LOOP)) {
+            char *tmp = (char *)rs_alloc(&p->mod->arena, 32);
+            size_t tmplen = (size_t)snprintf(tmp, 32, "_rs_le_%zu", ++s_closure_seq);
+            RsBlock body;
+            parse_block(p, &body);
+            rewrite_loop_breaks(&p->mod->arena, &body, tmp, tmplen);
+            RsStmt *init = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+            init->u.let_s.name = tmp;
+            init->u.let_s.name_len = tmplen;
+            init->u.let_s.type = RS_TY_INFER;
+            init->u.let_s.struct_id = -1;
+            RsExpr *zero = rs_new_expr(&p->mod->arena, RS_EXPR_INT, tok.span);
+            zero->type = RS_TY_I64;
+            zero->u.int_lit.val = 0;
+            init->u.let_s.init = zero;
+            RsStmt *ls = rs_new_stmt(&p->mod->arena, RS_STMT_LOOP, tok.span);
+            ls->u.loop_s.body = body;
+            ls->label = tok.text;
+            ls->label_len = tok.text_len;
+            RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
+            blk->type = RS_TY_INFER;
+            rs_block_push(&p->mod->arena, &blk->u.if_expr.then_blk, init);
+            rs_block_push(&p->mod->arena, &blk->u.if_expr.then_blk, ls);
+            blk->u.if_expr.then_blk.tail = cp_var_expr(&p->mod->arena, tmp, tok.span);
             return blk;
         }
         cf_micro_diag_error_at(tok.span.line, tok.span.col,
@@ -9449,6 +10137,9 @@ static RsExpr *parse_primary(RsParser *p) {
         return e;
     }
     if (tok.kind == RS_TOK_MATCH) {
+        if (getenv("CF_RUST_DEBUG_PARSE"))
+            fprintf(stderr, "DBG match start mod=%d line=%d col=%d\n",
+                    s_parse_module_id, tok.span.line, tok.span.col);
         advance(p);
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_MATCH, tok.span);
         {
@@ -9461,8 +10152,52 @@ static RsExpr *parse_primary(RsParser *p) {
         RsMatchArm tmp_arms[64];
         size_t arm_count = 0;
         while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+            if (getenv("CF_RUST_DEBUG_PARSE"))
+                fprintf(stderr, "DBG arm mod=%d line=%d col=%d kind=%d\n",
+                        s_parse_module_id, cur(p)->span.line, cur(p)->span.col,
+                        cur(p)->kind);
             int arm_enabled = 1;
             (void)parse_attrs(p, &arm_enabled);
+            if (!arm_enabled) {
+                int pd = 0, bd = 0, cd = 0;
+                while (cur(p)->kind != RS_TOK_EOF) {
+                    RsTokKind k = cur(p)->kind;
+                    if (pd == 0 && bd == 0 && cd == 0 &&
+                        k == RS_TOK_FATARROW) {
+                        advance(p);
+                        break;
+                    }
+                    if (k == RS_TOK_LPAREN) pd++;
+                    else if (k == RS_TOK_RPAREN && pd > 0) pd--;
+                    else if (k == RS_TOK_LBRACKET) bd++;
+                    else if (k == RS_TOK_RBRACKET && bd > 0) bd--;
+                    else if (k == RS_TOK_LBRACE) cd++;
+                    else if (k == RS_TOK_RBRACE && cd > 0) cd--;
+                    else if (k == RS_TOK_COMMA && pd == 0 && bd == 0 && cd == 0)
+                        break;
+                    advance(p);
+                }
+                if (cur(p)->kind == RS_TOK_LBRACE) {
+                    skip_parser_braces(p);
+                } else {
+                    pd = bd = cd = 0;
+                    while (cur(p)->kind != RS_TOK_EOF) {
+                        RsTokKind k = cur(p)->kind;
+                        if (pd == 0 && bd == 0 && cd == 0 &&
+                            (k == RS_TOK_COMMA || k == RS_TOK_RBRACE))
+                            break;
+                        if (k == RS_TOK_LPAREN) pd++;
+                        else if (k == RS_TOK_RPAREN && pd > 0) pd--;
+                        else if (k == RS_TOK_LBRACKET) bd++;
+                        else if (k == RS_TOK_RBRACKET && bd > 0) bd--;
+                        else if (k == RS_TOK_LBRACE) cd++;
+                        else if (k == RS_TOK_RBRACE && cd > 0) cd--;
+                        advance(p);
+                    }
+                }
+                (void)match(p, RS_TOK_COMMA);
+                continue;
+            }
             if (arm_count >= 64) {
                 cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                        "too many match arms (max 64)");
@@ -9638,11 +10373,19 @@ static RsExpr *parse_primary(RsParser *p) {
                     } else if (match(p, RS_TOK_DOTDOTEQ)) {
                         pat.is_range = true;
                         pat.range_inclusive = true;
-                        pat.hi = parse_primary(p);
+                        if (cur(p)->kind != RS_TOK_FATARROW &&
+                            cur(p)->kind != RS_TOK_PIPE &&
+                            cur(p)->kind != RS_TOK_COMMA &&
+                            cur(p)->kind != RS_TOK_IF)
+                            pat.hi = parse_primary(p);
                     } else if (match(p, RS_TOK_DOTDOT)) {
                         pat.is_range = true;
                         pat.range_inclusive = false;
-                        pat.hi = parse_primary(p);
+                        if (cur(p)->kind != RS_TOK_FATARROW &&
+                            cur(p)->kind != RS_TOK_PIPE &&
+                            cur(p)->kind != RS_TOK_COMMA &&
+                            cur(p)->kind != RS_TOK_IF)
+                            pat.hi = parse_primary(p);
                     }
                     if (pat.lo) {
                         if (leading_ref) pat.lo->binding_ref = true;
@@ -9690,11 +10433,23 @@ static RsExpr *parse_primary(RsParser *p) {
             if (match(p, RS_TOK_IF)) {
                 guard = parse_expr(p);
             }
+            if (getenv("CF_RUST_DEBUG_PARSE"))
+                fprintf(stderr, "DBG pre-fatarrow mod=%d line=%d col=%d kind=%d\n",
+                        s_parse_module_id, cur(p)->span.line, cur(p)->span.col, cur(p)->kind);
             expect(p, RS_TOK_FATARROW);
+            if (getenv("CF_RUST_DEBUG_PARSE"))
+                fprintf(stderr, "DBG pre-body mod=%d line=%d col=%d kind=%d\n",
+                        s_parse_module_id, cur(p)->span.line, cur(p)->span.col, cur(p)->kind);
+            bool body_was_block = cur(p)->kind == RS_TOK_LBRACE ||
+                                  cur(p)->kind == RS_TOK_IF ||
+                                  cur(p)->kind == RS_TOK_MATCH;
 bool saved_nobb = s_no_binary_after_block;
             s_no_binary_after_block = true;
                         RsExpr *body = parse_expr(p);
             s_no_binary_after_block = saved_nobb;
+            if (getenv("CF_RUST_DEBUG_PARSE"))
+                fprintf(stderr, "DBG post-body mod=%d line=%d col=%d kind=%d\n",
+                        s_parse_module_id, cur(p)->span.line, cur(p)->span.col, cur(p)->kind);
             s_parse_local_count = saved_arm_locals;
             RsMatchArm arm;
             memset(&arm, 0, sizeof(arm));
@@ -9705,7 +10460,9 @@ bool saved_nobb = s_no_binary_after_block;
             arm.guard = guard;
             arm.body = body;
             if (arm_enabled) tmp_arms[arm_count++] = arm;
-            if (!match(p, RS_TOK_COMMA) && body->kind != RS_EXPR_IF) break;
+            if (!match(p, RS_TOK_COMMA) && !body_was_block &&
+                cur(p)->kind != RS_TOK_RBRACE)
+                break;
         }
         expect(p, RS_TOK_RBRACE);
         e->u.match_expr.arm_count = arm_count;
@@ -9821,54 +10578,47 @@ bool saved_nobb = s_no_binary_after_block;
     }
     if (tok.kind == RS_TOK_IF) {
         advance(p);
-        if (match(p, RS_TOK_LET)) {
-            RsExpr *pat_expr = parse_pattern_expr_ext(p);
-            expect(p, RS_TOK_EQ);
-            RsExpr *subj_expr;
-            {
-                bool saved_nsl = s_no_struct_lit;
-                s_no_struct_lit = true;
-                subj_expr = parse_expr(p);
-                s_no_struct_lit = saved_nsl;
-            }
-            size_t saved_pat_locals = s_parse_local_count;
-            parse_push_pattern_locals(p, pat_expr, subj_expr);
-            RsBlock then_blk;
-            parse_block(p, &then_blk);
-            s_parse_local_count = saved_pat_locals;
-            RsBlock else_blk;
-            memset(&else_blk, 0, sizeof(else_blk));
-            bool has_else = false;
-            if (match(p, RS_TOK_ELSE)) {
-                has_else = true;
-                if (cur(p)->kind == RS_TOK_IF) {
-                    RsExpr *nested = parse_primary(p);
-                    else_blk.tail = nested;
-                } else {
-                    parse_block(p, &else_blk);
-                }
-            }
-            return make_if_let_match(p, pat_expr, subj_expr, then_blk,
-                                     else_blk, has_else, tok.span);
-        }
-        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_IF, tok.span);
+        RsCondTerm terms[16];
+        size_t saved_locals = 0;
+        size_t nterms;
         {
             bool saved_nsl = s_no_struct_lit;
             s_no_struct_lit = true;
-        e->u.if_expr.cond = parse_expr(p);
+            nterms = parse_cond_terms(p, terms, &saved_locals);
             s_no_struct_lit = saved_nsl;
         }
-        parse_block(p, &e->u.if_expr.then_blk);
+        if (nterms == 1 && !terms[0].is_let) {
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_IF, tok.span);
+            e->u.if_expr.cond = terms[0].expr;
+            parse_block(p, &e->u.if_expr.then_blk);
+            if (match(p, RS_TOK_ELSE)) {
+                e->u.if_expr.has_else = true;
+                if (cur(p)->kind == RS_TOK_IF) {
+                    RsExpr *nested = parse_primary(p);
+                    e->u.if_expr.else_blk.tail = nested;
+                } else {
+                    parse_block(p, &e->u.if_expr.else_blk);
+                }
+            }
+            return e;
+        }
+        RsBlock then_blk;
+        parse_block(p, &then_blk);
+        s_parse_local_count = saved_locals;
+        RsBlock else_blk;
+        memset(&else_blk, 0, sizeof(else_blk));
+        bool has_else = false;
         if (match(p, RS_TOK_ELSE)) {
-            e->u.if_expr.has_else = true;
+            has_else = true;
             if (cur(p)->kind == RS_TOK_IF) {
                 RsExpr *nested = parse_primary(p);
-                e->u.if_expr.else_blk.tail = nested;
+                else_blk.tail = nested;
             } else {
-                parse_block(p, &e->u.if_expr.else_blk);
+                parse_block(p, &else_blk);
             }
         }
-        return e;
+        return build_cond_chain(p, terms, nterms, then_blk, else_blk,
+                                has_else, tok.span);
     }
     if (tok.kind == RS_TOK_ID) {
         advance(p);
@@ -9916,6 +10666,17 @@ bool saved_nobb = s_no_binary_after_block;
                     if (cur(p)->kind == RS_TOK_ID) advance(p);
                 }
                 expect(p, RS_TOK_BANG);
+                if (seg_count == 2 &&
+                    RS_STR_EQ(segs[0], seg_lens[0], "rustversion") &&
+                    RS_STR_EQ(last_seg, last_len, "cfg")) {
+                    expect(p, RS_TOK_LPAREN);
+                    int rv = rv_eval_pred(p);
+                    expect(p, RS_TOK_RPAREN);
+                    RsExpr *be = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
+                    be->type = RS_TY_BOOL;
+                    be->u.bool_val = rv;
+                    return be;
+                }
                 if (RS_STR_EQ(last_seg, last_len, "cfg")) {
                     RsCfgEval eval = {.lex = &p->lex};
                     bool value = false;
@@ -9930,8 +10691,7 @@ bool saved_nobb = s_no_binary_after_block;
                     return be;
                 }
                 if (RS_STR_EQ(last_seg, last_len, "format_args"))
-                    cf_micro_diag_error_at(tok.span.line, tok.span.col,
-                        "format_args! requires core::fmt::Arguments construction, which is not supported");
+                    return parse_format_macro_call(p, tok, true);
                 if ((RS_STR_EQ(last_seg, last_len, "panic")) ||
                     (RS_STR_EQ(last_seg, last_len, "todo")) ||
                     (RS_STR_EQ(last_seg, last_len, "unimplemented"))) {
@@ -9961,21 +10721,7 @@ bool saved_nobb = s_no_binary_after_block;
                     RsExpr *ve = rs_new_expr(&p->mod->arena, RS_EXPR_VEC_LIT, tok.span);
                     ve->type = RS_TY_STRUCT;
                     ve->struct_id = -1;
-                    if (cur(p)->kind != close) {
-                        RsExpr *first = parse_expr(p);
-                        if (match(p, RS_TOK_SEMI)) {
-                            ve->u.vec_lit.is_repeat = true;
-                            ve->u.vec_lit.repeat_val = first;
-                            ve->u.vec_lit.repeat_count = parse_expr(p);
-                        } else {
-                            rs_expr_list_push(&p->mod->arena, &ve->u.vec_lit.elems, first);
-                            while (match(p, RS_TOK_COMMA)) {
-                                if (cur(p)->kind == close) break;
-                                rs_expr_list_push(&p->mod->arena, &ve->u.vec_lit.elems,
-                                                  parse_expr(p));
-                            }
-                        }
-                    }
+                    parse_vec_list_elems(p, ve, close);
                     if (close == RS_TOK_RBRACKET) expect(p, RS_TOK_RBRACKET);
                     else expect(p, RS_TOK_RPAREN);
                     return ve;
@@ -10261,7 +11007,10 @@ bool saved_nobb = s_no_binary_after_block;
                 key[key_tok.text_len] = '\0';
             }
             if (key[0]) rs_env_dep_record(key);
-            const char *env_val = key[0] ? cf_safe_getenv(key) : NULL;
+            const char *env_val = NULL;
+            if (!(key[0] && mg_env_lookup_module(s_parse_module_id, key,
+                                                 strlen(key), &env_val)))
+                env_val = key[0] ? cf_safe_getenv(key) : NULL;
             if (!env_val) {
                 cf_micro_diag_error_at(key_tok.span.line, key_tok.span.col,
                                        "environment variable '%s' is not defined",
@@ -10358,7 +11107,10 @@ bool saved_nobb = s_no_binary_after_block;
                 key[key_tok.text_len] = '\0';
             }
             if (key[0]) rs_env_dep_record(key);
-            const char *env_val = key[0] ? cf_safe_getenv(key) : NULL;
+            const char *env_val = NULL;
+            if (!(key[0] && mg_env_lookup_module(s_parse_module_id, key,
+                                                 strlen(key), &env_val)))
+                env_val = key[0] ? cf_safe_getenv(key) : NULL;
             RsExpr *oe = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, tok.span);
             oe->struct_id = -1;
             oe->u.path.type_name = "Option";
@@ -10657,21 +11409,7 @@ bool saved_nobb = s_no_binary_after_block;
             RsExpr *ve = rs_new_expr(&p->mod->arena, RS_EXPR_VEC_LIT, tok.span);
             ve->type = RS_TY_STRUCT;
             ve->struct_id = -1;
-            if (cur(p)->kind != close) {
-                RsExpr *first = parse_expr(p);
-                if (match(p, RS_TOK_SEMI)) {
-                    ve->u.vec_lit.is_repeat = true;
-                    ve->u.vec_lit.repeat_val = first;
-                    ve->u.vec_lit.repeat_count = parse_expr(p);
-                } else {
-                    rs_expr_list_push(&p->mod->arena, &ve->u.vec_lit.elems, first);
-                    while (match(p, RS_TOK_COMMA)) {
-                        if (cur(p)->kind == close) break;
-                        rs_expr_list_push(&p->mod->arena, &ve->u.vec_lit.elems,
-                                          parse_expr(p));
-                    }
-                }
-            }
+            parse_vec_list_elems(p, ve, close);
             if (close == RS_TOK_RBRACKET) expect(p, RS_TOK_RBRACKET);
             else expect(p, RS_TOK_RPAREN);
             return ve;
@@ -10698,8 +11436,8 @@ bool saved_nobb = s_no_binary_after_block;
             return be;
         }
         if (cur(p)->kind == RS_TOK_BANG && RS_STR_EQ(tok.text, tok.text_len, "format_args")) {
-            cf_micro_diag_error_at(tok.span.line, tok.span.col,
-                "format_args! requires core::fmt::Arguments construction, which is not supported");
+            advance(p);
+            return parse_format_macro_call(p, tok, true);
         }
         if (cur(p)->kind == RS_TOK_BANG) {
             RS_SHIM(RS_SHIM_PARSER_UNKNOWN_MACRO_DROP, tok.span);
@@ -10799,8 +11537,7 @@ static RsExpr *range_contains(RsParser *p, RsExpr *range, RsExpr *needle) {
     return scope;
 }
 
-static RsExpr *parse_postfix(RsParser *p) {
-    RsExpr *e = parse_primary(p);
+static RsExpr *parse_postfix_tail(RsParser *p, RsExpr *e) {
     for (;;) {
         if (cur(p)->kind == RS_TOK_LPAREN &&
             e->kind != RS_EXPR_IF && e->kind != RS_EXPR_MATCH &&
@@ -10830,12 +11567,13 @@ static RsExpr *parse_postfix(RsParser *p) {
             RsTok fname = expect(p, RS_TOK_ID);
             RsTypeKind mtargs[8];
             int msids[8];
+            size_t mconsts[8] = {0};
             size_t mtac = 0;
             if (cur(p)->kind == RS_TOK_COLONCOLON) {
                 advance(p);
                 split_shl_to_lt(p);
                 if (cur(p)->kind == RS_TOK_LT)
-                    mtac = parse_type_arg_list(p, mtargs, msids, NULL);
+                    mtac = parse_type_arg_list(p, mtargs, msids, mconsts);
             }
             if (RS_STR_EQ(fname.text, fname.text_len, "await") &&
                 cur(p)->kind != RS_TOK_LPAREN) {
@@ -10856,6 +11594,7 @@ static RsExpr *parse_postfix(RsParser *p) {
                 for (size_t mi = 0; mi < mtac && mi < 8; mi++) {
                     mc->explicit_types[mi] = mtargs[mi];
                     mc->explicit_sids[mi] = msids[mi];
+                    mc->explicit_consts[mi] = mconsts[mi];
                 }
                 parse_call_args_list(p, &mc->u.method_call.args);
                 if (RS_STR_EQ(fname.text, fname.text_len, "write_fmt") &&
@@ -10943,6 +11682,9 @@ static RsExpr *parse_postfix(RsParser *p) {
         }
     }
     return e;
+}
+static RsExpr *parse_postfix(RsParser *p) {
+    return parse_postfix_tail(p, parse_primary(p));
 }
 static RsExpr *parse_unary_base(RsParser *p) {
     split_andand_to_amp(p);
@@ -11039,6 +11781,11 @@ static RsExpr *parse_bin(RsParser *p, int min_prec) {
         if (s_no_pipe_binary && cur(p)->kind == RS_TOK_PIPE) break;
         if (s_no_binary_after_block &&
             (lhs->kind == RS_EXPR_IF || lhs->kind == RS_EXPR_MATCH)) break;
+        if (s_stop_before_let_and && cur(p)->kind == RS_TOK_ANDAND) {
+            RsLexer lx = p->lex;
+            rs_lex_next(&lx);
+            if (lx.cur.kind == RS_TOK_LET) break;
+        }
         RsBinaryOp op;
         int prec = bin_prec(cur(p)->kind, &op);
         if (prec < 0 || prec < min_prec) break;
@@ -11314,6 +12061,63 @@ static RsExpr *make_if_let_match(RsParser *p, RsExpr *pat_expr, RsExpr *subject,
     };
     return me;
 }
+static size_t parse_cond_terms(RsParser *p, RsCondTerm terms[16],
+                               size_t *saved_locals) {
+    size_t n = 0;
+    *saved_locals = s_parse_local_count;
+    for (;;) {
+        if (n >= 16) {
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "too many condition terms (max 16)");
+        }
+        RsCondTerm term;
+        memset(&term, 0, sizeof(term));
+        if (match(p, RS_TOK_LET)) {
+            term.is_let = true;
+            term.pat = parse_pattern_expr_ext(p);
+            expect(p, RS_TOK_EQ);
+            term.expr = parse_range_after_lhs(p, parse_bin(p, 3));
+            parse_push_pattern_locals(p, term.pat, term.expr);
+        } else {
+            bool saved_stop = s_stop_before_let_and;
+            s_stop_before_let_and = true;
+            term.expr = parse_expr(p);
+            s_stop_before_let_and = saved_stop;
+        }
+        terms[n++] = term;
+        if (!match(p, RS_TOK_ANDAND)) break;
+    }
+    return n;
+}
+
+static RsExpr *build_cond_chain(RsParser *p, const RsCondTerm *terms,
+                                size_t nterms, RsBlock then_blk,
+                                RsBlock else_blk, bool has_else, RsSpan span) {
+    RsExpr *cur = make_block_expr(&p->mod->arena, then_blk, span);
+    for (size_t i = nterms; i > 0; i--) {
+        const RsCondTerm *t = &terms[i - 1];
+        if (t->is_let) {
+            RsBlock tb;
+            memset(&tb, 0, sizeof(tb));
+            tb.tail = cur;
+            RsBlock eb = else_blk;
+            if (!has_else) memset(&eb, 0, sizeof(eb));
+            cur = make_if_let_match(p, t->pat, t->expr, tb, eb, true, span);
+        } else {
+            RsExpr *ife = rs_new_expr(&p->mod->arena, RS_EXPR_IF, span);
+            ife->type = RS_TY_INFER;
+            ife->u.if_expr.cond = t->expr;
+            ife->u.if_expr.then_blk.tail = cur;
+            ife->u.if_expr.has_else = true;
+            RsBlock eb = else_blk;
+            if (!has_else) memset(&eb, 0, sizeof(eb));
+            ife->u.if_expr.else_blk = eb;
+            cur = ife;
+        }
+    }
+    return cur;
+}
+
 static void collect_pattern_bindings_rec(const RsExpr *e, const char **names,
                                          size_t *lens, bool *muts, bool bind_mut,
                                          size_t *count) {
@@ -11570,6 +12374,28 @@ static void skip_parser_until_semi(RsParser *p) {
     cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                            "unterminated statement");
 }
+static void skip_disabled_stmt_expr(RsParser *p) {
+    int paren = 0, bracket = 0;
+    while (cur(p)->kind != RS_TOK_EOF) {
+        RsTokKind k = cur(p)->kind;
+        if (paren == 0 && bracket == 0) {
+            if (k == RS_TOK_SEMI) {
+                advance(p);
+                return;
+            }
+            if (k == RS_TOK_RBRACE) return;
+            if (k == RS_TOK_LBRACE) {
+                skip_parser_braces(p);
+                continue;
+            }
+        }
+        if (k == RS_TOK_LPAREN) paren++;
+        else if (k == RS_TOK_RPAREN && paren > 0) paren--;
+        else if (k == RS_TOK_LBRACKET) bracket++;
+        else if (k == RS_TOK_RBRACKET && bracket > 0) bracket--;
+        advance(p);
+    }
+}
 static void skip_parser_if_stmt(RsParser *p);
 static void skip_parser_condition_block(RsParser *p) {
     while (cur(p)->kind != RS_TOK_EOF && cur(p)->kind != RS_TOK_LBRACE) {
@@ -11641,12 +12467,32 @@ static void skip_disabled_top_item(RsParser *p) {
     }
     if (kind == RS_TOK_CONST) {
         advance(p);
-        if (cur(p)->kind == RS_TOK_FN) {
-            advance(p);
-            skip_parser_item_tail(p);
-        } else {
-            skip_parser_until_semi(p);
+        for (;;) {
+            if (cur(p)->kind == RS_TOK_FN ||
+                cur(p)->kind == RS_TOK_TRAIT ||
+                cur(p)->kind == RS_TOK_IMPL) {
+                advance(p);
+                skip_parser_item_tail(p);
+                return;
+            }
+            if (cur(p)->kind == RS_TOK_ID &&
+                ((cur(p)->text_len == 6 &&
+                  memcmp(cur(p)->text, "unsafe", 6) == 0) ||
+                 (cur(p)->text_len == 5 &&
+                  memcmp(cur(p)->text, "async", 5) == 0))) {
+                advance(p);
+                continue;
+            }
+            if (cur(p)->kind == RS_TOK_ID &&
+                cur(p)->text_len == 6 &&
+                memcmp(cur(p)->text, "extern", 6) == 0) {
+                advance(p);
+                if (cur(p)->kind == RS_TOK_STR) advance(p);
+                continue;
+            }
+            break;
         }
+        skip_parser_until_semi(p);
         return;
     }
     if (kind == RS_TOK_ID &&
@@ -11721,8 +12567,16 @@ static void skip_disabled_statement(RsParser *p) {
     if (kind == RS_TOK_CONST) {
         RsLexer clx = p->lex;
         rs_lex_next(&clx);
-        if (clx.cur.kind == RS_TOK_FN ||
-            (clx.cur.kind == RS_TOK_ID && RS_STR_EQ(clx.cur.text, clx.cur.text_len, "unsafe"))) {
+        while (clx.cur.kind == RS_TOK_ID &&
+               ((RS_STR_EQ(clx.cur.text, clx.cur.text_len, "unsafe")) ||
+                (RS_STR_EQ(clx.cur.text, clx.cur.text_len, "async")) ||
+                (RS_STR_EQ(clx.cur.text, clx.cur.text_len, "extern")))) {
+            int was_extern = RS_STR_EQ(clx.cur.text, clx.cur.text_len, "extern");
+            rs_lex_next(&clx);
+            if (was_extern && clx.cur.kind == RS_TOK_STR) rs_lex_next(&clx);
+        }
+        if (clx.cur.kind == RS_TOK_FN || clx.cur.kind == RS_TOK_TRAIT ||
+            clx.cur.kind == RS_TOK_IMPL) {
             skip_disabled_top_item(p);
             return;
         }
@@ -11751,7 +12605,7 @@ static void skip_disabled_statement(RsParser *p) {
         if (cur(p)->kind == RS_TOK_LBRACE) skip_parser_braces(p);
         return;
     }
-    skip_parser_until_semi(p);
+    skip_disabled_stmt_expr(p);
 }
 static void parse_struct(RsParser *p, RsAttr *attrs);
 static void parse_enum(RsParser *p, RsAttr *attrs);
@@ -11808,6 +12662,7 @@ static const RsExpr *assign_root_var(const RsExpr *e) {
 static RsExpr *for_pat_clone(RsArena *arena, const RsExpr *e) {
     if (!e) return NULL;
     RsExpr *c = (RsExpr *)rs_alloc(arena, sizeof(RsExpr));
+    rs_arena_track_expr(arena, c);
     *c = *e;
     switch (e->kind) {
     case RS_EXPR_TUPLE_INDEX:
@@ -11832,9 +12687,24 @@ static RsExpr *for_pat_clone(RsArena *arena, const RsExpr *e) {
     }
     return c;
 }
+static bool expr_has_mut_iter(const RsExpr *e) {
+    if (!e) return false;
+    if (e->kind == RS_EXPR_BORROW)
+        return e->u.borrow.is_mut || expr_has_mut_iter(e->u.borrow.expr);
+    if (e->kind == RS_EXPR_METHOD_CALL) {
+        const char *n = e->u.method_call.name;
+        size_t nl = e->u.method_call.name_len;
+        if (RS_STR_SUFFIX(n, nl, "_mut") || RS_STR_EQ(n, nl, "drain"))
+            return true;
+        if (expr_has_mut_iter(e->u.method_call.receiver)) return true;
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            if (expr_has_mut_iter(e->u.method_call.args.items[i])) return true;
+    }
+    return false;
+}
 static void emit_for_pat_bindings(RsArena *arena, const RsExpr *pat,
                                   const RsExpr *subject, RsBlock *out,
-                                  RsSpan span) {
+                                  RsSpan span, bool force_mut) {
     if (!pat) return;
     if (pat->kind == RS_EXPR_BORROW || pat->kind == RS_EXPR_UNARY) {
         RsExpr *d = rs_new_expr(arena, RS_EXPR_UNARY, span);
@@ -11843,7 +12713,7 @@ static void emit_for_pat_bindings(RsArena *arena, const RsExpr *pat,
         d->struct_id = -1;
         const RsExpr *inner = pat->kind == RS_EXPR_BORROW
                                   ? pat->u.borrow.expr : pat->u.unary.operand;
-        emit_for_pat_bindings(arena, inner, d, out, span);
+        emit_for_pat_bindings(arena, inner, d, out, span, force_mut);
         return;
     }
     if (pat->kind == RS_EXPR_VAR) {
@@ -11851,7 +12721,7 @@ static void emit_for_pat_bindings(RsArena *arena, const RsExpr *pat,
         RsStmt *ls = rs_new_stmt(arena, RS_STMT_LET, span);
         ls->u.let_s.name = pat->u.var.name;
         ls->u.let_s.name_len = pat->u.var.len;
-        ls->u.let_s.is_mut = pat->binding_mut;
+        ls->u.let_s.is_mut = pat->binding_mut || force_mut;
         ls->u.let_s.type = RS_TY_INFER;
         ls->u.let_s.struct_id = -1;
         ls->u.let_s.elem_type = RS_TY_INFER;
@@ -11868,7 +12738,7 @@ static void emit_for_pat_bindings(RsArena *arena, const RsExpr *pat,
             ti->u.tuple_index.implicit_for = true;
             ti->struct_id = -1;
             emit_for_pat_bindings(arena, pat->u.tuple_lit.elems.items[i],
-                                  ti, out, span);
+                                  ti, out, span, force_mut);
         }
         return;
     }
@@ -11882,7 +12752,7 @@ static void emit_for_pat_bindings(RsArena *arena, const RsExpr *pat,
             ie->u.index.index = idx;
             ie->struct_id = -1;
             emit_for_pat_bindings(arena, pat->u.array_lit.elems.items[i],
-                                  ie, out, span);
+                                  ie, out, span, force_mut);
         }
         return;
     }
@@ -12226,9 +13096,22 @@ static void predeclare_local_block_types(RsParser *p) {
                                                      nm, nl, &mlen);
                 int existing_sid = is_enum ? rs_find_enum(p->mod, mangled, mlen)
                                            : rs_find_struct(p->mod, mangled, mlen);
-                bool parsed = existing_sid >= 0 &&
-                    !(is_enum ? p->mod->enums[existing_sid].placeholder
-                              : p->mod->structs[existing_sid].placeholder);
+                bool parsed = false;
+                if (is_enum) {
+                    for (size_t ei = 0; ei < p->mod->enum_count; ei++) {
+                        const RsEnumDef *ee = &p->mod->enums[ei];
+                        if (!ee->placeholder && ee->span.line == peek.cur.span.line &&
+                            rs_slice_eq(ee->name, ee->name_len, mangled, mlen))
+                            parsed = true;
+                    }
+                } else {
+                    for (size_t si = 0; si < p->mod->struct_count; si++) {
+                        const RsStructDef *ss = &p->mod->structs[si];
+                        if (!ss->placeholder && ss->span.line == peek.cur.span.line &&
+                            rs_slice_eq(ss->name, ss->name_len, mangled, mlen))
+                            parsed = true;
+                    }
+                }
                 if (!parsed) {
                     bool already = false;
                     for (int li = 0; li < s_mg.item_count; li++) {
@@ -12367,6 +13250,20 @@ static void predeclare_block_uses(RsParser *p) {
             advance(&scan);
             continue;
         }
+        if (depth == 0 && k == RS_TOK_HASH) {
+            int en = 1;
+            (void)parse_attrs(&scan, &en);
+            if (!en) {
+                if (scan.lex.cur.kind != RS_TOK_RBRACE &&
+                    scan.lex.cur.kind != RS_TOK_EOF)
+                    skip_disabled_statement(&scan);
+                continue;
+            }
+            if (scan.lex.cur.kind == RS_TOK_RBRACE ||
+                scan.lex.cur.kind == RS_TOK_EOF)
+                break;
+            continue;
+        }
         if (depth == 0 && k == RS_TOK_USE) {
             advance(&scan);
             MgPath empty;
@@ -12415,7 +13312,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
     size_t saved_statics = s_parse_fn_static_count;
     size_t saved_alias_count = s_type_alias_count;
     size_t saved_alias_base = s_local_alias_base;
-    s_local_alias_base = s_type_alias_count;
+    if (s_local_alias_base == (size_t)-1)
+        s_local_alias_base = s_type_alias_count;
     EXPECT_LBRACE_T(p, "orig12190");
     memset(blk, 0, sizeof(*blk));
     predeclare_block_uses(p);
@@ -12625,9 +13523,22 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             const char *pre_mangled = mg_mangle_decl(p->mod, s_parse_module_id,
                                                      lname.text, lname.text_len,
                                                      &pre_mlen);
-            bool pre_parsed = tok.kind == RS_TOK_ENUM
-                                  ? rs_find_enum(p->mod, pre_mangled, pre_mlen) >= 0
-                                  : rs_find_struct(p->mod, pre_mangled, pre_mlen) >= 0;
+            bool pre_parsed = false;
+            if (tok.kind == RS_TOK_ENUM) {
+                for (size_t ei = 0; ei < p->mod->enum_count; ei++) {
+                    const RsEnumDef *ee = &p->mod->enums[ei];
+                    if (!ee->placeholder && ee->span.line == lname.span.line &&
+                        rs_slice_eq(ee->name, ee->name_len, pre_mangled, pre_mlen))
+                        pre_parsed = true;
+                }
+            } else {
+                for (size_t si = 0; si < p->mod->struct_count; si++) {
+                    const RsStructDef *ss = &p->mod->structs[si];
+                    if (!ss->placeholder && ss->span.line == lname.span.line &&
+                        rs_slice_eq(ss->name, ss->name_len, pre_mangled, pre_mlen))
+                        pre_parsed = true;
+                }
+            }
             if (pre_parsed) {
                 skip_parser_item_tail(p);
                 continue;
@@ -12678,6 +13589,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 .array_len = static_alen,
                 .value = static_val,
                 .span = sname.span,
+                .local = true,
                 .is_static = true,
                 .is_mut = static_is_mut
             });
@@ -13353,18 +14265,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             if (cur(p)->kind == RS_TOK_LBRACE) {
                 /* For-loop bindings over a mutable iterator are mutable
                  * references even without `mut` on the pattern. */
-                bool iter_item_mut = false;
-                if (start_e) {
-                    if (start_e->kind == RS_EXPR_BORROW && start_e->u.borrow.is_mut)
-                        iter_item_mut = true;
-                    else if (start_e->kind == RS_EXPR_METHOD_CALL) {
-                        const char *imn = start_e->u.method_call.name;
-                        size_t iml = start_e->u.method_call.name_len;
-                        if ((RS_STR_SUFFIX(imn, iml, "_mut")) ||
-                            (RS_STR_EQ(imn, iml, "drain")))
-                            iter_item_mut = true;
-                    }
-                }
+                bool iter_item_mut = expr_has_mut_iter(start_e);
                 char *sbuf = (char *)rs_alloc(&p->mod->arena, 32);
                 int slen = snprintf(sbuf, 32, "_rs_fs_%zu", ++s_closure_seq);
                 RsExpr *src_var = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
@@ -13412,7 +14313,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     for (size_t pi = 0; pi < pb_count && s_parse_local_count < 128; pi++)
                         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                             pb_names[pi], pb_lens[pi], RS_TY_INFER, -1, RS_TY_INFER, -1,
-                            pb_muts[pi], false
+                            pb_muts[pi] || iter_item_mut, false
                         };
                 }
                 RsBlock parsed_body;
@@ -13452,7 +14353,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     subj->u.var.len = pat_tmp_len;
                     subj->struct_id = -1;
                     emit_for_pat_bindings(&p->mod->arena, for_pat, subj,
-                                          &nb, tok.span);
+                                          &nb, tok.span, iter_item_mut);
                 }
                 for (size_t bi = 0; bi < parsed_body.count; bi++)
                     rs_block_push(&p->mod->arena, &nb, parsed_body.items[bi]);
@@ -13508,79 +14409,88 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         }
         if (tok.kind == RS_TOK_IF) {
             advance(p);
-            if (match(p, RS_TOK_LET)) {
-                RsExpr *pat_expr = parse_pattern_expr_ext(p);
-                expect(p, RS_TOK_EQ);
-                RsExpr *subj_expr;
-                {
-                    bool saved_nsl = s_no_struct_lit;
-                    s_no_struct_lit = true;
-                    subj_expr = parse_expr(p);
-                    s_no_struct_lit = saved_nsl;
-                }
-                size_t saved_pat_locals = s_parse_local_count;
-                parse_push_pattern_locals(p, pat_expr, subj_expr);
-                RsBlock then_blk;
-                parse_block(p, &then_blk);
-                s_parse_local_count = saved_pat_locals;
-                RsBlock else_blk;
-                memset(&else_blk, 0, sizeof(else_blk));
-                bool has_else = false;
-                if (match(p, RS_TOK_ELSE)) {
-                    has_else = true;
-                    if (cur(p)->kind == RS_TOK_IF) {
-                        RsExpr *nested = parse_primary(p);
-                        else_blk.tail = nested;
-                    } else {
-                        parse_block(p, &else_blk);
-                    }
-                }
-                RsExpr *me = make_if_let_match(p, pat_expr, subj_expr, then_blk,
-                                               else_blk, has_else, tok.span);
-                bool had_semi = match(p, RS_TOK_SEMI);
-                if (!had_semi && cur(p)->kind == RS_TOK_RBRACE) {
-                    blk->tail = me;
-                    break;
-                }
-                RsStmt *se = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
-                se->u.expr = me;
-                rs_block_push(&p->mod->arena, blk, se);
-                continue;
-            }
-            RsExpr *cond;
+            RsCondTerm terms[16];
+            size_t saved_locals = 0;
+            size_t nterms;
             {
                 bool saved_nsl = s_no_struct_lit;
                 s_no_struct_lit = true;
-            cond = parse_expr(p);
+                nterms = parse_cond_terms(p, terms, &saved_locals);
                 s_no_struct_lit = saved_nsl;
             }
-            RsExpr *ife = rs_new_expr(&p->mod->arena, RS_EXPR_IF, tok.span);
-            ife->u.if_expr.cond = cond;
-            parse_block(p, &ife->u.if_expr.then_blk);
+            if (nterms == 1 && !terms[0].is_let) {
+                RsExpr *ife = rs_new_expr(&p->mod->arena, RS_EXPR_IF, tok.span);
+                ife->u.if_expr.cond = terms[0].expr;
+                parse_block(p, &ife->u.if_expr.then_blk);
+                if (match(p, RS_TOK_ELSE)) {
+                    ife->u.if_expr.has_else = true;
+                    if (cur(p)->kind == RS_TOK_IF) {
+                        RsExpr *nested = parse_primary(p);
+                        ife->u.if_expr.else_blk.tail = nested;
+                    } else {
+                        parse_block(p, &ife->u.if_expr.else_blk);
+                    }
+                }
+                if (cur(p)->kind == RS_TOK_DOT ||
+                    cur(p)->kind == RS_TOK_LBRACKET ||
+                    cur(p)->kind == RS_TOK_QUESTION) {
+                    ife = parse_postfix_tail(p, ife);
+                    if (match(p, RS_TOK_SEMI)) {
+                        RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
+                        s->u.expr = ife;
+                        rs_block_push(&p->mod->arena, blk, s);
+                    } else if (cur(p)->kind == RS_TOK_RBRACE) {
+                        blk->tail = ife;
+                        break;
+                    } else {
+                        RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
+                        s->u.expr = ife;
+                        rs_block_push(&p->mod->arena, blk, s);
+                    }
+                    continue;
+                }
+                if (match(p, RS_TOK_SEMI)) {
+                    RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
+                    s->u.expr = ife;
+                    rs_block_push(&p->mod->arena, blk, s);
+                } else if (cur(p)->kind == RS_TOK_RBRACE && ife->u.if_expr.has_else) {
+                    blk->tail = ife;
+                    break;
+                } else {
+                    RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_IF, tok.span);
+                    s->u.if_s.cond = ife->u.if_expr.cond;
+                    s->u.if_s.then_blk = ife->u.if_expr.then_blk;
+                    s->u.if_s.else_blk = ife->u.if_expr.else_blk;
+                    s->u.if_s.has_else = ife->u.if_expr.has_else;
+                    rs_block_push(&p->mod->arena, blk, s);
+                }
+                continue;
+            }
+            RsBlock then_blk;
+            parse_block(p, &then_blk);
+            s_parse_local_count = saved_locals;
+            RsBlock else_blk;
+            memset(&else_blk, 0, sizeof(else_blk));
+            bool has_else = false;
             if (match(p, RS_TOK_ELSE)) {
-                ife->u.if_expr.has_else = true;
+                has_else = true;
                 if (cur(p)->kind == RS_TOK_IF) {
                     RsExpr *nested = parse_primary(p);
-                    ife->u.if_expr.else_blk.tail = nested;
+                    else_blk.tail = nested;
                 } else {
-                    parse_block(p, &ife->u.if_expr.else_blk);
+                    parse_block(p, &else_blk);
                 }
             }
-            if (match(p, RS_TOK_SEMI)) {
-                RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
-                s->u.expr = ife;
-                rs_block_push(&p->mod->arena, blk, s);
-            } else if (cur(p)->kind == RS_TOK_RBRACE && ife->u.if_expr.has_else) {
-                blk->tail = ife;
+            RsExpr *me = build_cond_chain(p, terms, nterms, then_blk, else_blk,
+                                          has_else, tok.span);
+            bool had_semi = match(p, RS_TOK_SEMI);
+            if (!had_semi && cur(p)->kind == RS_TOK_RBRACE) {
+                blk->tail = me;
                 break;
-            } else {
-                RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_IF, tok.span);
-                s->u.if_s.cond = ife->u.if_expr.cond;
-                s->u.if_s.then_blk = ife->u.if_expr.then_blk;
-                s->u.if_s.else_blk = ife->u.if_expr.else_blk;
-                s->u.if_s.has_else = ife->u.if_expr.has_else;
-                rs_block_push(&p->mod->arena, blk, s);
             }
+            RsStmt *se = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
+            se->u.expr = me;
+            rs_block_push(&p->mod->arena, blk, se);
             continue;
         }
         /* Assignment or expression statement / tail expression. Keep a
@@ -14543,9 +15453,6 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[8]) {
                 out[count].default_sid = dsid;
                 out[count].has_default = true;
                 seen_default = true;
-                if (out[count].default_type == RS_TY_INFER && !self_default)
-                    cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
-                                           "expected scalar default type");
             } else if (seen_default) {
                 cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                        "missing trailing type default");
@@ -14728,6 +15635,14 @@ static int store_or_replace_struct(RsModule *mod, RsStructDef sd) {
 }
 static int store_or_replace_enum(RsModule *mod, RsEnumDef ed) {
     int existing = rs_find_enum(mod, ed.name, ed.name_len);
+    if (existing >= 0 && !mod->enums[existing].is_instance &&
+        !mod->enums[existing].placeholder && ed.span.line > 0 &&
+        mod->enums[existing].span.line > 0 &&
+        mod->enums[existing].span.line != ed.span.line) {
+        /* Same source name can recur as fn-local enum definitions. Keep
+         * each definition distinct; lookup is line-aware. */
+        existing = -1;
+    }
     if (existing >= 0 && !mod->enums[existing].is_instance) {
         bool was_prelude_e = mod->enums[existing].is_prelude;
         bool was_parsed_e = !mod->enums[existing].placeholder;
@@ -16005,6 +16920,8 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
     EXPECT_LBRACE_T(p, "orig15784");
     RsTraitMethodSig tmp[256];
     size_t count = 0;
+    RsTraitConstSig const_tmp[64];
+    size_t const_count = 0;
     RsParser default_starts[256];
     const char *default_names[256];
     size_t default_lens[256];
@@ -16055,11 +16972,31 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
             continue;
         }
         if (cur(p)->kind == RS_TOK_CONST) {
+            RsSpan cspan = cur(p)->span;
             advance(p);
-            (void)expect(p, RS_TOK_ID);
+            RsTok cname = expect(p, RS_TOK_ID);
             expect(p, RS_TOK_COLON);
-            (void)parse_type(p, NULL);
-            expect(p, RS_TOK_SEMI);
+            int cty_sid = -1, cty_esid = -1;
+            RsTypeKind cty_ety = RS_TY_INFER;
+            size_t cty_alen = 0;
+            RsTypeKind cty = parse_type_full_ex(p, &cty_sid, &cty_ety,
+                                                &cty_esid, &cty_alen, NULL);
+            if (match(p, RS_TOK_EQ)) {
+                skip_parser_until_semi(p);
+            } else {
+                expect(p, RS_TOK_SEMI);
+            }
+            if (const_count < 64) {
+                const_tmp[const_count++] = (RsTraitConstSig){
+                    .name = cname.text,
+                    .name_len = cname.text_len,
+                    .type = cty,
+                    .struct_id = cty_sid,
+                    .elem_type = cty_ety,
+                    .elem_struct_id = cty_esid,
+                    .span = cspan
+                };
+            }
             continue;
         }
         if (count >= 256) {
@@ -16213,6 +17150,7 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
     td.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text, name.text_len,
                              &td.name_len);
     td.method_count = count;
+    td.const_count = const_count;
     td.span = ttok.span;
     td.is_public = s_parse_item_is_public;
     td.is_unsafe = is_unsafe;
@@ -16226,6 +17164,11 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
     if (count > 0) {
         td.methods = (RsTraitMethodSig *)rs_alloc(&p->mod->arena, count * sizeof(RsTraitMethodSig));
         memcpy(td.methods, tmp, count * sizeof(RsTraitMethodSig));
+    }
+    if (const_count > 0) {
+        td.consts = (RsTraitConstSig *)rs_alloc(&p->mod->arena,
+                                               const_count * sizeof(RsTraitConstSig));
+        memcpy(td.consts, const_tmp, const_count * sizeof(RsTraitConstSig));
     }
     for (size_t di = 0; di < default_count; di++) {
         if (s_trait_default_count <
@@ -16281,7 +17224,7 @@ static bool is_builtin_trait_name(const char *name, size_t len) {
         "TryFrom", "TryInto", "Iterator", "IntoIterator", "FromIterator",
         "ExactSizeIterator", "DoubleEndedIterator", "FusedIterator", "Binary",
         "LowerHex", "UpperHex", "Octal", "LowerExp", "UpperExp", "Pointer",
-        "Write", "Send", "Sync", "Extend", "FromStr", "ToString", "Future",
+        "Write", "Read", "BufRead", "Seek", "Send", "Sync", "Extend", "FromStr", "ToString", "Future",
         "Stream", "Serialize", "Deserialize", "Visitor", "Wake", "Fn",
         "FnMut", "FnOnce", "Unpin", "Sized", "UnwindSafe", "RefUnwindSafe", "UnwindSafe", "RefUnwindSafe", "Any", "Error"
     };
@@ -16471,6 +17414,33 @@ static void instantiate_trait_default_methods(RsModule *mod,
 /* Instantiate trait default methods named `method` for an arbitrary
  * concrete type name (e.g. iterator structs whose trait impls are
  * blanket/synthetic and have no concrete impl record). */
+static bool trait_default_type_matches_impl_tpl(const RsModule *mod,
+                                                const RsGenericImplTpl *tpl,
+                                                const char *type_name,
+                                                size_t type_len) {
+    if (!mod || !tpl || !type_name || type_len == 0) return false;
+    const char *tn = NULL;
+    size_t tnl = 0;
+    if (tpl->is_enum) {
+        if (tpl->struct_id < 0 || (size_t)tpl->struct_id >= mod->enum_count)
+            return false;
+        tn = mod->enums[tpl->struct_id].name;
+        tnl = mod->enums[tpl->struct_id].name_len;
+        if (rs_slice_eq(type_name, type_len, tn, tnl)) return true;
+        int eid = rs_find_enum(mod, type_name, type_len);
+        return eid >= 0 && mod->enums[eid].template_eid == tpl->struct_id;
+    }
+    if (tpl->struct_id < 0 || (size_t)tpl->struct_id >= mod->struct_count)
+        return false;
+    tn = mod->structs[tpl->struct_id].name;
+    tnl = mod->structs[tpl->struct_id].name_len;
+    if (rs_slice_eq(type_name, type_len, tn, tnl)) return true;
+    int sid = rs_find_struct(mod, type_name, type_len);
+    if (sid >= 0 && mod->structs[sid].template_sid == tpl->struct_id)
+        return true;
+    return type_len > tnl + 2 && memcmp(type_name, tn, tnl) == 0 &&
+           type_name[tnl] == '_' && type_name[tnl + 1] == '_';
+}
 int rs_instantiate_any_trait_default(RsModule *mod,
                                      const char *type_name,
                                      size_t type_len,
@@ -16501,7 +17471,9 @@ int rs_instantiate_any_trait_default(RsModule *mod,
             if (s_generic_impls[gi].trait_name &&
                 trait_names_match(s_generic_impls[gi].trait_name,
                                   s_generic_impls[gi].trait_len,
-                                  tpl->trait_name, tpl->trait_len))
+                                  tpl->trait_name, tpl->trait_len) &&
+                trait_default_type_matches_impl_tpl(mod, &s_generic_impls[gi],
+                                                    type_name, type_len))
                 possible = true;
         if (!possible) continue;
         size_t before = mod->fn_count;
@@ -16677,8 +17649,10 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
                 s_active_tp_count = impl_tp_count;
                 s_active_subst = false;
             }
+            s_impl_header_self_ok = true;
             trait_hdr_count = parse_trait_header_args(&hp, trait_hdr_types,
                                                       trait_hdr_sids);
+            s_impl_header_self_ok = false;
             s_active_tps = saved_htps;
             s_active_tp_count = saved_htpc;
             s_active_subst = saved_hsubst;
@@ -17854,7 +18828,14 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
             if (cur(p)->kind == RS_TOK_CONST) {
             RsTok ctok = *cur(p);
             advance(p);
-            if (cur(p)->kind == RS_TOK_FN) {
+            if (cur(p)->kind == RS_TOK_FN ||
+                (cur(p)->kind == RS_TOK_ID &&
+                 ((cur(p)->text_len == 6 &&
+                   memcmp(cur(p)->text, "unsafe", 6) == 0) ||
+                  (cur(p)->text_len == 5 &&
+                   memcmp(cur(p)->text, "async", 5) == 0) ||
+                  (cur(p)->text_len == 6 &&
+                   memcmp(cur(p)->text, "extern", 6) == 0)))) {
                 parse_fn_with_prefix(p, attrs, is_public, tname_ptr, tname_len);
                 continue;
             }
@@ -17921,16 +18902,17 @@ static bool generic_impl_arg_allows_trait(RsModule *mod, RsTypeKind arg,
                                           int arg_sid,
                                           const char *trait_name,
                                           size_t trait_len) {
+    if (!trait_name || trait_len == 0) return true;
     if (arg == RS_TY_DYN) {
         if (arg_sid < 0 || (size_t)arg_sid >= mod->dyn_count) return false;
         const RsDynDef *dd = &mod->dyns[arg_sid];
         return trait_names_match(dd->trait_name, dd->trait_len,
                                  trait_name, trait_len);
     }
+    if (rs_type_param_sid_index(arg_sid) >= 0) return true;
     if (arg == RS_TY_STRUCT || arg == RS_TY_ENUM || arg == RS_TY_PTR)
         return true;
     if (rs_type_is_unresolved(arg)) return false;
-    if (!trait_name || trait_len == 0) return true;
     if (arg != RS_TY_ARRAY && arg != RS_TY_SLICE) return true;
     static const char *const array_safe[] = {
         "Clone", "Copy", "Default", "Debug", "Display", "PartialEq", "Eq",
@@ -17982,10 +18964,51 @@ static bool trait_bound_is_operator_trait(const char *tb, size_t tbl) {
     }
     return false;
 }
+static bool bound_is_ref_like_trait(const char *tb, size_t tbl) {
+    return RS_STR_EQ(tb, tbl, "AsRef") || RS_STR_EQ(tb, tbl, "AsMut") ||
+           RS_STR_EQ(tb, tbl, "Borrow") || RS_STR_EQ(tb, tbl, "BorrowMut");
+}
 static bool generic_impl_bound_satisfied(RsModule *mod,
                                          const char *tb, size_t tbl,
                                          RsTypeKind arg, int arg_sid) {
     if (!tb || tbl == 0) return true;
+    if (bound_is_ref_like_trait(tb, tbl)) {
+        /* Built-in conversion/borrow traits for standard library
+         * containers and primitive/pointer/slice forms. User types still
+         * need an explicit impl/trait template below. */
+        if (rs_type_is_unresolved(arg)) return true;
+        if (arg == RS_TY_SLICE || arg == RS_TY_ARRAY || arg == RS_TY_PTR ||
+            (arg >= RS_TY_BOOL && arg <= RS_TY_F64) ||
+            arg == RS_TY_I128 || arg == RS_TY_U128)
+            return true;
+        if (arg == RS_TY_STRUCT && arg_sid >= 0 &&
+            (size_t)arg_sid < mod->struct_count) {
+            const RsStructDef *sd = &mod->structs[arg_sid];
+            const RsStructDef *tsd = sd;
+            if (sd->is_instance && sd->template_sid >= 0 &&
+                (size_t)sd->template_sid < mod->struct_count)
+                tsd = &mod->structs[sd->template_sid];
+            const char *bn = tsd->name;
+            size_t bl = tsd->name_len;
+            for (size_t i = 0; i + 2 <= bl; i++) {
+                if (bn[i] == '_' && bn[i + 1] == '_') {
+                    bn += i + 2;
+                    bl -= i + 2;
+                    i = 0;
+                }
+            }
+            static const char *const ref_like[] = {
+                "Vec", "VecDeque", "String", "Box", "Arc", "Rc", "Cow",
+                "PathBuf", "Path", "OsString", "OsStr", "CString", "CStr",
+                "Cell", "RefCell", "Mutex", "RwLock", "ManuallyDrop",
+                "MaybeUninit", "Pin", "NonNull", "Unique"
+            };
+            for (size_t i = 0; i < sizeof(ref_like) / sizeof(ref_like[0]); i++) {
+                if (rs_slice_eq(bn, bl, ref_like[i], strlen(ref_like[i])))
+                    return true;
+            }
+        }
+    }
     bool is_clone = RS_STR_EQ(tb, tbl, "Clone");
     bool is_copy = RS_STR_EQ(tb, tbl, "Copy");
     bool is_default = RS_STR_EQ(tb, tbl, "Default");
@@ -18167,6 +19190,56 @@ static bool type_has_symbolic_params(const RsModule *mod, RsTypeKind ty,
         for (size_t k = 0; k < dd->assoc_count; k++)
             if (type_has_symbolic_params(mod, dd->assoc_types[k],
                                          dd->assoc_sids[k], depth + 1))
+                return true;
+    }
+    return false;
+}
+/* Like type_has_symbolic_params, but generic type-parameter sentinels
+ * (RS_TYPE_PARAM_SID_BASE - index) are valid symbolic placeholders that can
+ * be carried through impl instantiation; only genuinely unresolved/unknown
+ * types block it. */
+static bool type_has_nonparam_unresolved(const RsModule *mod, RsTypeKind ty,
+                                         int sid, int depth) {
+    if (depth > 8) return false;
+    if (rs_type_is_unresolved(ty)) return rs_type_param_sid_index(sid) < 0;
+    if (ty == RS_TY_STRUCT && sid >= 0 &&
+        (size_t)sid < mod->struct_count) {
+        const RsStructDef *sd = &mod->structs[sid];
+        for (size_t k = 0; k < sd->template_arg_count && k < 8; k++)
+            if (type_has_nonparam_unresolved(mod, sd->template_args[k],
+                                             sd->template_arg_sids[k], depth + 1))
+                return true;
+    } else if (ty == RS_TY_ENUM && sid >= 0 &&
+               (size_t)sid < mod->enum_count) {
+        const RsEnumDef *ed = &mod->enums[sid];
+        for (size_t k = 0; k < ed->template_arg_count && k < 8; k++)
+            if (type_has_nonparam_unresolved(mod, ed->template_args[k],
+                                             ed->template_arg_sids[k], depth + 1))
+                return true;
+    } else if (ty == RS_TY_PTR && sid >= 0 &&
+               (size_t)sid < mod->ptr_count) {
+        const RsPtrDef *pd = &mod->ptrs[sid];
+        if (!pd->is_fn)
+            return type_has_nonparam_unresolved(mod, pd->elem_type,
+                                                pd->elem_struct_id, depth + 1);
+    } else if (ty == RS_TY_SLICE && sid >= 0 &&
+               (size_t)sid < mod->slice_count) {
+        const RsSliceDef *sd = &mod->slices[sid];
+        return type_has_nonparam_unresolved(mod, sd->elem_type,
+                                            sd->elem_struct_id, depth + 1);
+    } else if (ty == RS_TY_TUPLE && sid >= 0 &&
+               (size_t)sid < mod->tuple_count) {
+        const RsTupleDef *td = &mod->tuples[sid];
+        for (size_t k = 0; k < td->count && k < RS_MAX_TUPLE; k++)
+            if (type_has_nonparam_unresolved(mod, td->types[k],
+                                             td->struct_ids[k], depth + 1))
+                return true;
+    } else if (ty == RS_TY_DYN && sid >= 0 &&
+               (size_t)sid < mod->dyn_count) {
+        const RsDynDef *dd = &mod->dyns[sid];
+        for (size_t k = 0; k < dd->assoc_count; k++)
+            if (type_has_nonparam_unresolved(mod, dd->assoc_types[k],
+                                             dd->assoc_sids[k], depth + 1))
                 return true;
     }
     return false;
@@ -18823,13 +19896,12 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
         for (size_t k = 0; k < nfull; k++) {
             if (tpl->tps[k].is_const) continue;
             if (!fmapped[k]) continue;
-            if (type_has_symbolic_params(mod, fargs[k], fsids[k], 0)) {
+            if (type_has_nonparam_unresolved(mod, fargs[k], fsids[k], 0)) {
                 plausible = false;
                 break;
             }
             if (fargs[k] == RS_TY_ARRAY &&
-                (rs_type_is_unresolved(felem[k]) ||
-                 type_has_symbolic_params(mod, felem[k], felem_sids[k], 0))) {
+                type_has_nonparam_unresolved(mod, felem[k], felem_sids[k], 0)) {
                 plausible = false;
                 break;
             }
@@ -18897,7 +19969,9 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
         s_active_subst = true;
         set_last_arg_meta(felem, felem_sids, farr, finner, nfull);
         for (size_t k = 0; k < nfull; k++) {
-            bool infer = !tpl->tps[k].is_const && fargs[k] == RS_TY_INFER;
+            bool symbolic_arg = rs_type_param_sid_index(fsids[k]) >= 0;
+            bool infer = !tpl->tps[k].is_const && fargs[k] == RS_TY_INFER &&
+                         !symbolic_arg;
             if (infer || (mapped && !fmapped[k])) {
                 RsSpan usp = tpl->body_start.lex.cur.span;
                 s_active_subst_types[k] = rs_type_unknown(
@@ -18918,11 +19992,12 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
             const char *tp9 = (tpl->module_id >= 0 && tpl->module_id < s_mg.module_count &&
                                s_mg.modules[tpl->module_id].path)
                                   ? s_mg.modules[tpl->module_id].path : "?";
-            fprintf(stderr, "TRACE INSTIMPL-A mod=%d path=%s bodyline=%d bodycol=%d bodytok=%s tname=%.*s tlen=%zu\n",
-                    tpl->module_id, tp9, tpl->body_start.lex.cur.span.line,
-                    tpl->body_start.lex.cur.span.col,
-                    rs_tok_name(tpl->body_start.lex.cur.kind),
-                    (int)inst_len, inst_name, inst_len);
+            if (getenv("CF_RUST_TRACE"))
+                fprintf(stderr, "TRACE INSTIMPL-A mod=%d path=%s bodyline=%d bodycol=%d bodytok=%s tname=%.*s tlen=%zu\n",
+                        tpl->module_id, tp9, tpl->body_start.lex.cur.span.line,
+                        tpl->body_start.lex.cur.span.col,
+                        rs_tok_name(tpl->body_start.lex.cur.kind),
+                        (int)inst_len, inst_name, inst_len);
             fflush(stderr);
         }
         s_parse_module_id = tpl->module_id;
@@ -19204,9 +20279,10 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
                 const char *tp9 = (tpl->module_id >= 0 && tpl->module_id < s_mg.module_count &&
                                    s_mg.modules[tpl->module_id].path)
                                       ? s_mg.modules[tpl->module_id].path : "?";
-                fprintf(stderr, "TRACE INSTIMPL-B mod=%d path=%s bodyline=%d bodycol=%d bodytok=%s tname=%.*s\n",
-                        tpl->module_id, tp9, ip.lex.cur.span.line, ip.lex.cur.span.col,
-                        rs_tok_name(ip.lex.cur.kind), (int)n, iname);
+                if (getenv("CF_RUST_TRACE"))
+                    fprintf(stderr, "TRACE INSTIMPL-B mod=%d path=%s bodyline=%d bodycol=%d bodytok=%s tname=%.*s\n",
+                            tpl->module_id, tp9, ip.lex.cur.span.line, ip.lex.cur.span.col,
+                            rs_tok_name(ip.lex.cur.kind), (int)n, iname);
                 fflush(stderr);
             }
             if (s_tuple_self_type_count < sizeof(s_tuple_self_types) / sizeof(s_tuple_self_types[0])) {
@@ -19794,10 +20870,9 @@ static void activate_struct_instance(RsModule *mod, int sid) {
     size_t nml = sd->name_len;
     bool symbolic = false;
     for (size_t k = 0; k < an; k++) {
-        if (type_has_symbolic_params(mod, a[k], as[k], 0) ||
+        if (type_has_nonparam_unresolved(mod, a[k], as[k], 0) ||
             (a[k] == RS_TY_ARRAY &&
-             (rs_type_is_unresolved(ae[k]) ||
-              type_has_symbolic_params(mod, ae[k], aes[k], 0)))) {
+             type_has_nonparam_unresolved(mod, ae[k], aes[k], 0))) {
             symbolic = true;
             break;
         }
@@ -20058,8 +21133,7 @@ static void push_fn(RsModule *mod, RsFn fn) {
     }
     if (mod->fn_count == mod->fn_cap) {
         size_t ncap = mod->fn_cap ? mod->fn_cap * 2 : 8;
-        mod->fns = (RsFn *)realloc(mod->fns, ncap * sizeof(RsFn));
-        mod->fn_cap = ncap;
+        (void)rs_module_realloc_fns(mod, ncap);
     }
     mod->fns[mod->fn_count++] = fn;
 }
@@ -20256,7 +21330,9 @@ static void parse_impl_fn_param(RsParser *p, RsTypeParam *tp) {
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                                  const char *prefix, size_t prefix_len) {
     bool is_unsafe = s_next_fn_unsafe;
+    bool is_foreign = s_next_fn_foreign;
     s_next_fn_unsafe = false;
+    s_next_fn_foreign = false;
     int saved_import_scope = s_parse_import_scope;
     int new_import_scope = ++s_next_parse_import_scope;
     ensure_import_scope_parent(new_import_scope);
@@ -20265,6 +21341,10 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
         memcmp(cur(p)->text, "unsafe", 6) == 0) {
         is_unsafe = true;
+        advance(p);
+    }
+    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 4 &&
+        memcmp(cur(p)->text, "safe", 4) == 0) {
         advance(p);
     }
     if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 5 &&
@@ -20401,6 +21481,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     }
     RsParam tmp[64];
     size_t param_count = 0;
+    bool is_variadic = false;
     RsStmt *prologue[64];
     size_t prologue_count = 0;
     if (cur(p)->kind != RS_TOK_RPAREN) {
@@ -20434,6 +21515,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
             }
             if (tok_is_ellipsis(cur(p))) {
                 advance(p);
+                is_variadic = true;
                 break;
             }
             bool is_ref = match(p, RS_TOK_AMP);
@@ -20577,6 +21659,15 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                            lpref[lplen - 1] == ']') {
                     /* Slice ref-target: elem is the bracketed name. */
                     RsTypeKind et9 = rs_parse_type_name(lpref + 1, lplen - 2);
+                    if (et9 == RS_TY_INFER &&
+                        (RS_STR_EQ(lpref + 1, lplen - 2, "tuple") ||
+                         RS_STR_EQ(lpref + 1, lplen - 2, "slice") ||
+                         RS_STR_EQ(lpref + 1, lplen - 2, "array") ||
+                         RS_STR_EQ(lpref + 1, lplen - 2, "dyn")))
+                        et9 = RS_STR_EQ(lpref + 1, lplen - 2, "tuple") ? RS_TY_TUPLE :
+                              RS_STR_EQ(lpref + 1, lplen - 2, "slice") ? RS_TY_SLICE :
+                              RS_STR_EQ(lpref + 1, lplen - 2, "array") ? RS_TY_ARRAY :
+                              RS_TY_DYN;
                     if (et9 != RS_TY_INFER) {
                         pty = RS_TY_SLICE;
                         psid = rs_intern_slice(p->mod, et9, -1, false);
@@ -20592,9 +21683,11 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                         }
                     }
                 }
-                else if (RS_STR_EQ(lpref, lplen, "str")) {
+                else if (RS_STR_EQ(lpref, lplen, "str") ||
+                         RS_STR_EQ(lpref, lplen, "Path") ||
+                         RS_STR_EQ(lpref, lplen, "OsStr")) {
                     pty = RS_TY_SLICE;
-                    psid = rs_intern_slice(p->mod, RS_TY_U8, -1, false);
+                    psid = rs_intern_str_slice(p->mod, false);
                 } else if (s_active_tps && rs_active_tp_index(prefix, prefix_len) >= 0) {
                     /* Blanket impl self type: one of the impl's type params. */
                     pty = RS_TY_INFER;
@@ -20673,7 +21766,13 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                         ptp_len = cur(p)->text_len;
                         pty = RS_TY_INFER;
                         advance(p);
-                        matched_tp_ref = true;
+                        if (cur(p)->kind == RS_TOK_COLONCOLON) {
+                            ptp = NULL;
+                            ptp_len = 0;
+                            p->lex = saved_lx;
+                        } else {
+                            matched_tp_ref = true;
+                        }
                     } else {
                         p->lex = saved_lx;
                     }
@@ -20774,8 +21873,11 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                 pty = pd9->elem_type;
                 psid = pd9->elem_struct_id;
                 if (pty == RS_TY_ARRAY) {
-                    pety = pd9->arr_elem_type;
-                    pesid = pd9->arr_elem_sid;
+                    if (pd9->arr_elem_type != RS_TY_INFER)
+                        pety = pd9->arr_elem_type;
+                    else if (pety == RS_TY_ARRAY || rs_type_is_unresolved(pety))
+                        pety = pd9->arr_elem_type;
+                    if (pd9->arr_elem_sid >= 0) pesid = pd9->arr_elem_sid;
                     if (!palen) palen = pd9->arr_len;
                 }
             }
@@ -21133,6 +22235,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     (void)explicit_tp_count;
     RsFn fn;
     memset(&fn, 0, sizeof(fn));
+    fn.template_fidx = -1;
     if (prefix && prefix_len > 0) {
         const char *np = s_fn_name_prefix ? s_fn_name_prefix : prefix;
         size_t npl = s_fn_name_prefix ? s_fn_name_prefix_len : prefix_len;
@@ -21165,6 +22268,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     fn.ret_never = ret_never;
     fn.diverges = ret_never;
     fn.is_unsafe = is_unsafe;
+    fn.is_variadic = is_variadic;
     if (is_retain_mut) {
         RsArena *arena = &p->mod->arena;
         skip_parser_braces(p);
@@ -21308,8 +22412,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         fn.source_path = s_mg.modules[s_parse_module_id].path;
         fn.source = s_mg.modules[s_parse_module_id].source;
     }
-    if (s_next_fn_foreign) {
-        s_next_fn_foreign = false;
+    if (is_foreign) {
         expect(p, RS_TOK_SEMI);
         if (tp_count)
             cf_micro_diag_error_at(name.span.line, name.span.col,
@@ -21469,7 +22572,6 @@ void rs_report_crate_done(int crate) {
 }
 static void parse_module_tree(RsModule *mod, int module_id);
 static bool s_prepass_consts = false;
-static bool s_prepass_enums = false;
 static bool s_prepass_assoc = false;
 static bool s_prepass_aliases = false;
 static void parse_impl_assoc_prepass(RsParser *p) {
@@ -21517,6 +22619,12 @@ static void parse_impl_assoc_prepass(RsParser *p) {
                            (size_t)tsid < p->mod->enum_count) {
                     self_name = p->mod->enums[tsid].name;
                     self_len = p->mod->enums[tsid].name_len;
+                } else if (tkind != RS_TY_INFER && tkind != RS_TY_VOID) {
+                    const char *pn = rs_type_name(tkind);
+                    if (pn && pn[0]) {
+                        self_name = pn;
+                        self_len = strlen(pn);
+                    }
                 }
                 ad = pd = bd = 0;
                 continue;
@@ -21845,8 +22953,12 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
                 while (lx.cur.kind == RS_TOK_ID &&
                        ((RS_STR_EQ(lx.cur.text, lx.cur.text_len, "unsafe")) ||
                         (RS_STR_EQ(lx.cur.text, lx.cur.text_len, "async")) ||
-                        (RS_STR_EQ(lx.cur.text, lx.cur.text_len, "const"))))
+                        (RS_STR_EQ(lx.cur.text, lx.cur.text_len, "const")) ||
+                        (RS_STR_EQ(lx.cur.text, lx.cur.text_len, "extern")))) {
+                    int was_ext = RS_STR_EQ(lx.cur.text, lx.cur.text_len, "extern");
                     rs_lex_next(&lx);
+                    if (was_ext && lx.cur.kind == RS_TOK_STR) rs_lex_next(&lx);
+                }
                 if (lx.cur.kind == RS_TOK_FN || lx.cur.kind == RS_TOK_TRAIT ||
                     lx.cur.kind == RS_TOK_IMPL) skip_parser_item_tail(p);
                 else parse_top_const_decl(p);
@@ -21927,6 +23039,15 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
                 advance(p);
                 s_next_fn_async = true;
                 continue;
+            }
+            if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 4 &&
+                memcmp(cur(p)->text, "safe", 4) == 0) {
+                RsLexer slx = p->lex;
+                rs_lex_next(&slx);
+                if (slx.cur.kind == RS_TOK_FN) {
+                    advance(p);
+                    continue;
+                }
             }
             break;
         }
@@ -22120,8 +23241,15 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         if (cur(p)->kind == RS_TOK_CONST) {
             advance(p);
             if (cur(p)->kind == RS_TOK_FN ||
-                (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
-                 memcmp(cur(p)->text, "unsafe", 6) == 0)) {
+                (cur(p)->kind == RS_TOK_ID &&
+                 ((cur(p)->text_len == 6 &&
+                   memcmp(cur(p)->text, "unsafe", 6) == 0) ||
+                  (cur(p)->text_len == 5 &&
+                   memcmp(cur(p)->text, "async", 5) == 0) ||
+                  (cur(p)->text_len == 4 &&
+                   memcmp(cur(p)->text, "safe", 4) == 0) ||
+                  (cur(p)->text_len == 6 &&
+                   memcmp(cur(p)->text, "extern", 6) == 0)))) {
                 parse_fn_with_prefix(p, attrs, is_public, NULL, 0);
                 continue;
             }
@@ -22408,6 +23536,47 @@ static void register_prelude_process(RsModule *mod) {
         push_struct(mod, sd);
     }
 }
+static void register_prelude_synthetic_fns(RsModule *mod) {
+    for (size_t fi = 0; fi < mod->fn_count; fi++)
+        if (rs_slice_eq(mod->fns[fi].name, mod->fns[fi].name_len,
+                        "__cf_path_is_separator", 22))
+            return;
+    RsFn fn;
+    memset(&fn, 0, sizeof(fn));
+    fn.template_fidx = -1;
+    fn.name = "__cf_path_is_separator";
+    fn.name_len = 22;
+    fn.param_count = 1;
+    fn.params = (RsParam *)rs_alloc(&mod->arena, sizeof(RsParam));
+    memset(fn.params, 0, sizeof(RsParam));
+    fn.params[0].name = "__cf_c";
+    fn.params[0].name_len = 6;
+    fn.params[0].type = RS_TY_CHAR;
+    fn.params[0].struct_id = -1;
+    fn.ret_type = RS_TY_BOOL;
+    fn.ret_struct_id = -1;
+    RsExpr *lhs = rs_new_expr(&mod->arena, RS_EXPR_VAR, (RsSpan){0});
+    lhs->u.var.name = "__cf_c";
+    lhs->u.var.len = 6;
+    lhs->type = RS_TY_CHAR;
+    lhs->struct_id = -1;
+    RsExpr *rhs = rs_new_expr(&mod->arena, RS_EXPR_INT, (RsSpan){0});
+    rhs->type = RS_TY_CHAR;
+    rhs->struct_id = -1;
+    rhs->u.int_lit.val = '/';
+    rhs->u.int_lit.suffix = RS_TY_CHAR;
+    RsExpr *eq = rs_new_expr(&mod->arena, RS_EXPR_BINARY, (RsSpan){0});
+    eq->type = RS_TY_BOOL;
+    eq->struct_id = -1;
+    eq->u.binary.op = RS_BIN_EQ;
+    eq->u.binary.lhs = lhs;
+    eq->u.binary.rhs = rhs;
+    fn.body.tail = eq;
+    fn.is_public = false;
+    fn.export_symbol = false;
+    fn.module_id = s_parse_module_id;
+    push_fn(mod, fn);
+}
 static void register_prelude_enums(RsModule *mod, const char *src) {
     /* Everything registered here is a prelude type: a user definition with
      * the same name (e.g. `struct Box`) shadows it (store_or_replace_*). */
@@ -22443,6 +23612,10 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
             push_struct(mod, sd);
         }
         register_prelude_struct(mod, "Command", 0);
+        register_prelude_struct(mod, "ChildStdin", 0);
+        register_prelude_struct(mod, "ChildStdout", 0);
+        register_prelude_struct(mod, "ChildStderr", 0);
+        register_prelude_struct(mod, "Stdio", 0);
         register_prelude_struct(mod, "Args", 0);
         register_prelude_struct(mod, "Stdout", 0);
         register_prelude_struct(mod, "Stderr", 0);
@@ -22475,6 +23648,8 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "RawWakerVTable", 0);
         register_prelude_duration(mod);
         register_prelude_process(mod);
+        register_prelude_synthetic_fns(mod);
+        register_prelude_struct(mod, "Backtrace", 0);
     }
     if (!strstr(src, "enum Option")) {
         RsEnumDef opt;
@@ -22510,6 +23685,31 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         };
         push_enum(mod, pol);
     }
+    if (!strstr(src, "enum ErrorKind")) {
+        static const char *const ek_names[] = {
+            "NotFound", "PermissionDenied", "ConnectionRefused", "ConnectionReset",
+            "ConnectionAborted", "NotConnected", "AddrInUse", "AddrNotAvailable",
+            "BrokenPipe", "AlreadyExists", "WouldBlock", "InvalidInput",
+            "InvalidData", "TimedOut", "WriteZero", "Interrupted",
+            "Unsupported", "UnexpectedEof", "OutOfMemory", "Other"
+        };
+        RsEnumDef ek;
+        memset(&ek, 0, sizeof(ek));
+        ek.name = "ErrorKind";
+        ek.name_len = 9;
+        ek.variant_count = sizeof(ek_names) / sizeof(ek_names[0]);
+        ek.variants = (RsEnumVariant *)rs_alloc(&mod->arena,
+                                                ek.variant_count * sizeof(RsEnumVariant));
+        for (size_t ei = 0; ei < ek.variant_count; ei++) {
+            ek.variants[ei] = (RsEnumVariant){
+                .name = ek_names[ei], .name_len = strlen(ek_names[ei])
+            };
+        }
+        ek.derive_copy = true;
+        ek.derive_clone = true;
+        ek.derive_debug = true;
+        push_enum(mod, ek);
+    }
     if (!strstr(src, "enum Result")) {
         RsEnumDef res;
         memset(&res, 0, sizeof(res));
@@ -22530,6 +23730,55 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
             .payload_type_param = "T", .payload_type_param_len = 1
         };
         push_enum(mod, res);
+    }
+    if (rs_find_struct(mod, "CpuidResult", 11) < 0) {
+        RsStructDef sd;
+        memset(&sd, 0, sizeof(sd));
+        sd.name = "CpuidResult";
+        sd.name_len = 11;
+        sd.field_count = 4;
+        sd.fields = (RsStructField *)rs_alloc(&mod->arena,
+                                              4 * sizeof(RsStructField));
+        memset(sd.fields, 0, 4 * sizeof(RsStructField));
+        static const char *const cn[4] = { "eax", "ebx", "ecx", "edx" };
+        for (int ci = 0; ci < 4; ci++) {
+            sd.fields[ci].name = cn[ci];
+            sd.fields[ci].name_len = 3;
+            sd.fields[ci].type = RS_TY_U32;
+            sd.fields[ci].struct_id = -1;
+        }
+        sd.derive_copy = true;
+        sd.derive_clone = true;
+        sd.derive_default = true;
+        push_struct(mod, sd);
+    }
+    if (rs_find_struct(mod, "Child", 5) < 0) {
+        int oid = rs_find_enum(mod, "Option", 6);
+        int in_sid = rs_find_struct(mod, "ChildStdin", 10);
+        int out_sid = rs_find_struct(mod, "ChildStdout", 11);
+        int err_sid = rs_find_struct(mod, "ChildStderr", 11);
+        RsTypeKind aty = RS_TY_STRUCT;
+        int stdin_opt = oid >= 0 && in_sid >= 0
+            ? instantiate_generic_enum(mod, oid, &aty, &in_sid, 1, (RsSpan){0}) : -1;
+        int stdout_opt = oid >= 0 && out_sid >= 0
+            ? instantiate_generic_enum(mod, oid, &aty, &out_sid, 1, (RsSpan){0}) : -1;
+        int stderr_opt = oid >= 0 && err_sid >= 0
+            ? instantiate_generic_enum(mod, oid, &aty, &err_sid, 1, (RsSpan){0}) : -1;
+        RsStructDef sd;
+        memset(&sd, 0, sizeof(sd));
+        sd.name = "Child";
+        sd.name_len = 5;
+        sd.field_count = 3;
+        sd.fields = (RsStructField *)rs_alloc(&mod->arena,
+                                              3 * sizeof(RsStructField));
+        memset(sd.fields, 0, 3 * sizeof(RsStructField));
+        sd.fields[0].name = "stdin"; sd.fields[0].name_len = 5;
+        sd.fields[0].type = RS_TY_ENUM; sd.fields[0].struct_id = stdin_opt;
+        sd.fields[1].name = "stdout"; sd.fields[1].name_len = 6;
+        sd.fields[1].type = RS_TY_ENUM; sd.fields[1].struct_id = stdout_opt;
+        sd.fields[2].name = "stderr"; sd.fields[2].name_len = 6;
+        sd.fields[2].type = RS_TY_ENUM; sd.fields[2].struct_id = stderr_opt;
+        push_struct(mod, sd);
     }
     if (!strstr(src, "enum Bound")) {
         RsEnumDef bnd;
@@ -22563,6 +23812,19 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         ord.variants[1] = (RsEnumVariant){ .name = "Equal", .name_len = 5 };
         ord.variants[2] = (RsEnumVariant){ .name = "Greater", .name_len = 7 };
         push_enum(mod, ord);
+    }
+    if (rs_find_enum(mod, "BacktraceStatus", 15) < 0) {
+        RsEnumDef bts;
+        memset(&bts, 0, sizeof(bts));
+        bts.name = "BacktraceStatus";
+        bts.name_len = 15;
+        bts.variant_count = 3;
+        bts.variants = (RsEnumVariant *)rs_alloc(&mod->arena,
+                                                 3 * sizeof(RsEnumVariant));
+        bts.variants[0] = (RsEnumVariant){ .name = "Unsupported", .name_len = 11 };
+        bts.variants[1] = (RsEnumVariant){ .name = "Disabled", .name_len = 8 };
+        bts.variants[2] = (RsEnumVariant){ .name = "Captured", .name_len = 8 };
+        push_enum(mod, bts);
     }
     if (rs_find_enum(mod, "FpCategory", 10) < 0) {
         RsEnumDef fpc;
@@ -22710,8 +23972,21 @@ static bool mb_unresolved_path_qualifier(const char *out, size_t olen) {
     return mg_find_crate(head, hlen) < 0;
 }
 bool s_mb_export_all_current = false;
-static RsMacroRule s_mb_global[512];
+static RsMacroRule *s_mb_global = NULL;
 static size_t s_mb_global_count = 0;
+static size_t s_mb_global_cap = 0;
+static int mb_global_push(const RsMacroRule *rule) {
+    if (s_mb_global_count == s_mb_global_cap) {
+        size_t cap = s_mb_global_cap ? s_mb_global_cap * 2 : 1024;
+        RsMacroRule *grown = (RsMacroRule *)realloc(
+            s_mb_global, cap * sizeof(*grown));
+        if (!grown) return 0;
+        s_mb_global = grown;
+        s_mb_global_cap = cap;
+    }
+    s_mb_global[s_mb_global_count++] = *rule;
+    return 1;
+}
 static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
     if (*len + n + 1 > *cap) {
         size_t ncap = (*cap ? *cap * 2 : 1024);
@@ -22782,6 +24057,38 @@ static void mb_grow_copy_collapsed(char **buf, size_t *len, size_t *cap,
         i++;
     }
 }
+static bool mb_cap_needs_space(const char *out, size_t olen,
+                               const char *val, size_t vlen) {
+    if (olen == 0 || vlen == 0) return false;
+    unsigned char a = (unsigned char)out[olen - 1];
+    unsigned char b = (unsigned char)val[0];
+    if (isspace(a) || isspace(b)) return false;
+    bool aid = isalnum(a) || a == '_' || a >= 0x80;
+    bool bid = isalnum(b) || b == '_' || b >= 0x80;
+    if (aid && bid) return true;
+    if (isdigit(a) && b == '.') return true;
+    if (a == ':' && b == ':') return true;
+    if ((a == '<' || a == '>' || a == '=' || a == '!' || a == '&' ||
+         a == '|' || a == '+' || a == '-' || a == '*' || a == '/' ||
+         a == '%' || a == '^') &&
+        (b == a || b == '=' || (a == '-' && b == '>') ||
+         (a == '=' && b == '>')))
+        return true;
+    if (a == '.' && b == '.') return true;
+    if (a == '-' && b == '>') return true;
+    if (a == 'r' && b == '#') return true;
+    if (a == 'b' && (b == '"' || b == '\'')) return true;
+    if (a == '/' && (b == '/' || b == '*')) return true;
+    return false;
+}
+static void mb_emit_cap_value(char **out, size_t *olen, size_t *ocap,
+                              const char *val, size_t vlen) {
+    if (!vlen) return;
+    if (mb_cap_needs_space(out && *out ? *out : NULL, *olen, val, vlen))
+        mb_grow_copy(out, olen, ocap, " ", 1);
+    mb_grow_copy_collapsed(out, olen, ocap, val, vlen);
+}
+
 static bool mb_line_col_at(const char *is, size_t il, const char *after,
                            const char **end_out, int *val_out) {
     bool isline9 = RS_STR_EQ(is, il, "line");
@@ -22849,9 +24156,17 @@ static const char *mb_skip_noise(const char *p) {
     }
     if (p[0] == '\'') {
         const char *q = p + 1;
-        if (*q == '\\' && q[1]) q += 2;
-        else if (*q) q++;
-        while (*q && *q != '\'' && *q != '\n') q++;
+        if (*q == '\\' && q[1]) {
+            q += 2;
+            while (*q && *q != '\'' && *q != '\n') q++;
+        } else if (*q && *q != '\n') {
+            unsigned char c0 = (unsigned char)*q;
+            int extra = (c0 & 0xE0u) == 0xC0u ? 1 :
+                        (c0 & 0xF0u) == 0xE0u ? 2 :
+                        (c0 & 0xF8u) == 0xF0u ? 3 : 0;
+            q++;
+            while (extra-- > 0 && *q && *q != '\n') q++;
+        }
         if (*q == '\'') return q + 1;
     }
     return p;
@@ -23565,22 +24880,26 @@ static int mb_expand_cfg_if(char **out, size_t *olen, size_t *ocap,
  * Fallback for patterns that mix fixed tokens with repetitions, e.g.
  *   ($v:ident :: $($f:tt),+ $(,)?) => { ... }
  * The simple matcher only handles repetition-only patterns. */
-#define MB_CAP_MAX_VALUES 256
 typedef struct {
     const char *name;
     size_t len;
-    const char *vals[MB_CAP_MAX_VALUES];
-    size_t val_lens[MB_CAP_MAX_VALUES];
+    const char **vals;
+    size_t *val_lens;
+    int (*val_iters)[4];
+    int (*val_rep_ids)[4];
     size_t count;
+    size_t cap;
     size_t cursor;
     int rep_level;
-    int val_iters[MB_CAP_MAX_VALUES][4];
-    int val_rep_ids[MB_CAP_MAX_VALUES][4];
 } MbCapture;
 typedef struct {
     MbCapture caps[64];
     size_t count;
     size_t rep_counts[1024];
+    int rep_path[1024][4];
+    const char *rep_vars[1024];
+    size_t rep_var_lens[1024];
+    int rep_parent[1024];
     size_t rep_count_n;
     char frag_sep;
     int rep_depth_cur;
@@ -23639,6 +24958,23 @@ static bool mb_cur_tok(MbCursor *c, const char **s, size_t *len) {
             }
             if (c->p < c->end) c->p++;
         }
+    } else if (ch == '\'') {
+        /* Char literal or lifetime token: `'a'`, `'\n'`, `'de`. */
+        if (c->p + 1 < c->end && c->p[1] == '\\') {
+            c->p += 2;
+            while (c->p < c->end && *c->p != '\'') c->p++;
+            if (c->p < c->end) c->p++;
+        } else if (c->p + 2 < c->end && c->p[2] == '\'') {
+            c->p += 3;
+        } else if (c->p + 1 < c->end &&
+                   (isalpha((unsigned char)c->p[1]) || c->p[1] == '_')) {
+            c->p += 2;
+            while (c->p < c->end &&
+                   (isalnum((unsigned char)*c->p) || *c->p == '_'))
+                c->p++;
+        } else {
+            c->p++;
+        }
     } else if (mb_group_open(ch)) {
         char close = ch == '(' ? ')' : ch == '[' ? ']' : '}';
         int depth = 0;
@@ -23686,6 +25022,65 @@ static bool mb_cur_tok(MbCursor *c, const char **s, size_t *len) {
 static bool mb_peek_tok(MbCursor c, const char **s, size_t *len) {
     return mb_cur_tok(&c, s, len);
 }
+static bool mb_capture_grow(MbCapture *c, size_t need) {
+    if (need <= c->cap) return true;
+    size_t ncap = c->cap ? c->cap : 8;
+    while (ncap < need) {
+        if (ncap > ((size_t)-1) / 2) return false;
+        ncap *= 2;
+    }
+    const char **nv = (const char **)malloc(ncap * sizeof(*nv));
+    size_t *nvl = (size_t *)malloc(ncap * sizeof(*nvl));
+    int (*nit)[4] = (int (*)[4])malloc(ncap * sizeof(*nit));
+    int (*nrid)[4] = (int (*)[4])malloc(ncap * sizeof(*nrid));
+    if (!nv || !nvl || !nit || !nrid) {
+        free(nv); free(nvl); free(nit); free(nrid);
+        return false;
+    }
+    if (c->count) {
+        memcpy(nv, c->vals, c->count * sizeof(*nv));
+        memcpy(nvl, c->val_lens, c->count * sizeof(*nvl));
+        memcpy(nit, c->val_iters, c->count * sizeof(*nit));
+        memcpy(nrid, c->val_rep_ids, c->count * sizeof(*nrid));
+    }
+    free(c->vals); free(c->val_lens); free(c->val_iters); free(c->val_rep_ids);
+    c->vals = nv; c->val_lens = nvl; c->val_iters = nit; c->val_rep_ids = nrid;
+    c->cap = ncap;
+    return true;
+}
+static void mb_capture_free(MbCapture *c) {
+    free(c->vals); free(c->val_lens); free(c->val_iters); free(c->val_rep_ids);
+    c->vals = NULL; c->val_lens = NULL; c->val_iters = NULL; c->val_rep_ids = NULL;
+    c->count = 0; c->cap = 0;
+}
+static void mb_match_free(MbMatch *m) {
+    for (size_t i = 0; i < m->count; i++) mb_capture_free(&m->caps[i]);
+    m->count = 0;
+}
+static bool mb_match_clone(MbMatch *dst, const MbMatch *src) {
+    *dst = *src;
+    dst->count = 0;
+    for (size_t i = 0; i < src->count; i++) {
+        MbCapture *dc = &dst->caps[i];
+        const MbCapture *sc = &src->caps[i];
+        memset(dc, 0, sizeof(*dc));
+        dc->name = sc->name; dc->len = sc->len;
+        dc->cursor = sc->cursor; dc->rep_level = sc->rep_level;
+        if (sc->count) {
+            if (!mb_capture_grow(dc, sc->count)) {
+                mb_match_free(dst);
+                return false;
+            }
+            memcpy(dc->vals, sc->vals, sc->count * sizeof(*dc->vals));
+            memcpy(dc->val_lens, sc->val_lens, sc->count * sizeof(*dc->val_lens));
+            memcpy(dc->val_iters, sc->val_iters, sc->count * sizeof(*dc->val_iters));
+            memcpy(dc->val_rep_ids, sc->val_rep_ids, sc->count * sizeof(*dc->val_rep_ids));
+            dc->count = sc->count;
+        }
+        dst->count = i + 1;
+    }
+    return true;
+}
 static int mb_find_capture(MbMatch *m, const char *name, size_t len) {
     for (size_t i = 0; i < m->count; i++)
         if (rs_slice_eq(m->caps[i].name, m->caps[i].len, name, len))
@@ -23704,13 +25099,12 @@ static void mb_push_capture(MbMatch *m, const char *name, size_t len,
         m->caps[ci].rep_level = m->rep_depth_cur > 0 ? m->rep_depth_cur - 1 : 0;
     }
     MbCapture *c = &m->caps[ci];
-    if (c->count < MB_CAP_MAX_VALUES) {
-        c->vals[c->count] = val;
-        c->val_lens[c->count] = vlen;
-        memcpy(c->val_iters[c->count], m->iter_stack, sizeof(m->iter_stack));
-        memcpy(c->val_rep_ids[c->count], m->rep_id_stack, sizeof(m->rep_id_stack));
-        c->count++;
-    }
+    if (!mb_capture_grow(c, c->count + 1)) return;
+    c->vals[c->count] = val;
+    c->val_lens[c->count] = vlen;
+    memcpy(c->val_iters[c->count], m->iter_stack, sizeof(m->iter_stack));
+    memcpy(c->val_rep_ids[c->count], m->rep_id_stack, sizeof(m->rep_id_stack));
+    c->count++;
 }
 static bool mb_match_seq(MbMatch *m, MbCursor *pat, MbCursor *in, int depth);
 static bool mb_consume_frag(MbMatch *m, const char *name, size_t nlen,
@@ -23787,6 +25181,36 @@ static bool mb_consume_frag(MbMatch *m, const char *name, size_t nlen,
         if (!mb_cur_tok(in, &s, &len)) return false;
         if (len < 2 || s[0] != '{') return false;
         mb_push_capture(m, name, nlen, s, len);
+        return true;
+    }
+    if (RS_STR_EQ(frag, flen, "literal")) {
+        const char *start = in->p;
+        MbCursor c = *in;
+        const char *s;
+        size_t len;
+        if (!mb_cur_tok(&c, &s, &len)) return false;
+        bool ok = (len > 0) &&
+                  (((unsigned char)s[0] >= '0' && (unsigned char)s[0] <= '9') ||
+                   s[0] == '"' ||
+                   (s[0] == '\'' && len >= 3 && s[len - 1] == '\'') ||
+                   (len >= 2 && s[0] == 'b' &&
+                    (s[1] == '"' || s[1] == '\'' || s[1] == 'r')) ||
+                   (len >= 2 && s[0] == 'r' && (s[1] == '"' || s[1] == '#')));
+        if (!ok && len == 1 && s[0] == '-') {
+            MbCursor c2 = c;
+            if (mb_cur_tok(&c2, &s, &len) && len > 0 &&
+                (unsigned char)s[0] >= '0' && (unsigned char)s[0] <= '9') {
+                c = c2;
+                ok = true;
+            }
+        }
+        if (!ok) return false;
+        const char *end = c.p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t' ||
+                               end[-1] == '\n' || end[-1] == '\r'))
+            end--;
+        *in = c;
+        mb_push_capture(m, name, nlen, start, (size_t)(end - start));
         return true;
     }
     /* expr/ty/pat/...: consume until the next literal token of the pattern
@@ -23911,6 +25335,28 @@ static bool mb_consume_frag(MbMatch *m, const char *name, size_t nlen,
             }
             break;
         }
+    } else if (!is_ty9 && RS_STR_EQ(frag, flen, "expr") &&
+               !stop && !m->frag_sep && m->rep_depth_cur > 0) {
+        /* Degenerate space-separated repetition fragment at the end of the
+         * repetition body: consume one token/group so the next iteration can
+         * start at the following token instead of swallowing the whole tail. */
+        for (;;) {
+            MbCursor c = *in;
+            const char *s;
+            size_t len;
+            if (!mb_cur_tok(&c, &s, &len)) break;
+            *in = c;
+            if (len == 1 && (s[0] == '-' || s[0] == '!' || s[0] == '&' ||
+                             s[0] == '*')) {
+                MbCursor c2 = *in;
+                const char *s2;
+                size_t len2;
+                if (!mb_cur_tok(&c2, &s2, &len2)) break;
+                *in = c2;
+                continue;
+            }
+            break;
+        }
     } else {
     while (in->p < in->end) {
         const char *s;
@@ -23949,6 +25395,7 @@ static bool mb_consume_frag(MbMatch *m, const char *name, size_t nlen,
     mb_push_capture(m, name, nlen, start, (size_t)(end - start));
     return true;
 }
+static int s_mb_dbg_match = 0;
 static bool mb_match_seq(MbMatch *m, MbCursor *pat, MbCursor *in, int depth) {
     if (depth > 16) return false;
     for (;;) {
@@ -24001,35 +25448,78 @@ static bool mb_match_seq(MbMatch *m, MbCursor *pat, MbCursor *in, int depth) {
                 if (m->rep_count_n < 1024) {
                     rep_id = (int)m->rep_count_n++;
                     m->rep_counts[rep_id] = 0;
+                    m->rep_parent[rep_id] = m->rep_depth_cur > 0
+                                                ? m->rep_id_stack[m->rep_depth_cur - 1]
+                                                : -1;
+                    memcpy(m->rep_path[rep_id], m->iter_stack,
+                           sizeof(m->rep_path[rep_id]));
+                    m->rep_vars[rep_id] = NULL;
+                    m->rep_var_lens[rep_id] = 0;
+                    for (const char *vq = inner; vq < inner_end; vq++) {
+                        if (*vq == '$' && vq + 1 < inner_end &&
+                            (isalpha((unsigned char)vq[1]) || vq[1] == '_')) {
+                            const char *vs = vq + 1;
+                            const char *ve = vs;
+                            while (ve < inner_end &&
+                                   (isalnum((unsigned char)*ve) || *ve == '_'))
+                                ve++;
+                            m->rep_vars[rep_id] = vs;
+                            m->rep_var_lens[rep_id] = (size_t)(ve - vs);
+                            break;
+                        }
+                        if (*vq == '$' && vq + 1 < inner_end && vq[1] == '(') {
+                            int vd = 1;
+                            vq += 2;
+                            while (vq < inner_end && vd > 0) {
+                                if (*vq == '(') vd++;
+                                else if (*vq == ')') vd--;
+                                if (vd > 0) vq++;
+                            }
+                            if (vq >= inner_end) break;
+                        }
+                    }
                 }
                 size_t iters = 0;
                 for (;;) {
-                    MbMatch trial = *m;
+                    MbMatch trial;
+                    if (!mb_match_clone(&trial, m)) break;
+                    bool trial_ok = true;
                     MbCursor iin = *in;
                     if (iters > 0 && sep_tok) {
                         if (!mb_peek_tok(iin, &ts, &tl) || tl != sep_len ||
                             memcmp(ts, sep_tok, sep_len))
-                            break;
-                        mb_cur_tok(&iin, &ts, &tl);
+                            trial_ok = false;
+                        else
+                            mb_cur_tok(&iin, &ts, &tl);
                     }
                     MbCursor ipat = { inner, inner_end };
                     char saved_frag_sep = m->frag_sep;
                     int saved_rep_depth = m->rep_depth_cur;
-                    trial.frag_sep = sep;
-                    trial.rep_depth_cur = saved_rep_depth + 1;
-                    trial.iter_stack[saved_rep_depth & 3] = (int)iters;
-                    trial.rep_id_stack[saved_rep_depth & 3] = rep_id;
-                    if (!mb_match_seq(&trial, &ipat, &iin, depth + 1)) break;
-                    MbCursor rest = ipat;
-                    mb_skip_ws(&rest);
-                    if (rest.p != rest.end) break;
-                    if (iin.p == in->p) break;
+                    if (trial_ok) {
+                        trial.frag_sep = sep;
+                        trial.rep_depth_cur = saved_rep_depth + 1;
+                        trial.iter_stack[saved_rep_depth & 3] = (int)iters;
+                        trial.rep_id_stack[saved_rep_depth & 3] = rep_id;
+                        if (!mb_match_seq(&trial, &ipat, &iin, depth + 1))
+                            trial_ok = false;
+                    }
+                    if (trial_ok) {
+                        MbCursor rest = ipat;
+                        mb_skip_ws(&rest);
+                        if (rest.p != rest.end) trial_ok = false;
+                        if (iin.p == in->p) trial_ok = false;
+                    }
+                    if (!trial_ok) {
+                        mb_match_free(&trial);
+                        break;
+                    }
+                    mb_match_free(m);
                     *m = trial;
                     m->frag_sep = saved_frag_sep;
                     m->rep_depth_cur = saved_rep_depth;
                     *in = iin;
                     iters++;
-                    if (iters > 64) break;
+                    if (iters > 65536) break;
                 }
                 if (op == '+' && iters == 0) return false;
                 if (op == '?' && iters > 1) return false;
@@ -24050,15 +25540,29 @@ static bool mb_match_seq(MbMatch *m, MbCursor *pat, MbCursor *in, int depth) {
                     }
                 }
             }
-            if (!mb_consume_frag(m, ns, nl, frag, frag_len, pat, in))
+            if (!mb_consume_frag(m, ns, nl, frag, frag_len, pat, in)) {
+                if (s_mb_dbg_match)
+                    fprintf(stderr, "MATCH fail frag %.*s:%.*s at [%.*s] patrest=[%.*s]\n",
+                            (int)nl, ns, (int)frag_len, frag,
+                            (int)(in->end - in->p > 40 ? 40 : in->end - in->p), in->p,
+                            (int)(pat->end - pat->p > 40 ? 40 : pat->end - pat->p), pat->p);
                 return false;
+            }
             continue;
         }
         if (pl >= 2 && mb_group_open(ps[0])) {
             const char *is;
             size_t il;
-            if (!mb_cur_tok(in, &is, &il)) return false;
-            if (il < 2 || is[0] != ps[0] || is[il - 1] != ps[pl - 1]) return false;
+            if (!mb_cur_tok(in, &is, &il)) {
+                if (s_mb_dbg_match)
+                    fprintf(stderr, "MATCH fail group no tok ps=[%.*s]\n", (int)pl, ps);
+                return false;
+            }
+            if (il < 2 || is[0] != ps[0] || is[il - 1] != ps[pl - 1]) {
+                if (s_mb_dbg_match)
+                    fprintf(stderr, "MATCH fail group ps=[%.*s] is=[%.*s]\n", (int)pl, ps, (int)il, is);
+                return false;
+            }
             MbCursor pin = { ps + 1, ps + pl - 1 };
             MbCursor iin = { is + 1, is + il - 1 };
             if (!mb_match_seq(m, &pin, &iin, depth + 1)) return false;
@@ -24069,8 +25573,16 @@ static bool mb_match_seq(MbMatch *m, MbCursor *pat, MbCursor *in, int depth) {
         {
             const char *is;
             size_t il;
-            if (!mb_cur_tok(in, &is, &il)) return false;
-            if (!rs_slice_eq(is, il, ps, pl)) return false;
+            if (!mb_cur_tok(in, &is, &il)) {
+                if (s_mb_dbg_match)
+                    fprintf(stderr, "MATCH fail literal no tok ps=[%.*s]\n", (int)pl, ps);
+                return false;
+            }
+            if (!rs_slice_eq(is, il, ps, pl)) {
+                if (s_mb_dbg_match)
+                    fprintf(stderr, "MATCH fail literal ps=[%.*s] is=[%.*s]\n", (int)pl, ps, (int)il, is);
+                return false;
+            }
         }
     }
 }
@@ -24092,21 +25604,31 @@ typedef struct {
     bool expect_bind;
     bool expect_pattern;
     int paren_depth;
+    bool pending_fn;
+    bool in_fn_params;
+    int fn_depth;
+    bool expect_fn_param;
+    int dot_run;
+    int colon_run;
     unsigned hyg_id;
     char last_char;
 } MbHygState;
-static void mb_hyg_register(MbHygState *st, const char *name, size_t len) {
+static void mb_hyg_register_at(MbHygState *st, const char *name, size_t len,
+                               int depth) {
     if (len == 1 && name[0] == '_') return;
     for (size_t i = 0; i < st->nbind; i++)
         if (rs_slice_eq(st->binds[i].name, st->binds[i].len, name, len) &&
-            st->binds[i].depth == st->depth)
+            st->binds[i].depth == depth)
             return;
     if (st->nbind < 64) {
         st->binds[st->nbind].name = name;
         st->binds[st->nbind].len = len;
-        st->binds[st->nbind].depth = st->depth;
+        st->binds[st->nbind].depth = depth;
         st->nbind++;
     }
+}
+static void mb_hyg_register(MbHygState *st, const char *name, size_t len) {
+    mb_hyg_register_at(st, name, len, st->depth);
 }
 static bool mb_hyg_active(const MbHygState *st, const char *name, size_t len) {
     for (size_t i = st->nbind; i > 0; i--)
@@ -24115,22 +25637,114 @@ static bool mb_hyg_active(const MbHygState *st, const char *name, size_t len) {
             return true;
     return false;
 }
+static bool mb_nested_refs_hyg(const MbHygState *st, const char *after,
+                               const char *be) {
+    const char *q = after;
+    while (q < be && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+    if (q >= be || *q != '!') return false;
+    q++;
+    while (q < be && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+    if (q >= be || (*q != '(' && *q != '[' && *q != '{')) return false;
+    char open = *q;
+    char close = open == '(' ? ')' : open == '[' ? ']' : '}';
+    int depth = 0;
+    const char *p = q;
+    while (p < be) {
+        if (*p == '"') {
+            p++;
+            while (p < be && *p != '"') {
+                if (*p == '\\' && p + 1 < be) p++;
+                p++;
+            }
+            if (p < be) p++;
+            continue;
+        }
+        if (*p == open) { depth++; p++; continue; }
+        if (*p == close) {
+            depth--;
+            if (depth <= 0) break;
+            p++;
+            continue;
+        }
+        if (isalpha((unsigned char)*p) || *p == '_') {
+            const char *s0 = p;
+            while (p < be && (isalnum((unsigned char)*p) || *p == '_')) p++;
+            if (mb_hyg_active(st, s0, (size_t)(p - s0))) return true;
+            continue;
+        }
+        p++;
+    }
+    return false;
+}
 static void mb_hyg_emit_suffix(MbHygState *st, char **out, size_t *olen,
                                size_t *ocap) {
     char suf[24];
     int sl = snprintf(suf, sizeof(suf), "__h%u", st->hyg_id);
     mb_grow_copy(out, olen, ocap, suf, (size_t)sl);
 }
+static const char *mb_hyg_skip_ws_ptr(const char *p) {
+    while (p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
+        p++;
+    return p;
+}
 static void mb_hyg_emit_ident(MbHygState *st, char **out, size_t *olen,
-                              size_t *ocap, const char *s, size_t len) {
+                              size_t *ocap, const char *s, size_t len,
+                              const char *after) {
     bool kw_mut_ref = (RS_STR_EQ(s, len, "mut")) ||
                       (RS_STR_EQ(s, len, "ref"));
-    if (st->last_char == '.' || st->last_char == ':') {
+    bool after_member_dot = st->last_char == '.' && st->dot_run == 1;
+    bool after_path_colons = st->last_char == ':' && st->colon_run >= 2;
+    st->dot_run = 0;
+    st->colon_run = 0;
+    if (after_member_dot || after_path_colons ||
+        st->last_char == '@') {
         mb_grow_copy(out, olen, ocap, s, len);
         st->last_char = 'x';
         return;
     }
+    const char *ap = mb_hyg_skip_ws_ptr(after);
+    if (RS_STR_EQ(s, len, "fn")) {
+        mb_grow_copy(out, olen, ocap, s, len);
+        st->pending_fn = true;
+        st->last_char = 'x';
+        return;
+    }
+    if (st->in_fn_params && st->fn_depth == 1 && st->expect_fn_param) {
+        if (kw_mut_ref) {
+            mb_grow_copy(out, olen, ocap, s, len);
+            st->last_char = 'x';
+            return;
+        }
+        if (RS_STR_EQ(s, len, "self")) {
+            mb_grow_copy(out, olen, ocap, s, len);
+            st->expect_fn_param = false;
+            st->last_char = 'x';
+            return;
+        }
+        if (ap && *ap == ':' && !(ap[1] == ':')) {
+            if (!(len == 1 && s[0] == '_')) {
+                mb_hyg_register_at(st, s, len, st->depth + 1);
+                mb_grow_copy(out, olen, ocap, s, len);
+                mb_hyg_emit_suffix(st, out, olen, ocap);
+            } else {
+                mb_grow_copy(out, olen, ocap, s, len);
+            }
+            st->expect_fn_param = false;
+            st->last_char = 'x';
+            return;
+        }
+    }
+    bool after_path = ap && ap[0] == ':' && ap[1] == ':';
+    bool after_ctor = ap && (ap[0] == '(' || ap[0] == '{');
+    bool looks_ctor = after_path || after_ctor ||
+                      (len > 0 && (unsigned char)s[0] >= 'A' &&
+                       (unsigned char)s[0] <= 'Z');
     if (st->expect_pattern && !kw_mut_ref) {
+        if ((len == 1 && s[0] == '_') || looks_ctor) {
+            mb_grow_copy(out, olen, ocap, s, len);
+            st->last_char = 'x';
+            return;
+        }
         mb_hyg_register(st, s, len);
         mb_grow_copy(out, olen, ocap, s, len);
         mb_hyg_emit_suffix(st, out, olen, ocap);
@@ -24144,6 +25758,13 @@ static void mb_hyg_emit_ident(MbHygState *st, char **out, size_t *olen,
             return;
         }
         st->expect_bind = false;
+        if ((len == 1 && s[0] == '_') || looks_ctor) {
+            if (after_ctor)
+                st->expect_pattern = true;
+            mb_grow_copy(out, olen, ocap, s, len);
+            st->last_char = 'x';
+            return;
+        }
         mb_hyg_register(st, s, len);
         mb_grow_copy(out, olen, ocap, s, len);
         mb_hyg_emit_suffix(st, out, olen, ocap);
@@ -24162,6 +25783,23 @@ static void mb_hyg_emit_ident(MbHygState *st, char **out, size_t *olen,
     st->last_char = 'x';
 }
 static void mb_hyg_char(MbHygState *st, char c) {
+    if (st->pending_fn && c == '(') {
+        st->pending_fn = false;
+        st->in_fn_params = true;
+        st->fn_depth = 1;
+        st->expect_fn_param = true;
+    } else if (st->in_fn_params) {
+        if (c == '(') st->fn_depth++;
+        else if (c == ')') {
+            st->fn_depth--;
+            if (st->fn_depth <= 0) {
+                st->in_fn_params = false;
+                st->expect_fn_param = false;
+            }
+        } else if (c == ',' && st->fn_depth == 1) {
+            st->expect_fn_param = true;
+        }
+    }
     if (c == '{') {
         st->depth++;
     } else if (c == '}') {
@@ -24185,6 +25823,10 @@ static void mb_hyg_char(MbHygState *st, char c) {
             if (st->paren_depth <= 0) st->expect_pattern = false;
         }
     }
+    if (c == '.') st->dot_run++;
+    else st->dot_run = 0;
+    if (c == ':') st->colon_run++;
+    else st->colon_run = 0;
     st->last_char = c;
 }
 /* Hygiene: copy a label/lifetime token from a macro template with a
@@ -24193,23 +25835,11 @@ static void mb_hyg_char(MbHygState *st, char c) {
  * Returns true when *bpp was advanced past a renamed token. */
 static bool mb_hyg_copy(char **out, size_t *olen, size_t *ocap,
                         const char **bpp, const char *be, unsigned hyg_id) {
-    const char *bp = *bpp;
-    if (!hyg_id || bp >= be || bp[0] != '\'' || bp + 1 >= be ||
-        !(isalpha((unsigned char)bp[1]) || bp[1] == '_'))
-        return false;
-    const char *id_end = bp + 1;
-    while (id_end < be && (isalnum((unsigned char)*id_end) || *id_end == '_'))
-        id_end++;
-    bool is_char_lit = id_end < be && *id_end == '\'';
-    bool is_static = (size_t)(id_end - (bp + 1)) == 6 &&
-                     memcmp(bp + 1, "static", 6) == 0;
-    if (is_char_lit || is_static) return false;
-    char suf[24];
-    int sl = snprintf(suf, sizeof(suf), "__h%u", hyg_id);
-    mb_grow_copy(out, olen, ocap, bp, (size_t)(id_end - bp));
-    mb_grow_copy(out, olen, ocap, suf, (size_t)sl);
-    *bpp = id_end;
-    return true;
+    /* Lifetimes/labels are resolved textually across macro boundaries
+     * (a macro template may reference a lifetime declared by the
+     * enclosing impl/fn), so they must not be alpha-renamed here. */
+    (void)out; (void)olen; (void)ocap; (void)bpp; (void)be; (void)hyg_id;
+    return false;
 }
 static bool mb_try_general(const RsMacroRule *r, const char *in,
                            const char *in_end, char **out, size_t *olen,
@@ -24237,7 +25867,7 @@ static bool mb_try_nested(const char *is, size_t il, const char *after,
                (isalnum((unsigned char)(*out)[qstart - 1]) ||
                 (*out)[qstart - 1] == '_' || (*out)[qstart - 1] == ':'))
             qstart--;
-        const char *seg_end = memchr(*out + qstart, ':', *olen - 2 - qstart);
+        const char *seg_end = memchr(*out + qstart, ':', *olen - qstart);
         if (seg_end) {
             size_t flen = (size_t)(seg_end - (*out + qstart));
             if (flen > 0 && flen < sizeof(qual_crate) &&
@@ -24251,6 +25881,8 @@ static bool mb_try_nested(const char *is, size_t il, const char *after,
     const char *chosen_aft = NULL, *chosen_cs = NULL, *chosen_ce = NULL;
     for (size_t ri = 0; ri < s_mb_rule_count; ri++) {
         if (!rs_slice_eq(s_mb_rules[ri].name, s_mb_rules[ri].name_len, is, il))
+            continue;
+        if (s_mb_rules[ri].from_global && !s_mb_rules[ri].exported)
             continue;
         const char *cs9 = NULL, *ce9 = NULL;
         const char *aft9 = mb_pin_project_end(q + 1, &cs9, &ce9);
@@ -24396,6 +26028,44 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygStat
                             continue;
                         }
                         int ci = mb_find_capture(m, ns, (size_t)(ne - ns));
+                        if (allow_nested) {
+                            /* Nested repetition body: find the pattern
+                             * repetition instance for the current outer
+                             * iteration path and use its parent's count
+                             * (e.g. `$(unsafe $($u:literal)?)?` with or
+                             * without the inner literal). */
+                            bool var_seen = false;
+                            for (size_t rr = 0; rr < m->rep_count_n; rr++) {
+                                if (!m->rep_vars[rr] ||
+                                    !rs_slice_eq(m->rep_vars[rr],
+                                                 m->rep_var_lens[rr],
+                                                 ns, (size_t)(ne - ns)))
+                                    continue;
+                                var_seen = true;
+                                bool path_ok = true;
+                                for (int l = 0; l < mb_render_depth && l < 4; l++)
+                                    if (m->rep_path[rr][l] != mb_render_iters[l]) {
+                                        path_ok = false;
+                                        break;
+                                    }
+                                if (!path_ok) continue;
+                                int par = m->rep_parent[rr];
+                                if (par >= 0 && (size_t)par < m->rep_count_n) {
+                                    count = m->rep_counts[par];
+                                    mapped = true;
+                                } else {
+                                    count = 0;
+                                    mapped = true;
+                                }
+                                break;
+                            }
+                            if (!mapped && var_seen) {
+                                count = 0;
+                                mapped = true;
+                            }
+                            if (mapped) break;
+                            continue;
+                        }
                         if (ci < 0 || m->caps[ci].count == 0) {
                             /* Optional/repetition capture that matched
                              * zero times: this body repetition expands
@@ -24445,7 +26115,12 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygStat
                 count = *rep_pos < m->rep_count_n ? m->rep_counts[*rep_pos] : 0;
             (*rep_pos)++;
             for (size_t i = 0; i < count; i++) {
+                if (i > 0 && sep_tok && mb_cap_needs_space(*out, *olen, sep_tok, sep_len))
+                    mb_grow_copy(out, olen, ocap, " ", 1);
                 if (i > 0 && sep_tok) mb_grow_copy(out, olen, ocap, sep_tok, sep_len);
+                else if (i > 0 && *olen > 0 && !isspace((unsigned char)(*out)[*olen - 1]) &&
+                         (*out)[*olen - 1] != '\'')
+                    mb_grow_copy(out, olen, ocap, " ", 1);
                 if (mb_render_depth < 16)
                     mb_render_iters[mb_render_depth] = (int)i;
                 mb_render_depth++;
@@ -24549,8 +26224,8 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygStat
                     (isalnum((unsigned char)m->caps[ci].vals[idx][0]) ||
                      m->caps[ci].vals[idx][0] == '_'))
                     mb_grow_copy(out, olen, ocap, " ", 1);
-                mb_grow_copy_collapsed(out, olen, ocap, m->caps[ci].vals[idx],
-                             m->caps[ci].val_lens[idx]);
+                mb_emit_cap_value(out, olen, ocap, m->caps[ci].vals[idx],
+                                  m->caps[ci].val_lens[idx]);
             } else if (RS_STR_EQ(ps, pl, "crate")) {
                 if (m->def_crate)
                     mb_grow_copy(out, olen, ocap, m->def_crate, m->def_crate_len);
@@ -24596,7 +26271,7 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygStat
                     continue;
                 }
             }
-            mb_hyg_emit_ident(hyg, out, olen, ocap, is9, (size_t)(bp - is9));
+            mb_hyg_emit_ident(hyg, out, olen, ocap, is9, (size_t)(bp - is9), bp);
             continue;
         }
         if (mb_hyg_copy(out, olen, ocap, &bp, be, m->hygiene_id))
@@ -24681,6 +26356,15 @@ static bool mb_try_general(const RsMacroRule *r, const char *in,
     }
     MbMatch m;
     memset(&m, 0, sizeof(m));
+    s_mb_dbg_match = getenv("CF_RUST_DEBUG_MATCH_ANY") != NULL ||
+                     (getenv("CF_RUST_DEBUG_MATCH") &&
+                      r->name && r->name_len == 8 &&
+                      !memcmp(r->name, "features", 8));
+    if (s_mb_dbg_match)
+        fprintf(stderr, "MATCH try path=%s in=[%.*s]\n",
+                (s_parse_module_id >= 0 && s_parse_module_id < s_mg.module_count)
+                    ? s_mg.modules[s_parse_module_id].path : "?",
+                (int)(in_end - in > 80 ? 80 : in_end - in), in);
     m.def_crate = r->def_crate;
     m.def_crate_len = r->def_crate_len;
     m.hygiene_id = ++s_macro_hyg_seq;
@@ -24692,16 +26376,43 @@ static bool mb_try_general(const RsMacroRule *r, const char *in,
     mb_skip_ws(&cur);
     /* Stored patterns exclude their outer delimiters already. */
     if (!mb_match_seq(&m, &pat, &cur, 0)) {
+        if (s_mb_dbg_match)
+            fprintf(stderr, "MATCH top-level failed after cur=[%.*s]\n",
+                    (int)(cur.end - cur.p > 80 ? 80 : cur.end - cur.p), cur.p);
+        mb_match_free(&m);
         free(doc_copy);
         return false;
     }
+    if (s_mb_dbg_match) {
+        fprintf(stderr, "MATCH matched ok pat=[%.*s]\n",
+                (int)(r->pat_len > 200 ? 200 : r->pat_len), r->pat);
+        for (size_t ci = 0; ci < m.count; ci++) {
+            const MbCapture *cc = &m.caps[ci];
+            fprintf(stderr, "  CAP %.*s = [", (int)cc->len, cc->name);
+            for (size_t vi = 0; vi < cc->count; vi++)
+                fprintf(stderr, "%s%.*s", vi ? "|" : "",
+                        (int)cc->val_lens[vi], cc->vals[vi]);
+            fprintf(stderr, "]\n");
+        }
+    }
     mb_skip_ws(&cur);
     if (cur.p != cur.end) {
+        if (s_mb_dbg_match)
+            fprintf(stderr, "MATCH trailing cur=[%.*s]\n",
+                    (int)(cur.end - cur.p > 200 ? 200 : cur.end - cur.p), cur.p);
+        mb_match_free(&m);
         free(doc_copy);
         return false;
     }
     size_t rep_pos = 0;
+    size_t before_dbg = *olen;
     mb_expand_body(&m, r->body, r->body + r->body_len, &hyg, -1, &rep_pos, out, olen, ocap);
+    if (getenv("CF_RUST_DEBUG_MACRO_APPEND") &&
+        *olen > before_dbg &&
+        memmem(*out + before_dbg, *olen - before_dbg, "can_id", 6))
+        fprintf(stderr, "DBGAPP macro=%.*s out=[%.*s]\n",
+                (int)r->name_len, r->name, (int)(*olen - before_dbg), *out + before_dbg);
+    mb_match_free(&m);
     free(doc_copy);
     return true;
 }
@@ -24759,6 +26470,64 @@ static int mb_preceding_cfg_enabled(const char *src, const char *before) {
     }
     free(tmp);
     return enabled;
+}
+/* Evaluate any #[cfg(...)] attributes in the item header immediately
+ * preceding a `{` body delimiter. */
+static int mb_header_cfg_enabled(const char *src, const char *brace) {
+    const char *seg = brace;
+    int guard = 0;
+    while (seg > src && guard++ < 4096) {
+        char c = seg[-1];
+        if (c == ';' || c == '{' || c == '}') break;
+        seg--;
+    }
+    const char *q = seg;
+    while (q < brace) {
+        if (*q == '/' && q[1] == '/') {
+            while (q < brace && *q != '\n') q++;
+            continue;
+        }
+        if (*q == '/' && q[1] == '*') {
+            q += 2;
+            int cd = 1;
+            while (q < brace && cd > 0) {
+                if (q[0] == '/' && q[1] == '*') { cd++; q += 2; }
+                else if (q[0] == '*' && q[1] == '/') { cd--; q += 2; }
+                else q++;
+            }
+            continue;
+        }
+        if (*q == '#' && q + 1 < brace) {
+            const char *a = q + 1;
+            if (*a == '!') a++;
+            while (a < brace && (*a == ' ' || *a == '\t' ||
+                                 *a == '\n' || *a == '\r')) a++;
+            if (a < brace && *a == '[') {
+                const char *as = a + 1;
+                int bd = 1;
+                const char *t = as;
+                while (t < brace && bd > 0) {
+                    if (*t == '[') bd++;
+                    else if (*t == ']') { bd--; if (bd == 0) break; }
+                    t++;
+                }
+                if (bd == 0) {
+                    const char *c = as;
+                    while (c < t && (*c == ' ' || *c == '\t' ||
+                                     *c == '\n' || *c == '\r')) c++;
+                    if (c + 3 <= t && memcmp(c, "cfg", 3) == 0 &&
+                        !(c + 3 < t && (isalnum((unsigned char)c[3]) ||
+                                        c[3] == '_')) &&
+                        !mb_preceding_cfg_enabled(src, t + 1))
+                        return 0;
+                    q = t + 1;
+                    continue;
+                }
+            }
+        }
+        q++;
+    }
+    return 1;
 }
 static bool mb_scope_visible(int def_scope, const int *stack, int n) {
     if (def_scope == 0) return true;
@@ -24942,6 +26711,17 @@ static bool mb_rule_usable(const RsMacroRule *r, const int *scopes, int nscopes,
     return mb_scope_visible(r->def_depth, scopes, nscopes) ||
            mb_name_imported(src, is, il);
 }
+static void mb_strip_path_prefix(char **out, size_t *olen) {
+    if (!out || !*out || *olen < 2 || (*out)[*olen - 1] != ':' ||
+        (*out)[*olen - 2] != ':')
+        return;
+    while (*olen > 0 &&
+           (isalnum((unsigned char)(*out)[*olen - 1]) ||
+            (*out)[*olen - 1] == '_' || (*out)[*olen - 1] == ':'))
+        (*olen)--;
+    (*out)[*olen] = '\0';
+}
+
 static const char *expand_macro_rules(const char *src, RsArena *arena) {
     if (!strstr(src, "macro_rules!") && !strstr(src, "concat!") &&
         !strstr(src, "pin_project!") && !strstr(src, "delegate_all!") &&
@@ -24956,9 +26736,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
         return src;
     int generate_try_mode = strstr(src, "TryMaybeDone") != NULL;
     rs_shim_use(RS_SHIM_PARSER_MACRO_RULES, 1, 1);
-    RsMacroRule rules[512];
+    size_t rule_cap = s_mb_global_count + 256;
+    if (rule_cap < 512) rule_cap = 512;
+    RsMacroRule *rules = (RsMacroRule *)malloc(rule_cap * sizeof(*rules));
+    if (!rules) return src;
     size_t rule_count = 0;
-    for (size_t gi = 0; gi < s_mb_global_count && rule_count < 512; gi++) {
+    for (size_t gi = 0; gi < s_mb_global_count; gi++) {
         rules[rule_count] = s_mb_global[gi];
         rules[rule_count].from_global = true;
         rules[rule_count].def_depth = 0;
@@ -24968,11 +26751,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
     size_t olen = 0, ocap = 0;
     const char *cur_src = src;
     bool mb_still_expanding = false;
-    for (int pass = 0; pass < 64; pass++) {
+    for (int pass = 0; pass < 4096; pass++) {
         olen = 0;
         if (out) out[0] = '\0';
         bool did_expand = false;
         int mb_scopes[128];
+        int mb_scope_cfg[128];
         int mb_nscopes = 0;
         int mb_next_scope = 1;
         int mb_pending_mod = 0;
@@ -25087,7 +26871,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 }
             }
         }
-        if (strncmp(p, "macro_rules!", 12) == 0 && rule_count < 512) {
+        if (strncmp(p, "macro_rules!", 12) == 0) {
             size_t rules_before = rule_count;
             const char *def_start = p;
             p += 12;
@@ -25102,7 +26886,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             while (*p && *p != '{') p++;
             if (*p == '{') p++;
             bool macro_enabled =
-                mb_preceding_cfg_enabled(cur_src, def_start) != 0;
+                mb_preceding_cfg_enabled(cur_src, def_start) != 0 &&
+                (mb_nscopes == 0 || mb_scope_cfg[mb_nscopes - 1]);
             if (macro_enabled) {
                 const char *win = def_start > cur_src + 256
                                       ? def_start - 256 : cur_src;
@@ -25271,7 +27056,11 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         break;
                     }
                 }
-                if (macro_enabled && rule_count < 512) {
+                if (macro_enabled) {
+                    if (getenv("CF_RUST_DEBUG_MACROS") &&
+                        RS_STR_EQ(r.name, r.name_len, "features"))
+                        fprintf(stderr, "DBG register features global=%zu rules=%zu exported?\n",
+                                s_mb_global_count, rule_count);
                     bool dup_rule = false;
                     for (size_t di9 = 0; di9 < rule_count; di9++) {
                         if (rs_slice_eq(rules[di9].name, rules[di9].name_len, r.name, r.name_len) &&
@@ -25282,7 +27071,18 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                             break;
                         }
                     }
-                    if (!dup_rule) rules[rule_count++] = r;
+                    if (!dup_rule) {
+                        if (rule_count == rule_cap) {
+                            size_t cap = rule_cap * 2;
+                            RsMacroRule *grown = (RsMacroRule *)realloc(
+                                rules, cap * sizeof(*grown));
+                            if (grown) {
+                                rules = grown;
+                                rule_cap = cap;
+                            }
+                        }
+                        if (rule_count < rule_cap) rules[rule_count++] = r;
+                    }
                     {
                         /* Exported macros (pub / #[macro_export]) are
                          * visible across modules: publish them globally. */
@@ -25347,18 +27147,28 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                                     break;
                                 }
                             }
-                            if (!gdup && s_mb_global_count < 512) {
+                            if (!gdup) {
+                                if (getenv("CF_RUST_DEBUG_MACROS") &&
+                                    RS_STR_EQ(r.name, r.name_len, "features"))
+                                    fprintf(stderr, "DBG push features exported=%d def_crate=%.*s\n",
+                                            exported ? 1 : 0,
+                                            (int)r.def_crate_len,
+                                            r.def_crate ? r.def_crate : "");
                                 RsMacroRule gr = r;
                                 gr.exported = exported;
                                 gr.def_depth = 0;
                                 gr.from_global = false;
-                                s_mb_global[s_mb_global_count++] = gr;
+                                if (!mb_global_push(&gr)) {
+                                    free(rules);
+                                    free(out);
+                                    return src;
+                                }
                             }
                         }
                     }
                 }
             }
-            if (rule_count > rules_before) did_expand = true;
+            (void)rules_before;
             if (def_end > def_start) {
                 p = def_end;
                 mb_grow_copy(&out, &olen, &ocap, def_start,
@@ -25584,6 +27394,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             }
             if (*p == '!' && p[1] == '(' && RS_STR_EQ(is, il, "stringify")) {
                 /* stringify!(...) -> the argument tokens as a string literal. */
+                mb_strip_path_prefix(&out, &olen);
                 const char *q = p + 2;
                 int sd = 1;
                 const char *as = q;
@@ -25790,6 +27601,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     break;
                 }
                 if (cok) {
+                    mb_strip_path_prefix(&out, &olen);
                     mb_grow_copy(&out, &olen, &ocap, "\"", 1);
                     if (clen) mb_grow_copy(&out, &olen, &ocap, cbuf ? cbuf : "", clen);
                     mb_grow_copy(&out, &olen, &ocap, "\"", 1);
@@ -25847,7 +27659,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                            (isalnum((unsigned char)out[qstart - 1]) ||
                             out[qstart - 1] == '_' || out[qstart - 1] == ':'))
                         qstart--;
-                    const char *seg_end = memchr(out + qstart, ':', olen - 2 - qstart);
+                    while (qstart < olen && out[qstart] == ':') qstart++;
+                    const char *seg_end = memchr(out + qstart, ':', olen - qstart);
                     if (seg_end) {
                         size_t flen = (size_t)(seg_end - (out + qstart));
                         if (flen > 0 && flen < sizeof(qual_crate) &&
@@ -25872,6 +27685,14 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                                 name_invisible = true;
                         }
                     }
+                }
+                if (getenv("CF_RUST_DEBUG_MACROS") &&
+                    (RS_STR_EQ(is, il, "features") ||
+                     (name_known && RS_STR_EQ(is, il, "features")))) {
+                    fprintf(stderr, "DBG macro %.*s known=%d invisible=%d rules=%zu global=%zu qual=%.*s\n",
+                            (int)il, is, name_known, name_invisible,
+                            rule_count, s_mb_global_count,
+                            (int)qual_crate_len, qual_crate);
                 }
                 if (name_known && !mb_preceding_cfg_enabled(cur_src, is))
                     name_known = false;
@@ -26052,35 +27873,28 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                               rules[ri].def_crate &&
                               !memcmp(rules[ri].def_crate, qual_crate, qual_crate_len)))
                             continue;
-                        if (mb_rule_usable(&rules[ri], mb_scopes, mb_nscopes,
-                                           cur_src, is, il, mb_alias) &&
-                            rules[ri].simple_pattern &&
-                            rs_slice_eq(rules[ri].name, rules[ri].name_len, mb_name, mb_name_len) &&
-                            (rules[ri].rep_only ||
-                             (rules[ri].param_count == ac &&
-                              mb_simple_arg_ok(&rules[ri], args, arg_lens, ac)))) {
-                            matched = (int)ri;
-                            break;
-                        }
-                    }
-                    if (matched < 0) {
-                        /* Mixed fixed/repetition patterns: general matcher. */
-                        for (size_t ri = 0; ri < rule_count; ri++) {
-                            if (qual_crate_len &&
-                                !(rules[ri].def_crate_len == qual_crate_len &&
-                                  rules[ri].def_crate &&
-                                  !memcmp(rules[ri].def_crate, qual_crate, qual_crate_len)))
-                                continue;
-                            if (!mb_rule_usable(&rules[ri], mb_scopes, mb_nscopes,
-                                                cur_src, is, il, mb_alias) ||
-                                !rs_slice_eq(rules[ri].name, rules[ri].name_len, mb_name, mb_name_len))
-                                continue;
-                            if (mb_try_general(&rules[ri], inv_start, inv_end,
-                                               &out, &olen, &ocap)) {
+                        if (!mb_rule_usable(&rules[ri], mb_scopes, mb_nscopes,
+                                            cur_src, is, il, mb_alias) ||
+                            !rs_slice_eq(rules[ri].name, rules[ri].name_len,
+                                         mb_name, mb_name_len))
+                            continue;
+                        if (rules[ri].simple_pattern) {
+                            if (rules[ri].rep_only ||
+                                (rules[ri].param_count == ac &&
+                                 mb_simple_arg_ok(&rules[ri], args, arg_lens, ac))) {
                                 matched = (int)ri;
-                                general_matched = true;
                                 break;
                             }
+                            continue;
+                        }
+                        if (mb_try_general(&rules[ri], inv_start, inv_end,
+                                           &out, &olen, &ocap)) {
+                            if (getenv("CF_RUST_DEBUG_MATCH") &&
+                                RS_STR_EQ(is, il, "features"))
+                                fprintf(stderr, "MAIN GENERAL matched features olen=%zu\n", olen);
+                            matched = (int)ri;
+                            general_matched = true;
+                            break;
                         }
                     }
                     if (matched < 0) {
@@ -26185,10 +27999,11 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                                                     int nn9 = snprintf(nb9, sizeof(nb9), "%d", lc_val9);
                                                     if (nn9 > 0) mb_grow_copy(&out, &olen, &ocap, nb9, (size_t)nn9);
                                                     ip = lc_end9;
-                                                } else if (mb_try_nested(is9, (size_t)(ip - is9), ip, &lc_end9, &out, &olen, &ocap)) {
+                                                } else if (!mb_nested_refs_hyg(&hyg, ip, inner_end) &&
+                                                           mb_try_nested(is9, (size_t)(ip - is9), ip, &lc_end9, &out, &olen, &ocap)) {
                                                     ip = lc_end9;
                                                 } else {
-                                                    mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(ip - is9));
+                                                    mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(ip - is9), ip);
                                                 }
                                             }
                                         } else if (mb_hyg_copy(&out, &olen, &ocap, &ip, inner_end, hyg_id)) {
@@ -26266,7 +28081,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                             bool replaced = false;
                             for (size_t pi = 0; pi < r->param_count && pi < ac; pi++) {
                                 if (rs_slice_eq(r->params[pi], r->param_lens[pi], ps, pl)) {
-                                    mb_grow_copy_collapsed(&out, &olen, &ocap, args[pi], arg_lens[pi]);
+                                    mb_emit_cap_value(&out, &olen, &ocap, args[pi], arg_lens[pi]);
                                     replaced = true;
                                     break;
                                 }
@@ -26293,10 +28108,11 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                                     int nn9 = snprintf(nb9, sizeof(nb9), "%d", lc_val9);
                                     if (nn9 > 0) mb_grow_copy(&out, &olen, &ocap, nb9, (size_t)nn9);
                                     bp = lc_end9;
-                                } else if (mb_try_nested(is9, (size_t)(bp - is9), bp, &lc_end9, &out, &olen, &ocap)) {
+                                } else if (!mb_nested_refs_hyg(&hyg, bp, be) &&
+                                           mb_try_nested(is9, (size_t)(bp - is9), bp, &lc_end9, &out, &olen, &ocap)) {
                                     bp = lc_end9;
                                 } else {
-                                    mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(bp - is9));
+                                    mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(bp - is9), bp);
                                 }
                             }
                         } else if (mb_hyg_copy(&out, &olen, &ocap, &bp, be, hyg_id)) {
@@ -26331,7 +28147,13 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             continue;
         }
         if (*p == '{') {
-            if (mb_nscopes < 128) mb_scopes[mb_nscopes++] = mb_pending_mod;
+            if (mb_nscopes < 128) {
+                int parent_cfg = mb_nscopes > 0
+                    ? mb_scope_cfg[mb_nscopes - 1] : 1;
+                mb_scope_cfg[mb_nscopes] =
+                    parent_cfg && mb_header_cfg_enabled(cur_src, p);
+                mb_scopes[mb_nscopes++] = mb_pending_mod;
+            }
             mb_pending_mod = 0;
         } else if (*p == '}' && mb_nscopes > 0) {
             mb_nscopes--;
@@ -26342,23 +28164,38 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
     if (!out) break;
     char *next_src = (char *)rs_alloc(arena, olen + 1);
     memcpy(next_src, out, olen + 1);
+    if (getenv("CF_RUST_DEBUG_MACROS_DUMP")) {
+        FILE *df = fopen(getenv("CF_RUST_DEBUG_MACROS_DUMP"), "w");
+        if (df) { fwrite(next_src, 1, olen, df); fclose(df); }
+    }
     cur_src = next_src;
+    if (getenv("CF_RUST_DEBUG_MACROS"))
+        fprintf(stderr, "rust macro pass %d: len=%zu expanded=%d\n",
+                pass, (size_t)olen, did_expand);
     mb_still_expanding = did_expand;
     if (!did_expand) break;
     }
+    if (getenv("CF_RUST_DEBUG_MATCH") && strstr(src, "@TARGET: x86"))
+        fprintf(stderr, "EXPAND features source orig=%zu result=%zu still=%d\n",
+                strlen(src), olen, mb_still_expanding);
     free(out);
+    free(rules);
     if (mb_still_expanding)
         cf_micro_diag_error_at(1, 1, "Rust macro expansion limit exceeded");
     return cur_src;
 }
 static void reset_parse_state(void) {
+    free(s_mb_global);
+    s_mb_global = NULL;
     s_mb_global_count = 0;
+    s_mb_global_cap = 0;
     memset(s_capture_muts, 0, sizeof(s_capture_muts));
     s_fn_param_count = 0;
     s_closure_count = 0;
     s_closure_seq = 0;
     s_parse_local_count = 0;
     s_type_alias_count = 0;
+    s_local_alias_base = (size_t)-1;
     s_impl_assoc_count = 0;
     s_impl_self_name = NULL;
     s_impl_self_len = 0;
@@ -26510,8 +28347,16 @@ static void predeclare_module_types(RsParser *p, const char *source) {
             rs_lex_next(&pp.lex);
             RsTypeParam tps[8];
             size_t tp_count = 0;
-            if (pp.lex.cur.kind == RS_TOK_LT)
-                tp_count = scan_type_param_decls(&pp.lex, tps);
+            if (pp.lex.cur.kind == RS_TOK_LT) {
+                RsParser tpp;
+                memset(&tpp, 0, sizeof(tpp));
+                tpp.mod = p->mod;
+                tpp.lex = pp.lex;
+                s_predeclare_types_mode++;
+                tp_count = parse_type_param_list(&tpp, tps);
+                s_predeclare_types_mode--;
+                pp.lex = tpp.lex;
+            }
             size_t mlen = 0;
             const char *mangled = mg_mangle_decl(p->mod, s_parse_module_id,
                                                  name.text, name.text_len, &mlen);
@@ -26549,19 +28394,23 @@ static void predeclare_module_types(RsParser *p, const char *source) {
 }
 static void predeclare_all_module_types(RsModule *mod) {
     int saved_module = s_parse_module_id;
+    int saved_cfg_crate = s_cfg_active_crate;
     for (int i = 0; i < s_mg.module_count; i++) {
         RsMgModule *module = &s_mg.modules[i];
         if (!module->source) continue;
         s_parse_module_id = i;
+        s_cfg_active_crate = module->crate;
         RsParser pp;
         memset(&pp, 0, sizeof(pp));
         pp.mod = mod;
         predeclare_module_types(&pp, module->source);
     }
     s_parse_module_id = saved_module;
+    s_cfg_active_crate = saved_cfg_crate;
 }
 static void predeclare_all_type_aliases(RsModule *mod) {
     int saved_module = s_parse_module_id;
+    int saved_cfg_crate = s_cfg_active_crate;
     const char *prev_path = s_mg_diag_path;
     const char *prev_source = s_mg_diag_source;
     for (int ci = 0; ci < s_mg.crate_count; ci++) {
@@ -26570,6 +28419,7 @@ static void predeclare_all_type_aliases(RsModule *mod) {
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->crate != target_crate) continue;
             s_parse_module_id = i;
+            s_cfg_active_crate = module->crate;
             if (module->path) {
                 s_mg_diag_path = module->path;
                 s_mg_diag_source = module->source;
@@ -26584,6 +28434,7 @@ static void predeclare_all_type_aliases(RsModule *mod) {
             s_prepass_aliases = false;
         }
     }
+    s_cfg_active_crate = saved_cfg_crate;
     s_parse_module_id = saved_module;
     s_mg_diag_path = prev_path;
     s_mg_diag_source = prev_source;
@@ -26592,6 +28443,7 @@ static void predeclare_all_type_aliases(RsModule *mod) {
 }
 static void predeclare_all_consts(RsModule *mod) {
     int saved_module = s_parse_module_id;
+    int saved_cfg_crate = s_cfg_active_crate;
     const char *prev_path = s_mg_diag_path;
     const char *prev_source = s_mg_diag_source;
     for (int ci = 0; ci < s_mg.crate_count; ci++) {
@@ -26600,6 +28452,7 @@ static void predeclare_all_consts(RsModule *mod) {
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->crate != target_crate) continue;
             s_parse_module_id = i;
+            s_cfg_active_crate = module->crate;
             if (module->path) {
                 s_mg_diag_path = module->path;
                 s_mg_diag_source = module->source;
@@ -26614,6 +28467,7 @@ static void predeclare_all_consts(RsModule *mod) {
             s_prepass_consts = false;
         }
     }
+    s_cfg_active_crate = saved_cfg_crate;
     s_parse_module_id = saved_module;
     s_mg_diag_path = prev_path;
     s_mg_diag_source = prev_source;
@@ -26622,6 +28476,7 @@ static void predeclare_all_consts(RsModule *mod) {
 }
 static void predeclare_all_enum_bodies(RsModule *mod) {
     int saved_module = s_parse_module_id;
+    int saved_cfg_crate = s_cfg_active_crate;
     const char *prev_path = s_mg_diag_path;
     const char *prev_source = s_mg_diag_source;
     for (int ci = 0; ci < s_mg.crate_count; ci++) {
@@ -26630,11 +28485,15 @@ static void predeclare_all_enum_bodies(RsModule *mod) {
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->crate != target_crate) continue;
             s_parse_module_id = i;
+            s_cfg_active_crate = module->crate;
             if (module->path) {
                 s_mg_diag_path = module->path;
                 s_mg_diag_source = module->source;
                 cf_micro_diag_set_source("rust", module->path, module->source);
             }
+            if (cf_safe_getenv("CF_RUST_TRACE"))
+                fprintf(stderr, "TRACE preenum module %d %s\n", i,
+                        module->path ? module->path : "(inline)");
             RsParser pp;
             memset(&pp, 0, sizeof(pp));
             pp.mod = mod;
@@ -26644,6 +28503,7 @@ static void predeclare_all_enum_bodies(RsModule *mod) {
             s_prepass_enums = false;
         }
     }
+    s_cfg_active_crate = saved_cfg_crate;
     s_parse_module_id = saved_module;
     s_mg_diag_path = prev_path;
     s_mg_diag_source = prev_source;
@@ -26652,6 +28512,7 @@ static void predeclare_all_enum_bodies(RsModule *mod) {
 }
 static void predeclare_all_impl_assoc_types(RsModule *mod) {
     int saved_module = s_parse_module_id;
+    int saved_cfg_crate = s_cfg_active_crate;
     const char *prev_path = s_mg_diag_path;
     const char *prev_source = s_mg_diag_source;
     for (int ci = 0; ci < s_mg.crate_count; ci++) {
@@ -26660,6 +28521,7 @@ static void predeclare_all_impl_assoc_types(RsModule *mod) {
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->crate != target_crate) continue;
             s_parse_module_id = i;
+            s_cfg_active_crate = module->crate;
             if (module->path) {
                 s_mg_diag_path = module->path;
                 s_mg_diag_source = module->source;
@@ -26674,6 +28536,7 @@ static void predeclare_all_impl_assoc_types(RsModule *mod) {
             s_prepass_assoc = false;
         }
     }
+    s_cfg_active_crate = saved_cfg_crate;
     s_parse_module_id = saved_module;
     s_mg_diag_path = prev_path;
     s_mg_diag_source = prev_source;
@@ -26693,7 +28556,7 @@ static void parse_module_tree(RsModule *mod, int module_id) {
     if (module_id < 0 || module_id >= s_mg.module_count) return;
     if (probe_module >= 0 && module_id != probe_module) return;
     RsMgModule *module = &s_mg.modules[module_id];
-    if (module->parsed) return;
+    if (module->parsed || module->disabled) return;
     module->parsed = 1;
     int saved_module = s_parse_module_id;
     int saved_cfg_crate = s_cfg_active_crate;

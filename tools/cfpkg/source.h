@@ -9,6 +9,9 @@
  * comparison operators, comma-separated clauses, wildcard). */
 int cfpkg_version_matches_req(const char *version, const char *req);
 
+/* True when a Cargo target selector (cfg(...), triple, or cfg(...) && ...) matches the host. */
+int cfpkg_cargo_target_matches_host(const char *raw_key, size_t raw_len);
+
 /* Resolve a dependency source to a local crate directory. Path dependencies
  * are relative to manifest_dir; registry and git lookups search vendor/ and
  * read-only cfpkg/cargo caches relative to workspace_base. */

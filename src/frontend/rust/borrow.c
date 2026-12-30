@@ -587,7 +587,10 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
              (subject_base->kind == RS_EXPR_METHOD_CALL &&
               ((RS_STR_SUFFIX(subject_base->u.method_call.name, subject_base->u.method_call.name_len, "_mut")) ||
                (RS_STR_EQ(subject_base->u.method_call.name, subject_base->u.method_call.name_len, "lock")) ||
-               (RS_STR_EQ(subject_base->u.method_call.name, subject_base->u.method_call.name_len, "try_lock")))));
+               (RS_STR_EQ(subject_base->u.method_call.name, subject_base->u.method_call.name_len, "try_lock")))) ||
+             (subject_base->kind == RS_EXPR_VAR &&
+              subject_base->binding < ctx->count &&
+              ctx->slots[subject_base->binding].is_mut));
         if (subject_mut_ref) RS_SHIM(RS_SHIM_BORROW_MATCH_ERGONOMICS, subject->span);
         borrow_expr(ctx, e->u.match_expr.subject, false);
         size_t base = ctx->count;
@@ -846,6 +849,7 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
             const RsExpr *base = NULL;
             if (borrow_root_var(s->u.assign_s.value->u.borrow.expr, &base) &&
                 base->binding < ctx->count &&
+                base->type != RS_TY_SLICE && base->type != RS_TY_PTR &&
                 ctx->slots[base->binding].depth > ctx->slots[s->binding].depth)
                 cf_micro_diag_error_at(s->span.line, s->span.col,
                                        "borrowed value does not live long enough");
@@ -892,7 +896,8 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
                 const RsExpr *base = NULL;
                 if (borrow_root_var(s->u.ret_expr->u.borrow.expr, &base) &&
                     base->binding < ctx->count && s_borrow_cur_fn &&
-                    base->binding >= s_borrow_cur_fn->param_count)
+                    base->binding >= s_borrow_cur_fn->param_count &&
+                    base->type != RS_TY_SLICE && base->type != RS_TY_PTR)
                     cf_micro_diag_error_at(s->u.ret_expr->span.line,
                                            s->u.ret_expr->span.col,
                                            "cannot return reference to local variable '%.*s'",
@@ -1003,6 +1008,8 @@ static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
                                 base->u.var.len))
                     goto tail_ok;
             }
+            if (base->type == RS_TY_SLICE || base->type == RS_TY_PTR)
+                goto tail_ok;
             cf_micro_diag_error_at(fn->body.tail->span.line,
                                    fn->body.tail->span.col,
                                    "cannot return reference to local variable '%.*s'",

@@ -1,4 +1,5 @@
 #include "internal.h"
+#include <stdint.h>
 #include "cf_str.h"
 #include <stdlib.h>
 #include <string.h>
@@ -22,8 +23,41 @@ void *rs_alloc(RsArena *arena, size_t size) {
     return ptr;
 }
 
+void rs_arena_track_expr(RsArena *arena, RsExpr *e) {
+    if (!arena || !e) return;
+    if (arena->expr_count == arena->expr_cap) {
+        size_t ncap = arena->expr_cap ? arena->expr_cap * 2 : 1024;
+        void **grown = (void **)realloc(arena->expr_list,
+                                        ncap * sizeof(void *));
+        if (!grown) return;
+        arena->expr_list = grown;
+        arena->expr_cap = ncap;
+    }
+    arena->expr_list[arena->expr_count++] = e;
+}
+RsFn *rs_module_realloc_fns(RsModule *mod, size_t ncap) {
+    RsFn *old_fns = mod->fns;
+    size_t old_cap = mod->fn_cap;
+    RsFn *grown = (RsFn *)realloc(mod->fns, ncap * sizeof(RsFn));
+    if (!grown) return mod->fns;
+    if (grown != old_fns) {
+        uintptr_t old_base = (uintptr_t)old_fns;
+        uintptr_t old_end = old_base + old_cap * sizeof(RsFn);
+        for (size_t xi = 0; xi < mod->arena.expr_count; xi++) {
+            RsExpr *xe = (RsExpr *)mod->arena.expr_list[xi];
+            if (!xe) continue;
+            uintptr_t cp = (uintptr_t)xe->callee;
+            if (cp >= old_base && cp < old_end)
+                xe->callee = grown + ((cp - old_base) / sizeof(RsFn));
+        }
+    }
+    mod->fns = grown;
+    mod->fn_cap = ncap;
+    return grown;
+}
 RsExpr *rs_new_expr(RsArena *arena, RsExprKind kind, RsSpan span) {
     RsExpr *e = (RsExpr *)rs_alloc(arena, sizeof(RsExpr));
+    rs_arena_track_expr(arena, e);
     e->kind = kind;
     e->span = span;
     return e;
@@ -69,6 +103,10 @@ void rs_module_free(RsModule *mod) {
         free(c);
         c = next;
     }
+    free(mod->arena.expr_list);
+    mod->arena.expr_list = NULL;
+    mod->arena.expr_count = 0;
+    mod->arena.expr_cap = 0;
     free(mod->consts);
     free(mod->structs);
     free(mod->enums);
@@ -94,14 +132,26 @@ int rs_find_trait(const RsModule *mod, const char *name, size_t len) {
     return -1;
 }
 
-static int rs_intern_slice_ex(RsModule *mod, RsTypeKind elem_type,
-                              int elem_struct_id, bool is_mut, bool is_str) {
+static int rs_intern_slice_ex2(RsModule *mod, RsTypeKind elem_type,
+                               int elem_struct_id, bool is_mut, bool is_str,
+                               RsTypeKind arr_elem_type, int arr_elem_sid,
+                               size_t arr_len, size_t arr_inner_len) {
     if (elem_type < RS_TY_STRUCT && elem_struct_id >= 0) elem_struct_id = -1;
+    if (elem_type != RS_TY_ARRAY) {
+        arr_elem_type = RS_TY_INFER;
+        arr_elem_sid = -1;
+        arr_len = 0;
+        arr_inner_len = 0;
+    }
     for (size_t i = 0; i < mod->slice_count; i++) {
         if (mod->slices[i].elem_type == elem_type &&
             mod->slices[i].elem_struct_id == elem_struct_id &&
             mod->slices[i].is_mut == is_mut &&
-            mod->slices[i].is_str == is_str) {
+            mod->slices[i].is_str == is_str &&
+            mod->slices[i].arr_elem_type == arr_elem_type &&
+            mod->slices[i].arr_elem_sid == arr_elem_sid &&
+            mod->slices[i].arr_len == arr_len &&
+            mod->slices[i].arr_inner_len == arr_inner_len) {
             return (int)i;
         }
     }
@@ -111,15 +161,26 @@ static int rs_intern_slice_ex(RsModule *mod, RsTypeKind elem_type,
         mod->slice_cap = ncap;
     }
     int id = (int)mod->slice_count;
-    mod->slices[mod->slice_count++] = (RsSliceDef){ elem_type, elem_struct_id,
-                                                    is_mut, is_str };
+    mod->slices[mod->slice_count++] = (RsSliceDef){
+        elem_type, elem_struct_id, is_mut, is_str,
+        arr_elem_type, arr_elem_sid, arr_len, arr_inner_len
+    };
     return id;
 }
+int rs_intern_slice_full(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
+                         bool is_mut, RsTypeKind arr_elem_type, int arr_elem_sid,
+                         size_t arr_len, size_t arr_inner_len) {
+    return rs_intern_slice_ex2(mod, elem_type, elem_struct_id, is_mut, false,
+                               arr_elem_type, arr_elem_sid, arr_len,
+                               arr_inner_len);
+}
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut) {
-    return rs_intern_slice_ex(mod, elem_type, elem_struct_id, is_mut, false);
+    return rs_intern_slice_ex2(mod, elem_type, elem_struct_id, is_mut, false,
+                               RS_TY_INFER, -1, 0, 0);
 }
 int rs_intern_str_slice(RsModule *mod, int is_mut) {
-    return rs_intern_slice_ex(mod, RS_TY_U8, -1, is_mut, true);
+    return rs_intern_slice_ex2(mod, RS_TY_U8, -1, is_mut, true,
+                               RS_TY_INFER, -1, 0, 0);
 }
 
 int rs_intern_ptr_ex(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
@@ -497,21 +558,44 @@ int rs_find_const(const RsModule *mod, const char *name, size_t len) {
     return -1;
 }
 
+int rs_lookup_line = 0;
 int rs_find_enum(const RsModule *mod, const char *name, size_t len) {
     int found = -1;
+    int best = -1, best_line = -1;
+    int first_after = -1, first_after_line = 0;
     for (size_t i = 0; i < mod->enum_count; i++) {
         const RsEnumDef *ed = &mod->enums[i];
-        if (rs_slice_eq(ed->name, ed->name_len, name, len)) {
-            /* User definitions shadow prelude ones of the same name. */
-            if (!ed->is_prelude) return (int)i;
+        if (!rs_slice_eq(ed->name, ed->name_len, name, len)) continue;
+        if (ed->is_prelude) {
             if (found < 0) found = (int)i;
+            continue;
+        }
+        if (ed->placeholder) {
+            if (found < 0) found = (int)i;
+            continue;
+        }
+        if (ed->span.line > 0 && rs_lookup_line > 0) {
+            if (ed->span.line <= rs_lookup_line) {
+                if (ed->span.line >= best_line) {
+                    best = (int)i;
+                    best_line = ed->span.line;
+                }
+            } else if (first_after < 0 ||
+                       ed->span.line < first_after_line) {
+                first_after = (int)i;
+                first_after_line = ed->span.line;
+            }
+        } else {
+            if (found < 0 || mod->enums[found].is_prelude) found = (int)i;
         }
     }
+    if (best >= 0) return best;
+    if (first_after >= 0) return first_after;
     return found;
 }
 
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len) {
-    if (!ed) return -1;
+    if (!ed || !ed->variants) return -1;
     for (size_t i = 0; i < ed->variant_count; i++) {
         if (rs_slice_eq(ed->variants[i].name, ed->variants[i].name_len, name, len)) {
             return (int)i;

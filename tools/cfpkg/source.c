@@ -2420,7 +2420,7 @@ static int cfg_parse_expr(CargoCfgParser *c) {
     return cfg_host_atom(name, NULL);
 }
 
-static int cargo_target_matches_host(const char *raw_key, size_t raw_len) {
+int cfpkg_cargo_target_matches_host(const char *raw_key, size_t raw_len) {
     char key[512];
     size_t len = raw_len;
     if (len + 1 >= sizeof(key)) return 0;
@@ -2491,7 +2491,23 @@ static int parse_cargo_manifest_source(const char *root, const char *source,
     m->language = src_dup_str("rust");
     m->kind = src_dup_str("lib");
     m->lax_features = 1;
-    m->build_disabled = 1; /* never execute external build scripts */
+    m->build_disabled = 0;
+    {
+        const CfPkgTomlValue *build = cfpkg_toml_table_get(pkg, "build");
+        if (build && build->kind == CFPKG_TOML_BOOL && !build->as.boolean) {
+            m->build_disabled = 1;
+        } else if (build && build->kind == CFPKG_TOML_STRING) {
+            m->build_script_path = dep_field_string(pkg, "build");
+        } else if (!build) {
+            char *candidate = src_join(root, "build.rs");
+            if (candidate && cfpkg_is_regular_file(candidate))
+                m->build_script_path = src_dup_str("build.rs");
+            free(candidate);
+        } else if (build) {
+            src_error(error, error_size, "Cargo.toml: invalid package.build");
+            goto fail;
+        }
+    }
     m->has_package = 1;
     m->has_lib = 1;
     const CfPkgTomlValue *lib = cfpkg_toml_table_get(doc, "lib");
@@ -2519,7 +2535,7 @@ static int parse_cargo_manifest_source(const char *root, const char *source,
         for (size_t ti = 0; ti < targets->as.table.count; ti++) {
             CfPkgTomlEntry *te = &targets->as.table.entries[ti];
             if (!te->value || te->value->kind != CFPKG_TOML_TABLE) continue;
-            if (!cargo_target_matches_host(te->key, te->key_len)) continue;
+            if (!cfpkg_cargo_target_matches_host(te->key, te->key_len)) continue;
             const CfPkgTomlValue *tdeps =
                 cfpkg_toml_table_get(te->value, "dependencies");
             if (append_cargo_dep_table(m, tdeps, 1, error, error_size) != 0)

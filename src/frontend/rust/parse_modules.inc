@@ -60,6 +60,7 @@ typedef struct {
     int col;
     int resolved;
     int target_module;
+    int builtin_glob;
 } RsMgUse;
 
 typedef struct {
@@ -71,6 +72,7 @@ typedef struct {
     int parent;
     int crate;
     int parsed;
+    int disabled;
 } RsMgModule;
 
 typedef struct {
@@ -97,6 +99,14 @@ typedef struct {
     RsMgUse uses[RS_MG_MAX_USES];
     RsMgCrate crates[RS_MG_MAX_CRATES];
     char *status_path;
+    int proc_macro_count;
+    char proc_macro_names[128][64];
+    int env_count;
+    struct {
+        char crate_name[64];
+        char name[128];
+        const char *value;
+    } envs[512];
 } RsMgGraph;
 
 typedef struct {
@@ -122,6 +132,49 @@ static size_t s_mg_variant_count;
 
 static RsMgGraph s_mg;
 static int s_parse_module_id;
+static int mg_hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int mg_hex_decode(const char *hex, char *out, size_t out_size) {
+    size_t n = strlen(hex);
+    if ((n & 1) || n / 2 >= out_size) return -1;
+    for (size_t i = 0; i < n; i += 2) {
+        int hi = mg_hex_nibble(hex[i]);
+        int lo = mg_hex_nibble(hex[i + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i / 2] = (char)((hi << 4) | lo);
+    }
+    out[n / 2] = '\0';
+    return 0;
+}
+
+static int mg_env_lookup_crate(const char *crate, const char *name,
+                               size_t name_len, const char **out) {
+    if (!crate) return 0;
+    for (int i = 0; i < s_mg.env_count; i++) {
+        if (strcmp(s_mg.envs[i].crate_name, crate) == 0 &&
+            rs_slice_eq(s_mg.envs[i].name, strlen(s_mg.envs[i].name),
+                        name, name_len)) {
+            *out = s_mg.envs[i].value;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int mg_env_lookup_module(int module_id, const char *name,
+                                size_t name_len, const char **out) {
+    if (module_id < 0 || module_id >= s_mg.module_count) return 0;
+    int ci = s_mg.modules[module_id].crate;
+    if (ci < 0 || ci >= s_mg.crate_count || !s_mg.crates[ci].name) return 0;
+    return mg_env_lookup_crate(s_mg.crates[ci].name, name, name_len, out);
+}
+
+
 static const char *s_crate_graph_file;
 
 static char *mg_arena_copy(RsArena *arena, const char *text, size_t length) {
@@ -265,7 +318,8 @@ static int mg_is_descendant(int child, int ancestor) {
 
 static char *mg_expand_bitflags(RsArena *arena, const char *src);
 static char *mg_expand_includes(RsArena *arena, const char *src,
-                                const char *cur_path, int depth);
+                                const char *cur_path, const char *crate_name,
+                                int depth);
 
 static int mg_new_module(RsModule *mod, int parent, int crate,
                          const char *name, size_t name_len, const char *dir,
@@ -281,8 +335,12 @@ static int mg_new_module(RsModule *mod, int parent, int crate,
     m->name_len = name_len;
     m->dir = mg_arena_copy(&mod->arena, dir, strlen(dir));
     m->path = mg_arena_copy(&mod->arena, path ? path : "", path ? strlen(path) : 0);
+    const char *crate_name = (crate >= 0 && crate < s_mg.crate_count &&
+                              s_mg.crates[crate].name)
+                                 ? s_mg.crates[crate].name : NULL;
     const char *with_inc = (path && path[0])
-        ? mg_expand_includes(&mod->arena, source ? source : "", path, 0)
+        ? mg_expand_includes(&mod->arena, source ? source : "", path,
+                             crate_name, 0)
         : (source ? source : "");
     m->source = mg_expand_bitflags(&mod->arena, with_inc);
     m->parent = parent;
@@ -390,6 +448,7 @@ static void mg_record_use(RsModule *mod, int module, unsigned pub_vis,
                           int is_glob, const char *const *segs,
                           const size_t *lens, size_t count, const char *alias,
                           size_t alias_len, int line, int col) {
+
     for (int i = 0; i < s_mg.use_count; i++) {
         const RsMgUse *old = &s_mg.uses[i];
         if (old->module == module && old->is_glob == is_glob &&
@@ -461,15 +520,20 @@ static void mskip_braces(RsLexer *lex);
 static void mskip_to_semi(RsLexer *lex);
 static void mskip_item(RsLexer *lex);
 
-static int mskip_attributes(RsLexer *lex, const char **path_attr,
-                            size_t *path_attr_len, int *macro_export,
-                            int *prelude) {
+static int mskip_attributes_ex(RsLexer *lex, const char **path_attr,
+                               size_t *path_attr_len, int *macro_export,
+                               int *prelude, int inner_only) {
     int enabled = 1;
     if (path_attr) *path_attr = NULL;
     if (path_attr_len) *path_attr_len = 0;
     if (macro_export) *macro_export = 0;
     if (prelude) *prelude = 0;
     while (mcur(lex)->kind == RS_TOK_HASH) {
+        if (inner_only) {
+            RsLexer probe = *lex;
+            madv(&probe);
+            if (mcur(&probe)->kind != RS_TOK_BANG) break;
+        }
         madv(lex);
         if (mcur(lex)->kind == RS_TOK_BANG) madv(lex);
         if (mcur(lex)->kind != RS_TOK_LBRACKET)
@@ -499,22 +563,88 @@ static int mskip_attributes(RsLexer *lex, const char **path_attr,
             mg_text_eq(toks[0].text, toks[0].text_len, "cfg")) {
             if (!rs_cfg_eval_tokens(toks + 1, count - 1)) enabled = 0;
         }
-        if (count >= 3 && toks[0].kind == RS_TOK_ID &&
-            mg_text_eq(toks[0].text, toks[0].text_len, "path") &&
-            toks[1].kind == RS_TOK_EQ && toks[2].kind == RS_TOK_STR) {
-            if (path_attr) *path_attr = toks[2].text;
-            if (path_attr_len) *path_attr_len = toks[2].text_len;
+        size_t attr_start = 0;
+        size_t attr_end = count;
+        if (count >= 4 && toks[0].kind == RS_TOK_ID &&
+            mg_text_eq(toks[0].text, toks[0].text_len, "cfg_attr") &&
+            toks[1].kind == RS_TOK_LPAREN) {
+            int depth = 0;
+            size_t comma = count;
+            for (size_t ti = 1; ti < count; ti++) {
+                if (toks[ti].kind == RS_TOK_LPAREN ||
+                    toks[ti].kind == RS_TOK_LBRACKET)
+                    depth++;
+                else if (toks[ti].kind == RS_TOK_RPAREN ||
+                         toks[ti].kind == RS_TOK_RBRACKET) {
+                    depth--;
+                    if (depth == 0) break;
+                } else if (toks[ti].kind == RS_TOK_COMMA && depth == 1) {
+                    comma = ti;
+                    break;
+                }
+            }
+            if (comma < count - 1) {
+                RsTok wrapped[1024];
+                size_t wn = 0;
+                if (comma - 2 + 2 < 1024) {
+                    memset(&wrapped[0], 0, sizeof(wrapped[0]));
+                    wrapped[wn++].kind = RS_TOK_LPAREN;
+                    for (size_t ti = 2; ti < comma && wn < 1023; ti++)
+                        wrapped[wn++] = toks[ti];
+                    memset(&wrapped[wn], 0, sizeof(wrapped[wn]));
+                    wrapped[wn++].kind = RS_TOK_RPAREN;
+                    if (rs_cfg_eval_tokens(wrapped, wn)) {
+                        attr_start = comma + 1;
+                        attr_end = count;
+                        if (attr_end > attr_start &&
+                            toks[attr_end - 1].kind == RS_TOK_RPAREN)
+                            attr_end--;
+                    } else {
+                        attr_start = attr_end = 0;
+                    }
+                }
+            }
+            if (attr_start == 0) {
+                /* Condition false: no nested attribute to apply. */
+            }
         }
-        if (count >= 1 && toks[0].kind == RS_TOK_ID &&
-            (mg_text_eq(toks[0].text, toks[0].text_len, "macro_export") ||
-             mg_text_eq(toks[0].text, toks[0].text_len, "macro_use"))) {
-            if (macro_export) *macro_export = 1;
+        if (attr_end > attr_start && toks[attr_start].kind == RS_TOK_ID) {
+            const RsTok *at = toks + attr_start;
+            size_t an = attr_end - attr_start;
+            if (an >= 3 && mg_text_eq(at[0].text, at[0].text_len, "path") &&
+                at[1].kind == RS_TOK_EQ && at[2].kind == RS_TOK_STR) {
+                if (path_attr) *path_attr = at[2].text;
+                if (path_attr_len) *path_attr_len = at[2].text_len;
+            }
+            if (mg_text_eq(at[0].text, at[0].text_len, "macro_export") ||
+                mg_text_eq(at[0].text, at[0].text_len, "macro_use")) {
+                if (macro_export) *macro_export = 1;
+            }
+            if (prelude && an == 1 &&
+                mg_text_eq(at[0].text, at[0].text_len, "prelude_import"))
+                *prelude = 1;
+            if (an >= 2 && mg_text_eq(at[0].text, at[0].text_len, "cfg")) {
+                if (!rs_cfg_eval_tokens(at + 1, an - 1)) enabled = 0;
+            }
         }
-        if (prelude && count == 1 && toks[0].kind == RS_TOK_ID &&
-            mg_text_eq(toks[0].text, toks[0].text_len, "prelude_import"))
-            *prelude = 1;
     }
     return enabled;
+}
+
+static int mskip_attributes(RsLexer *lex, const char **path_attr,
+                            size_t *path_attr_len, int *macro_export,
+                            int *prelude) {
+    return mskip_attributes_ex(lex, path_attr, path_attr_len, macro_export,
+                               prelude, 0);
+}
+
+static int mskip_inner_attributes(RsLexer *lex) {
+    const char *path_attr = NULL;
+    size_t path_attr_len = 0;
+    int macro_export = 0;
+    int prelude = 0;
+    return mskip_attributes_ex(lex, &path_attr, &path_attr_len,
+                               &macro_export, &prelude, 1);
 }
 
 static void mskip_angle_args(RsLexer *lex) {
@@ -845,7 +975,7 @@ static void mg_parse_use_branch(RsModule *mod, RsLexer *lex, int module,
                                 unsigned use_vis, MgPath *prefix,
                                 int use_line, int use_col) {
     for (;;) {
-        if (prefix->count == 0 && mcur(lex)->kind == RS_TOK_LBRACE) {
+        if (mcur(lex)->kind == RS_TOK_LBRACE) {
             madv(lex);
             for (;;) {
                 if (mcur(lex)->kind == RS_TOK_RBRACE) break;
@@ -1008,11 +1138,13 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
             candidate = modrs;
         }
         cf_micro_diag_set_source("rust", candidate, source);
+        int saved_cfg_crate_m = s_cfg_active_crate;
         {
             int ci = mg_module_crate(module);
             if (ci >= 0 && ci < s_mg.crate_count) {
                 s_mb_cur_crate = s_mg.crates[ci].name;
                 s_mb_cur_crate_len = s_mg.crates[ci].name_len;
+                rs_cfg_set_active_crate(ci);
             }
         }
         if (cf_safe_getenv("CF_RUST_TRACE")) {
@@ -1028,6 +1160,7 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
         }
         s_mb_cur_crate = NULL;
         s_mb_cur_crate_len = 0;
+        s_cfg_active_crate = saved_cfg_crate_m;
         int child = mg_new_module(mod, module, parent->crate, name.text,
                                   name.text_len, child_dir, candidate, expanded,
                                   name.span.line, name.span.col);
@@ -1224,6 +1357,7 @@ static void mscan_extern_block(RsModule *mod, RsLexer *lex, int module_id,
 }
 
 static void mg_scan_module(RsModule *mod, int module_id) {
+    int saved_scan_module = s_mg_scan_current_module;
     s_mg_scan_current_module = module_id;
     int saved_cfg_crate = s_cfg_active_crate;
     s_cfg_active_crate = s_mg.modules[module_id].crate;
@@ -1263,6 +1397,18 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     }
     RsLexer lex;
     rs_lex_init(&lex, module->source);
+    {
+        if (!mskip_inner_attributes(&lex)) {
+            s_mg.modules[module_id].disabled = 1;
+            s_mg_diag_path = prev_path;
+            s_mg_diag_source = prev_source;
+            if (prev_path && prev_source)
+                cf_micro_diag_set_source("rust", prev_path, prev_source);
+            s_cfg_active_crate = saved_cfg_crate;
+            s_mg_scan_current_module = saved_scan_module;
+            return;
+        }
+    }
     unsigned long trace_iter = 0;
     while (mcur(&lex)->kind != RS_TOK_EOF) {
         if (cf_safe_getenv("CF_RUST_TRACE") &&
@@ -1611,8 +1757,12 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                                            "unknown extern crate '%.*s'",
                                            (int)cname.text_len, cname.text);
                 }
+                const char *bind_name = cname.text;
+                size_t bind_len = cname.text_len;
                 if (mmatch(&lex, RS_TOK_AS)) {
                     RsTok alias = mexpect_tok(&lex, RS_TOK_ID, "crate alias");
+                    bind_name = alias.text;
+                    bind_len = alias.text_len;
                     if (is_self &&
                         s_mg_mod_alias_count <
                             (int)(sizeof(s_mg_mod_aliases) /
@@ -1623,6 +1773,24 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                         ma->len = alias.text_len;
                         ma->module = mg_crate_root_module(mg_module_crate(module_id));
                     }
+                }
+                if (is_self || is_core || is_alloc || is_std) {
+                    if (is_self)
+                        mg_add_decl(mod, module_id, bind_name, bind_len,
+                                    RS_MG_ITEM_MODULE, vis, cname.span.line,
+                                    cname.span.col,
+                                    mg_crate_root_module(mg_module_crate(module_id)));
+                    else
+                        mg_add_decl(mod, module_id, bind_name, bind_len,
+                                    RS_MG_ITEM_BUILTIN, vis, cname.span.line,
+                                    cname.span.col, -1);
+                } else {
+                    int ci = mg_find_crate(cname.text, cname.text_len);
+                    if (ci >= 0)
+                        mg_add_decl(mod, module_id, bind_name, bind_len,
+                                    RS_MG_ITEM_MODULE, vis, cname.span.line,
+                                    cname.span.col,
+                                    mg_crate_root_module(ci));
                 }
                 mexpect_tok(&lex, RS_TOK_SEMI, "';' after extern crate");
                 continue;
@@ -1699,6 +1867,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     if (prev_path && prev_source)
         cf_micro_diag_set_source("rust", prev_path, prev_source);
     s_cfg_active_crate = saved_cfg_crate;
+    s_mg_scan_current_module = saved_scan_module;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1801,6 +1970,24 @@ static int mg_lookup_scope_depth_ns(int from_module, int module, const char *nam
         if (use->pub_vis == RS_MG_VIS_PRIVATE &&
             !mg_is_descendant(from_module, module))
             continue;
+        if (use->builtin_glob) {
+            /* A builtin glob (`use core::arch::*`, `use std::*`) must not
+             * mask a real imported item in the value namespace: value
+             * lookups first ask for want=1 and then retry want=0, while
+             * direct items (such as an imported tuple struct constructor)
+             * only match the type namespace. */
+            if (want == 1) continue;
+            if (out) {
+                memset(out, 0, sizeof(*out));
+                out->kind = RS_MG_ITEM_BUILTIN;
+                out->mangled = name;
+                out->mlen = len;
+                out->target_module = -1;
+                out->home_module = module;
+            }
+            return 1;
+        }
+        if (use->target_module < 0) continue;
         int found = mg_lookup_scope_depth_ns(from_module, use->target_module, name,
                                              len, out, depth + 1, want, err, errsz,
                                              false);
@@ -2198,6 +2385,10 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
 }
 
 static int mg_macro_only_crate_name(const char *name, size_t len) {
+    for (int i = 0; i < s_mg.proc_macro_count; i++)
+        if (rs_slice_eq(s_mg.proc_macro_names[i],
+                        strlen(s_mg.proc_macro_names[i]), name, len))
+            return 1;
     if (mg_text_eq(name, len, "iocraft_macros")) return 1;
     if (RS_STR_SUFFIX(name, len, "_macro")) return 1;
     if (RS_STR_SUFFIX(name, len, "_derive")) return 1;
@@ -2223,8 +2414,14 @@ static int mg_builtin_trait_name(const char *name, size_t len) {
 }
 
 static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
+
     if (use->seg_count == 0) return;
     if (use->is_glob) {
+        if (use->seg_count >= 1 &&
+            (mg_text_eq(use->segs[0], use->lens[0], "std") ||
+             mg_text_eq(use->segs[0], use->lens[0], "core") ||
+             mg_text_eq(use->segs[0], use->lens[0], "alloc")))
+            use->builtin_glob = 1;
         /* `use std::env::*;` brings the env intrinsics into scope. */
         bool env_glob = (use->seg_count == 1 &&
                          mg_text_eq(use->segs[0], use->lens[0], "env")) ||
@@ -2286,6 +2483,7 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
             "Box", "Vec", "String", "OsString", "OsStr", "Path", "PathBuf", "Utf8Error", "FromUtf8Error",
             "Arc", "Rc", "Mutex", "RefCell",
             "Command", "Output", "ExitStatus", "Args", "Stdout", "Stderr",
+            "Child", "ChildStdin", "ChildStdout", "ChildStderr", "CpuidResult",
             "HashMap", "BTreeMap", "VecDeque"
         };
         for (size_t i = 0; i < sizeof(prelude_structs) / sizeof(prelude_structs[0]); i++) {
@@ -2295,6 +2493,11 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
                 mlen = orig_len;
                 break;
             }
+        }
+        if (mg_text_eq(orig, orig_len, "is_separator")) {
+            kind = RS_MG_ITEM_BUILTIN;
+            mangled = "__cf_path_is_separator";
+            mlen = 22;
         }
     }
     for (int i = 0; i < s_mg.item_count; i++) {
@@ -2363,6 +2566,7 @@ static void mg_resolve_imports_pass(RsModule *mod, bool allow_unresolved) {
                     mg_text_eq(use->segs[0], use->lens[0], "std") ||
                     mg_text_eq(use->segs[0], use->lens[0], "alloc");
                 if (is_builtin_crate) mg_add_builtin_alias(mod, use);
+                use->target_module = -1;
                 use->resolved = 1;
                 progress++;
                 remaining--;
@@ -2673,11 +2877,23 @@ static void mg_finish_graph_scan(RsModule *mod) {
         if (cf_safe_getenv("CF_RUST_TRACE")) { fprintf(stderr, "TRACE finish-round %d\n", round); fflush(stderr); }
         for (int i = 0; i < s_mg.module_count; i++) {
             RsMgModule *module = &s_mg.modules[i];
-            if (!module->source) continue;
+            if (!module->source || module->disabled) continue;
             cf_micro_diag_set_source("rust", module->path, module->source);
             int saved_parse_mod = s_parse_module_id;
+            int saved_cfg_crate9 = s_cfg_active_crate;
             s_parse_module_id = i;
+            s_cfg_active_crate = module->crate;
             module->source = expand_macro_rules(module->source, &mod->arena);
+            s_cfg_active_crate = saved_cfg_crate9;
+            {
+                const char *crate_name = NULL;
+                if (module->crate >= 0 && module->crate < s_mg.crate_count)
+                    crate_name = s_mg.crates[module->crate].name;
+                if (module->path && module->path[0])
+                    module->source = mg_expand_includes(
+                        &mod->arena, module->source, module->path,
+                        crate_name, 0);
+            }
             s_parse_module_id = saved_parse_mod;
         }
         s_mg_rescan = true;
@@ -2873,8 +3089,122 @@ static char *mg_expand_bitflags(RsArena *arena, const char *src) {
     return res;
 }
 
+static char *mg_inc_eval_path(const char **cpp, const char *end,
+                              const char *crate_name, int *ok);
+
+static char *mg_inc_read_string(const char **cpp, const char *end, int *ok) {
+    const char *p = *cpp;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+    if (p >= end || *p != '"') { *ok = 0; return NULL; }
+    p++;
+    size_t cap = 64, len = 0;
+    char *out = (char *)malloc(cap);
+    if (!out) { *ok = 0; return NULL; }
+    while (p < end && *p != '"') {
+        char c = *p++;
+        if (c == '\\' && p < end) {
+            char e = *p++;
+            if (e == 'n') c = '\n';
+            else if (e == 'r') c = '\r';
+            else if (e == 't') c = '\t';
+            else if (e == '0') c = '\0';
+            else if (e == 'x' && p + 1 < end) {
+                int hi = mg_hex_nibble(p[0]), lo = mg_hex_nibble(p[1]);
+                if (hi >= 0 && lo >= 0) { c = (char)((hi << 4) | lo); p += 2; }
+                else c = 'x';
+            } else c = e;
+        }
+        if (len + 2 > cap) {
+            cap *= 2;
+            char *grown = (char *)realloc(out, cap);
+            if (!grown) { free(out); *ok = 0; return NULL; }
+            out = grown;
+        }
+        out[len++] = c;
+    }
+    if (p >= end || *p != '"') { free(out); *ok = 0; return NULL; }
+    p++;
+    out[len] = '\0';
+    *cpp = p;
+    return out;
+}
+
+static char *mg_inc_eval_path(const char **cpp, const char *end,
+                              const char *crate_name, int *ok) {
+    const char *p = *cpp;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+    if (p < end && *p == '"') {
+        *cpp = p;
+        return mg_inc_read_string(cpp, end, ok);
+    }
+    const char *id = p;
+    while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
+    size_t idlen = (size_t)(p - id);
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+    if (p >= end || *p != '!') { *ok = 0; return NULL; }
+    p++;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+    if (p >= end || *p != '(') { *ok = 0; return NULL; }
+    p++;
+    if (RS_STR_EQ(id, idlen, "env") || RS_STR_EQ(id, idlen, "option_env")) {
+        char *name = mg_inc_read_string(&p, end, ok);
+        if (!*ok || !name) { free(name); return NULL; }
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+        if (p < end && *p == ',') p++;
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+        if (p >= end || *p != ')') { free(name); *ok = 0; return NULL; }
+        p++;
+        const char *val = NULL;
+        if (!mg_env_lookup_crate(crate_name, name, strlen(name), &val))
+            val = getenv(name);
+        free(name);
+        if (!val) {
+            *ok = 0;
+            return NULL;
+        }
+        char *copy = (char *)malloc(strlen(val) + 1);
+        if (!copy) { *ok = 0; return NULL; }
+        strcpy(copy, val);
+        *cpp = p;
+        return copy;
+    }
+    if (RS_STR_EQ(id, idlen, "concat")) {
+        char *out = (char *)malloc(256);
+        size_t len = 0, cap = 256;
+        if (!out) { *ok = 0; return NULL; }
+        out[0] = '\0';
+        while (p < end) {
+            while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' ||
+                               *p == '\r' || *p == ',')) p++;
+            if (p < end && *p == ')') { p++; break; }
+            char *part = mg_inc_eval_path(&p, end, crate_name, ok);
+            if (!*ok || !part) { free(part); free(out); return NULL; }
+            size_t plen = strlen(part);
+            if (len + plen + 1 > cap) {
+                while (len + plen + 1 > cap) cap *= 2;
+                char *grown = (char *)realloc(out, cap);
+                if (!grown) { free(part); free(out); *ok = 0; return NULL; }
+                out = grown;
+            }
+            memcpy(out + len, part, plen);
+            len += plen;
+            out[len] = '\0';
+            free(part);
+            while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' ||
+                               *p == '\r')) p++;
+            if (p < end && *p == ',') { p++; continue; }
+            if (p < end && *p == ')') { p++; break; }
+        }
+        *cpp = p;
+        return out;
+    }
+    *ok = 0;
+    return NULL;
+}
+
 static char *mg_expand_includes(RsArena *arena, const char *src,
-                                const char *path, int depth) {
+                                const char *path, const char *crate_name,
+                                int depth) {
     if (!src || !path || !strstr(src, "include!")) return (char *)src;
     if (depth > 8) {
         cf_micro_diag_set_source("rust", path, src);
@@ -2906,52 +3236,70 @@ static char *mg_expand_includes(RsArena *arena, const char *src,
         while (*q == ' ' || *q == '\t') q++;
         if (valid_start && *q == '(') {
             q++;
-            while (*q == ' ' || *q == '\t') q++;
-            if (*q == '"') {
-                q++;
-                const char *rstart = q;
-                while (*q && *q != '"' && *q != '\n') q++;
-                if (*q == '"') {
-                    size_t rlen = (size_t)(q - rstart);
-                    q++;
-                    while (*q == ' ' || *q == '\t') q++;
-                    if (*q == ')') {
-                        q++;
-                        while (*q == ' ' || *q == '\t') q++;
-                        if (*q == ';') q++;
+            const char *expr_end = q;
+            int pdepth = 1;
+            while (*expr_end) {
+                if (*expr_end == '"') {
+                    expr_end++;
+                    while (*expr_end && *expr_end != '"') {
+                        if (*expr_end == '\\' && expr_end[1]) expr_end += 2;
+                        else expr_end++;
+                    }
+                    if (*expr_end == '"') expr_end++;
+                    continue;
+                }
+                if (*expr_end == '(') pdepth++;
+                else if (*expr_end == ')') {
+                    pdepth--;
+                    if (pdepth == 0) break;
+                }
+                expr_end++;
+            }
+            int eval_ok = 1;
+            const char *ep = q;
+            char *rel = mg_inc_eval_path(&ep, expr_end, crate_name, &eval_ok);
+            while (eval_ok && ep < expr_end &&
+                   (*ep == ' ' || *ep == '\t' || *ep == '\n' || *ep == '\r' || *ep == ','))
+                ep++;
+            if (eval_ok && rel && ep == expr_end) {
+                const char *after = expr_end;
+                if (*after == ')') after++;
+                while (*after == ' ' || *after == '\t') after++;
+                if (*after == ';') after++;
+                char ipath[2048];
+                size_t rlen = strlen(rel);
+                bool is_abs = rel[0] == '/';
+                if ((is_abs ? rlen : dir_len + rlen) + 1 < sizeof(ipath)) {
+                    if (is_abs) memcpy(ipath, rel, rlen + 1);
+                    else {
+                        if (dir_len) memcpy(ipath, path, dir_len);
+                        memcpy(ipath + dir_len, rel, rlen + 1);
+                        if (is_abs) { /* relative */ }
+                    }
+                    int ok = 0;
+                    char *inc = mg_read_file(arena, ipath, 1, 1, "include!", &ok);
+                    if (ok && inc) {
+                        char *exp = mg_expand_includes(arena, inc, ipath,
+                                                       crate_name, depth + 1);
+                        size_t elen = strlen(exp);
                         size_t pre = (size_t)(hit - p);
-                        if (len + pre + 1 > cap) {
-                            cap = len + pre + 256;
+                        if (len + pre + elen + 2 > cap) {
+                            cap = len + pre + elen + 256;
                             out = (char *)realloc(out, cap);
                             if (!out) cf_die(0, "out of memory");
                         }
                         memcpy(out + len, p, pre);
                         len += pre;
-                        char ipath[1024];
-                        if (dir_len + rlen + 1 < sizeof(ipath)) {
-                            if (dir_len) memcpy(ipath, path, dir_len);
-                            memcpy(ipath + dir_len, rstart, rlen);
-                            ipath[dir_len + rlen] = '\0';
-                            int ok = 0;
-                            char *inc = mg_read_file(arena, ipath, 1, 1, "include!", &ok);
-                            if (ok && inc) {
-                                char *exp = mg_expand_includes(arena, inc, ipath, depth + 1);
-                                size_t elen = strlen(exp);
-                                if (len + elen + 2 > cap) {
-                                    cap = len + elen + 256;
-                                    out = (char *)realloc(out, cap);
-                                    if (!out) cf_die(0, "out of memory");
-                                }
-                                memcpy(out + len, exp, elen);
-                                len += elen;
-                                out[len++] = '\n';
-                                p = q;
-                                continue;
-                            }
-                        }
+                        memcpy(out + len, exp, elen);
+                        len += elen;
+                        out[len++] = '\n';
+                        free(rel);
+                        p = after;
+                        continue;
                     }
                 }
             }
+            free(rel);
         }
         size_t chunk = (size_t)((hit + 8) - p);
         if (len + chunk + 1 > cap) {
@@ -2969,7 +3317,6 @@ static char *mg_expand_includes(RsArena *arena, const char *src,
     free(out);
     return res;
 }
-
 static void mg_build_single(RsModule *mod, const char *source,
                             const char *path) {
     mg_reset();
@@ -2978,9 +3325,13 @@ static void mg_build_single(RsModule *mod, const char *source,
     crate->name = mg_arena_copy(&mod->arena, "main", 4);
     crate->name_len = 4;
     crate->deps_mask = 0;
-    const char *with_inc = mg_expand_includes(&mod->arena, source ? source : "", path, 0);
+    const char *with_inc = mg_expand_includes(&mod->arena, source ? source : "", path,
+                                              crate->name, 0);
     const char *bf_inc = mg_expand_bitflags(&mod->arena, with_inc);
+    int saved_cfg_crate_s = s_cfg_active_crate;
+    rs_cfg_set_active_crate(0);
     const char *expanded = expand_macro_rules(bf_inc, &mod->arena);
+    s_cfg_active_crate = saved_cfg_crate_s;
     char *dir = mg_path_dirname(&mod->arena, path);
     int root = mg_new_module(mod, -1, 0, "main", 4, dir, path, expanded, 1, 1);
     crate->root_module = root;
@@ -3079,6 +3430,14 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
                                                  strlen(cursor));
             continue;
         }
+        if (!strcmp(keyword, "proc-macro")) {
+            char *name = mg_next_word(&cursor);
+            if (!name || s_mg.proc_macro_count >= 128) continue;
+            snprintf(s_mg.proc_macro_names[s_mg.proc_macro_count], 64, "%s",
+                     name);
+            s_mg.proc_macro_count++;
+            continue;
+        }
         if (!strcmp(keyword, "crate")) {
             char *name = mg_next_word(&cursor);
             while (*cursor == ' ' || *cursor == '\t') cursor++;
@@ -3093,6 +3452,34 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
             crates[crate_lines].path = mg_arena_copy(&mod->arena, cursor, strlen(cursor));
             crates[crate_lines].root_module = -1;
             crate_lines++;
+            continue;
+        }
+        if (!strcmp(keyword, "env")) {
+            char *crate_name = mg_next_word(&cursor);
+            char *hname = mg_next_word(&cursor);
+            char *hval = mg_next_word(&cursor);
+            if (!crate_name || !hname || !hval || mg_next_word(&cursor) ||
+                s_mg.env_count >= 512) {
+                fclose(file);
+                cf_micro_diag_error_at(1, 1, "invalid env line in crate graph");
+            }
+            char name_buf[128];
+            size_t hlen = strlen(hval);
+            char *val_buf = (char *)malloc(hlen / 2 + 1);
+            if (!val_buf || mg_hex_decode(hname, name_buf, sizeof(name_buf)) != 0 ||
+                mg_hex_decode(hval, val_buf, hlen / 2 + 1) != 0) {
+                free(val_buf);
+                fclose(file);
+                cf_micro_diag_error_at(1, 1, "invalid env line encoding in crate graph");
+            }
+            int ei = s_mg.env_count++;
+            snprintf(s_mg.envs[ei].crate_name, sizeof(s_mg.envs[ei].crate_name),
+                     "%s", crate_name);
+            snprintf(s_mg.envs[ei].name, sizeof(s_mg.envs[ei].name), "%s",
+                     name_buf);
+            s_mg.envs[ei].value = mg_arena_copy(&mod->arena, val_buf,
+                                                strlen(val_buf));
+            free(val_buf);
             continue;
         }
         if (!strcmp(keyword, "cfg")) {
@@ -3161,7 +3548,43 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
                                    lower_name);
         s_mg.lower_crate = lc;
     }
-    for (int i = 0; i < crate_lines; i++) {
+    /* Expand dependency crates before their dependents so exported macro
+     * definitions are available when a dependent crate uses them. */
+    int expand_order[RS_MG_MAX_CRATES];
+    int expand_done[RS_MG_MAX_CRATES];
+    int expand_count = 0;
+    memset(expand_done, 0, sizeof(expand_done));
+    while (expand_count < crate_lines) {
+        int progress = 0;
+        for (int i = 0; i < crate_lines; i++) {
+            if (expand_done[i]) continue;
+            int ready = 1;
+            for (int di = 0; di < dep_count && ready; di++) {
+                if (strcmp(deps[di].from, crates[i].name) != 0) continue;
+                for (int j = 0; j < crate_lines; j++) {
+                    if (j == i || expand_done[j] ||
+                        strcmp(crates[j].name, deps[di].to) != 0)
+                        continue;
+                    ready = 0;
+                    break;
+                }
+            }
+            if (!ready) continue;
+            expand_done[i] = 1;
+            expand_order[expand_count++] = i;
+            progress = 1;
+        }
+        if (!progress) {
+            for (int i = 0; i < crate_lines; i++) {
+                if (!expand_done[i]) {
+                    expand_done[i] = 1;
+                    expand_order[expand_count++] = i;
+                }
+            }
+        }
+    }
+    for (int oi = 0; oi < crate_lines; oi++) {
+        int i = expand_order[oi];
         char *source = NULL;
         int ok = 0;
         if (cf_safe_getenv("CF_RUST_TRACE"))
@@ -3172,7 +3595,10 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
                                    crates[i].path);
         s_mb_cur_crate = crates[i].name;
         s_mb_cur_crate_len = strlen(crates[i].name);
+        int saved_cfg_crate_c = s_cfg_active_crate;
+        rs_cfg_set_active_crate(i);
         const char *expanded = expand_macro_rules(source, &mod->arena);
+        s_cfg_active_crate = saved_cfg_crate_c;
         if (cf_safe_getenv("CF_RUST_TRACE")) {
             fprintf(stderr, "TRACE crate-expanded %s\n", crates[i].name);
             fflush(stderr);

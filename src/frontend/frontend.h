@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "config.h"
+#include "driver.h"
 
 typedef enum {
     CF_LANG_AUTO = 0,
@@ -59,6 +60,7 @@ CfLanguage cf_frontend_detect(const char *path);
 CfLanguage cf_frontend_parse(const char *name);
 const char *cf_frontend_name(CfLanguage language);
 bool cf_frontend_enabled(CfLanguage language);
+bool cf_frontend_supports_stage(CfLanguage language, CfStage stage);
 typedef enum { CF_FRONTEND_UNHANDLED, CF_FRONTEND_HANDLED, CF_FRONTEND_EXIT } CfFrontendOption;
 bool cf_frontend_option_has_arg(const char *arg);
 CfFrontendOption cf_frontend_option(int argc, char **argv, int *index);

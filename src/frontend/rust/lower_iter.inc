@@ -304,6 +304,11 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
     }
     if (idf->kind == RS_ITER_SLICE) {
         Type elem = type(idf->base_elem_type, idf->base_elem_sid);
+        if (idf->base_elem_type == RS_TY_ARRAY) {
+            elem.elem = idf->item_elem_type;
+            elem.elem_id = idf->item_elem_sid;
+            elem.len = idf->item_array_len;
+        }
         Wire bp = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
         Wire n = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_LEN), 0);
         Wire flags = load(scalar(RS_TY_U32), offset(iter_addr, ITER_OFF_FLAGS), 0);
@@ -355,6 +360,18 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         mark(done);
         Type slit = type(idf->item_type, idf->item_sid);
         return (Value){slit, get(l, rp).w, get(l, rl).w};
+    }
+    if (idf->kind == RS_ITER_ZIP) {
+        Wire b1p = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
+        Wire b2p = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_SECOND), 0);
+        Value p1 = iter_index_item(l, idf->base1, b1p, idx);
+        Value p2 = iter_index_item(l, idf->base2, b2p, idx);
+        Type tt = type(idf->item_type, idf->item_sid);
+        Layout tl = layout(l, tt);
+        Wire tdest = frame(l, tt);
+        put(l, tdest, (int)tl.offsets[0], p1);
+        put(l, tdest, (int)tl.offsets[1], p2);
+        return value(tt, tdest);
     }
     if (idf->kind == RS_ITER_TAKE) {
         Wire inner = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);

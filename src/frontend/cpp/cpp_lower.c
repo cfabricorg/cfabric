@@ -2,6 +2,7 @@
 #include "cpp.h"
 #include "cf_str.h"
 #include "frontend/diag.h"
+#include "frontend/driver.h"
 
 #include <stdarg.h>
 
@@ -23566,15 +23567,30 @@ void cpp_compile_pipeline(const char *source, const char *path) {
     g_cf.str_used = 0;
     if (path) g_cf.diagnostic_file = path;
     cf_micro_diag_set_source("cpp", path, source);
+    cf_diag_set_context("parse", path, NULL);
     cpp_arena_reset();
     cpp_lex_init(source, path);
     CppTU tu;
     TU = &tu; /* parse-time template instantiation uses the lowerer's TU */
     cpp_parse_tu(path, &tu);
+    if (cf_driver_should_stop(CF_STAGE_PARSE)) {
+        cf_diag_clear_context();
+        cf_micro_diag_clear_source();
+        return;
+    }
     int64_t parsed = cf_now_ns();
+    bool stop_check = cf_driver_should_stop(CF_STAGE_CHECK);
+    cf_diag_set_context(stop_check ? "check" : "lower", path, NULL);
     cpp_lower_tu(&tu, path);
+    if (stop_check || cf_driver_should_stop(CF_STAGE_LOWER)) {
+        cf_diag_clear_context();
+        cf_micro_diag_clear_source();
+        return;
+    }
+    cf_diag_set_context("codegen", path, NULL);
     cf_micro_diag_clear_source();
     cf_codegen(start, parsed, cf_now_ns());
+    cf_diag_clear_context();
 }
 
 

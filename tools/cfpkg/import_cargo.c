@@ -3,6 +3,7 @@
 #include "import_cargo.h"
 
 #include "manifest.h"
+#include "source.h"
 #include "toml.h"
 #include "util.h"
 
@@ -1128,11 +1129,8 @@ static void convert_dependency_section(Conv *conv, ConvertCtx *ctx, IStr *out,
                            (int)tentry->key_len, tentry->key, section);
                 continue;
             }
-            if (tdeps->value->as.table.count > 0) {
-                diag_warn(conv, file, tentry->line, tentry->column,
-                          "target-specific [%s] under [target.%.*s] applied unconditionally (target conditions are not supported by cfpkg.toml)",
-                          section, (int)tentry->key_len, tentry->key);
-            }
+            if (!cfpkg_cargo_target_matches_host(tentry->key, tentry->key_len))
+                continue;
             for (size_t j = 0; j < tdeps->value->as.table.count; j++) {
                 const CfPkgTomlEntry *dep =
                     &tdeps->value->as.table.entries[j];

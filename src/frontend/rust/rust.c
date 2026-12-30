@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "diag.h"
+#include "driver.h"
 #include "cfabric_ir.h"
 #include <stdlib.h>
 
@@ -64,6 +65,12 @@ void rs_env_dep_write(void) {
     fclose(f);
 }
 
+static void rust_check_cleanup(RsModule *mod) {
+    rs_module_free(mod);
+    cf_micro_diag_clear_source();
+    cf_diag_clear_context();
+}
+
 void rust_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     rs_env_dep_reset();
@@ -71,6 +78,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
     RsModule mod;
     rs_module_init(&mod);
     rs_set_parse_path(path);
+    cf_diag_set_context("parse", path, NULL);
     const char *tr9 = getenv("CF_RUST_TRACE");
     if (tr9 && *tr9) { fprintf(stderr, "TRACE parse-start %s\n", path); fflush(stderr); }
     rs_parse_program(source, path, &mod);
@@ -81,8 +89,19 @@ void rust_compile_pipeline(const char *source, const char *path) {
         fflush(stdout);
     }
     if (tr9 && *tr9) { fprintf(stderr, "TRACE parse-done\n"); fflush(stderr); }
+    if (cf_driver_should_stop(CF_STAGE_PARSE)) {
+        rust_check_cleanup(&mod);
+        return;
+    }
+    cf_diag_set_phase("resolve");
     rs_mono_module(&mod);
     if (tr9 && *tr9) { fprintf(stderr, "TRACE mono-done\n"); fflush(stderr); }
+    if (cf_driver_should_stop(CF_STAGE_RESOLVE)) {
+        rust_check_cleanup(&mod);
+        return;
+    }
+    cf_diag_set_context("check", path, NULL);
+    bool stop_check = cf_driver_should_stop(CF_STAGE_CHECK);
     if (rs_check_cache_active() && !mod.test_mode) {
         /* cfpkg check mode: run per-crate frontend analysis so completed
          * dependency crates can be cached as trusted. No machine-code lowering
@@ -95,7 +114,12 @@ void rust_compile_pipeline(const char *source, const char *path) {
             rs_check_crate(&mod, crate);
             rs_borrow_check_crate(&mod, crate);
             rs_fold_crate(&mod, crate);
-            rs_report_crate_done(crate);
+            if (!cf_driver_filter_active())
+                rs_report_crate_done(crate);
+        }
+        if (stop_check) {
+            rust_check_cleanup(&mod);
+            return;
         }
         int64_t checked = cf_now_ns();
         cf_reset_ir();
@@ -103,14 +127,21 @@ void rust_compile_pipeline(const char *source, const char *path) {
         g_cf.diagnostic_file = path;
         rs_module_free(&mod);
         cf_micro_diag_clear_source();
+        cf_diag_clear_context();
+        cf_diag_set_context("codegen", path, NULL);
         cf_codegen(start, checked, cf_now_ns());
         return;
     }
     rs_check_module(&mod);
     rs_borrow_check_module(&mod);
     rs_fold_module(&mod);
+    if (stop_check) {
+        rust_check_cleanup(&mod);
+        return;
+    }
     int64_t checked = cf_now_ns();
 
+    cf_diag_set_context("lower", path, NULL);
     cf_reset_ir();
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
@@ -119,5 +150,11 @@ void rust_compile_pipeline(const char *source, const char *path) {
     rs_lower_module(&mod, path);
     rs_module_free(&mod);
     cf_micro_diag_clear_source();
+    if (cf_driver_should_stop(CF_STAGE_LOWER)) {
+        cf_diag_clear_context();
+        return;
+    }
+    cf_diag_set_context("codegen", path, NULL);
     cf_codegen(start, checked, cf_now_ns());
+    cf_diag_clear_context();
 }

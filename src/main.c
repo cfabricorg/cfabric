@@ -16,6 +16,7 @@
 #include "rt_core.h"
 #include "runtime/pyhost/pyhost_core.h"
 #include "frontend/frontend.h"
+#include "frontend/diag.h"
 #if CF_FRONTEND_CHAPEL
 #include "frontend/chapel/chapel.h"
 #endif
@@ -472,6 +473,14 @@ static void print_usage(void) {
         "  --tforth-unsafe        Allow raw extern declarations in Typed Forth\n"
         "  --tforth-direct        Lower the supported Typed Forth subset directly\n"
         "  --parse-only           Check TypeScript syntax without loading imports or generating code\n"
+        "  --check-only           Stop after frontend semantic checking (no lowering/codegen/link)\n"
+        "  --stop-after=<stage>   Stop after parse|resolve|check|lower|codegen|emit\n"
+        "  --diag-format=<fmt>    Diagnostic format: human (default) or jsonl\n"
+        "  --filter-file=<text>   Check only units/files matching substring (frontend-defined)\n"
+        "  --filter-unit=<text>   Check only units matching substring\n"
+        "  --filter-symbol=<text> Check only symbols matching substring\n"
+        "  --max-errors=<n>       Maximum diagnostics before stopping (default 1)\n"
+        "  --frontend-info        Print enabled frontend stage capabilities as JSONL\n"
         "  -E, --preprocess-only  Write preprocessed text to -o (or stdout) and stop\n"
         "  --build-py-ext         Build a Stable-ABI CPython extension from scalar functions (alias --py-build-ext)\n"
         "  --py-export=a,b        Limit --build-py-ext to the named functions\n"
@@ -4452,7 +4461,48 @@ static void print_compiler_version(void) {
 
 extern void cf_rust_set_guest_args(int argc, char **argv);
 
+static int cf_rustc_compat_mode(int argc, char **argv) {
+    int print_cfg = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-V")) {
+            printf("rustc 1.96.0 (cfabric %s)\n",
+                   CFABRIC_VERSION);
+            return 0;
+        }
+        if (!strcmp(argv[i], "--print") && i + 1 < argc &&
+            !strcmp(argv[i + 1], "cfg"))
+            print_cfg = 1;
+        if (!strcmp(argv[i], "--print=cfg")) print_cfg = 1;
+    }
+    if (print_cfg) {
+#if defined(_WIN32)
+        const char *os = "windows", *fam = "windows", *env = "msvc",
+                   *vendor = "pc";
+#elif defined(__APPLE__)
+        const char *os = "macos", *fam = "unix", *env = "", *vendor = "apple";
+#else
+        const char *os = "linux", *fam = "unix", *env = "gnu",
+                   *vendor = "unknown";
+#endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+        const char *arch = "aarch64";
+#else
+        const char *arch = "x86_64";
+#endif
+        printf("debug_assertions\npanic=\"unwind\"\ntarget_abi=\"\"\n"
+               "target_arch=\"%s\"\ntarget_endian=\"little\"\n"
+               "target_env=\"%s\"\ntarget_family=\"%s\"\n"
+               "target_os=\"%s\"\ntarget_pointer_width=\"64\"\n"
+               "target_vendor=\"%s\"\n%s\n",
+               arch, env, fam, os, vendor,
+               strcmp(fam, "unix") == 0 ? "unix" : "windows");
+        return 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv) {
+    if (getenv("CFABRIC_AS_RUSTC")) return cf_rustc_compat_mode(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "--batch-jobs"))
         return cf_batch_jobs(argv[2], argv[0]);
     if (argc == 2) {
@@ -4566,6 +4616,12 @@ static int run_cli(int argc, char **argv) {
             puts(CFABRIC_VERSION);
             return 0;
         }
+        if (strcmp(a, "--frontend-info") == 0) {
+            cf_driver_print_frontend_info(stdout);
+            return 0;
+        }
+        if (cf_driver_parse_option(argc, argv, &i))
+            continue;
         if (!strncmp(a, "-print-file-name=", 17) || !strncmp(a, "-print-prog-name=", 17)) {
             /* Nothing is installed under this name; like GCC, echo the
              * requested name back when it cannot be found. */
@@ -5482,6 +5538,12 @@ static int run_cli(int argc, char **argv) {
         input_arg = a;
     }
 
+    {
+        CfStage stop_stage;
+        if (cf_driver_effective_stop_stage(&stop_stage) &&
+            stop_stage != CF_STAGE_EMIT)
+            g_cf.cli_flags |= CLI_EMIT_ONLY;
+    }
     /* The triple parser stops at the first OS token, including "apple"
      * in apple-ios and "linux" in linux-android. */
     if (g_os_sel == OS_SEL_ANDROID || g_os_sel == OS_SEL_IOS ||
@@ -6425,6 +6487,37 @@ static int run_cli(int argc, char **argv) {
             fputs(text, stdout);
         }
         return 0;
+    }
+    {
+        CfStage stop_stage;
+        if (cf_driver_effective_stop_stage(&stop_stage) &&
+            stop_stage != CF_STAGE_EMIT) {
+            if (!source) cf_die(0, "--check-only requires a source file");
+            if (link_mode || native_inputs || group_count)
+                cf_die(0, "--check-only/--stop-after does not support multi-input link mode");
+            if (!cf_frontend_supports_stage(lang, stop_stage))
+                cf_die(0, "frontend '%s' does not support stopping after stage '%s'",
+                       cf_frontend_name(lang),
+                       cf_driver_stage_name(stop_stage));
+#if CF_FRONTEND_RUST
+            if (lang == CF_LANG_RUST) {
+                rust_set_crate_graph_path(g_rust_crate_graph);
+                rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
+                rust_set_test_mode(g_rust_test_mode);
+                rust_set_part(g_rust_part_index, g_rust_part_count);
+            }
+#endif
+#if CF_FRONTEND_PYTHON
+            python_set_jit_mode(py_jit);
+            python_set_pkg_graph_path(g_py_pkg_graph);
+            python_set_test_mode(g_py_test_mode);
+#endif
+            const char *source_path = (g_cf.cli_flags & CLI_INLINE_CODE)
+                ? NULL : stdin_source ? "<stdin>" : input_arg;
+            cf_frontend_compile(lang, source, source_path);
+            cf_diag_clear_context();
+            return 0;
+        }
     }
     if (batch_template && source && lang == CF_LANG_C) {
         g_cf.batch_forced_lines = forced_include_count;

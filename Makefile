@@ -48,7 +48,7 @@ FRONTEND_FLAGS := -DCF_FRONTEND_ADA=$(if $(filter ada,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_CHECKED_C=$(if $(filter 1,$(CHECKED_C)),1,0)
 # ts_json.c is the input of tools/gen_ts_json_unit.py: JSON reaches programs as
 # catalog text, not as a linked object.
-FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c src/frontend/diag.c \
+FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c src/frontend/diag.c src/frontend/driver.c \
                  src/frontend/module_path.c src/frontend/analysis.c \
                  $(foreach lang,$(sort $(FRONTENDS)),$(wildcard src/frontend/$(lang)/*.c)) \
                  $(if $(filter 1,$(LEGACY_MICRO)),$(wildcard src/micro/micro_*.c))

@@ -160,8 +160,9 @@ static Wire call(Lower *l, bool external, int id, Type ret, Wire *args, unsigned
     bool gprs = variadic && g_cf.target_arch == ARCH_ARM64 && cf_target_windows();
     unsigned base = external ? g_cf.externs[id].param_offset : g_cf.cores[id].param_offset;
     unsigned gp = 0, floats = 0;
+    unsigned nfixed = external ? g_cf.externs[id].num_params : n;
     for (unsigned i = 0; i < n; i++) {
-        bool va = variadic && i > 0;
+        bool va = variadic && i >= nfixed;
         uint8_t fl = g_cf.nodes[args[i]].flags & (FLAG_FLOAT | FLAG_F32);
         unsigned idx = (fl & FLAG_FLOAT) && !gprs ? floats++ : gp++;
         unsigned bytes = va ? 8 : cf_type_size(g_cf.param_types[base + i]);
@@ -213,7 +214,7 @@ static int extern_fn_id(Lower *l, const RsFn *fn) {
                                "too many ABI arguments");
     e->num_params = (uint8_t)n;
     e->param_offset = cf_reserve_param_types(n);
-    e->is_variadic = false;
+    e->is_variadic = fn->is_variadic ? 1 : 0;
     for (unsigned i = 0; i < n; i++)
         g_cf.param_types[e->param_offset + i] = abi_type(params[i]);
     if (fid >= 0 && (size_t)fid < l->mod->fn_count)
@@ -563,6 +564,8 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                 direct_ref = true;
         }
         bool rec_ref_direct = p->is_ref && record(l, t) && e->type == RS_TY_PTR;
+        bool array_ref_direct = p->is_ref && t.kind == RS_TY_ARRAY &&
+                                e && e->type == RS_TY_ARRAY;
         bool borrow_ref = p->is_ref && !record(l, t) &&
                            t.kind != RS_TY_SLICE && t.kind != RS_TY_DYN &&
                            e->kind == RS_EXPR_BORROW;
@@ -577,7 +580,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
         }
         Value v = recv_autoderef
                       ? fetch(l, t, expression(l, e).w, 0)
-                      : (direct_ref || rec_ref_direct || borrow_ref)
+                      : (direct_ref || rec_ref_direct || borrow_ref || array_ref_direct)
                             ? expression(l, e)
                             : typed_expr(l, e, t);
                             /* A reference passed straight through (direct/borrow/rec-ref
@@ -649,7 +652,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                 put(l, tmp, 0, v);
                 argv[n++] = tmp;
             }
-        } else if (rec_ref_direct) {
+        } else if (rec_ref_direct || array_ref_direct) {
             argv[n++] = v.w;
         } else {
             /* The borrow pass guarantees an owned, moved argument is dead
@@ -1012,6 +1015,10 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         }
         return value(rt, dest);
     }
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_env_split_paths")) {
+        Type t = expr_type(e);
+        return default_value(l, t);
+    }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_env_args")) {
 
         Type t = expr_type(e);
@@ -1028,6 +1035,20 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
 
     }
 
+    if ((named(e->u.call.name, e->u.call.name_len, "__cpuid") ||
+         named(e->u.call.name, e->u.call.name_len, "__cpuid_count") ||
+         named(e->u.call.name, e->u.call.name_len, "_xgetbv")) &&
+        e->u.call.args.count >= 1) {
+        for (size_t ai = 0; ai < e->u.call.args.count; ai++)
+            (void)expression(l, e->u.call.args.items[ai]);
+        return default_value(l, expr_type(e));
+    }
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_path_is_separator") &&
+        e->u.call.args.count == 1) {
+        Value cv = expression(l, e->u.call.args.items[0]);
+        Wire ch = convert(l, scalar(RS_TY_U32), cv).w;
+        return value(scalar(RS_TY_BOOL), cmp(CC_EQ, ch, num('/')));
+    }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_env_vars") ||
         named(e->u.call.name, e->u.call.name_len, "__cf_env_vars_os")) {
         Type t = expr_type(e);

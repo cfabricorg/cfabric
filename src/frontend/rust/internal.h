@@ -455,6 +455,7 @@ struct RsExpr {
     size_t array_len_param1; /* array length came from const param N: index + 1 */
     RsTypeKind explicit_types[8];
     int explicit_sids[8];
+    size_t explicit_consts[8];
     size_t explicit_type_count;
     /* Qualified paths `<Self as Trait>::Assoc::member`: self type and
      * trait/assoc names recorded at parse time for impl resolution. */
@@ -641,6 +642,7 @@ struct RsStmt {
             RsTypeKind elem_type;
             int elem_struct_id;
             size_t array_len;
+            size_t array_inner_len;
             RsExpr *init;
             bool is_thread_local;
             bool addr_taken;
@@ -800,6 +802,7 @@ typedef struct RsFn {
     size_t impl_trait_len;
     bool export_symbol; /* referenced from another crate; must have external linkage */
     bool is_async;
+    bool is_variadic;
     RsAttr *attrs;
     RsBlock body;
     RsSpan span;
@@ -915,7 +918,8 @@ typedef enum {
     RS_ITER_MAP_ENTRIES,
     RS_ITER_STEP,
     RS_ITER_CHUNK,
-    RS_ITER_SPLIT_PAT
+    RS_ITER_SPLIT_PAT,
+    RS_ITER_UTF8_CHUNKS
 } RsIterKind;
 
 typedef struct {
@@ -926,6 +930,10 @@ typedef struct {
     int fn_idx;
     RsTypeKind item_type;
     int item_sid;
+    RsTypeKind item_elem_type;
+    int item_elem_sid;
+    size_t item_array_len;
+    size_t item_array_inner_len;
     RsTypeKind state_type;
     int state_sid;
     RsTypeKind base_elem_type;
@@ -944,6 +952,9 @@ typedef struct RsArenaChunk {
 
 typedef struct {
     RsArenaChunk *head;
+    void **expr_list;
+    size_t expr_count;
+    size_t expr_cap;
 } RsArena;
 
 typedef struct {
@@ -1018,6 +1029,11 @@ typedef struct {
     int elem_struct_id;
     bool is_mut;
     bool is_str;
+    /* When elem_type == RS_TY_ARRAY, the array element kind/id/lengths. */
+    RsTypeKind arr_elem_type;
+    int arr_elem_sid;
+    size_t arr_len;
+    size_t arr_inner_len;
 } RsSliceDef;
 
 typedef struct {
@@ -1080,8 +1096,20 @@ typedef struct {
 typedef struct {
     const char *name;
     size_t name_len;
+    RsTypeKind type;
+    int struct_id;
+    RsTypeKind elem_type;
+    int elem_struct_id;
+    RsSpan span;
+} RsTraitConstSig;
+
+typedef struct {
+    const char *name;
+    size_t name_len;
     RsTraitMethodSig *methods;
     size_t method_count;
+    RsTraitConstSig *consts;
+    size_t const_count;
     const char *supertraits[8];
     size_t supertrait_lens[8];
     size_t supertrait_count;
@@ -1193,6 +1221,8 @@ typedef struct {
 
 /* Arena & AST helpers (ast.c) */
 void *rs_alloc(RsArena *arena, size_t size);
+void rs_arena_track_expr(RsArena *arena, RsExpr *e);
+RsFn *rs_module_realloc_fns(RsModule *mod, size_t ncap);
 RsExpr *rs_new_expr(RsArena *arena, RsExprKind kind, RsSpan span);
 RsStmt *rs_new_stmt(RsArena *arena, RsStmtKind kind, RsSpan span);
 void rs_expr_list_push(RsArena *arena, RsExprList *list, RsExpr *expr);
@@ -1268,6 +1298,7 @@ const char *rs_find_trait_default_fn(const char *inst_name, size_t inst_len,
                                      const char *method, size_t method_len,
                                      size_t *out_len);
 int rs_find_enum(const RsModule *mod, const char *name, size_t len);
+extern int rs_lookup_line;
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len);
 int rs_find_const(const RsModule *mod, const char *name, size_t len);
 int rs_find_trait(const RsModule *mod, const char *name, size_t len);
@@ -1277,6 +1308,9 @@ int rs_intern_tuple_ex(RsModule *mod, const RsTypeKind *types, const int *struct
                        const size_t *array_lens, const size_t *array_inner_lens,
                        size_t count);
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
+int rs_intern_slice_full(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
+                         bool is_mut, RsTypeKind arr_elem_type, int arr_elem_sid,
+                         size_t arr_len, size_t arr_inner_len);
 int rs_intern_str_slice(RsModule *mod, int is_mut);
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 int rs_intern_ptr_array(RsModule *mod, RsTypeKind elem_type, int elem_sid,

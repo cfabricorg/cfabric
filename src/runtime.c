@@ -3,6 +3,7 @@
  * ============================================================================ */
 #include "cfabric_ir.h"
 #include "frontend/assembly.h"
+#include "frontend/diag.h"
 #include "api_internal.h"
 #include "policy.h"
 #if CF_FRONTEND_TS
@@ -1810,7 +1811,8 @@ void cf_die(int line, const char *fmt, ...) {
         if (s_write_on) cf_fabric_exec_enable();
         longjmp(g_cf.err_jmpbuf, 1);
     }
-    fprintf(stderr, "%s\n", g_cf.last_err);
+    if (!cf_diag_on_die(path, location, g_cf.last_err))
+        fprintf(stderr, "%s\n", g_cf.last_err);
     exit(1);
 }
 

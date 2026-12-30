@@ -36,6 +36,10 @@ typedef struct CfPkgPackageGraph {
     const CfPkgPackageNode *nodes;
     size_t node_count;
     size_t root_index;
+    /* Enabled proc-macro dependency crate names (emulated by the Rust frontend,
+     * not present as compiled crate-graph nodes). */
+    const char *const *proc_macro_names;
+    size_t proc_macro_count;
 } CfPkgPackageGraph;
 
 typedef struct CfPkgBuildRequest {
@@ -57,6 +61,7 @@ typedef struct CfPkgBuildRequest {
     size_t extra_cfg_count;
     const char *const *env_names;  /* build-script rustc-env values */
     const char *const *env_values;
+    const char *const *env_crates; /* owning crate name per env entry */
     size_t env_count;
     /* Environment variables referenced by env!/option_env! in previous
      * builds (names + current value hashes) so per-crate caches and object
@@ -72,6 +77,15 @@ typedef struct CfPkgBuildRequest {
     const char *const *node_hashes;
     int check_only;
     int test_mode;
+    /* Shared frontend-development options forwarded to cfabric. */
+    const char *check_stop_after;
+    const char *diag_format;
+    const char *filter_file;
+    const char *filter_unit;
+    const char *filter_symbol;
+    int max_errors;
+    int recover_check;
+    int check_no_cache;
     /* Optional per-crate check cache integration (Rust provider). */
     const char *const *trusted_crates;
     size_t trusted_crate_count;

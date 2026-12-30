@@ -222,7 +222,9 @@ static RsExpr *cp_try_qualified_type_path(RsParser *p, RsTok root_tok,
         if (ti + 1 >= nseg) continue; /* need an associated member after it */
         int sid = rs_find_struct(p->mod, segs[ti], lens[ti]);
         int eid = sid >= 0 ? -1 : rs_find_enum(p->mod, segs[ti], lens[ti]);
-        if (sid < 0 && eid < 0) continue;
+        bool pseudo_type = RS_STR_EQ(segs[ti], lens[ti], "OsStr") ||
+                           RS_STR_EQ(segs[ti], lens[ti], "Path");
+        if (sid < 0 && eid < 0 && !pseudo_type) continue;
         /* Consume the segments between the module prefix and the type. */
         for (size_t si = 1; si <= ti; si++) {
             expect(p, RS_TOK_COLONCOLON);
@@ -249,9 +251,11 @@ static RsExpr *cp_try_qualified_type_path(RsParser *p, RsTok root_tok,
             if (inst >= 0) eid = inst;
         }
         const char *type_name = sid >= 0
-            ? p->mod->structs[sid].name : p->mod->enums[eid].name;
+            ? p->mod->structs[sid].name
+            : (eid >= 0 ? p->mod->enums[eid].name : segs[ti]);
         size_t type_len = sid >= 0
-            ? p->mod->structs[sid].name_len : p->mod->enums[eid].name_len;
+            ? p->mod->structs[sid].name_len
+            : (eid >= 0 ? p->mod->enums[eid].name_len : lens[ti]);
         expect(p, RS_TOK_COLONCOLON);
         RsTok member = expect(p, RS_TOK_ID);
         RsExpr *e = rs_new_expr(arena, RS_EXPR_PATH, root_tok.span);
@@ -268,6 +272,34 @@ static RsExpr *cp_try_qualified_type_path(RsParser *p, RsTok root_tok,
         return e;
     }
     return NULL;
+}
+
+static RsExpr *cp_cmp_minmax(RsParser *p, RsSpan span, RsExpr *a,
+                             RsExpr *b, bool is_min) {
+    RsArena *arena = &p->mod->arena;
+    const char *na = cp_temp_name(arena, "a");
+    const char *nb = cp_temp_name(arena, "b");
+    RsExpr *cond = rs_new_expr(arena, RS_EXPR_BINARY, span);
+    cond->type = RS_TY_BOOL;
+    cond->u.binary.op = is_min ? RS_BIN_LT : RS_BIN_GT;
+    cond->u.binary.lhs = cp_var_expr(arena, na, span);
+    cond->u.binary.rhs = cp_var_expr(arena, nb, span);
+    RsExpr *sel = rs_new_expr(arena, RS_EXPR_IF, span);
+    sel->type = RS_TY_INFER;
+    sel->u.if_expr.cond = cond;
+    sel->u.if_expr.has_else = true;
+    sel->u.if_expr.then_blk.tail = cp_var_expr(arena, na, span);
+    sel->u.if_expr.else_blk.tail = cp_var_expr(arena, nb, span);
+    RsExpr *blk = cp_unit(arena, span);
+    blk->type = RS_TY_INFER;
+    rs_block_push(arena, &blk->u.if_expr.then_blk,
+                  cp_let_stmt(arena, na, a, span));
+    rs_block_push(arena, &blk->u.if_expr.then_blk,
+                  cp_let_stmt(arena, nb, b, span));
+    blk->u.if_expr.then_blk.tail = sel;
+    blk->u.if_expr.has_else = true;
+    blk->u.if_expr.else_blk.tail = a;
+    return blk;
 }
 
 /* Called after consuming identifier "core" when next token is `::`. */
@@ -864,29 +896,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     if (is_cmp && ((RS_STR_EQ(fn_tok.text, fn_tok.text_len, "min")) ||
                    (RS_STR_EQ(fn_tok.text, fn_tok.text_len, "max"))) && a && b) {
         bool is_min = (fn_tok.text[1] == 'i');
-        const char *na = cp_temp_name(arena, "a");
-        const char *nb = cp_temp_name(arena, "b");
-        RsExpr *cond = rs_new_expr(arena, RS_EXPR_BINARY, core_tok.span);
-        cond->type = RS_TY_BOOL;
-        cond->u.binary.op = is_min ? RS_BIN_LT : RS_BIN_GT;
-        cond->u.binary.lhs = cp_var_expr(arena, na, core_tok.span);
-        cond->u.binary.rhs = cp_var_expr(arena, nb, core_tok.span);
-        RsExpr *sel = rs_new_expr(arena, RS_EXPR_IF, core_tok.span);
-        sel->type = RS_TY_INFER;
-        sel->u.if_expr.cond = cond;
-        sel->u.if_expr.has_else = true;
-        sel->u.if_expr.then_blk.tail = cp_var_expr(arena, na, core_tok.span);
-        sel->u.if_expr.else_blk.tail = cp_var_expr(arena, nb, core_tok.span);
-        RsExpr *blk = cp_unit(arena, core_tok.span);
-        blk->type = RS_TY_INFER;
-        rs_block_push(arena, &blk->u.if_expr.then_blk,
-                      cp_let_stmt(arena, na, a, core_tok.span));
-        rs_block_push(arena, &blk->u.if_expr.then_blk,
-                      cp_let_stmt(arena, nb, b, core_tok.span));
-        blk->u.if_expr.then_blk.tail = sel;
-        blk->u.if_expr.has_else = true;
-        blk->u.if_expr.else_blk.tail = a;
-        return blk;
+        return cp_cmp_minmax(p, core_tok.span, a, b, is_min);
     }
 
     if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "io") &&
@@ -894,8 +904,16 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
                (RS_STR_EQ(fn_tok.text, fn_tok.text_len, "stderr")) ||
                (RS_STR_EQ(fn_tok.text, fn_tok.text_len, "stdin")))) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
-        call->u.call.name = fn_tok.text;
-        call->u.call.name_len = fn_tok.text_len;
+        if (RS_STR_EQ(fn_tok.text, fn_tok.text_len, "stderr")) {
+            call->u.call.name = "__cf_io_stderr";
+            call->u.call.name_len = sizeof("__cf_io_stderr") - 1;
+        } else if (RS_STR_EQ(fn_tok.text, fn_tok.text_len, "stdin")) {
+            call->u.call.name = "__cf_io_stdin";
+            call->u.call.name_len = sizeof("__cf_io_stdin") - 1;
+        } else {
+            call->u.call.name = "__cf_io_stdout";
+            call->u.call.name_len = sizeof("__cf_io_stdout") - 1;
+        }
         call->struct_id = -1;
         return call;
     }
@@ -985,6 +1003,15 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         call->u.call.name = is_os ? "__cf_env_vars_os" : "__cf_env_vars";
         call->u.call.name_len = is_os ? 16 : 13;
         call->struct_id = -1;
+        return call;
+    }
+    if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "env") && a &&
+        RS_STR_EQ(fn_tok.text, fn_tok.text_len, "split_paths")) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "__cf_env_split_paths";
+        call->u.call.name_len = 20;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
         return call;
     }
     if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "env") && a &&

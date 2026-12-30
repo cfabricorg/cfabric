@@ -62,6 +62,12 @@ static char *dup_cstr(const char *text) {
     return copy;
 }
 
+static void text_append_hex(TextBuf *buf, const char *text) {
+    if (!text) text = "";
+    for (const unsigned char *p = (const unsigned char *)text; *p && !buf->failed; p++)
+        text_append(buf, "%02x", (unsigned)*p);
+}
+
 static int rust_validate(const CfPkgManifest *manifest, int test_mode,
                          char *error, size_t error_size) {
     if (!test_mode && !manifest->has_lib && manifest->bin_count == 0) {
@@ -168,10 +174,21 @@ static int write_crate_graph(const CfPkgPackageGraph *graph,
     if (request->check_status_path && request->check_status_path[0] &&
         !buf.failed)
         text_append(&buf, "status %s\n", request->check_status_path);
+    for (size_t i = 0; i < request->env_count && !buf.failed; i++) {
+        const char *owner = request->env_crates ? request->env_crates[i] : NULL;
+        if (!owner || !owner[0]) owner = root->crate_name;
+        text_append(&buf, "env %s ", owner);
+        text_append_hex(&buf, request->env_names[i]);
+        text_append(&buf, " ");
+        text_append_hex(&buf, request->env_values[i]);
+        text_append(&buf, "\n");
+    }
     for (size_t i = 0; i < graph->node_count && !buf.failed; i++) {
         const CfPkgPackageNode *node = &graph->nodes[i];
         text_append(&buf, "crate %s %s\n", node->crate_name, node->source_path);
     }
+    for (size_t i = 0; i < graph->proc_macro_count && !buf.failed; i++)
+        text_append(&buf, "proc-macro %s\n", graph->proc_macro_names[i]);
     for (size_t i = 0; i < graph->node_count && !buf.failed; i++) {
         const CfPkgPackageNode *node = &graph->nodes[i];
         for (size_t f = 0; f < node->feature_count && !buf.failed; f++)
@@ -269,6 +286,39 @@ static size_t append_compile_flags(char **argv, size_t argc,
             argv[argc++] = target->flags[i];
     }
     (void)feature_args;
+    return argc;
+}
+
+static size_t append_check_flags(char **argv, size_t argc,
+                                 const CfPkgBuildRequest *request,
+                                 char *max_errors_buf,
+                                 size_t max_errors_buf_size) {
+    if (request->check_stop_after && request->check_stop_after[0]) {
+        argv[argc++] = (char *)"--stop-after";
+        argv[argc++] = (char *)request->check_stop_after;
+    }
+    if (request->diag_format && request->diag_format[0]) {
+        argv[argc++] = (char *)"--diag-format";
+        argv[argc++] = (char *)request->diag_format;
+    }
+    if (request->filter_file && request->filter_file[0]) {
+        argv[argc++] = (char *)"--filter-file";
+        argv[argc++] = (char *)request->filter_file;
+    }
+    if (request->filter_unit && request->filter_unit[0]) {
+        argv[argc++] = (char *)"--filter-unit";
+        argv[argc++] = (char *)request->filter_unit;
+    }
+    if (request->filter_symbol && request->filter_symbol[0]) {
+        argv[argc++] = (char *)"--filter-symbol";
+        argv[argc++] = (char *)request->filter_symbol;
+    }
+    if (request->max_errors > 1 && max_errors_buf && max_errors_buf_size) {
+        snprintf(max_errors_buf, max_errors_buf_size, "%d", request->max_errors);
+        argv[argc++] = (char *)"--max-errors";
+        argv[argc++] = max_errors_buf;
+    }
+    if (request->recover_check) argv[argc++] = (char *)"--recover-check";
     return argc;
 }
 
@@ -786,7 +836,7 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
 
     size_t target_flags = target ? target->flag_count : 0;
     size_t extra_cfgs = request->extra_cfg_count;
-    size_t capacity = 16 + profile->flag_count + target_flags +
+    size_t capacity = 48 + profile->flag_count + target_flags +
                       feature_count * 2 + extra_cfgs * 2;
     char **argv = (char **)calloc(capacity, sizeof(*argv));
     if (!argv) {
@@ -803,9 +853,13 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
         argv[argc++] = (char *)"--crate-graph";
         argv[argc++] = graph_path;
     }
+    char max_errors_arg[32];
+    max_errors_arg[0] = '\0';
+    argc = append_check_flags(argv, argc, request, max_errors_arg,
+                              sizeof(max_errors_arg));
     if (test_mode) argv[argc++] = (char *)"--rust-test";
     if (request->check_only) {
-        argv[argc++] = (char *)"--emit-only";
+        argv[argc++] = (char *)"--check-only";
     } else if (!request->test_mode) {
         if (request->build_kind && !strcmp(request->build_kind, "lib"))
             argv[argc++] = (char *)"-c";

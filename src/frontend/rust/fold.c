@@ -18,6 +18,7 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
              * RAN was set). Only true constants fold. */
             if (!cd->is_static && v && (v->kind == RS_EXPR_INT || v->kind == RS_EXPR_FLOAT || v->kind == RS_EXPR_BOOL)) {
                 RsExpr *c = rs_alloc(&ctx->arena, sizeof(*c));
+                rs_arena_track_expr(&ctx->arena, c);
                 *c = *v;
                 c->span = e->span;
                 /* Keep the provenance: `&CONST` still needs the constant's

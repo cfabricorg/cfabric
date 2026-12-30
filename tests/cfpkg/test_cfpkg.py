@@ -2361,6 +2361,55 @@ fn main() -> i32 {
         assert "undefined" in res.stderr, res.stderr
 
 
+def test_frontend_check_driver_options():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_project(
+            root,
+            simple_manifest("demo"),
+            source="fn main() -> i32 {\n    let bad: i32 = true;\n    0\n}\n",
+        )
+        res = run(["check", "--diag-format=jsonl", "--stop-after=check"], cwd=root)
+        assert res.returncode != 0, res.stderr
+        records = []
+        for line in res.stderr.splitlines():
+            if line.startswith("{"):
+                records.append(json.loads(line))
+        assert any(
+            rec.get("severity") == "error"
+            and rec.get("language") == "rust"
+            and rec.get("phase") == "check"
+            and rec.get("symbol") == "main"
+            for rec in records
+        ), records
+        assert not (root / "target/host/dev/bin/demo").exists()
+        res = run(["check", "--diag-format=jsonl", "--symbol", "no_such_symbol"], cwd=root)
+        assert res.returncode == 0, res.stderr
+
+        cpp = root / "cpp"
+        (cpp / "src").mkdir(parents=True)
+        (cpp / "cfabric.toml").write_text(
+            '[package]\nname = "cppdemo"\nversion = "0.1.0"\nlanguage = "cpp"\n'
+            '[[bin]]\nname = "cppdemo"\npath = "src/main.cpp"\n'
+        )
+        (cpp / "src/main.cpp").write_text("int main() { return missing_name; }\n")
+        res = run(["check", "--diag-format=jsonl"], cwd=cpp)
+        assert res.returncode != 0, res.stderr
+        cpp_records = [json.loads(line) for line in res.stderr.splitlines()
+                       if line.startswith("{")]
+        assert any(rec.get("language") == "cpp" and
+                   rec.get("severity") == "error" for rec in cpp_records), cpp_records
+        assert not (cpp / "target").exists()
+
+        info = subprocess.run([str(CFABRIC), "--frontend-info"],
+                              capture_output=True, text=True, cwd=root)
+        assert info.returncode == 0, info.stderr
+        frontends = {json.loads(line)["frontend"]: json.loads(line)["stages"]
+                     for line in info.stdout.splitlines() if line.strip()}
+        assert "check" in frontends["rust"]
+        assert "parse" in frontends["cpp"] and "check" in frontends["cpp"]
+
+
 def test_test_artifact_isolation():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -6965,6 +7014,7 @@ def main():
         test_path_dependencies_and_crate_namespaces,
         test_feature_query,
         test_check_features,
+        test_frontend_check_driver_options,
         test_test_artifact_isolation,
         test_python_test_discovery,
         test_large_test_listing,
