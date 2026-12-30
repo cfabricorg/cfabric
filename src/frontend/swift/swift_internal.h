@@ -102,7 +102,7 @@ typedef struct {
     char name[48];
     int type;
     int is_let;
-    int private_set, setter_file, is_weak, nonisolated;
+    int private_set, setter_file, is_weak, unsafe_unowned, nonisolated;
 } SwField;
 
 

@@ -5633,6 +5633,28 @@ print(view.bounds == rect, view.size == CGSize.zero, point == CGPoint.zero)
 """
         r = compiler("--lang=swift", "-e", geometry)
         assert r.returncode == 0 and r.stdout == "true true true\n", (r.stdout, r.stderr)
+        unowned_box = r"""
+final class BufferRef {
+    unowned(unsafe) var buffer: Buffer?
+    init(_ buffer: Buffer) { self.buffer = buffer }
+    func empty() -> Bool { buffer == nil }
+}
+final class Buffer {
+    var box: BufferRef?
+    deinit { box?.buffer = nil; print("released") }
+}
+func bind() -> BufferRef {
+    let owner = Buffer()
+    let ref = BufferRef(owner)
+    print(ref.empty())
+    owner.box = ref
+    return ref
+}
+let ref = bind()
+print(ref.empty())
+"""
+        r = compiler("--lang=swift", "-e", unowned_box)
+        assert r.returncode == 0 and r.stdout == "false\nreleased\ntrue\n", (r.stdout, r.stderr)
         metal = r"""
 import Metal
 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)

@@ -5923,12 +5923,13 @@ void sw_resolve_reference_fields(SwiftParser *p) {
                 if (!sendable || !sw_type_conforms(p, cd->fields[j].type, (int)(sendable - p->protocols)))
                     sw_die(cd->deferred_fields[j].t.line, "nonisolated field '%s' must be Sendable", cd->fields[j].name);
             }
-            if (cd->fields[j].is_weak) {
+            if (cd->fields[j].is_weak || cd->fields[j].unsafe_unowned) {
                 int type = cd->fields[j].type;
                 int inner = sw_is_optional(p, type) ? p->types[type].inner : -1;
                 if (!sw_is_class(p, inner) || p->classes[p->types[inner].ref].nsobject || p->classes[p->types[inner].ref].view_dealloc ||
                     p->classes[p->types[inner].ref].url_protocol)
-                    sw_die(cd->deferred_fields[j].t.line, "weak requires an optional native Swift class");
+                    sw_die(cd->deferred_fields[j].t.line, "%s requires an optional native Swift class",
+                           cd->fields[j].unsafe_unowned ? "unowned(unsafe)" : "weak");
             }
             int width = sw_type_nvals(p, cd->fields[j].type);
             if (width > SW_MAX_WIRES - cd->total_nvals)
@@ -6289,12 +6290,20 @@ static int sw_objc_action(SwiftParser *p, SwClass *cd) {
 }
 
 static int sw_weak_property(SwiftParser *p) {
-    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "weak")) return 0;
+    if (p->lex.t.kind != SW_ID) return 0;
+    int unsafe = !strcmp(p->lex.t.text, "unowned");
+    if (!unsafe && strcmp(p->lex.t.text, "weak")) return 0;
     int line = p->lex.t.line;
     sw_next(&p->lex);
+    if (unsafe) {
+        sw_expect_sym(p, "(");
+        sw_expect_word(p, "unsafe");
+        sw_expect_sym(p, ")");
+    }
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
         p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var"))
-        sw_die(line, "weak requires a mutable class field on macOS");
+        sw_die(line, "%s requires a mutable class field on macOS", unsafe ? "unowned(unsafe)" : "weak");
+    if (unsafe) return 2;
     p->weak_captures = 1;
     return 1;
 }
@@ -6600,7 +6609,8 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             snprintf(cd->fields[fi].name, sizeof(cd->fields[fi].name), "%s", fname);
             cd->fields[fi].type = ftype;
             cd->fields[fi].is_let = is_let;
-            cd->fields[fi].is_weak = weak;
+            cd->fields[fi].is_weak = weak == 1;
+            cd->fields[fi].unsafe_unowned = weak == 2;
             cd->fields[fi].nonisolated = cd->main_actor && !isolated;
             if (!is_let && sw_is_optional(p, ftype)) cd->default_mask |= UINT64_C(1) << fi;
             cd->fields[fi].private_set = setter == SW_SET_PRIVATE;
