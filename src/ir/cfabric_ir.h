@@ -665,7 +665,7 @@ enum NetOp {
     OP_VBIT,          /* 128-bit bitwise: aux=0:AND, 1:OR, 2:XOR */
     OP_VMIN,          /* 128-bit lane min (aux=VEC_I32x4/VEC_F32x4/VEC_F64x2) */
     OP_VMAX,          /* 128-bit lane max (aux=VEC_I32x4/VEC_F32x4/VEC_F64x2) */
-    OP_VCMPEQZ,       /* lane equality mask against zero, or ARM64 byte vector in1 */
+    OP_VCMPEQZ,       /* lane equality mask against zero, or ARM64 byte vector in1; imm=1 for unsigned >= */
     OP_VHSUM,         /* horizontal sum of 128-bit in0 (aux=VEC_*) -> scalar;
                        * imm = OP_VMIN/OP_VMAX reduces VEC_I32x4 with that instead */
     OP_VPADAL,        /* in0 = accumulator, in1 = u8x16 source: acc += pairwise-widen(src)

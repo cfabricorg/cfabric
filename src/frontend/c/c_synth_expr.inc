@@ -3225,6 +3225,57 @@ static uint16_t synth_first_lane(uint16_t bits, bool arm) {
     return pos;
 }
 
+static uint16_t synth_arm_lane_weights(void) {
+    return emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, VEC_I64x2,
+                     emit_const_int(0x0804020180402010LL), WIRE_NONE, WIRE_NONE, 0);
+}
+
+static uint16_t synth_arm_byte_mask(uint16_t masks[4], uint16_t weights) {
+    /* Pack 64 comparisons without a hit branch. Weight groups of
+     * four lanes in alternating high and low nibbles, then ADDP
+     * twice. SHRN #4 joins adjacent groups into one byte. */
+    uint8_t vec = FLAG_PURE | FLAG_FLOAT;
+    for (int i = 0; i < 4; i++)
+        masks[i] = emit_node(OP_VBIT, vec, 0, masks[i], weights, WIRE_NONE, 0);
+    uint16_t a = emit_node(OP_VADD, vec, VEC_I8x16, masks[0], masks[1], WIRE_NONE, 1);
+    uint16_t b = emit_node(OP_VADD, vec, VEC_I8x16, masks[2], masks[3], WIRE_NONE, 1);
+    uint16_t packed = emit_node(OP_VADD, vec, VEC_I8x16, a, b, WIRE_NONE, 1);
+    return emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, packed, WIRE_NONE, WIRE_NONE, 4);
+}
+
+/* One load per 16 bytes feeds both the separator and its neighbor
+ * tests. Shift packed masks so adjacency holds across vector lanes.
+ * The caller supplies the unsigned interval as a base and span. */
+static ExprVal synth_flanked_mask(uint32_t line) {
+    if (g_cf.target_arch != ARCH_ARM64 || g_cf.no_simd ||
+        (g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP)))
+        cf_die((int)line, "flanked byte mask requires ARM64 SIMD");
+    ExprVal p = synth_assign();
+    if (!p.type.ptr_depth) cf_die((int)line, "flanked byte mask expects a pointer");
+    uint8_t vec = FLAG_PURE | FLAG_FLOAT;
+    uint16_t keys[3], eq[4], in[4];
+    for (unsigned i = 0; i < 3; i++) {
+        expect_tok(TOK_COMMA, "',' before byte");
+        ExprVal x = synth_assign();
+        uint16_t byte = ty_is_float(x.type) ? coerce_wire(x.wire, x.type, make_type(TY_U8)) : x.wire;
+        keys[i] = emit_node(OP_VSPLAT, vec, VEC_I8x16, byte, WIRE_NONE, WIRE_NONE, 0);
+    }
+    expect_tok(TOK_RPAREN, "')' after separator, base and span");
+    for (unsigned i = 0; i < 4; i++) {
+        uint16_t v = emit_node(OP_VLOAD, vec, VEC_I8x16, p.wire, WIRE_NONE, WIRE_NONE, i*16);
+        eq[i] = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, v, keys[0], WIRE_NONE, 0);
+        uint16_t diff = emit_node(OP_VSUB, vec, VEC_I8x16, v, keys[1], WIRE_NONE, 0);
+        in[i] = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, keys[2], diff, WIRE_NONE, 1);
+    }
+    uint16_t weights = synth_arm_lane_weights();
+    uint16_t classes = synth_arm_byte_mask(in, weights);
+    uint16_t centers = synth_arm_byte_mask(eq, weights);
+    uint16_t left = emit_node(OP_SHL_IMM, FLAG_PURE, 1, classes, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t right = emit_node(OP_LSR_IMM, FLAG_PURE, 1, classes, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t both = emit_node(OP_AND, FLAG_PURE, 0, left, right, WIRE_NONE, 0);
+    return (ExprVal){emit_node(OP_AND, FLAG_PURE, 0, both, centers, WIRE_NONE, 0), make_type(TY_U64)};
+}
+
 /* Return the first matching lane, or the input width. Both pointers
  * must address the full 16 or 64 readable bytes. */
 static ExprVal synth_pair_search(uint32_t line, bool bulk) {
@@ -3263,19 +3314,7 @@ static ExprVal synth_pair_search(uint32_t line, bool bulk) {
     }
 
     if (arm) {
-        /* Pack 64 comparisons without a hit branch. Weight groups of
-         * four lanes in alternating high and low nibbles, then ADDP
-         * twice. SHRN #4 joins adjacent groups into one byte. CTZ
-         * returns 64 on an empty mask, the required miss sentinel. */
-        uint8_t vec = FLAG_PURE | FLAG_FLOAT;
-        uint16_t weights = emit_node(OP_VSPLAT, vec, VEC_I64x2,
-                                     emit_const_int(0x0804020180402010LL), WIRE_NONE, WIRE_NONE, 0);
-        for (int i = 0; i < 4; i++)
-            masks[i] = emit_node(OP_VBIT, vec, 0, masks[i], weights, WIRE_NONE, 0);
-        uint16_t a = emit_node(OP_VADD, vec, VEC_I8x16, masks[0], masks[1], WIRE_NONE, 1);
-        uint16_t b = emit_node(OP_VADD, vec, VEC_I8x16, masks[2], masks[3], WIRE_NONE, 1);
-        uint16_t packed = emit_node(OP_VADD, vec, VEC_I8x16, a, b, WIRE_NONE, 1);
-        uint16_t bits = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, packed, WIRE_NONE, WIRE_NONE, 4);
+        uint16_t bits = synth_arm_byte_mask(masks, synth_arm_lane_weights());
         uint16_t lane = emit_node(OP_CTZ, FLAG_PURE | FLAG_NONNEG, 0, bits, WIRE_NONE, WIRE_NONE, 0);
         return (ExprVal){lane, cf_int_type(false)};
     }
@@ -3804,6 +3843,8 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         return synth_count_byte(line, 16);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_count_byte64")))
         return synth_count_byte(line, 64);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_flanked_mask64")))
+        return synth_flanked_mask(line);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_first_pair16")))
         return synth_pair_search(line, false);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_first_pair64")))

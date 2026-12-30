@@ -276,9 +276,12 @@ For scalar regexes with a required literal, the scanner searches entire
 blocks for that literal. For patterns like `[a-z]+->[a-z]+`, the compiler
 precomputes which bytes can appear immediately before and after the
 literal. Two table lookups then decide each occurrence. When both sides
-use the same ASCII range and a one-byte separator is frequent, a single
-eight-byte load tests six possible matches, including their neighbors.
-Sparse separators use `memchr`. Other patterns can require a full record
+use the same ASCII range around a single byte, ARM64 NEON tests 62
+possible matches per 64-byte window. It builds masks for the range and
+the separator from the same loads. Two bytes overlap the next window
+to preserve matches across the boundary. The portable little-endian
+path tests six centers per eight-byte load for frequent separators and
+uses `memchr` for sparse ones. Other patterns can require a full record
 match.
 Dense keys can trigger record-by-record matching. Alternatives
 such as `(if|while)` can use two pairs when every branch requires one of

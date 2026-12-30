@@ -4551,7 +4551,9 @@ static void emit_one_core_arm64(IPCore *core) {
                 emit32(0x4E209800u | (vn << 5) | vd); /* cmeq vd.16b, vn.16b, #0 */
             else {
                 uint32_t vm = load_fp_op(n->in1, 1);
-                emit32(0x6E208C00u | (vm << 16) | (vn << 5) | vd); /* cmeq vd.16b, vn.16b, vm.16b */
+                /* CMHS compares unsigned byte lanes when imm=1. */
+                uint32_t opc = n->imm == 1 ? 0x6E203C00u : 0x6E208C00u;
+                emit32(opc | (vm << 16) | (vn << 5) | vd);
             }
             store_fp_dst(n, vd);
             break;

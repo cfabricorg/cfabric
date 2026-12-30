@@ -1198,6 +1198,7 @@ static V count_line_pairs(CfReDfa *d, CfReShift *plan, const char *p, const char
     }
     return hits;
 }
+) "#if !defined(MPL_VECTOR_SEARCH) || !defined(__aarch64__)\n" MPL_C(
 /* Sparse separators are cheaper to find with memchr. Bound the
  * sample by both bytes and occurrences, once per input block. */
 static int dense_separator(const char *p, const char *end, unsigned char key) {
@@ -1210,12 +1211,27 @@ static int dense_separator(const char *p, const char *end, unsigned char key) {
     }
     return 1;
 }
+) "#endif\n" MPL_C(
 /* A failed flank only rules out this occurrence. Keep overlapping
  * keys and later matches on the same line in play. */
 static V count_flanked(CfReShift *plan, const char *p, const char *end, Collector *out) {
     const char *base = p;
     size_t len = plan->key_len;
     V hits = 0;
+) "#if defined(MPL_VECTOR_SEARCH) && defined(__aarch64__)\n" MPL_C(
+    if (plan->high) {
+        unsigned key = plan->key[0], low = plan->low, span = plan->high-low;
+        /* The outer two lanes provide context. Overlap them with
+         * the next window so each possible center is tested once. */
+        while (end-p >= 64) {
+            uint64_t mask = __builtin_cf_flanked_mask64(p, key, low, span);
+            if (mask) {
+                hits++;
+                p = finish_match(out, base, p+__builtin_ctzll(mask)+2, end);
+            } else p += 62;
+        }
+    }
+) "#else\n" MPL_C(
     if (MPL_WORD_SEARCH && plan->high && dense_separator(p, end, plan->key[0])) {
         uint64_t ones = 0x0101010101010101ULL;
         uint64_t low = 0x7f7f7f7f7f7f7f7fULL;
@@ -1236,6 +1252,7 @@ static V count_flanked(CfReShift *plan, const char *p, const char *end, Collecto
             } else p += 6;
         }
     }
+) "#endif\n" MPL_C(
     while ((size_t)(end-p) >= len+2) {
         const char *hit = len == 1 ? memchr(p+1, plan->key[0], end-p-2) :
             find_probed(p+1, end-p-2, (const char *)plan->key, len, plan->probe_a, plan->probe_b);

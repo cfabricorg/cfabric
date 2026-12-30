@@ -617,9 +617,13 @@ def check(tmp):
             b"z--->q", b"1abc9", b"b->", b"y", b"xx->yy"]
     rows += [b"!" * i + b"x->1 a->b" for i in range(128)]
     rows = [b"a_b c_d" * 200] + [b"!" * i + b"a_b c_d" for i in range(64)] + rows
+    # Exercise separators at both edges of each 62-center window, and
+    # false positives where only one neighbor is a member of the class.
+    rows += [b"!" * i + b"0.9" for i in range(129)]
+    rows += [b"a_{" * 100, b"\xff_a" * 100, b"a_\xff" * 100, b"aaa" * 64]
     rows += [b"a_", b"_b", b"a_a", b"a_z", b"a_{", b"a_\xe1", b"\xe1_a", b"x_1", b"0.9", b"a_b"]
     (corpus / "flanks").write_bytes(b"\n".join(rows))
-    for pat in ("[a-z]+_[a-z]+", "[ab]_[ab]", "[a-z]_[0-9]", "[a-z]_[ab]", "[0-9]+[.][0-9]+",
+    for pat in ("[a-z]a[a-z]", "[a-z]+_[a-z]+", "[ab]_[ab]", "[a-z]_[0-9]", "[a-z]_[ab]", "[0-9]+[.][0-9]+",
                 "[a-z]+->[a-z]+", "[a-z]aa[0-9]", "[0-9]abc[0-9]", "[a-z]-+>[a-z]",
                 "^[a-z]+->[a-z]+", "[a-z]->[a-z]$", r"[a-z]->[a-z\n]"):
         expected = b"".join(f"flanks:{i}:".encode() + s + b"\n"
