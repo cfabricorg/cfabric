@@ -315,15 +315,29 @@ MACOSX_DEPLOYMENT_TARGET=13.0 cc -arch arm64 geometry.o -framework Foundation -l
 ./geometry
 ```
 
-The macOS bindings cover selected operations on CGPoint, CGSize, CGRect,
-NSApplication, NSColor, NSFont, Bundle and UTType. CoreText support includes
-font registration and font size queries. QuartzCore supports beginning,
-committing and flushing CATransaction and reading and setting its animation
-duration. The frontend implements these
-operations directly. Importing a framework does not expose every SDK declaration.
-In particular, full AppKit view subclasses and CoreText font cascades still
-need compiler work. The native regression cases live in
-`check_macos_terminal_features` in `tests/frontends/swift/test_swift.py`.
+The Swift frontend implements selected SDK operations directly. Importing
+a framework exposes only the declarations that the frontend implements.
+The macOS regression cases in `check_macos_terminal_features` in
+`tests/frontends/swift/test_swift.py` exercise these features.
+
+* AppKit support includes NSApplication, NSColor, NSFont, NSView frame
+  initialization and selected NSView subclass callbacks for hit testing,
+  layout, resizing, backing layers and backing property changes. An NSView
+  subclass inherits main actor isolation. Native callbacks use Objective-C
+  dispatch. Direct calls to a Swift coder initializer do not establish that
+  AppKit can instantiate the subclass from a nib.
+* CoreGraphics includes CGPoint, CGSize and CGRect. CoreText includes font
+  registration, font sizes, color glyph traits and font table queries.
+  Foundation includes Bundle and selected attributed string operations.
+* QuartzCore includes CATransaction, CALayer and CAMetalLayer operations.
+  CoreVideo includes display link creation, display selection and start/stop.
+  Display link output callbacks still require compiler work.
+* Metal includes device lookup, shared buffers and 2D textures. MetalKit
+  can load texture data. Device lookup can return nil on a headless Mac.
+
+A successful object build checks code generation. Link and run on Apple
+Silicon to test framework calls, Objective-C callbacks and object lifetimes.
+The individual framework tests do not cover a full terminal renderer.
 
 ## Value structs and JSON on macOS
 
