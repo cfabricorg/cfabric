@@ -591,6 +591,10 @@ static SwVal sw_static_init_value(SwiftParser *p, SwStaticLet *item, int line) {
         sw_die(line, "access to '%s' requires main actor isolation", item->name);
     uint16_t base = sw_call_raw(p, item->init_core, NULL, 0, line);
     SwVal value = {.type = item->type, .n = sw_type_nvals(p, item->type)};
+    if (item->mutable_storage && (!item->private_set || p->static_owner == item->owner)) {
+        value.lv_mem = 1;
+        value.lv_base = sw_node(OP_ADD, FLAG_PURE, 0, base, sw_const(8), WIRE_NONE, 0);
+    }
     for (int i = 0; i < value.n; i++)
         value.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, 8 * (i + 1));
     return value;
@@ -3621,7 +3625,7 @@ SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
     if (item->main_actor && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "access to '%s' requires main actor isolation", item->name);
     if (item->task_local) return sw_task_value(p, item, 0, line);
-    if (item->mutable_storage) {
+    if (item->mutable_storage && !item->init_core) {
         SwVal value = {.type = item->type, .n = sw_type_nvals(p, item->type), .lv_mem = !item->private_set || p->static_owner == item->owner,
                        .lv_base = sw_glob_addr(item->offset)};
         for (int i = 0; i < value.n; i++)

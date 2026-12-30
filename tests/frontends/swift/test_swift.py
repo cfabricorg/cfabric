@@ -3658,6 +3658,19 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    staticpath = r"""
+struct Command {
+    nonisolated(unsafe) static var path = "/usr/local/bin"
+    static func change(_ newValue: String) { path = newValue }
+}
+print(Command.path)
+Command.change("home" + "/bin")
+print(Command.path)
+Command.path = ""
+print(Command.path.isEmpty)
+"""
+    r = compiler("--lang=swift", "-e", staticpath)
+    assert r.returncode == 0 and r.stdout == "/usr/local/bin\nhome/bin\ntrue\n", (r.stdout, r.stderr)
     rangestatic = r"""
 final class Preferences {
     static let height = 14...32

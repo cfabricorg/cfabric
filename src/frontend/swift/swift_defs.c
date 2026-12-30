@@ -832,8 +832,7 @@ static int sw_static_storage(SwiftParser *p, int owner, int declare) {
 }
 
 static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
-    /* An explicit concurrency opt-out on a constant does not change its
-     * storage. Never apply it to a mutable variable or a function. */
+    int unsafe_var = 0;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated") &&
         (sw_is_enum(p, owner) || sw_is_struct(p, owner))) {
         sw_next(&p->lex);
@@ -843,8 +842,10 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         sw_access_modifier(p);
         SwLexer start = p->lex;
         sw_expect_word(p, "static");
-        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "let"))
-            sw_die(p->lex.t.line, "nonisolated(unsafe) requires a static constant in this subset");
+        unsafe_var = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var") &&
+                     !p->in_main_actor && !(g_cf.cli_flags & CLI_VERILOG);
+        if (!unsafe_var && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "let")))
+            sw_die(p->lex.t.line, "nonisolated(unsafe) requires a static constant or string variable");
         p->lex = start;
     }
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
@@ -868,11 +869,11 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static")) return 0;
     sw_next(&p->lex);
     if (sw_static_storage(p, owner, declare)) return 1;
-    if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var"))) {
+    if (!unsafe_var && p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var"))) {
         sw_static_function(p, owner, name, declare);
         return 1;
     }
-    sw_expect_word(p, "let");
+    sw_expect_word(p, unsafe_var ? "var" : "let");
     SwToken member = p->lex.t;
     if (member.kind != SW_ID || strlen(member.text) >= 48)
         sw_die(member.line, "expected a static constant name of at most 47 characters");
@@ -927,6 +928,8 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     sw_contextual_number(&p->lex.t, annotation);
     if (minus) sw_negative_literal(p, annotation);
     SwToken literal = p->lex.t;
+    if (unsafe_var && literal.kind != SW_STR)
+        sw_die(member.line, "expected a string literal for nonisolated(unsafe) static var");
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
     int raw_map = 0, bare = 0, stored_closure = 0;
@@ -1190,7 +1193,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             }
         }
     } else if (!minus && literal.kind == SW_STR) {
-        if (literal.interp) {
+        if (unsafe_var || literal.interp) {
             type = SW_TYPE_STRING;
             literal.kind = SW_STATIC_INIT;
             literal.value = p->nstatic_lets;
@@ -1331,6 +1334,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         item->type = type;
         strcpy(item->name, member.text);
         item->literal = literal;
+        item->mutable_storage = unsafe_var;
         if (literal.kind == SW_STATIC_INIT) {
             if (g_cf.core_count >= MAX_CORES) sw_die(member.line, "too many initializer cores");
             item->stored_closure = stored_closure;
