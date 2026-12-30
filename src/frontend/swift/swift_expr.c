@@ -143,6 +143,9 @@ static int sw_bound_argument(SwiftParser *p, SwFunc *req, unsigned index, SwVal 
     }
     if (!m) return 0;
     sw_check_class_isolation(p, cd, line);
+    if (m->main_actor && p->types[type].kind != SW_T_MAIN_CALLBACK &&
+        !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "method '%s.%s' requires main actor isolation", cd->name, m->name);
     SwVal receiver = sw_read_var(p, local);
     sw_retain_value(p, receiver, line);
     sw_owned_result(p, receiver, line);

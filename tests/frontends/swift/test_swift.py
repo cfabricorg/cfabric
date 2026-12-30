@@ -1406,6 +1406,18 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    callback = """final class Driver {
+    @MainActor func fire(_ value: Int) -> Int { value + 1 }
+}
+func apply(_ fn: (Int) -> Int) -> Int { fn(2) }
+func read(_ driver: Driver) -> Int { apply(driver.fire) }
+print(read(Driver()))
+"""
+    r = compiler("--lang=swift", "-e", callback)
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", callback.replace("@MainActor ", ""))
+    assert r.returncode == 0 and r.stdout == "3\n", (r.stdout, r.stderr)
+
     source = """@MainActor
 public final class Alerts {
     nonisolated private static let prefix = "pmai.reminder."
