@@ -335,6 +335,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
     if (!strcmp(name, "Substring")) return sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
     if (p->imports_foundation && !strcmp(name, "CharacterSet")) return sw_type_intern(p, SW_T_CHARACTER_SET, 0, 0);
+    if (!strcmp(name, "UnicodeScalar")) return sw_type_intern(p, SW_T_SCALAR, 0, 0);
     if (!strcmp(name, "Character")) return sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     SwEnum *named_enum = sw_enum_find(p, name);
     if (named_enum) return named_enum->type_id;

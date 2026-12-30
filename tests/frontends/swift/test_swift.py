@@ -3155,6 +3155,14 @@ print(c.next, c.next, c.n)
     assert r.returncode != 0 and "mutable receiver" in r.stderr, r.stderr
 
 def check_scalar_value():
+    ualias = r"""
+func code(_ scalar: UnicodeScalar) -> UInt32 { scalar.value }
+let letter: UnicodeScalar = "x"
+let emoji: Unicode.Scalar = UnicodeScalar(0x1F600)!
+print(code(letter), code(emoji), UnicodeScalar(0xD800) == nil)
+"""
+    r = compiler("--lang=swift", "-e", ualias)
+    assert r.returncode == 0 and r.stdout == "120 128512 true\n", (r.stdout, r.stderr)
     source = r"""var input = Array("Aé€🚀".unicodeScalars)[...]
 while let c = input.popFirst() {
     let code: UInt32 = c.value
