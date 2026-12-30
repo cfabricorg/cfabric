@@ -4858,6 +4858,9 @@ SwVal sw_primary(SwiftParser *p) {
             sw_extern_call(p, "exit", (CType){.base = TY_VOID}, code.w, 1, &status, line);
             return sw_void_value();
         }
+        if (p->imports_metal && (!strcmp(tok.text, "MTLCreateSystemDefaultDevice") ||
+            !strcmp(tok.text, "MTLTextureDescriptor")) && !sw_find_var(p, tok.text) && !sw_func(p, tok.text))
+            return sw_metal_factory(p, !strcmp(tok.text, "MTLCreateSystemDefaultDevice"), line);
         if (p->imports_coretext && !sw_find_var(p, tok.text) && !sw_func(p, tok.text)) {
             if (!strcmp(tok.text, "CTFontCopyAvailableTables") || !strcmp(tok.text, "CTFontGetSymbolicTraits") ||
                 !strcmp(tok.text, "CTFontHasTable")) return sw_font_table_query(p, tok.text, line);
@@ -7746,6 +7749,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_MANAGER) {
             v = sw_file_manager_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_MTL_DEVICE || p->types[v.type].kind == SW_T_MTL_TEXTURE)) {
+            v = sw_metal_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_NS_COLOR || p->types[v.type].kind == SW_T_NS_FONT)) {

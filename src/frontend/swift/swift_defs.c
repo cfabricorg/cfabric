@@ -7049,7 +7049,23 @@ int sw_native_decl(SwiftParser *p, int declare) {
         if (p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "expected a module name after 'import'");
         const char *module = p->lex.t.text;
-        if (cf_target_darwin() && (!strcmp(module, "CoreVideo") || !strcmp(module, "QuartzCore") || !strcmp(module, "AppKit") ||
+        if (cf_target_darwin() && !strcmp(module, "Metal")) {
+            if (!p->imports_metal) {
+                p->imports_metal = p->imports_foundation = p->has_deinit = 1;
+                SwLexer saved = p->lex;
+                p->lex = (SwLexer){.line = saved.line, .src =
+                    "enum MTLPixelFormat { case r8Unorm, bgra8Unorm, rgba8Unorm }"};
+                sw_next(&p->lex);
+                sw_enum_def(p);
+                SwEnum *format = &p->enums[p->enum_count - 1];
+                format->integer_raw = 1;
+                format->cases[0].value = 10;
+                format->cases[1].value = 80;
+                format->cases[2].value = 70;
+                p->lex = saved;
+            }
+        }
+        else if (cf_target_darwin() && (!strcmp(module, "CoreVideo") || !strcmp(module, "QuartzCore") || !strcmp(module, "AppKit") ||
                                    !strcmp(module, "CoreGraphics") ||
                                    !strcmp(module, "CoreText"))) {
             if (!strcmp(module, "CoreVideo")) p->imports_corevideo = 1;

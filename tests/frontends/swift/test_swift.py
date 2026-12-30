@@ -4972,6 +4972,24 @@ print(UTType(mimeType: "image/png")?.identifier ?? "missing")
             assert output.splitlines() == ["NSFont", "true 42 true", "ok true", "caught: ok", key + " true",
                                            "true 2", "true", "true", "true", "true",
                                            "image/png", "public.png"], output
+        metal = r"""
+import Metal
+let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 16, height: 8, mipmapped: false)
+descriptor.usage = [.shaderRead]
+descriptor.storageMode = .shared
+if let device = MTLCreateSystemDefaultDevice() {
+    print(device.supportsFamily(.apple3) || device.supportsFamily(.mac2))
+    if let texture = device.makeTexture(descriptor: descriptor) {
+        print(texture.width, texture.height, texture.pixelFormat == .bgra8Unorm)
+    }
+} else { print("unavailable") }
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", metal)
+        assert r.returncode == 0, r.stderr
+        output = subprocess.check_output([exe], text=True, timeout=15)
+        assert output in ("unavailable\n", "true\n16 8 true\n", "false\n16 8 true\n"), output
+        r = compiler("-o", exe, "--lang=swift", "-e", metal.replace(".shared", ".unknown"))
+        assert r.returncode != 0, r
         tables = r"""
 import AppKit
 import CoreText

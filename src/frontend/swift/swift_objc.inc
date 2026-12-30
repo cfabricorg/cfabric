@@ -3820,6 +3820,85 @@ static SwVal sw_display_link(SwiftParser *p, const char *name, int line) {
     return result;
 }
 
+static SwVal sw_metal_result(SwiftParser *p, uint16_t obj, const char *name, int line) {
+    int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_named_type(p, name));
+    SwVal value = {.type = type, .n = 2, .w = {sw_compare(CC_NE, obj, sw_const(0)), obj}};
+    sw_owned_result(p, value, line);
+    return value;
+}
+
+static SwVal sw_metal_factory(SwiftParser *p, int device, int line) {
+    sw_next(&p->lex);
+    if (device) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        SwVal raw = sw_framework_call(p, "/System/Library/Frameworks/Metal.framework/Metal",
+                                      "MTLCreateSystemDefaultDevice", NULL, 0, line);
+        return sw_metal_result(p, raw.w[0], "MTLDevice", line);
+    }
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "texture2DDescriptor");
+    sw_expect_sym(p, "(");
+    const char *labels[] = {"pixelFormat", "width", "height", "mipmapped"};
+    int types[] = {sw_named_type(p, "MTLPixelFormat"), SW_TYPE_INT, SW_TYPE_INT, SW_TYPE_BOOL};
+    uint16_t args[4];
+    for (int i = 0; i < 4; i++) {
+        if (i) sw_expect_sym(p, ",");
+        sw_foundation_label(p, labels[i]);
+        args[i] = sw_convert(p, sw_typed_expr(p, types[i]), types[i], line).w[0];
+    }
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    sw_load_framework(p, "/System/Library/Frameworks/Metal.framework", line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "MTLTextureDescriptor");
+    uint16_t obj = sw_objc_send(p, "MTLTextureDescriptor",
+        "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", cls, args, 4);
+    sw_require_objc(obj, line);
+    sw_objc_reference(p, obj, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_named_type(p, "MTLTextureDescriptor"), .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+void sw_texture_descriptor_set(SwiftParser *p, SwVal target, const char *field, int line) {
+    int usage = !strcmp(field, "usage");
+    if (!usage && strcmp(field, "storageMode")) sw_die(line, "unsupported MTLTextureDescriptor setter '%s'", field);
+    if (usage) sw_expect_sym(p, "[");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, usage ? "shaderRead" : "shared");
+    if (usage) sw_expect_sym(p, "]");
+    uint16_t arg = sw_const(usage ? 1 : 0);
+    sw_objc_send(p, "MTLTextureDescriptor", usage ? "setUsage:" : "setStorageMode:", target.w[0], &arg, 1);
+}
+
+static SwVal sw_metal_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (p->types[v.type].kind == SW_T_MTL_DEVICE) {
+        sw_expect_sym(p, "(");
+        if (!strcmp(field, "supportsFamily")) {
+            sw_expect_sym(p, ".");
+            int family = !strcmp(p->lex.t.text, "apple3") ? 1003 : !strcmp(p->lex.t.text, "mac2") ? 2002 : 0;
+            if (!family || p->lex.t.kind != SW_ID) sw_die(line, "unsupported Metal GPU family");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ")");
+            uint16_t arg = sw_const(family);
+            uint16_t ok = sw_objc_send(p, "MTLDevice", "supportsFamily:", v.w[0], &arg, 1);
+            return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(ok, 1, true)}};
+        }
+        if (strcmp(field, "makeTexture")) sw_die(line, "unsupported MTLDevice member '%s'", field);
+        sw_foundation_label(p, "descriptor");
+        SwVal desc = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "MTLTextureDescriptor"), line);
+        sw_expect_sym(p, ")");
+        uint16_t obj = sw_objc_send(p, "MTLDevice", "newTextureWithDescriptor:", v.w[0], desc.w, 1);
+        return sw_metal_result(p, obj, "MTLTexture", line);
+    }
+    int format = !strcmp(field, "pixelFormat");
+    if (!format && strcmp(field, "width") && strcmp(field, "height"))
+        sw_die(line, "unsupported MTLTexture member '%s'", field);
+    int type = format ? sw_named_type(p, "MTLPixelFormat") : SW_TYPE_INT;
+    return (SwVal){.type = type, .n = 1, .w = {sw_objc_send(p, "MTLTexture", field, v.w[0], NULL, 0)}};
+}
+
 static SwVal sw_ca_transaction(SwiftParser *p, int line) {
     sw_next(&p->lex);
     sw_expect_sym(p, ".");
