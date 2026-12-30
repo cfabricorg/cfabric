@@ -3389,6 +3389,21 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    gnil = r"""
+final class List<T> {
+    var makeEmpty: ((_ index: Int) -> T)? = nil
+    var value: T? = nil
+    init() {}
+}
+let list = List<Int>()
+print(list.makeEmpty == nil, list.value == nil)
+list.value = 42
+print(list.value!)
+"""
+    r = compiler("--lang=swift", "-e", gnil)
+    assert r.returncode == 0 and r.stdout == "true true\n42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", gnil.replace("value: T?", "value: T"))
+    assert r.returncode != 0 and "nil requires an optional field" in r.stderr, r.stderr
     atoms = r"""
 struct State {
     var map: [Int?] = [nil, 42]

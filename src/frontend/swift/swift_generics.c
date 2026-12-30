@@ -713,6 +713,11 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
             cd->fields[fi].is_let = gt->fields[i].is_let;
             cd->fields[fi].private_set = gt->fields[i].private_set;
             cd->fields[fi].setter_file = gt->fields[i].setter_file;
+            if (gt->fields[i].default_kind == SW_ID) {
+                if (!sw_is_optional(p, ft))
+                    sw_die(line, "nil requires an optional field '%s'", gt->fields[i].name);
+                cd->default_mask |= UINT64_C(1) << fi;
+            }
             cd->field_off[fi] = off;
             off += fn;
         }
@@ -1757,10 +1762,12 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
-            if (gt->kind == 3 && p->lex.t.kind == SW_SYM &&
-                !strcmp(p->lex.t.text, "="))
-                sw_die(fline,
-                       "class field default values are not in the subset; assign in init");
+            if (gt->kind == 3 && sw_accept_sym(p, "=")) {
+                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "nil"))
+                    sw_die(fline, "expected nil as generic class field default");
+                field->default_kind = SW_ID;
+                sw_next(&p->lex);
+            }
             int fi = gt->nfields++;
             snprintf(gt->fields[fi].name, sizeof(gt->fields[fi].name), "%s", fname);
             gt->fields[fi].ftype = ftype;
