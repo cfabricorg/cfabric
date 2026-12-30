@@ -4662,6 +4662,78 @@ static SwVal sw_event_member(SwiftParser *p, SwVal v, const char *field, int lin
     return result;
 }
 
+static SwVal sw_cursor_factory(SwiftParser *p, int line) {
+    sw_expect_sym(p, ".");
+    static const struct { const char *member, *selector; } cursors[] = {
+        {"arrow", "arrowCursor"},
+        {"contextualMenu", "contextualMenuCursor"},
+        {"pointingHand", "pointingHandCursor"},
+        {"crosshair", "crosshairCursor"},
+        {"iBeam", "IBeamCursor"},
+        {"iBeamCursorForVerticalLayout", "IBeamCursorForVerticalLayout"},
+        {"dragLink", "dragLinkCursor"},
+        {"dragCopy", "dragCopyCursor"},
+        {"operationNotAllowed", "operationNotAllowedCursor"},
+        {"openHand", "openHandCursor"},
+        {"closedHand", "closedHandCursor"},
+        {"resizeLeftRight", "resizeLeftRightCursor"},
+        {"resizeUpDown", "resizeUpDownCursor"},
+        {"resizeUp", "resizeUpCursor"},
+        {"resizeRight", "resizeRightCursor"},
+        {"resizeDown", "resizeDownCursor"},
+        {"resizeLeft", "resizeLeftCursor"},
+        {"columnResize", "columnResizeCursor"},
+        {"rowResize", "rowResizeCursor"},
+        {"zoomIn", "zoomInCursor"},
+        {"zoomOut", "zoomOutCursor"},
+    };
+    const char *selector = NULL;
+    uint16_t args[2];
+    int count = 0;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "frameResize")) {
+        selector = "frameResizeCursorFromPosition:inDirections:";
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        static const char *const positions[] = {NULL, "top", "left", "topLeft", "bottom", NULL, "bottomLeft",
+                                                NULL, "right", "topRight", NULL, NULL, "bottomRight"};
+        static const char *const directions[] = {NULL, "inward", "outward", "all"};
+        for (int i = 0; i < 2; i++) {
+            if (i) sw_expect_sym(p, ",");
+            sw_foundation_label(p, i ? "directions" : "position");
+            sw_expect_sym(p, ".");
+            const char *const *names = i ? directions : positions;
+            unsigned n = i ? sizeof(directions) / sizeof(*directions) : sizeof(positions) / sizeof(*positions);
+            unsigned value = 1;
+            while (value < n && (!names[value] || strcmp(names[value], p->lex.t.text))) value++;
+            if (value == n || p->lex.t.kind != SW_ID) sw_die(line, "invalid frame resize cursor argument");
+            args[count++] = sw_const(value);
+            sw_next(&p->lex);
+        }
+        sw_expect_sym(p, ")");
+    } else {
+        for (unsigned i = 0; i < sizeof(cursors) / sizeof(*cursors); i++)
+            if (!strcmp(p->lex.t.text, cursors[i].member)) selector = cursors[i].selector;
+        if (!selector || p->lex.t.kind != SW_ID) sw_die(line, "unsupported NSCursor member '%s'", p->lex.t.text);
+        sw_next(&p->lex);
+    }
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+    /* AppKit can return nil for arrowCursor before the application
+     * initializes its default cursor. Other cursors work independently. */
+    if (!strcmp(selector, "arrowCursor")) {
+        uint16_t app = sw_objc_lookup(p, "objc_getClass", "NSApplication");
+        sw_objc_send(p, "NSApplication", "sharedApplication", app, NULL, 0);
+    }
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSCursor");
+    uint16_t obj = sw_objc_send(p, "NSCursor", selector, cls, args, count);
+    sw_require_objc(obj, line);
+    sw_objc_reference(p, obj, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_named_type(p, "NSCursor"), .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
 static SwVal sw_color_constant(SwiftParser *p, int line) {
     sw_expect_sym(p, ".");
     static const char *const names[] = {"textColor", "textBackgroundColor", "selectedTextColor",

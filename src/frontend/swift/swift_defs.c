@@ -984,7 +984,14 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
                 sw_next(&after);
                 int bound = (!strcmp(look.t.text, "min") || !strcmp(look.t.text, "max"))
                     ? sw_named_type(p, literal.text) : -1;
-                if (bound == SW_TYPE_INT || sw_fixed_integer(p, bound)) {
+                if (p->imports_appkit && !strcmp(literal.text, "NSCursor")) {
+                    int cursor = sw_named_type(p, "NSCursor");
+                    if (annotation >= 0 && annotation != cursor) sw_die(literal.line, "static cursor type mismatch");
+                    annotation = cursor;
+                    p->lex = after;
+                    if (after.t.kind == SW_SYM && !strcmp(after.t.text, "(")) sw_skip_parameters(p);
+                    bare = 1;
+                } else if (bound == SW_TYPE_INT || sw_fixed_integer(p, bound)) {
                     if (annotation >= 0 && annotation != bound)
                         sw_die(literal.line, "static integer bound type mismatch");
                     annotation = bound;

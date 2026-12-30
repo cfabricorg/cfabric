@@ -5924,7 +5924,21 @@ print(item.color!.alphaComponent == 1, item.changes)
 item.color = nil
 print(item.color == nil, item.changes)
 """
+    cursor = r"""
+import AppKit
+@MainActor enum Cursors {
+    static let up = NSCursor.frameResize(position: .top, directions: .outward)
+    static let column = NSCursor.columnResize
+    static let normal = NSCursor.arrow
+    static func run() {
+        let pointer: NSCursor = .pointingHand
+        print(ObjectIdentifier(up) == ObjectIdentifier(up), ObjectIdentifier(normal) != ObjectIdentifier(pointer), ObjectIdentifier(column) != ObjectIdentifier(normal))
+    }
+}
+Cursors.run()
+"""
     cases = [
+        ("cursor", cursor, "true true true\n"),
         ("optcolor", optcolor, "true 0\ntrue 1\n"),
         ("objproto", objproto, "true true\ntrue\ntrue true\n"),
         ("hashtable", hashtable, "1 42\ntrue 42\ntrue\n"),
@@ -5950,6 +5964,8 @@ print(item.color == nil, item.changes)
             header = obj.read_bytes()[:16]
             assert header[:8] == bytes.fromhex("cffaedfe 0c000001") and header[12:] == bytes.fromhex("01000000"), (name, header)
             if sys.platform == "darwin" and platform.machine() == "arm64":
+                if name == "cursor" and int(platform.mac_ver()[0].split(".")[0]) < 15:
+                    continue
                 jit = compiler("--lang=swift", "-e", source)
                 assert jit.returncode == 0 and jit.stdout == expected, (name, jit.stdout, jit.stderr)
                 exe = path.with_suffix("")

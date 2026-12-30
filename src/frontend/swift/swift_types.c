@@ -258,6 +258,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if ((p->imports_appkit && !strcmp(name, "NSFont")) || (p->imports_coretext && !strcmp(name, "CTFont")))
         return sw_type_intern(p, SW_T_NS_FONT, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSObjectProtocol")) return sw_type_intern(p, SW_T_NS_OBJECT_PROTOCOL, 0, 0);
+    if (p->imports_appkit && !strcmp(name, "NSCursor")) return sw_type_intern(p, SW_T_NS_CURSOR, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSEvent")) return sw_type_intern(p, SW_T_NS_EVENT, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSApplication"))
         return sw_type_intern(p, SW_T_NS_APPLICATION, 0, 0);
@@ -2035,6 +2036,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_NS_COLOR) snprintf(out, cap, "NSColor");
     else if (ty->kind == SW_T_NS_FONT) snprintf(out, cap, "NSFont");
     else if (ty->kind == SW_T_NS_OBJECT_PROTOCOL) snprintf(out, cap, "NSObjectProtocol");
+    else if (ty->kind == SW_T_NS_CURSOR) snprintf(out, cap, "NSCursor");
     else if (ty->kind == SW_T_NS_EVENT) snprintf(out, cap, "NSEvent");
     else if (ty->kind == SW_T_NS_APPLICATION) snprintf(out, cap, "NSApplication");
     else if (ty->kind == SW_T_UT_TYPE) snprintf(out, cap, "UTType");
