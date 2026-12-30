@@ -3381,6 +3381,20 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    owner = r"""
+final class Owner {
+    let count = Box<UInt64>(0)
+    let name = Box<String>("view")
+}
+final class Box<T> {
+    let value: T
+    init(_ x: T) { self.value = x }
+}
+let item = Owner()
+print(item.count.value == 0, item.name.value)
+"""
+    r = compiler("--lang=swift", "-e", owner)
+    assert r.returncode == 0 and r.stdout == "true view\n", (r.stdout, r.stderr)
     options = """struct Frame {
     var maximumBidiParagraphRows: Int = TerminalOptions.default.maximumBidiParagraphRows
 }

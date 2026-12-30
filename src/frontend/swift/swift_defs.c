@@ -5821,7 +5821,10 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
         }
         if (sw_is_class(p, owner) && p->lex.t.kind == SW_ID) {
             SwClass *cd = &p->classes[p->types[owner].ref];
-            int type = sw_named_type(p, p->lex.t.text);
+            SwLexer look = p->lex;
+            sw_next(&look);
+            int type = look.t.kind == SW_SYM && !strcmp(look.t.text, "<")
+                ? sw_parse_type(p) : sw_named_type(p, p->lex.t.text);
             if (!sw_is_actor(p, type) && !sw_is_class(p, type) && !sw_is_struct(p, type))
                 sw_die(sites[i].line, "expected a class, actor or struct constructor '%s'", p->lex.t.text);
             if (fields[i].type >= 0 && fields[i].type != type)
@@ -6228,6 +6231,8 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     } else if (cd && p->lex.t.kind == SW_ID) {
         cd->deferred_fields[fi] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
         sw_next(&p->lex);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") && !sw_after_type_arguments(&p->lex))
+            sw_die(line, "unterminated type arguments in field initializer");
         sw_skip_parameters(p);
         cd->default_mask |= UINT64_C(1) << fi;
         return type;
