@@ -5776,7 +5776,7 @@ static int sw_defer_reference_field(SwiftParser *p, SwSave *site, const SwSave *
     }
     if (tuple) return 0;
     if (class_annotation && (look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
-        (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "}"))))) {
+        (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "{") || !strcmp(look.t.text, "}"))))) {
         *site = *class_annotation;
         p->lex = look;
         return 1;

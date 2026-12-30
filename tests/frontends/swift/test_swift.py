@@ -3389,6 +3389,22 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
 
 
 def check_late_static_field():
+    marks = r"""
+final class Line {
+    private var values: [Mark] = []
+    private(set) var marks: [Mark] {
+        get { values }
+        set { values = newValue }
+    }
+    func update(_ changed: [Mark]) { self.marks = changed }
+}
+struct Mark { let code: Int }
+let line = Line()
+line.update([Mark(code: 42)])
+print(line.marks[0].code)
+"""
+    r = compiler("--lang=swift", "-e", marks)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     restricted = r"""
 final class Line {
     @exclusivity(unchecked) private var value = false
