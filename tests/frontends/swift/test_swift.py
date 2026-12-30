@@ -6602,7 +6602,16 @@ enum Test { @MainActor static func run() {
 } }
 Test.run()
 """
+    pb = r"""
+import AppKit
+let images = NSBitmapImageRep.imageTypes.map { NSPasteboard.PasteboardType($0) }
+let promises = NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+let types: [NSPasteboard.PasteboardType] = [.fileURL, .URL, .string] + images + promises
+print(types[0].rawValue, types[1].rawValue, types[2].rawValue)
+print(images.count > 0, promises.count > 0, types.count == images.count + promises.count + 3)
+"""
     cases = [
+        ("pb", pb, "public.file-url public.url public.utf8-plain-text\ntrue true true\n"),
         ("vcontroller", vcontroller, "6 false 7\n"),
         ("implicitview", implicitview, "7 1 5\n"),
         ("firstmouse", firstmouse, "false true\n"),

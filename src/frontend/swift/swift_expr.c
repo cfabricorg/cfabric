@@ -2924,6 +2924,7 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
                      context >= 0 && p->types[context].kind == SW_T_ANY ? sw_typed_expr(p, context) :
                      context >= 0 && (p->types[context].kind == SW_T_VALUE_ARRAY || p->types[context].kind == SW_T_SET) &&
                      (p->types[p->types[context].inner].kind == SW_T_VALUE_ARRAY ||
+                      p->types[p->types[context].inner].kind == SW_T_PASTEBOARD_TYPE ||
                       sw_is_struct(p, p->types[context].inner) || sw_is_enum(p, p->types[context].inner))
             ? sw_typed_expr(p, p->types[context].inner) : sw_expr(p, 1);
         if (!n && sw_accept_sym(p, ":")) {
@@ -3912,8 +3913,13 @@ static SwVal sw_float_constant(SwiftParser *p, int type, int line) {
     return (SwVal){.type = type, .n = 1, .w = {sw_const(bits)}};
 }
 
-static SwVal sw_attribute_key(SwiftParser *p, int line) {
-    static const struct { const char *name, *raw; } keys[] = {
+static SwVal sw_string_key(SwiftParser *p, int line, SwTKind kind) {
+    typedef struct { const char *name, *raw; } Key;
+    static const Key pasteboard[] = {
+        {"fileURL", "public.file-url"}, {"URL", "public.url"}, {"string", "public.utf8-plain-text"},
+        {"png", "public.png"}, {"tiff", "public.tiff"}, {"pdf", "com.adobe.pdf"}
+    };
+    static const Key attributes[] = {
         {"font", "NSFont"}, {"foregroundColor", "NSColor"}, {"backgroundColor", "NSBackgroundColor"},
         {"underlineStyle", "NSUnderline"}, {"underlineColor", "NSUnderlineColor"},
         {"strikethroughStyle", "NSStrikethrough"}, {"strikethroughColor", "NSStrikethroughColor"},
@@ -3928,14 +3934,17 @@ static SwVal sw_attribute_key(SwiftParser *p, int line) {
     } else {
         sw_expect_sym(p, ".");
         const char *raw = NULL;
-        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+        int paste = kind == SW_T_PASTEBOARD_TYPE;
+        const Key *keys = paste ? pasteboard : attributes;
+        size_t count = (paste ? sizeof(pasteboard) : sizeof(attributes)) / sizeof(Key);
+        for (size_t i = 0; i < count; i++)
             if (!strcmp(p->lex.t.text, keys[i].name)) raw = keys[i].raw;
         if (!raw || !p->imports_appkit || p->lex.t.kind != SW_ID)
-            sw_die(line, "unknown NSAttributedString.Key '%s'", p->lex.t.text);
+            sw_die(line, "unknown %s '%s'", paste ? "NSPasteboard.PasteboardType" : "NSAttributedString.Key", p->lex.t.text);
         sw_next(&p->lex);
         value = sw_string_value(p, raw, (int)strlen(raw), line);
     }
-    value.type = sw_type_intern(p, SW_T_ATTRIBUTE_KEY, 0, 0);
+    value.type = sw_type_intern(p, kind, 0, 0);
     return value;
 }
 
@@ -3959,7 +3968,8 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         }
         if (p->types[base].kind == SW_T_NS_CURSOR) return sw_cursor_factory(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_NS_COLOR) return sw_color_constant(p, p->lex.t.line);
-        if (p->types[base].kind == SW_T_ATTRIBUTE_KEY) return sw_attribute_key(p, p->lex.t.line);
+        if (p->types[base].kind == SW_T_ATTRIBUTE_KEY || p->types[base].kind == SW_T_PASTEBOARD_TYPE)
+            return sw_string_key(p, p->lex.t.line, p->types[base].kind);
         if (p->types[base].kind == SW_T_COCOA_CODE) return sw_cocoa_error_code(p, p->lex.t.line);
         if (p->types[base].kind == SW_T_URL_ERROR_CODE) return sw_url_error_code(p, p->lex.t.line);
     }
@@ -4075,6 +4085,7 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         return sw_contextual_literal(p, target, 1);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
         (sw_is_optional(p, p->types[type].inner) || sw_fixed_integer(p, p->types[type].inner) ||
+         p->types[p->types[type].inner].kind == SW_T_PASTEBOARD_TYPE ||
          p->types[type].inner == SW_TYPE_FLOAT || sw_is_struct(p, p->types[type].inner) ||
          p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type, 1);
@@ -5156,11 +5167,32 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_os && !strcmp(tok.text, "Logger") && !sw_find_var(p, tok.text))
             return sw_logger_init(p, line);
+        if (p->imports_appkit && !strcmp(tok.text, "NSPasteboard") && !sw_find_var(p, tok.text)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "PasteboardType");
+            return sw_string_key(p, line, SW_T_PASTEBOARD_TYPE);
+        }
+        if (p->imports_appkit && (!strcmp(tok.text, "NSBitmapImageRep") || !strcmp(tok.text, "NSFilePromiseReceiver")) &&
+            !sw_find_var(p, tok.text)) {
+            const char *selector = !strcmp(tok.text, "NSBitmapImageRep") ? "imageTypes" : "readableDraggedTypes";
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, selector);
+            uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+            sw_load_framework(p, "/System/Library/Frameworks/AppKit.framework", line);
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", tok.text);
+            sw_require_objc(cls, line);
+            uint16_t names = sw_objc_send(p, tok.text, selector, cls, NULL, 0);
+            SwVal list = sw_copy_foundation_entries(p, names, WIRE_NONE, 0, line);
+            sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+            return list;
+        }
         if (p->imports_foundation && !strcmp(tok.text, "NSAttributedString")) {
             sw_next(&p->lex);
             if (sw_accept_sym(p, ".")) {
                 sw_expect_word(p, "Key");
-                return sw_attribute_key(p, line);
+                return sw_string_key(p, line, SW_T_ATTRIBUTE_KEY);
             }
             return sw_attributed_string(p, line);
         }
@@ -9083,7 +9115,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             else v = sw_url_member(p, v, field, line);
             continue;
         }
-        if (v.type >= 0 && (p->types[v.type].kind == SW_T_USER_INFO_KEY || p->types[v.type].kind == SW_T_ATTRIBUTE_KEY) && !strcmp(field, "rawValue")) {
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_USER_INFO_KEY || p->types[v.type].kind == SW_T_ATTRIBUTE_KEY || p->types[v.type].kind == SW_T_PASTEBOARD_TYPE) && !strcmp(field, "rawValue")) {
             v = (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {v.w[0], v.w[1]}};
             continue;
         }
@@ -10506,7 +10538,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
         (sw_is_range(p, left.type) || p->types[left.type].kind == SW_T_OPAQUE_POINTER ||
-         p->types[left.type].kind == SW_T_DATA || p->types[left.type].kind == SW_T_USER_INFO_KEY || p->types[left.type].kind == SW_T_ATTRIBUTE_KEY ||
+         p->types[left.type].kind == SW_T_DATA || p->types[left.type].kind == SW_T_USER_INFO_KEY || p->types[left.type].kind == SW_T_ATTRIBUTE_KEY || p->types[left.type].kind == SW_T_PASTEBOARD_TYPE ||
          p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
          p->types[left.type].kind == SW_T_DICT || p->types[left.type].kind == SW_T_SET ||
          p->types[left.type].kind == SW_T_VALUE_ARRAY ||

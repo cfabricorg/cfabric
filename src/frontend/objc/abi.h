@@ -127,6 +127,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"initWithNibName:bundle:", "NSViewController", '@', "@@", false},
         {"view", "NSViewController", '@', "", false},
         {"setView:", "NSViewController", 'v', "@", false},
+        {"imageTypes", "NSBitmapImageRep", '@', "", false},
+        {"readableDraggedTypes", "NSFilePromiseReceiver", '@', "", false},
         {"viewDidChangeBackingProperties", "NSView", 'v', "", false},
         {"setFrameSize:", "NSView", 'v', "dd", false},
         {"drawRect:", "NSView", 'v', "dddd", false},

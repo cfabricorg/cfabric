@@ -279,6 +279,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_NS_FONT, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSObjectProtocol")) return sw_type_intern(p, SW_T_NS_OBJECT_PROTOCOL, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSCursor")) return sw_type_intern(p, SW_T_NS_CURSOR, 0, 0);
+    if (p->imports_appkit && !strcmp(name, "NSPasteboard")) return sw_type_intern(p, SW_T_NS_PASTEBOARD, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSAlert")) return sw_type_intern(p, SW_T_NS_ALERT, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSMenuItem")) return sw_type_intern(p, SW_T_NS_MENU_ITEM, 0, 0);
     if (p->imports_appkit && !strcmp(name, "NSWindow")) return sw_type_intern(p, SW_T_NS_WINDOW, 0, 0);
@@ -460,7 +461,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     if (t->kind == SW_T_DECODER || t->kind == SW_T_SINGLE_DECODING)
         return cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG) ? 1 : 2;
     if (t->kind == SW_T_UT_TYPE) return 2; /* identifier string */
-    if (t->kind == SW_T_CHARACTER_SET || t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_USER_INFO_KEY || t->kind == SW_T_ATTRIBUTE_KEY || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
+    if (t->kind == SW_T_CHARACTER_SET || t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_USER_INFO_KEY || t->kind == SW_T_PASTEBOARD_TYPE || t->kind == SW_T_ATTRIBUTE_KEY || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
 
@@ -1445,7 +1446,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem >= 0) {
         switch (p->types[elem].kind) {
         case SW_T_SCALAR: return sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0);
-        case SW_T_CLASS: case SW_T_MTL_BUFFER: case SW_T_UT_TYPE: case SW_T_NS_COLOR: case SW_T_NS_FONT:
+        case SW_T_PASTEBOARD_TYPE: case SW_T_CLASS: case SW_T_MTL_BUFFER: case SW_T_UT_TYPE: case SW_T_NS_COLOR: case SW_T_NS_FONT:
         case SW_T_RANGE: case SW_T_OPTIONAL: case SW_T_BOOL: case SW_T_C_CHAR: case SW_T_UINT8: case SW_T_UINT16: case SW_T_UINT32: case SW_T_INT32: case SW_T_STRING: case SW_T_SUBSTRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_DATE: case SW_T_INT64: case SW_T_UINT64:
         case SW_T_URL_PROTOCOL_CLASS: case SW_T_CONTINUATION: case SW_T_DATA: case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_FLOAT: case SW_T_ANY: case SW_T_VALUE_ARRAY: case SW_T_DICT: case SW_T_PROTOCOL:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
@@ -1736,6 +1737,11 @@ int sw_parse_base_type(SwiftParser *p) {
                     p->lex = look;
                 }
             }
+        }
+        if (!resolved && p->imports_appkit && !strcmp(name, "NSPasteboard") && sw_accept_sym(p, ".")) {
+            sw_expect_word(p, "PasteboardType");
+            t = sw_type_intern(p, SW_T_PASTEBOARD_TYPE, 0, 0);
+            resolved = 1;
         }
         if (!resolved && p->imports_foundation && !strcmp(name, "NSAttributedString") && sw_accept_sym(p, ".")) {
             sw_expect_word(p, "Key");
@@ -2115,6 +2121,8 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_SELECTOR) snprintf(out, cap, "Selector");
     else if (ty->kind == SW_T_DISPATCH_TIME) snprintf(out, cap, "DispatchTime");
     else if (ty->kind == SW_T_OBJECT_ID) snprintf(out, cap, "ObjectIdentifier");
+    else if (ty->kind == SW_T_NS_PASTEBOARD) snprintf(out, cap, "NSPasteboard");
+    else if (ty->kind == SW_T_PASTEBOARD_TYPE) snprintf(out, cap, "NSPasteboard.PasteboardType");
     else if (ty->kind == SW_T_ATTRIBUTE_KEY) snprintf(out, cap, "NSAttributedString.Key");
     else if (ty->kind == SW_T_USER_INFO_KEY) snprintf(out, cap, "CodingUserInfoKey");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");
