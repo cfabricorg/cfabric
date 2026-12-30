@@ -6592,8 +6592,10 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_expect_sym(p, ")");
     } else if (cd && p->imports_appkit &&
                ((p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "NSColor")) ||
-                (type >= 0 && p->types[type].kind == SW_T_NS_COLOR && !strcmp(p->lex.t.text, ".")))) {
+                (type >= 0 && p->types[sw_is_optional(p, type) ? p->types[type].inner : type].kind == SW_T_NS_COLOR &&
+                 !strcmp(p->lex.t.text, ".")))) {
         inferred = sw_named_type(p, "NSColor");
+        if (sw_is_optional(p, type) && p->types[type].inner == inferred) inferred = type;
         if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
         if (sw_accept_sym(p, ".")) {
             if (p->lex.t.kind != SW_ID) sw_die(line, "expected NSColor member");

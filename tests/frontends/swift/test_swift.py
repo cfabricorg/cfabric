@@ -5876,7 +5876,21 @@ enum Test {
 }
 Test.run()
 """
+    optcolor = r"""
+import AppKit
+final class Highlight {
+    var changes = 0
+    var color: NSColor? = .black {
+        didSet { if oldValue != nil { changes = changes + 1 } }
+    }
+}
+let item = Highlight()
+print(item.color!.alphaComponent == 1, item.changes)
+item.color = nil
+print(item.color == nil, item.changes)
+"""
     cases = [
+        ("optcolor", optcolor, "true 0\ntrue 1\n"),
         ("objproto", objproto, "true true\ntrue\ntrue true\n"),
         ("hashtable", hashtable, "1 42\ntrue 42\ntrue\n"),
         ("scroller", scroller, "42 true true\n"),
