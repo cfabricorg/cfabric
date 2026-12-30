@@ -1420,6 +1420,22 @@ print(available(.denied), available(.authorized), available(.provisional))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
 def check_main_actor_class():
+    pool = """final class Pool {
+    func make<T>(_ vertices: [T]) -> Int { return vertices.count }
+    func make<T>(_ vertices: [T], reusing buffer: Int?) -> Int {
+        return buffer ?? make(vertices)
+    }
+}
+let pool = Pool()
+let floats: [Float] = [1, 2]
+print(pool.make(floats), pool.make(floats, reusing: 8), pool.make([1, 2, 3], reusing: nil))
+"""
+    r = compiler("--lang=swift", "-e", pool)
+    assert r.returncode == 0 and r.stdout == "2 8 3\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", pool.replace("reusing: 8", "invalid: 8"))
+    assert r.returncode != 0 and "no matching overload" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", pool.replace(", reusing buffer: Int?", ""))
+    assert r.returncode != 0 and "duplicate method" in r.stderr, r.stderr
     methods = "".join(f"func value{i}(offset: Int) -> Int {{ return offset + {i} }}\n" for i in range(140))
     large = "final class Renderer { " + methods + "}\n" + """
 extension Renderer { var last: Int { return value139(offset: 1) } }

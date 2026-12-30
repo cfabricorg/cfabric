@@ -942,7 +942,10 @@ static SwFunc *sw_select_method(SwiftParser *p, SwFunc *methods, char (*names)[1
         for (; j < n; j++) {
             int want = m->ptypes[positions[j]], have = args[j].type;
             if (want == have) continue;
-            if (m->is_generic && sw_is_param(p, want) && have >= 0) {
+            if (m->is_generic && have >= 0 &&
+                (sw_is_param(p, want) ||
+                 (want >= 0 && p->types[want].kind == SW_T_VALUE_ARRAY && sw_is_param(p, p->types[want].inner) &&
+                  (sw_is_array(p, have) || p->types[have].kind == SW_T_VALUE_ARRAY)))) {
                 /* A concrete exact match wins over a generic fallback. */
                 cost++;
                 continue;
@@ -1110,7 +1113,7 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
     SwCaptureUpdates updates = {0};
     SwVal args[64];
     unsigned nargs = 0;
-    if (!m->is_getter && !m->is_generic && !cd->from_generic) {
+    if (!m->is_getter && (!m->is_generic || m->overloaded) && !cd->from_generic) {
         char labels[16][48];
         sw_contextual_args(p, args, &nargs, line, labels, m, cd->methods, cd->method_labels, cd->nmethods, NULL, &updates);
         m = sw_select_method(p, cd->methods, cd->method_labels, cd->nmethods, cd->name,

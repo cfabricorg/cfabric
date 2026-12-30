@@ -3119,7 +3119,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               char labels[16][48], int allow_effects) {
     unsigned default_mask = 0;
     SwGeneric *generic = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
-    if (generic && (generic->owner_kind == SW_GENERIC_ACTOR || generic->owner_kind == 1 || generic->static_owner || generic->owner_kind == 5 || !strcmp(generic->name, "init")))
+    if (generic && (generic->owner_kind == SW_GENERIC_ACTOR || generic->owner_kind == 1 || generic->owner_kind == 3 || generic->static_owner || generic->owner_kind == 5 || !strcmp(generic->name, "init")))
         labels = generic->param_labels;
     int nil_defaults = generic && (generic->owner_kind == SW_GENERIC_ACTOR ||
                                    generic->owner_kind == 1 || generic->owner_kind == 2);
@@ -4394,10 +4394,19 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
             char name[48];
             cf_str_copy(name, sizeof(name), m->name);
             int convenience = m->is_convenience;
+            int overloaded = m->overloaded, line = m->body_line;
             sw_declare_generic_method(p, m, name, 3, (int)(cd - p->classes), i, 0, m->body_line);
             SwGeneric *g = &p->generics[m->gen_index];
             m->is_convenience = g->is_convenience = convenience;
-            if (initializer) memcpy(labels, g->param_labels, sizeof(cd->init_labels));
+            m->overloaded = overloaded;
+            memcpy(labels, g->param_labels, sizeof(cd->init_labels));
+            for (int j = 0; j < i; j++) {
+                SwFunc *other = &cd->methods[j];
+                if (other->is_generic && !strcmp(other->name, name) &&
+                    !memcmp(cd->method_labels[j], labels, sizeof(g->param_labels)) &&
+                    sw_generic_templates_equal(&p->generics[other->gen_index], g))
+                    sw_die(line, "duplicate method '%s'", name);
+            }
             continue;
         }
         p->inout_allowed = initializer ? 0 : 2;
@@ -6404,9 +6413,9 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
             cf_str_copy(mname, sizeof(mname), p->lex.t.text);
             sw_next(&p->lex);
             int prior = sw_class_method_index(cd, mname);
-            if (prior >= 0 && (cd->methods[prior].is_generic || cd->methods[prior].is_getter ||
-                (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
+            if (prior >= 0 && cd->methods[prior].is_getter)
                 sw_die(mline, "duplicate method '%s'", mname);
+            if (prior >= 0) cd->methods[prior].overloaded = 1;
             sw_reserve_class_method(cd, mline);
             SwFunc *method = &cd->methods[cd->nmethods++];
             sw_defer_class_member(p, method, mname, mline);
