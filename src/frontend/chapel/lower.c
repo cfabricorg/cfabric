@@ -1268,7 +1268,15 @@ static bool matrix_output(Expr *target, Stmt *rows) {
            output_axis(target->right, rows->symbol, view->hi[1], rows->high);
 }
 
-static bool grid_matrix(Stmt *rows) {
+/* Preserve the resolved axes, storage conversions and scalar epilogue
+ * together until the target chooses its matrix implementation. */
+typedef struct {
+    Stmt *batch, *dot, *store;
+    Expr *x, *w;
+    Symbol *features, *weights, *cols;
+} MatrixPlan;
+
+static bool matrix_plan(Stmt *rows, MatrixPlan *plan) {
     Stmt *batch = rows->body;
     if (!batch || batch->next || batch->kind != FOR_STMT || batch->domain || batch->inclusive ||
         !strcmp(batch->token.text, "for") || batch->value->kind != LITERAL ||
@@ -1294,9 +1302,18 @@ static bool grid_matrix(Stmt *rows) {
     if (sum->kind != REDUCE || strcmp(sum->token.text, "+") || sum->type != F32 || !sum->right || sum->right->kind != VARIABLE ||
         sum->right->type != I32) return false;
     Expr *mul = sum->left;
-    return mul->kind == BINARY && !strcmp(mul->token.text, "*") &&
-           grid_matrix_input(mul->left, batch->symbol, sum) &&
-           grid_matrix_input(mul->right, rows->symbol, sum);
+    if (mul->kind != BINARY || strcmp(mul->token.text, "*") ||
+        !grid_matrix_input(mul->left, batch->symbol, sum) ||
+        !grid_matrix_input(mul->right, rows->symbol, sum)) return false;
+    Expr *x = mul->left, *w = mul->right;
+    if (plan) *plan = (MatrixPlan){batch, dot, store, x, w,
+        (x->kind == PACKED_LOAD ? x->left : x)->symbol,
+        (w->kind == PACKED_LOAD ? w->left : w)->symbol, sum->right->symbol};
+    return true;
+}
+
+static bool grid_matrix(Stmt *rows) {
+    return matrix_plan(rows, NULL);
 }
 
 /* The parser rejects writes to captured scalars. A private accumulator
@@ -1478,16 +1495,17 @@ static void cuda_matrix_dot(Parser *p, int weight, int input, const char *type, 
  * two adjacent K values for rows g,g+8 and columns k,k+8. Reuse the
  * checked Chapel store expression for the optional FP32 epilogue. */
 static void cuda_matrix(Parser *p, Stmt *rows) {
-    if (!grid_matrix(rows))
+    MatrixPlan plan;
+    if (!matrix_plan(rows, &plan))
         ch_error(p, rows->token, "--gpu-tensor-cores requires a batched matrix projection");
-    Stmt *batch = rows->body, *dot = batch->body;
-    Expr *sum = dot->value, *x = sum->left->left, *w = sum->left->right;
+    Stmt *batch = plan.batch, *dot = plan.dot;
+    Expr *x = plan.x, *w = plan.w;
     if (x->kind != INDEX || w->kind != PACKED_LOAD)
         ch_error(p, dot->token, "--gpu-tensor-cores requires FP32 activations and BF16 or FP16 weights");
     const char *type = !strcmp(w->token.text, "__builtin_cfabric_fp16") ? "f16" : "bf16";
-    int weight = w->left->symbol->id;
+    int weight = plan.weights->id;
     emit(p, "long long ch_rows=v%d, ch_batch=v%d, ch_k=v%d;\n",
-         rows->high->symbol->id, batch->high->symbol->id, sum->right->symbol->id);
+         rows->high->symbol->id, batch->high->symbol->id, plan.cols->id);
     emit(p, "if (ch_rows>0 && ch_batch>0 && ch_k>0 && !(ch_k&15) && "
             "!((unsigned long long)v%d&3) && !(cf_cuda_block_size()&31)) {\n"
             "unsigned g=cf_cuda_lane()/4, pair=cf_cuda_lane()%%4;\n"

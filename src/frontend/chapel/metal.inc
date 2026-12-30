@@ -146,12 +146,11 @@ static void metal_matrix_mma(Parser *p, Stmt *rows, Stmt *store, Symbol *xs, Sym
 
 /* Keep each inner loop statically bounded, including for a short batch.
  * Each input vector feeds four rows and each weight feeds width inputs. */
-static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
-    Stmt *dot = rows->body->body;
-    Expr *sum = dot->value, *x = sum->left->left, *w = sum->left->right;
-    Symbol *xs = (x->kind == PACKED_LOAD ? x->left : x)->symbol;
-    Symbol *ws = (w->kind == PACKED_LOAD ? w->left : w)->symbol;
-    Symbol *cols = sum->right->symbol, *batch = rows->body->high->symbol;
+static void metal_matrix_tile(Parser *p, Stmt *rows, const MatrixPlan *plan) {
+    Stmt *dot = plan->dot, *store = plan->store;
+    Expr *x = plan->x, *w = plan->w;
+    Symbol *xs = plan->features, *ws = plan->weights;
+    Symbol *cols = plan->cols, *batch = plan->batch->high->symbol;
     emit(p, "// cf_matrix %s %s %s %s\n// cf_row_tile 4 %s\n",
          xs->name.text, ws->name.text, batch->name.text, cols->name.text, cols->name.text);
     /* Matrix fragment stores bypass the scalar expression. Use the
@@ -221,8 +220,9 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
 
 static void metal_grid(Parser *p, Stmt *entry) {
     Stmt *loop = entry->body, *store = simd_store(loop);
-    bool matrix = grid_matrix(loop);
-    if (matrix) store = simd_store(loop->body);
+    MatrixPlan plan;
+    bool matrix = matrix_plan(loop, &plan);
+    if (matrix) store = plan.store;
     Symbol *params = entry->symbol->params;
     for (Symbol *a = params; a; a = a->next_param) {
         if (a->domain || a->type == BOOL || a->type == F64 ||
@@ -254,10 +254,11 @@ static void metal_grid(Parser *p, Stmt *entry) {
         emit(p, "\n");
         if (a->pointer) {
             const char *local = a->immutable ? "thread const" : "thread";
-            emit(p, "#ifdef CF_CH_THREAD_ARGS\n%s %s *v%d = (%s %s *)cf_args[%d];\n#else\n",
+            if (!matrix) emit(p, "#ifdef CF_CH_THREAD_ARGS\n%s %s *v%d = (%s %s *)cf_args[%d];\n#else\n",
                  local, type, a->id, local, type, slot);
             const char *qual = a->immutable ? "device const" : "device";
-            emit(p, "%s %s *v%d = (%s %s *)cf_args[%d];\n#endif\n", qual, type, a->id, qual, type, slot++);
+            emit(p, "%s %s *v%d = (%s %s *)cf_args[%d];\n", qual, type, a->id, qual, type, slot++);
+            if (!matrix) emit(p, "#endif\n");
         } else emit(p, "%s v%d = (%s)cf_args[%d];\n", type, a->id, type, slot++);
         if (a->view) {
             emit(p, "long off%d = (long)cf_args[%d];\n", a->id, slot++);
@@ -274,7 +275,7 @@ static void metal_grid(Parser *p, Stmt *entry) {
                 "if (cf_simd == 32 && ((cf_group | cf_grid_threads) & 31) == 0) {\n"
                 "ch_width = 32; ch_lane = cf_tid & 31; ch_step >>= 5; v%d >>= 5;\n}\n", iv);
     }
-    if (matrix) metal_matrix_tile(p, loop, store);
+    if (matrix) metal_matrix_tile(p, loop, &plan);
     else if (store) metal_row_tile(p, loop, store);
     emit(p, "while (v%d < ch_end) {\n", iv);
     if (matrix) {

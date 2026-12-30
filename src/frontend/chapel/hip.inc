@@ -2,18 +2,18 @@
  * not parameter names or declaration order. Leave other grids on the IR path. */
 static void hip_matrix(Parser *p, Stmt *entry) {
     Stmt *rows = entry->body, *batch = rows->body;
-    if (!grid_matrix(rows) || batch->body->kind != ASSIGN ||
+    MatrixPlan plan;
+    if (!matrix_plan(rows, &plan) || plan.dot != plan.store ||
         p->options->schedule == CH_SCHEDULE_THREAD) return;
-    Stmt *out = batch->body;
-    Expr *sum = out->value, *x = sum->left->left, *w = sum->left->right;
+    Stmt *out = plan.store;
+    Expr *x = plan.x, *w = plan.w;
     if (x->kind != INDEX || out->symbol->view || out->symbol->domain) return;
     bool packed = w->kind == PACKED_LOAD;
     if (packed) {
         if (strcmp(w->token.text, "__builtin_cfabric_bf16")) return;
-        w = w->left;
     }
-    Symbol *args[] = {x->symbol, w->symbol, out->symbol, rows->high->symbol,
-                      sum->right->symbol, batch->high->symbol};
+    Symbol *args[] = {plan.features, plan.weights, out->symbol, rows->high->symbol,
+                      plan.cols, batch->high->symbol};
     int slots[6] = {-1,-1,-1,-1,-1,-1}, slot = 0;
     for (Symbol *a = entry->symbol->params; a; a = a->next_param, slot++) {
         if (a->domain || a->view) return;
