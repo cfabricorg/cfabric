@@ -469,7 +469,7 @@ typedef struct {
 typedef struct {
     char name[48];
     int type;
-    int is_settable, default_nil;
+    int is_settable, default_nil, nonisolated;
     unsigned default_core;
     SwDeferredType deferred;
 } SwProtoProp;

@@ -1306,9 +1306,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
 
 
 
-SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi,
-                                 uint16_t ptr, int line) {
-    sw_check_class_isolation(p, cd, line);
+static SwVal sw_read_class_storage(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line) {
     int ft = cd->fields[fi].type;
     int fn = sw_type_nvals(p, ft);
     if (fn > SW_MAX_WIRES) sw_die(line, "class field exceeds the wire limit");
@@ -1324,6 +1322,11 @@ SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi,
 }
 
 
+
+SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line) {
+    sw_check_class_isolation(p, cd, line);
+    return sw_read_class_storage(p, cd, fi, ptr, line);
+}
 
 void sw_proto_case(SwiftParser *p, uint16_t tag_wire, int tag,
                           SwFunc *impl, int ret_type, uint16_t ptr,
@@ -1728,7 +1731,7 @@ SwVal sw_concrete_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
 
 SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
                                    SwVal receiver, int line) {
-    if (pr->main_actor && !p->in_top_level && !p->in_main_actor)
+    if (pr->main_actor && !prop->nonisolated && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "access to @MainActor protocol '%s' requires main actor isolation", pr->name);
     if (receiver.n != 2 || !sw_is_protocol(p, receiver.type))
         sw_die(line, "malformed protocol value");
@@ -1767,7 +1770,9 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
         sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)match);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
-        SwVal fv = sw_class_load_field(p, c, fi, ptr, line);
+        /* Nonisolated witnesses were validated as immutable and Sendable. */
+        SwVal fv = prop->nonisolated ? sw_read_class_storage(p, c, fi, ptr, line)
+                                     : sw_class_load_field(p, c, fi, ptr, line);
         for (int j = 0; j < n; j++) sw_write_slot(result_slots[j], fv.w[j]);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);

@@ -3686,6 +3686,25 @@ print(Prompt.other)
 
 
 def check_isolated_protocol():
+    source = """@MainActor protocol Host: AnyObject {
+    nonisolated var id: Int { get }
+    var count: Int { get }
+}
+final class View: Host {
+    let id = 42
+    var count = 2
+}
+func read(_ h: any Host) -> Int { h.id }
+let view = View()
+print(read(view))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("let id", "var id"))
+    assert r.returncode != 0 and "immutable Sendable field" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", source.replace("h.id", "h.count"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
+
     source = r"""@MainActor protocol Speaker: AnyObject {
     func speak() -> Int
     func twice() -> Int

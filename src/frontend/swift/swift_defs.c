@@ -3638,7 +3638,10 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
             if (k >= 0) {
                 if (pr->props[k].type != prop->type)
                     sw_die(pr->decl_line, "conflicting inherited property '%s'", prop->name);
+                pr->props[k].nonisolated |= prop->nonisolated;
                 pr->props[k].is_settable |= prop->is_settable;
+                if (pr->props[k].nonisolated && pr->props[k].is_settable)
+                    sw_die(pr->decl_line, "nonisolated protocol property requires get only");
                 continue;
             }
             if (pr->nprops == SW_MAX_PROTO_PROPS)
@@ -4767,6 +4770,13 @@ void sw_protocol_def(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
         int isolated = sw_protocol_method_attribute(p);
+        int nonisolated = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated");
+        if (nonisolated) {
+            sw_next(&p->lex);
+            if (isolated || p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var"))
+                sw_die(line, "expected nonisolated protocol property");
+            if (!sw_protocol_find(p, "Sendable")) sw_new_protocol(p, "Sendable", line);
+        }
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated protocol '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "associatedtype")) {
@@ -4980,6 +4990,8 @@ void sw_protocol_def(SwiftParser *p) {
             pr->nprops++;
             snprintf(prop->name, sizeof(prop->name), "%s", propname);
             prop->type = ptype;
+            if (nonisolated && settable) sw_die(pline, "nonisolated protocol property requires get only");
+            prop->nonisolated = nonisolated;
             prop->is_settable = settable;
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "let")) {
@@ -5260,6 +5272,7 @@ static int sw_protocol_getter_site(SwiftParser *p, SwProtocol *pr, int isolated,
     if (pi < 0) sw_die(line, "protocol '%s' has no property '%s'", pr->name, p->lex.t.text);
     SwProtoProp *prop = &pr->props[pi];
     if (isolated && !pr->main_actor) sw_die(line, "isolated getter for nonisolated protocol");
+    if (prop->nonisolated) sw_die(line, "nonisolated property requires an immutable stored witness");
     if (prop->is_settable) sw_die(line, "protocol property requires a setter");
     sw_next(&p->lex);
     sw_expect_sym(p, ":");

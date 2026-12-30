@@ -2232,6 +2232,12 @@ static void sw_validate_properties(SwiftParser *p, const char *kind, const char 
             for (int k = 0; k < nfields; k++)
                 if (!strcmp(fields[k].name, req->name)) { fi = k; break; }
             SwFunc *getter = sw_find_getter(methods, nmethods, req->name);
+            if (req->nonisolated) {
+                SwProtocol *sendable = sw_protocol_find(p, "Sendable");
+                if (fi < 0 || !fields[fi].is_let || !sendable ||
+                    !sw_type_conforms(p, fields[fi].type, (int)(sendable - p->protocols)))
+                    sw_die(line, "nonisolated property '%s' requires an immutable Sendable field", req->name);
+            }
             if (fi < 0 && !getter && (req->default_nil || req->default_core)) continue;
             if (fi < 0 && !getter)
                 sw_die(line,
