@@ -6122,6 +6122,16 @@ static int sw_protocol_getter_site(SwiftParser *p, SwProtocol *pr, int isolated,
     return 1;
 }
 
+static int sw_nonisolated_extension_method(SwiftParser *p, int isolated) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "nonisolated")) return 0;
+    if (isolated) sw_die(p->lex.line, "nonisolated method cannot be @MainActor");
+    sw_next(&p->lex);
+    sw_access_modifier(p);
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
+        sw_die(p->lex.line, "expected a nonisolated protocol extension method");
+    return 1;
+}
+
 static int sw_default_signature(SwiftParser *p, SwProtocol *pr, SwFunc *req, char labels[][48],
                                 char params[16][48], int types[16], unsigned *nparams,
                                 int *ret_type, int line) {
@@ -6218,6 +6228,7 @@ static void sw_declare_extension(SwiftParser *p, int index) {
         int isolated = sw_protocol_method_attribute(p);
         if (sw_protocol_static_site(p, pr, isolated, 1)) continue;
         if (sw_protocol_getter_site(p, pr, isolated, 1)) continue;
+        int nonisolated = sw_nonisolated_extension_method(p, isolated);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated extension of '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
@@ -6235,6 +6246,7 @@ static void sw_declare_extension(SwiftParser *p, int index) {
         SwFunc *req = mi >= 0 ? &pr->methods[mi] : NULL;
 
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+            if (nonisolated) sw_die(mline, "unsupported nonisolated generic default");
             if (!req) sw_die(mline, "generic protocol extension methods require a requirement");
             if (!req->is_generic)
                 sw_die(mline, "default method '%s.%s' does not match the requirement",
@@ -6264,7 +6276,11 @@ static void sw_declare_extension(SwiftParser *p, int index) {
             sw_store_callable(req, mname, 0, params, ptypes, nparams, ret_type, flat);
             req->extension_only = 1;
             req->main_actor = isolated;
-        } else req = &pr->methods[mi];
+            req->nonisolated = nonisolated;
+        } else {
+            if (nonisolated) sw_die(mline, "unsupported nonisolated protocol default");
+            req = &pr->methods[mi];
+        }
         if (req->is_generic)
             sw_die(mline, "default method '%s.%s' does not match the requirement", pr->name, mname);
         if (isolated && !pr->main_actor && !req->main_actor)
@@ -9084,7 +9100,7 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
     int saved_main_actor = p->in_main_actor;
-    p->in_main_actor = pr->main_actor || f->main_actor;
+    p->in_main_actor = (pr->main_actor || f->main_actor) && !f->nonisolated;
     int saved_top = p->in_top_level;
     p->core = core;
     p->var_count = 0;
@@ -9170,6 +9186,7 @@ void sw_extension_functions(SwiftParser *p) {
         int isolated = sw_protocol_method_attribute(p);
         if (sw_protocol_static_site(p, pr, isolated, 0)) continue;
         if (sw_protocol_getter_site(p, pr, isolated, 0)) continue;
+        (void)sw_nonisolated_extension_method(p, isolated);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated extension of '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))

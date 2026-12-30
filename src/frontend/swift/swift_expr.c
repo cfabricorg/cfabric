@@ -1714,7 +1714,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
     }
     int mi = sw_methods_find(pr->methods, pr->nmethods, req->name, (int)nargs);
     if (mi >= 0 && req->nparams != (int)nargs) req = &pr->methods[mi];
-    if ((pr->main_actor || req->main_actor) && !p->in_top_level && !p->in_main_actor)
+    if ((pr->main_actor || req->main_actor) && !req->nonisolated && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "access to @MainActor protocol '%s' requires main actor isolation", pr->name);
     SwFunc *orig_req = req;
     SwFunc spec;

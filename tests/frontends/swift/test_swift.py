@@ -4897,6 +4897,24 @@ print(Prompt.other)
 
 
 def check_isolated_protocol():
+    isopaint = r"""
+@MainActor protocol PaintHost {
+    func isolatedValue() -> Int
+}
+extension PaintHost {
+    nonisolated private func offset(_ x: Int) -> Int { return x + 2 }
+    nonisolated func width() -> Int { return offset(40) }
+}
+@MainActor final class View: PaintHost {
+    func isolatedValue() -> Int { return 1 }
+}
+func measure(_ host: PaintHost) -> Int { return host.width() }
+print(measure(View()))
+"""
+    r = compiler("--lang=swift", "-e", isopaint)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", isopaint.replace("return offset(40)", "return isolatedValue()"))
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
     source = """@MainActor protocol Host: AnyObject {
     nonisolated var id: Int { get }
     var count: Int { get }
