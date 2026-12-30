@@ -2066,6 +2066,15 @@ print(names[1], await p.count(), missing == nil)
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
 def check_forward_protocol():
+    source = """protocol PaintHost { var box: Box<Int> { get } }
+struct Box<T> { let value: T }
+struct Host: PaintHost { let box: Box<Int> }
+let h = Host(box: Box(value: 11))
+print(h.box.value)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "11\n", (r.stdout, r.stderr)
+
     source = """protocol PaintHost { var size: View.Size { get } }
 struct View { struct Size { let width: Int } }
 struct Host: PaintHost { let size: View.Size }

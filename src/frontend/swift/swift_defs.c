@@ -1490,7 +1490,7 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
      * Replay its arguments in the layout pass, after collecting extensions. */
     if (!bracketed && p->collecting_declarations && p->generic_type_decl < 0 &&
         !deferred->line && look.t.kind == SW_SYM && !strcmp(look.t.text, "<") &&
-        (template_alias || sw_gen_type_find(p, token.text))) {
+        (template_alias || sw_gen_type_find(p, token.text) || p->protocol_decl >= 0)) {
         int depth = 1;
         sw_next(&look);
         while (depth && look.t.kind != SW_EOF) {
@@ -1503,6 +1503,7 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
             sw_next(&look);
         }
         if (!depth && (look.t.kind != SW_SYM || !strcmp(look.t.text, ";") || !strcmp(look.t.text, "}") ||
+                       (p->protocol_decl >= 0 && !strcmp(look.t.text, "{")) ||
                        !strcmp(look.t.text, "@") || !strcmp(look.t.text, ",") || !strcmp(look.t.text, ")"))) {
             if (strlen(token.text) >= sizeof(deferred->name)) sw_die(token.line, "type name is too long");
             strcpy(deferred->name, token.text);
