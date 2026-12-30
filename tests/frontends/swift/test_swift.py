@@ -5053,6 +5053,23 @@ if let device = MTLCreateSystemDefaultDevice() {
         assert output in ("unavailable\n", "true\n16 8 true\n", "false\n16 8 true\n"), output
         r = compiler("-o", exe, "--lang=swift", "-e", metal.replace(".shared", ".unknown"))
         assert r.returncode != 0, r
+        loader = r"""
+import MetalKit
+if let gpu = MTLCreateSystemDefaultDevice() {
+    let loader = MTKTextureLoader(device: gpu)
+    let invalid = try? loader.newTexture(data: Data("broken".utf8), options: nil)
+    print(invalid == nil)
+    if let image = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=") {
+        if let texture = try? loader.newTexture(data: image, options: nil) {
+            print(texture.width, texture.height)
+        }
+    }
+} else { print("unavailable") }
+"""
+        r = compiler("-o", exe, "--lang=swift", "-e", loader)
+        assert r.returncode == 0, r.stderr
+        output = subprocess.check_output([exe], text=True, timeout=15)
+        assert output in ("unavailable\n", "true\n1 1\n"), output
         tables = r"""
 import AppKit
 import CoreText

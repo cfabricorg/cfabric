@@ -4867,6 +4867,8 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_os && !strcmp(tok.text, "Logger") && !sw_find_var(p, tok.text))
             return sw_logger_init(p, line);
+        if (p->imports_metalkit && !strcmp(tok.text, "MTKTextureLoader"))
+            return sw_mtk_loader(p, line);
         if (p->imports_metal && (!strcmp(tok.text, "MTLCreateSystemDefaultDevice") ||
             !strcmp(tok.text, "MTLTextureDescriptor")) && !sw_find_var(p, tok.text) && !sw_func(p, tok.text))
             return sw_metal_factory(p, !strcmp(tok.text, "MTLCreateSystemDefaultDevice"), line);
@@ -7764,7 +7766,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_logger_method(p, v, field, line);
             continue;
         }
-        if (v.type >= 0 && (p->types[v.type].kind == SW_T_MTL_DEVICE || p->types[v.type].kind == SW_T_MTL_TEXTURE)) {
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_MTK_LOADER || p->types[v.type].kind == SW_T_MTL_DEVICE || p->types[v.type].kind == SW_T_MTL_TEXTURE)) {
             v = sw_metal_member(p, v, field, line);
             continue;
         }

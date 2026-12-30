@@ -7069,7 +7069,8 @@ int sw_native_decl(SwiftParser *p, int declare) {
                 p->lex = look;
             }
         }
-        else if (cf_target_darwin() && !strcmp(module, "Metal")) {
+        else if (cf_target_darwin() && (!strcmp(module, "Metal") || !strcmp(module, "MetalKit"))) {
+            if (!strcmp(module, "MetalKit")) p->imports_metalkit = 1;
             if (!p->imports_metal) {
                 p->imports_metal = p->imports_foundation = p->has_deinit = 1;
                 SwLexer saved = p->lex;

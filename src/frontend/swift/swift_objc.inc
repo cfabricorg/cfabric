@@ -3946,7 +3946,41 @@ void sw_texture_descriptor_set(SwiftParser *p, SwVal target, const char *field, 
     sw_objc_send(p, "MTLTextureDescriptor", usage ? "setUsage:" : "setStorageMode:", target.w[0], &arg, 1);
 }
 
+static SwVal sw_mtk_loader(SwiftParser *p, int line) {
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "device");
+    SwVal device = sw_convert(p, sw_expr(p, 1), sw_named_type(p, "MTLDevice"), line);
+    sw_expect_sym(p, ")");
+    sw_load_framework(p, "/System/Library/Frameworks/MetalKit.framework", line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "MTKTextureLoader");
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    obj = sw_objc_send(p, "MTKTextureLoader", "initWithDevice:", obj, device.w, 1);
+    SwVal result = {.type = sw_named_type(p, "MTKTextureLoader"), .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
 static SwVal sw_metal_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (p->types[v.type].kind == SW_T_MTK_LOADER) {
+        if (strcmp(field, "newTexture")) sw_die(line, "unsupported MTKTextureLoader member '%s'", field);
+        sw_expect_sym(p, "(");
+        sw_foundation_label(p, "data");
+        SwVal data = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_DATA, 0, 0), line);
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "options");
+        sw_expect_word(p, "nil");
+        sw_expect_sym(p, ")");
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t args[] = {sw_nsdata_object(p, data, line), sw_const(0), sw_file_error_out(p)};
+        uint16_t obj = sw_objc_send(p, "MTKTextureLoader", "newTextureWithData:options:error:", v.w[0], args, 3);
+        uint16_t status = sw_file_status(p, sw_compare(CC_NE, obj, sw_const(0)), args[2], line);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        int type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, sw_named_type(p, "MTLTexture"));
+        SwVal result = {.type = type, .n = 2, .w = {status, obj}};
+        sw_owned_result(p, result, line);
+        return sw_effect_result(p, result, p->try_mode, line);
+    }
     if (p->types[v.type].kind == SW_T_MTL_DEVICE) {
         sw_expect_sym(p, "(");
         if (!strcmp(field, "supportsFamily")) {
