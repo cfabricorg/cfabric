@@ -3,6 +3,8 @@
 
 
 #include "diag.h"
+#include "driver.h"
+static bool s_virtual_mode;
 
 
 
@@ -1576,14 +1578,9 @@ static void subst_expr_types(RsModule *mod, RsExpr *e,
 
 
     for (size_t i = 0; i < e->explicit_type_count && i < 8; i++)
-
-
-
         subst_meta(mod, &e->explicit_types[i], &e->explicit_sids[i],
-
-
-
-                   NULL, NULL, NULL, args, sids, argc, span);
+                   &e->explicit_elem_types[i], &e->explicit_elem_sids[i],
+                   &e->explicit_array_lens[i], args, sids, argc, span);
 
 
 
@@ -2935,6 +2932,11 @@ static RsTypeKind infer_closure_return(const RsMonoCtx *ctx, const RsExpr *arg,
 
 
 
+static bool mono_unify_type_param(RsModule *mod, RsTypeKind pty, int psid,
+                                  RsTypeKind aty, int asid,
+                                  RsTypeKind *tp_types, int *tp_sids,
+                                  size_t tp_count, int depth);
+
 /* Build the concrete enum instance for a variant constructor such as
 
 
@@ -2944,177 +2946,98 @@ static RsTypeKind infer_closure_return(const RsMonoCtx *ctx, const RsExpr *arg,
 
 
 static int infer_enum_variant_instance(const RsMonoCtx *ctx, int teid,
-
-
-
                                        const char *vname, size_t vlen,
-
-
-
                                        const RsExprList *args, RsSpan span) {
-
-
-
     if (teid < 0 || (size_t)teid >= ctx->mod->enum_count) return -1;
-
-
-
     const RsEnumDef *ted = &ctx->mod->enums[teid];
-
-
-
     if (ted->type_param_count == 0 || ted->is_instance ||
-
-
-
         !args || args->count < 1)
-
-
-
         return -1;
-
-
-
     int vid = rs_find_enum_variant(ted, vname, vlen);
-
-
-
-    if (vid < 0 || !ted->variants[vid].has_payload ||
-
-
-
-        !ted->variants[vid].payload_type_param)
-
-
-
+    if (vid < 0 || !ted->variants[vid].has_payload)
         return -1;
-
-
-
-    const RsEnumVariant *ev = &ted->variants[vid];
-
-
-
     RsTypeKind targs[8];
-
-
-
     int tsids[8];
-
-
-
-    size_t tcargs[8] = {0};
-
-
-
     size_t ntps = ted->type_param_count;
-
-    for (size_t k = 0; k < ntps && k < 8; k++) {
-
-        /* infer_arg_type below may intern new enum instances, which
-         * reallocs the enums array: re-derive ted/ev by index. */
-        ted = &ctx->mod->enums[teid];
-
-        ev = &ted->variants[vid];
-
-
-
+    if (ntps > 8) return -1;
+    for (size_t k = 0; k < ntps; k++) {
         targs[k] = RS_TY_UNKNOWN;
-
-
-
         tsids[k] = -1;
-
-
-
-        if (ted->type_params[k].is_const) {
-
-
-
-            targs[k] = RS_TY_USIZE;
-
-
-
-            continue;
-
-
-
-        }
-
-
-
-        if (rs_slice_eq(ted->type_params[k].name, ted->type_params[k].len, ev->payload_type_param, ev->payload_type_param_len)) {
-
-
-
-            int asid = -1;
-
-
-
-            RsTypeKind at = infer_arg_type(ctx, args->items[0], &asid);
-
-
-
-            if (rs_type_is_unresolved(at)) return -1;
-
-            /* A bare template type (e.g. `Option` from `None` without
-             * arguments) is not a concrete generic argument: using it
-             * would create bogus instances such as `Option__Option`. */
-            if (at == RS_TY_ENUM && asid >= 0 &&
-
-                (size_t)asid < ctx->mod->enum_count &&
-
-                ctx->mod->enums[asid].type_param_count > 0 &&
-
-                !ctx->mod->enums[asid].is_instance)
-
-                return -1;
-
-            if (at == RS_TY_STRUCT && asid >= 0 &&
-
-                (size_t)asid < ctx->mod->struct_count &&
-
-                ctx->mod->structs[asid].type_param_count > 0 &&
-
-                !ctx->mod->structs[asid].is_instance)
-
-                return -1;
-
-
-
-            targs[k] = at;
-
-
-
-            tsids[k] = asid;
-
-
-
-        }
-
-
-
+        if (ted->type_params[k].is_const) targs[k] = RS_TY_USIZE;
     }
-
-
-
+    const RsEnumVariant *ev0 = &ted->variants[vid];
+    if (ev0->fields && ev0->field_count > 0) {
+        size_t nf = ev0->field_count < args->count ? ev0->field_count : args->count;
+        for (size_t fi = 0; fi < nf; fi++) {
+            ted = &ctx->mod->enums[teid];
+            ev0 = &ted->variants[vid];
+            const RsStructField *pf = &ev0->fields[fi];
+            int asid = -1;
+            RsTypeKind at = infer_arg_type(ctx, args->items[fi], &asid);
+            if (rs_type_is_unresolved(at)) continue;
+            if (pf->type_param) {
+                for (size_t k = 0; k < ntps; k++)
+                    if (!ted->type_params[k].is_const &&
+                        rs_slice_eq(ted->type_params[k].name, ted->type_params[k].len,
+                                    pf->type_param, pf->type_param_len) &&
+                        rs_type_is_unresolved(targs[k])) {
+                        targs[k] = at;
+                        tsids[k] = asid;
+                    }
+            }
+            mono_unify_type_param(ctx->mod, pf->type, pf->struct_id,
+                                  at, asid, targs, tsids, ntps, 0);
+        }
+    } else {
+        int asid = -1;
+        RsTypeKind at = infer_arg_type(ctx, args->items[0], &asid);
+        if (rs_type_is_unresolved(at)) return -1;
+        ted = &ctx->mod->enums[teid];
+        ev0 = &ted->variants[vid];
+        if (ev0->payload_type_param && ev0->payload_type_param_len > 0) {
+            for (size_t k = 0; k < ntps; k++)
+                if (!ted->type_params[k].is_const &&
+                    rs_slice_eq(ted->type_params[k].name, ted->type_params[k].len,
+                                ev0->payload_type_param, ev0->payload_type_param_len) &&
+                    rs_type_is_unresolved(targs[k])) {
+                    targs[k] = at;
+                    tsids[k] = asid;
+                }
+        }
+        mono_unify_type_param(ctx->mod, ev0->payload_type, ev0->payload_struct_id,
+                              at, asid, targs, tsids, ntps, 0);
+    }
     ted = &ctx->mod->enums[teid];
-
+    for (size_t k = 0; k < ntps; k++) {
+        if (ted->type_params[k].is_const) continue;
+        if (rs_type_is_unresolved(targs[k])) return -1;
+        if (targs[k] == RS_TY_ENUM && tsids[k] >= 0 &&
+            (size_t)tsids[k] < ctx->mod->enum_count &&
+            ctx->mod->enums[tsids[k]].type_param_count > 0 &&
+            !ctx->mod->enums[tsids[k]].is_instance)
+            return -1;
+        if (targs[k] == RS_TY_STRUCT && tsids[k] >= 0 &&
+            (size_t)tsids[k] < ctx->mod->struct_count &&
+            ctx->mod->structs[tsids[k]].type_param_count > 0 &&
+            !ctx->mod->structs[tsids[k]].is_instance)
+            return -1;
+    }
     return rs_intern_generic_enum_n(ctx->mod, teid, targs, tsids,
-
-
-
                                     ted->type_param_count, span);
-
-
-
 }
 
-
-
-
-
-
+static bool mono_type_is_bare_template(const RsModule *mod, RsTypeKind ty, int sid) {
+    if (!mod || sid < 0) return false;
+    if (ty == RS_TY_STRUCT && (size_t)sid < mod->struct_count) {
+        const RsStructDef *sd = &mod->structs[sid];
+        return sd->type_param_count > 0 && !sd->is_instance;
+    }
+    if (ty == RS_TY_ENUM && (size_t)sid < mod->enum_count) {
+        const RsEnumDef *ed = &mod->enums[sid];
+        return ed->type_param_count > 0 && !ed->is_instance;
+    }
+    return false;
+}
 
 static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out_sid) {
 
@@ -3217,6 +3140,14 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
     case RS_EXPR_STR:
+
+
+
+        if (out_sid) *out_sid = rs_intern_str_slice(ctx->mod, false);
+
+
+
+        return RS_TY_SLICE;
 
 
 
@@ -4396,11 +4327,13 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
 
-            int sl = rs_intern_slice(ctx->mod, ety, esid,
-
-
-
-                                     e->u.borrow.is_mut);
+            bool is_str9 = ity == RS_TY_SLICE && isid >= 0 &&
+                           (size_t)isid < ctx->mod->slice_count &&
+                           ctx->mod->slices[isid].is_str;
+            int sl = is_str9
+                         ? rs_intern_str_slice(ctx->mod, e->u.borrow.is_mut)
+                         : rs_intern_slice(ctx->mod, ety, esid,
+                                           e->u.borrow.is_mut);
 
 
 
@@ -4516,7 +4449,11 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
 
-            int sl = rs_intern_slice(ctx->mod, ety, esid, is_mut);
+            bool is_str9 = bty == RS_TY_SLICE && bsid >= 0 &&
+                           (size_t)bsid < ctx->mod->slice_count &&
+                           ctx->mod->slices[bsid].is_str;
+            int sl = is_str9 ? rs_intern_str_slice(ctx->mod, is_mut)
+                             : rs_intern_slice(ctx->mod, ety, esid, is_mut);
 
 
 
@@ -5043,17 +4980,35 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
             ((RS_STR_EQ(mn, ml, "take")) ||
 
-
-
              (RS_STR_EQ(mn, ml, "clone")) ||
-
-
 
              (RS_STR_EQ(mn, ml, "as_ref")) ||
 
+             (RS_STR_EQ(mn, ml, "as_mut")) ||
 
+             (RS_STR_EQ(mn, ml, "or_else")) ||
 
-             (RS_STR_EQ(mn, ml, "as_mut")))) {
+             (RS_STR_EQ(mn, ml, "or")) ||
+
+             (RS_STR_EQ(mn, ml, "or_default")) ||
+
+             (RS_STR_EQ(mn, ml, "and")) ||
+
+             (RS_STR_EQ(mn, ml, "and_then")) ||
+
+             (RS_STR_EQ(mn, ml, "filter")) ||
+
+             (RS_STR_EQ(mn, ml, "inspect")) ||
+
+             (RS_STR_EQ(mn, ml, "map")) ||
+
+             (RS_STR_EQ(mn, ml, "map_or")) ||
+
+             (RS_STR_EQ(mn, ml, "map_or_else")) ||
+
+             (RS_STR_EQ(mn, ml, "iter")) ||
+
+             (RS_STR_EQ(mn, ml, "into_iter")))) {
 
 
 
@@ -5401,6 +5356,18 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
 
+        if (e->u.method_call.args.count == 0) {
+            if (RS_STR_EQ(mn, ml, "chars")) {
+                int csid = rs_intern_chars_iter(ctx->mod);
+                if (out_sid) *out_sid = csid;
+                return RS_TY_STRUCT;
+            }
+            if (RS_STR_EQ(mn, ml, "lines")) {
+                int lsid = rs_intern_split_pat_iter(ctx->mod);
+                if (out_sid) *out_sid = lsid;
+                return RS_TY_STRUCT;
+            }
+        }
         if ((rty == RS_TY_STRUCT || rty == RS_TY_ENUM) && rsid >= 0 &&
 
 
@@ -6457,6 +6424,8 @@ static bool mono_infer_nested_param(RsModule *mod, const RsMonoCtx *ctx,
 
 
             esid = a->u.array_lit.elems.items[0]->struct_id;
+            if (rs_type_is_unresolved(ety) && ctx)
+                ety = infer_arg_type(ctx, a->u.array_lit.elems.items[0], &esid);
 
 
 
@@ -6573,9 +6542,6 @@ static bool mono_infer_nested_param(RsModule *mod, const RsMonoCtx *ctx,
 
 
         if (!rs_type_is_unresolved(ety)) {
-
-
-
             int pi = -1;
 
 
@@ -8822,19 +8788,10 @@ static void rename_closure_block(RsBlock *blk, const char *oldn, size_t oldl,
 
 
 
-static void specialize_host_closures(RsModule *mod, RsFn *inst,
-
-
-
+static void specialize_host_closures_impl(RsModule *mod, RsFn *inst,
                                      const RsTypeKind *tp_types,
-
-
-
                                      const int *tp_sids, size_t tp_count,
-
-
-
-                                     RsSpan span) {
+                                     RsSpan span, bool inherited) {
 
 
 
@@ -9019,14 +8976,10 @@ static void specialize_host_closures(RsModule *mod, RsFn *inst,
 
 
 
-            if (orig.from_generic_template &&
-
-
-
-                (rs_type_is_unresolved(cp->type) ||
-
-
-
+            size_t cf_arity = cf.param_count >= cf.closure_cap_count
+                                  ? cf.param_count - cf.closure_cap_count : 0;
+            if (pi >= cf_arity && (orig.from_generic_template || inherited) &&
+                (inherited || rs_type_is_unresolved(cp->type) ||
                  cp->type == RS_TY_UNKNOWN)) {
 
 
@@ -9083,6 +9036,8 @@ static void specialize_host_closures(RsModule *mod, RsFn *inst,
 
 
 
+        specialize_host_closures_impl(mod, &cf, tp_types, tp_sids, tp_count,
+                                      span, true);
         if (mod->fn_count == mod->fn_cap) {
 
 
@@ -9118,6 +9073,14 @@ static void specialize_host_closures(RsModule *mod, RsFn *inst,
 
 
 
+
+static void specialize_host_closures(RsModule *mod, RsFn *inst,
+                                     const RsTypeKind *tp_types,
+                                     const int *tp_sids, size_t tp_count,
+                                     RsSpan span) {
+    specialize_host_closures_impl(mod, inst, tp_types, tp_sids, tp_count,
+                                  span, false);
+}
 
 static void mono_infer_enclosing_struct_args(const RsModule *mod,
 
@@ -9763,6 +9726,26 @@ static void rewrite_generic_trait_consts_expr(RsModule *mod, RsExpr *e,
 
 
 
+                if (found < 0 && plen > 0) {
+                    for (size_t ci = 0; ci < mod->const_count; ci++) {
+                        const RsConstDef *tcd = &mod->consts[ci];
+                        if (!tcd->value || tcd->name_len != plen + 2 + mlen) continue;
+                        if (memcmp(tcd->name, rest, plen) != 0 ||
+                            tcd->name[plen] != '_' || tcd->name[plen + 1] != '_' ||
+                            memcmp(tcd->name + plen + 2, mem, mlen) != 0)
+                            continue;
+                        RsSpan orig_span = e->span;
+                        RsExpr *cloned = rs_clone_expr(&mod->arena, tcd->value);
+                        if (!cloned) break;
+                        subst_expr_types(mod, cloned, tp_types, tp_sids, argc,
+                                         orig_span);
+                        rewrite_generic_trait_consts_expr(mod, cloned, tpl,
+                                                          tp_types, tp_sids, argc);
+                        *e = *cloned;
+                        e->span = orig_span;
+                        return;
+                    }
+                }
                 if (found >= 0) {
 
 
@@ -10212,6 +10195,8 @@ void rs_solve_bound_params(RsModule *mod, const RsTypeParam *tps,
             for (size_t ii9 = 0; ii9 < mod->trait_impl_count; ii9++) {
                 const RsTraitImpl *impl9 = &mod->trait_impls[ii9];
                 if (!rs_slice_eq(impl9->trait_name, impl9->trait_len, btp9->trait_bound, btp9->trait_bound_len)) continue;
+                if (btp9->bound_arg_count > 0 && impl9->trait_arg_count == 0)
+                    continue;
                 bool args_ok9 = true;
                 for (size_t ak9 = 0; ak9 < btp9->bound_arg_count; ak9++) {
                     RsTypeKind want9 = btp9->bound_arg_types[ak9];
@@ -10343,6 +10328,8 @@ void rs_solve_bound_params(RsModule *mod, const RsTypeParam *tps,
                 const RsTraitImpl *impl9 = &mod->trait_impls[ii9];
                 if (!rs_slice_eq(impl9->trait_name, impl9->trait_len, btp9->trait_bound, btp9->trait_bound_len))
                     continue;
+                if (btp9->bound_arg_count > 0 && impl9->trait_arg_count == 0)
+                    continue;
                 const char *tn9 = impl9->type_name;
                 size_t tl9 = impl9->type_len;
                 if (RS_STR_PREFIX_GT(tn9, tl9, "__cf_ref")) {
@@ -10404,6 +10391,8 @@ void rs_solve_bound_params(RsModule *mod, const RsTypeParam *tps,
             for (size_t ii9 = 0; ii9 < mod->trait_impl_count; ii9++) {
                 const RsTraitImpl *impl9 = &mod->trait_impls[ii9];
                 if (!rs_slice_eq(impl9->trait_name, impl9->trait_len, btp9->trait_bound, btp9->trait_bound_len))
+                    continue;
+                if (btp9->bound_arg_count > 0 && impl9->trait_arg_count == 0)
                     continue;
                 bool args_ok9 = true;
                 for (size_t ak9 = 0; ak9 < btp9->bound_arg_count; ak9++) {
@@ -10512,6 +10501,46 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
     const RsFn *tpl = &mod->fns[tpl_idx];
+    {
+        /* Record specialization provenance for virtual diagnostics. */
+        char pbuf[512];
+        size_t pn = (size_t)snprintf(pbuf, sizeof(pbuf), "%.*s",
+                                     (int)tpl->name_len, tpl->name);
+        for (size_t pz = 0; pz < tpl->type_param_count && pn < sizeof(pbuf) - 8;
+             pz++) {
+            char tb[96];
+            if (pz < 8 && tp_types) {
+                if (tp_types[pz] == RS_TY_STRUCT && tp_sids[pz] >= 0 &&
+                    (size_t)tp_sids[pz] < mod->struct_count)
+                    snprintf(tb, sizeof(tb), "%.*s",
+                             (int)mod->structs[tp_sids[pz]].name_len,
+                             mod->structs[tp_sids[pz]].name);
+                else if (tp_types[pz] == RS_TY_ENUM && tp_sids[pz] >= 0 &&
+                         (size_t)tp_sids[pz] < mod->enum_count)
+                    snprintf(tb, sizeof(tb), "%.*s",
+                             (int)mod->enums[tp_sids[pz]].name_len,
+                             mod->enums[tp_sids[pz]].name);
+                else
+                    snprintf(tb, sizeof(tb), "%s",
+                             rs_type_name(tp_types[pz]));
+            } else {
+                snprintf(tb, sizeof(tb), "?");
+            }
+            pn += (size_t)snprintf(pbuf + pn, sizeof(pbuf) - pn, "%s%.*s",
+                                   pz ? ", " : "<", (int)strlen(tb), tb);
+        }
+        if (tpl->type_param_count > 0 && pn < sizeof(pbuf) - 2)
+            pn += (size_t)snprintf(pbuf + pn, sizeof(pbuf) - pn, ">");
+        if (s_virtual_mode) {
+            if (s_mono_cur_fn && s_mono_cur_fn_len) {
+                size_t pn2 = strlen(pbuf);
+                snprintf(pbuf + pn2, sizeof(pbuf) - pn2, " <- %.*s",
+                         (int)(s_mono_cur_fn_len < 120 ? s_mono_cur_fn_len : 120),
+                         s_mono_cur_fn);
+            }
+            cf_diag_provenance_push("instantiate", pbuf);
+        }
+    }
 
     if (getenv("CF_TRACE_TYPE") && (memmem(tpl->name, tpl->name_len, "Tree", 4) ||
                                     memmem(tpl->name, tpl->name_len, "render", 6))) {
@@ -11046,7 +11075,11 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
-    if (existing >= 0) return mod->fns[existing].name;
+    if (existing >= 0) {
+        if (s_virtual_mode) mod->fns[existing].virtual_reachable = true;
+        if (s_virtual_mode) cf_diag_provenance_pop();
+        return mod->fns[existing].name;
+    }
 
 
 
@@ -11075,6 +11108,7 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
     inst.mono_instantiated = true;
+    inst.virtual_reachable = s_virtual_mode;
 
 
 
@@ -14546,6 +14580,11 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                                                      ? arg0->u.borrow.expr : arg0;
 
+                            const RsExpr *arg_tp = arg0;
+                            if (arg0 && arg0->kind == RS_EXPR_BORROW &&
+                                tpl->params[i].is_ref)
+                                arg_tp = arg0->u.borrow.expr;
+
 
 
                             if (arr0 && (arr0->kind == RS_EXPR_ARRAY_LIT ||
@@ -14616,7 +14655,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                                tp_types[k] = infer_arg_type(ctx, arg0, &tp_sids[k]);
+                                tp_types[k] = infer_arg_type(ctx, arg_tp, &tp_sids[k]);
 
 
 
@@ -15926,6 +15965,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
             if (pidx < 0) {
 
                 int fb0 = -1;
+                int fb_count = 0;
+                bool fb_exact = false;
 
 
                 for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
@@ -15986,6 +16027,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     }
 
                     if (fb0 < 0) fb0 = (int)fi;
+                    fb_count++;
 
                     if (e->u.path.args.count > 0 && cf->param_count > 0) {
 
@@ -16010,6 +16052,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                         if (aty9 == cf->params[0].type && asid9 == cf->params[0].struct_id) {
 
                             fb0 = (int)fi;
+                            fb_exact = true;
 
                             break;
 
@@ -16019,7 +16062,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                 }
 
-                pidx = fb0;
+                pidx = (fb_exact || fb_count <= 1) ? fb0 : -1;
 
             }
 
@@ -16203,7 +16246,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                                                ptpl->type_param_count, NULL);
+                                                ptpl->type_param_count,
+                                                e->u.path.args.items[i]);
 
 
 
@@ -16964,17 +17008,11 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    if (i + 1 < 16 &&
-                        (arg->kind == RS_EXPR_VAR ||
-                         (arg->kind == RS_EXPR_CALL &&
-                          RS_STR_PREFIX(arg->u.call.name, arg->u.call.name_len, "_rs_closure_")))) {
+                    if (i + 1 < 16 && arg->kind == RS_EXPR_VAR) {
 
 
 
-                        int tidx = arg->kind == RS_EXPR_VAR
-                            ? mono_resolve_fn_arg(ctx, arg)
-                            : find_fn_idx(ctx->mod, arg->u.call.name,
-                                          arg->u.call.name_len);
+                        int tidx = mono_resolve_fn_arg(ctx, arg);
 
 
 
@@ -17407,6 +17445,15 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
+                bool mono_tp_ok = true;
+                for (size_t k = 0; k < tpl->type_param_count; k++) {
+                    if (rs_type_is_unresolved(tp_types[k]) ||
+                        mono_type_is_bare_template(ctx->mod, tp_types[k], tp_sids[k])) {
+                        mono_tp_ok = false;
+                        break;
+                    }
+                }
+                if (mono_tp_ok) {
                 char suffix[384];
 
 
@@ -18052,6 +18099,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                 }
+                }
 
 
 
@@ -18592,6 +18640,14 @@ void rs_mono_functions_from(RsModule *mod, size_t start) {
 
 
 
+        if (s_virtual_mode) {
+            char vfn[220];
+            snprintf(vfn, sizeof(vfn), "%.*s",
+                     (int)(mod->fns[i].name_len < 200
+                               ? mod->fns[i].name_len : 200),
+                     mod->fns[i].name);
+            cf_diag_provenance_push("mono_fn", vfn);
+        }
         RsBlock body = mod->fns[i].body;
 
 
@@ -18600,6 +18656,7 @@ void rs_mono_functions_from(RsModule *mod, size_t start) {
 
 
 
+        if (s_virtual_mode) cf_diag_provenance_pop();
         s_mono_cur_fn = NULL;
 
 
@@ -18620,7 +18677,889 @@ void rs_mono_functions_from(RsModule *mod, size_t start) {
 
 
 
+
+/* ---- Virtual probe-scoped specialization (--virtual-check/--probe) ---- */
+
+bool rs_virtual_active(void) {
+    return s_virtual_mode;
+}
+
+void rs_virtual_deactivate(void) {
+    s_virtual_mode = false;
+}
+
+void rs_virtual_provenance_reset(void) {
+    /* Defined in diag.c; helper keeps frontend code free of diag includes. */
+    extern void cf_diag_provenance_reset(void);
+    cf_diag_provenance_reset();
+}
+
+typedef struct {
+    RsModule *mod;
+    const char *p;
+    const char *end;
+    int line;
+    int col;
+} VTypeParser;
+
+static void vtp_ws(VTypeParser *v) {
+    while (v->p < v->end && (*v->p == ' ' || *v->p == '\t' || *v->p == '\n' ||
+                             *v->p == '\r'))
+        v->p++;
+}
+
+static bool vtp_consume(VTypeParser *v, const char *lit) {
+    vtp_ws(v);
+    size_t n = strlen(lit);
+    if ((size_t)(v->end - v->p) >= n && memcmp(v->p, lit, n) == 0) {
+        v->p += n;
+        return true;
+    }
+    return false;
+}
+
+static bool vtp_parse_type(VTypeParser *v, RsTypeKind *out, int *out_sid,
+                           RsTypeKind *out_elem, int *out_esid,
+                           size_t *out_alen);
+
+static bool virtual_decl_name_matches(const char *full, size_t flen,
+                                      const char *name, size_t nlen) {
+    if (!full || !name) return false;
+    if (rs_slice_eq(full, flen, name, nlen)) return true;
+    /* Module-mangled declaration: `_rs_m<digits>__<name>`, with no generic
+     * instance suffix. */
+    if (flen > nlen + 5 && memcmp(full, "_rs_m", 5) == 0) {
+        size_t p = 5;
+        while (p < flen && full[p] >= '0' && full[p] <= '9') p++;
+        if (p > 5 && p + 2 + nlen == flen && full[p] == '_' &&
+            full[p + 1] == '_' &&
+            memcmp(full + p + 2, name, nlen) == 0)
+            return true;
+    }
+    return false;
+}
+
+static int virtual_find_named_type(const RsModule *mod, const char *name,
+                                   size_t nlen, bool want_enum) {
+    if (!want_enum) {
+        int sid = rs_find_struct(mod, name, nlen);
+        if (sid >= 0) return sid;
+        for (size_t i = 0; i < mod->struct_count; i++) {
+            const char *sn = mod->structs[i].name;
+            if (virtual_decl_name_matches(sn, mod->structs[i].name_len, name,
+                                          nlen))
+                return (int)i;
+        }
+        return -1;
+    }
+    int eid = rs_find_enum(mod, name, nlen);
+    if (eid >= 0) return eid;
+    for (size_t i = 0; i < mod->enum_count; i++) {
+        const char *en = mod->enums[i].name;
+        if (virtual_decl_name_matches(en, mod->enums[i].name_len, name, nlen))
+            return (int)i;
+    }
+    return -1;
+}
+
+static bool vtp_parse_ident(VTypeParser *v, const char **start, size_t *len) {
+    vtp_ws(v);
+    const char *p = v->p;
+    while (p < v->end &&
+           ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+            (*p >= '0' && *p <= '9') || *p == '_'))
+        p++;
+    if (p == v->p) return false;
+    *start = v->p;
+    *len = (size_t)(p - v->p);
+    v->p = p;
+    return true;
+}
+
+static bool vtp_parse_type_args(VTypeParser *v, RsTypeKind *args, int *sids,
+                                RsTypeKind *elems, int *esids, size_t *lens,
+                                size_t *out_count) {
+    vtp_ws(v);
+    if (v->p >= v->end || *v->p != '<') return false;
+    v->p++;
+    size_t count = 0;
+    for (;;) {
+        if (count >= 8) return false;
+        RsTypeKind et = RS_TY_INFER;
+        int esid = -1;
+        if (!vtp_parse_type(v, &args[count], &sids[count], &et, &esid,
+                            &lens[count]))
+            return false;
+        elems[count] = et;
+        esids[count] = esid;
+        count++;
+        vtp_ws(v);
+        if (v->p < v->end && *v->p == ',') { v->p++; continue; }
+        if (v->p < v->end && *v->p == '>') { v->p++; break; }
+        return false;
+    }
+    *out_count = count;
+    return true;
+}
+
+static bool vtp_parse_type(VTypeParser *v, RsTypeKind *out, int *out_sid,
+                           RsTypeKind *out_elem, int *out_esid,
+                           size_t *out_alen) {
+    RsModule *mod = v->mod;
+    if (out_elem) *out_elem = RS_TY_INFER;
+    if (out_esid) *out_esid = -1;
+    if (out_alen) *out_alen = 0;
+    vtp_ws(v);
+    if (v->p >= v->end) return false;
+    if (*v->p == '&') {
+        v->p++;
+        vtp_ws(v);
+        /* Skip optional explicit lifetime (`&'a T`). */
+        if (v->p < v->end && *v->p == '\'') {
+            v->p++;
+            while (v->p < v->end &&
+                   ((*v->p >= 'a' && *v->p <= 'z') ||
+                    (*v->p >= 'A' && *v->p <= 'Z') ||
+                    (*v->p >= '0' && *v->p <= '9') || *v->p == '_'))
+                v->p++;
+            vtp_ws(v);
+        }
+        bool is_mut = false;
+        if (vtp_consume(v, "mut")) is_mut = true;
+        RsTypeKind ety = RS_TY_INFER;
+        int esid = -1;
+        if (!vtp_parse_type(v, &ety, &esid, NULL, NULL, NULL)) return false;
+        int pid = rs_intern_ptr(mod, ety, esid, is_mut);
+        *out = RS_TY_PTR;
+        *out_sid = pid;
+        return true;
+    }
+    if (*v->p == '[') {
+        v->p++;
+        RsTypeKind ety = RS_TY_INFER;
+        int esid = -1;
+        if (!vtp_parse_type(v, &ety, &esid, NULL, NULL, NULL)) return false;
+        vtp_ws(v);
+        if (v->p < v->end && *v->p == ']') {
+            v->p++;
+            int sl = rs_intern_slice(mod, ety, esid, false);
+            *out = RS_TY_SLICE;
+            *out_sid = sl;
+            return true;
+        }
+        return false;
+    }
+    if (*v->p == '(') {
+        v->p++;
+        RsTypeKind tys[8];
+        int sids[8];
+        size_t count = 0;
+        vtp_ws(v);
+        if (v->p < v->end && *v->p == ')') {
+            v->p++;
+            *out = RS_TY_VOID;
+            *out_sid = -1;
+            return true;
+        }
+        for (;;) {
+            if (count >= 8) return false;
+            RsTypeKind et = RS_TY_INFER;
+            int es = -1;
+            if (!vtp_parse_type(v, &tys[count], &sids[count], &et, &es, NULL))
+                return false;
+            count++;
+            vtp_ws(v);
+            if (v->p < v->end && *v->p == ',') { v->p++; continue; }
+            if (v->p < v->end && *v->p == ')') { v->p++; break; }
+            return false;
+        }
+        *out = RS_TY_TUPLE;
+        *out_sid = rs_intern_tuple(mod, tys, sids, count);
+        return true;
+    }
+    const char *name = NULL;
+    size_t nlen = 0;
+    if (!vtp_parse_ident(v, &name, &nlen)) return false;
+    /* Qualified path: keep the final segment. */
+    while (v->p + 1 < v->end && v->p[0] == ':' && v->p[1] == ':') {
+        v->p += 2;
+        const char *seg = NULL;
+        size_t sl = 0;
+        if (!vtp_parse_ident(v, &seg, &sl)) break;
+        name = seg;
+        nlen = sl;
+    }
+    vtp_ws(v);
+    /* Generic arguments for a named type. */
+    RsTypeKind gargs[8];
+    int gsids[8];
+    RsTypeKind gelems[8];
+    int gesids[8];
+    size_t glens[8];
+    size_t gcount = 0;
+    bool has_generic = (v->p < v->end && *v->p == '<');
+    if (has_generic) {
+        if (!vtp_parse_type_args(v, gargs, gsids, gelems, gesids, glens,
+                                 &gcount))
+            return false;
+    }
+    if (rs_slice_eq(name, nlen, "str", 3) ||
+        rs_slice_eq(name, nlen, "Path", 4) ||
+        rs_slice_eq(name, nlen, "OsStr", 5)) {
+        *out = RS_TY_SLICE;
+        *out_sid = rs_intern_str_slice(mod, false);
+        return true;
+    }
+    RsTypeKind prim = rs_parse_type_name(name, nlen);
+    if (prim != RS_TY_INFER) {
+        *out = prim;
+        *out_sid = -1;
+        return true;
+    }
+    int sid = virtual_find_named_type(mod, name, nlen, false);
+    if (sid >= 0) {
+        const RsStructDef *sd = &mod->structs[sid];
+        if (has_generic) {
+            RsSpan sp = {v->line, v->col};
+            int inst = rs_intern_generic_struct_n_arr(
+                mod, sid, gargs, gsids, gelems, gesids, glens, NULL,
+                gcount, sp);
+            if (inst < 0) return false;
+            sid = inst;
+        }
+        *out = RS_TY_STRUCT;
+        *out_sid = sid;
+        return true;
+    }
+    int eid = virtual_find_named_type(mod, name, nlen, true);
+    if (eid >= 0) {
+        const RsEnumDef *ed = &mod->enums[eid];
+        if (has_generic) {
+            RsSpan sp = {v->line, v->col};
+            int inst = rs_intern_generic_enum_n(mod, eid, gargs, gsids,
+                                                gcount, sp);
+            if (inst < 0) return false;
+            eid = inst;
+        }
+        *out = RS_TY_ENUM;
+        *out_sid = eid;
+        return true;
+    }
+    return false;
+}
+
+static bool virtual_fn_name_matches(const RsFn *fn, const char *name,
+                                    size_t nlen) {
+    if (!fn || !fn->name || !name) return false;
+    if (rs_slice_eq(fn->name, fn->name_len, name, nlen)) return true;
+    if (fn->name_len > nlen + 2 &&
+        memcmp(fn->name + fn->name_len - nlen, name, nlen) == 0 &&
+        fn->name[fn->name_len - nlen - 1] == '_' &&
+        fn->name[fn->name_len - nlen - 2] == '_')
+        return true;
+    return false;
+}
+
+static void virtual_mark_root(RsModule *mod, int idx, const char *spec) {
+    if (idx < 0 || (size_t)idx >= mod->fn_count) return;
+    RsFn *fn = &mod->fns[idx];
+    fn->virtual_root = true;
+    fn->virtual_reachable = true;
+    fprintf(stderr, "cfabric: virtual probe '%s' -> %.*s\n", spec,
+            (int)fn->name_len, fn->name);
+}
+
+/* Resolve one probe and mark its root function/instance reachable. Returns
+ * true on success; emits a fatal diagnostic when the probe cannot be
+ * resolved. */
+static bool virtual_resolve_probe(RsModule *mod, const char *spec) {
+    if (!mod || !spec || !*spec) return false;
+    const char *raw = spec;
+    bool method_kind = false;
+    bool explicit_method = false;
+    bool explicit_fn = false;
+    if (!strncmp(raw, "method:", 7)) { method_kind = true; explicit_method = true; raw += 7; }
+    else if (!strncmp(raw, "fn:", 3)) { explicit_fn = true; raw += 3; }
+    else if (!strncmp(raw, "type:", 5)) { raw += 5; }
+    char buf[768];
+    size_t blen = strlen(raw);
+    if (blen >= sizeof(buf)) blen = sizeof(buf) - 1;
+    memcpy(buf, raw, blen);
+    buf[blen] = '\0';
+    /* Strip whitespace around spec. */
+    char *s = buf;
+    while (*s == ' ' || *s == '\t') s++;
+    size_t slen = strlen(s);
+    while (slen > 0 && (s[slen - 1] == ' ' || s[slen - 1] == '\t'))
+        s[--slen] = '\0';
+    if (!slen) return false;
+
+    /* Split trailing turbofish/type args from the final component.  Both
+     * `fn::<T>` and `Type<T>::method::<U>` use `::<...>`; `Type<T>::method`
+     * and `method<T>` carry arguments without the turbofish. */
+    size_t base_len = slen;
+    size_t tf_start = (size_t)-1;
+    {
+        int depth = 0;
+        for (size_t i = 0; i + 2 < slen; i++) {
+            char c = s[i];
+            if (c == '<') depth++;
+            else if (c == '>') { if (depth > 0) depth--; }
+            else if (depth == 0 && c == ':' && s[i + 1] == ':' &&
+                     s[i + 2] == '<') {
+                tf_start = i;
+                break;
+            }
+        }
+    }
+    char arg_buf[512];
+    arg_buf[0] = '\0';
+    if (tf_start != (size_t)-1) {
+        size_t alen = slen - (tf_start + 2);
+        if (alen >= sizeof(arg_buf)) alen = sizeof(arg_buf) - 1;
+        memcpy(arg_buf, s + tf_start + 2, alen);
+        arg_buf[alen] = '\0';
+        base_len = tf_start;
+    }
+    /* Find the last top-level `::` separator in the base path. */
+    size_t sep = (size_t)-1;
+    {
+        int depth = 0;
+        for (size_t i = 0; i < base_len; i++) {
+            char c = s[i];
+            if (c == '<') depth++;
+            else if (c == '>') { if (depth > 0) depth--; }
+            else if (depth == 0 && c == ':' && i + 1 < base_len &&
+                     s[i + 1] == ':') {
+                sep = i;
+                i++;
+            }
+        }
+    }
+    char final_buf[256];
+    char type_buf[512];
+    type_buf[0] = '\0';
+    const char *final = s;
+    size_t flen = base_len;
+    if (sep != (size_t)-1) {
+        size_t tlen = sep < sizeof(type_buf) - 1 ? sep : sizeof(type_buf) - 1;
+        memcpy(type_buf, s, tlen);
+        type_buf[tlen] = '\0';
+        final = s + sep + 2;
+        flen = base_len - sep - 2;
+    }
+    if (!arg_buf[0]) {
+        /* Generic args written on the final name without turbofish. */
+        size_t open = (size_t)-1;
+        int d = 0;
+        for (size_t i = 0; i < flen; i++) {
+            if (final[i] == '<') { if (d == 0) open = i; d++; }
+            else if (final[i] == '>') { if (d > 0) d--; }
+        }
+        if (open != (size_t)-1 && d == 0 && flen > open + 1 &&
+            final[flen - 1] == '>') {
+            size_t alen = flen - open;
+            if (alen >= sizeof(arg_buf)) alen = sizeof(arg_buf) - 1;
+            memcpy(arg_buf, final + open, alen);
+            arg_buf[alen] = '\0';
+            flen = open;
+        }
+    }
+    if (flen >= sizeof(final_buf)) flen = sizeof(final_buf) - 1;
+    memcpy(final_buf, final, flen);
+    final_buf[flen] = '\0';
+
+    /* Determine whether this is a method probe: explicit method: prefix or
+     * a Type::method split. */
+    if (type_buf[0]) method_kind = true;
+
+    const char *qualifier = NULL;
+    RsSpan sp = {1, 1};
+    if (method_kind) {
+        if (!type_buf[0]) {
+            cf_micro_diag_error_at(1, 1,
+                "virtual probe '%s': method probes require Type::method", spec);
+        }
+        VTypeParser vp = {mod, type_buf, type_buf + strlen(type_buf), 1, 1};
+        RsTypeKind tty = RS_TY_INFER;
+        int tsid = -1;
+        bool type_ok = vtp_parse_type(&vp, &tty, &tsid, NULL, NULL, NULL);
+        if (!type_ok) {
+            if (explicit_method)
+                cf_micro_diag_error_at(1, 1,
+                    "virtual probe '%s': cannot parse receiver type '%s'",
+                    spec, type_buf);
+            /* Not a type: treat `crate::path::name` as a qualified
+             * free-function probe. */
+            method_kind = false;
+            qualifier = type_buf;
+            goto free_fn_probe;
+        }
+        char *target_name_buf = NULL;
+        const char *target_name = NULL;
+        size_t target_len = 0;
+        if (tty == RS_TY_STRUCT && tsid >= 0 &&
+            (size_t)tsid < mod->struct_count) {
+            target_name = mod->structs[tsid].name;
+            target_len = mod->structs[tsid].name_len;
+        } else if (tty == RS_TY_ENUM && tsid >= 0 &&
+                   (size_t)tsid < mod->enum_count) {
+            target_name = mod->enums[tsid].name;
+            target_len = mod->enums[tsid].name_len;
+        } else if (tty == RS_TY_SLICE && tsid >= 0 &&
+                   (size_t)tsid < mod->slice_count &&
+                   mod->slices[tsid].is_str) {
+            target_name = "str";
+            target_len = 3;
+        } else if (tty == RS_TY_PTR && tsid >= 0 &&
+                   (size_t)tsid < mod->ptr_count) {
+            /* Match parser registration for `impl Trait for &Base`:
+             * __cf_ref<depth>_<base>. */
+            unsigned pdepth = 0;
+            RsTypeKind pkind = tty;
+            int psid = tsid;
+            const char *base = NULL;
+            size_t base_len = 0;
+            while (pkind == RS_TY_PTR && psid >= 0 &&
+                   (size_t)psid < mod->ptr_count && pdepth < 16) {
+                const RsPtrDef *pd = &mod->ptrs[psid];
+                if (pd->is_fn) break;
+                pdepth++;
+                pkind = pd->elem_type;
+                psid = pd->elem_struct_id;
+            }
+            if (pkind == RS_TY_STRUCT && psid >= 0 &&
+                (size_t)psid < mod->struct_count) {
+                base = mod->structs[psid].name;
+                base_len = mod->structs[psid].name_len;
+            } else if (pkind == RS_TY_ENUM && psid >= 0 &&
+                       (size_t)psid < mod->enum_count) {
+                base = mod->enums[psid].name;
+                base_len = mod->enums[psid].name_len;
+            } else if (pkind == RS_TY_SLICE && psid >= 0 &&
+                       (size_t)psid < mod->slice_count &&
+                       mod->slices[psid].is_str) {
+                base = "str";
+                base_len = 3;
+            } else if (pkind >= RS_TY_BOOL && pkind <= RS_TY_F64) {
+                base = rs_type_name(pkind);
+                base_len = strlen(base);
+            }
+            if (base && pdepth > 0) {
+                size_t sl = 0;
+                target_name_buf = rs_synth_ref_name(&mod->arena, pdepth,
+                                                    base, base_len, &sl);
+                target_name = target_name_buf;
+                target_len = sl;
+            }
+        }
+        if (!target_name) {
+            target_name = rs_type_name(tty);
+            target_len = strlen(target_name);
+        }
+        /* Parse optional method type args. */
+        RsTypeKind margs[8];
+        int msids[8];
+        RsTypeKind melems[8];
+        int mesids[8];
+        size_t mlens[8];
+        size_t mcount = 0;
+        if (arg_buf[0]) {
+            VTypeParser av = {mod, arg_buf, arg_buf + strlen(arg_buf), 1, 1};
+            if (!vtp_parse_type_args(&av, margs, msids, melems, mesids, mlens,
+                                     &mcount))
+                cf_micro_diag_error_at(1, 1,
+                    "virtual probe '%s': cannot parse method type args '%s'",
+                    spec, arg_buf);
+        }
+        int found = -1;
+        /* Prefer the exact receiver-qualified method name when it exists;
+         * this avoids suffix matches against methods on nested generic
+         * wrappers whose mangled name merely ends with the same method. */
+        {
+            size_t exact_len = target_len + 2 + flen;
+            if (exact_len + 1 < sizeof(buf)) {
+                char exact[768];
+                memcpy(exact, target_name, target_len);
+                exact[target_len] = '_';
+                exact[target_len + 1] = '_';
+                memcpy(exact + target_len + 2, final_buf, flen);
+                exact[exact_len] = '\0';
+                int eidx = rs_find_fn_index_ex(mod, exact, exact_len, true, true);
+                if (eidx >= 0) found = eidx;
+            }
+        }
+        for (size_t i = 0; i < mod->fn_count && found < 0; i++) {
+            RsFn *fn = &mod->fns[i];
+            if (!virtual_fn_name_matches(fn, final_buf, flen)) continue;
+            bool impl_ok = false;
+            if (fn->impl_type_name && fn->impl_type_len) {
+                if (rs_slice_eq(fn->impl_type_name, fn->impl_type_len,
+                                target_name, target_len))
+                    impl_ok = true;
+                else if (fn->impl_type_name[0] == '_') {
+                    /* Mangled module prefix: match trailing type segment. */
+                    const char *in = fn->impl_type_name;
+                    size_t il = fn->impl_type_len;
+                    for (size_t k = 0; k + 2 < il; k++)
+                        if (in[k] == '_' && in[k + 1] == '_') {
+                            if (rs_slice_eq(in + k + 2, il - k - 2,
+                                            target_name, target_len))
+                                impl_ok = true;
+                        }
+                }
+            }
+            if (!impl_ok) {
+                /* Fallback: method name prefixed by receiver type. */
+                size_t nl = target_len + 2 + flen;
+                if (nl < 700) {
+                    char nb[700];
+                    memcpy(nb, target_name, target_len);
+                    nb[target_len] = '_';
+                    nb[target_len + 1] = '_';
+                    memcpy(nb + target_len + 2, final_buf, flen);
+                    if (rs_slice_eq(fn->name, fn->name_len, nb, nl))
+                        impl_ok = true;
+                }
+            }
+            if (!impl_ok) continue;
+            if (fn->type_param_count > 0) {
+                if (mcount != fn->type_param_count) {
+                    if (mcount == 0)
+                        cf_micro_diag_error_at(1, 1,
+                            "virtual probe '%s': method '%.*s' is generic; specify method type args "
+                            "(e.g. %s::<T>)",
+                            spec, (int)flen, final_buf, spec);
+                    continue;
+                }
+                size_t mlen = 0;
+                const char *mname = mono_instantiate(
+                    mod, fn->module_id, (int)i, margs, msids, melems, mesids,
+                    mlens, NULL, &mlen);
+                int midx = rs_find_fn_index_ex(mod, mname, mlen, false, true);
+                if (midx >= 0) { found = midx; break; }
+                continue;
+            }
+            found = (int)i;
+            break;
+        }
+        if (found < 0)
+            cf_micro_diag_error_at(1, 1,
+                "virtual probe '%s': method '%.*s' not found for type '%.*s'",
+                spec, (int)flen, final_buf, (int)target_len, target_name);
+        if (mod->fns[found].type_param_count > 0) {
+            RsFn *found_fn = &mod->fns[found];
+            if (mcount != found_fn->type_param_count)
+                cf_micro_diag_error_at(1, 1,
+                    "virtual probe '%s': method '%.*s' is generic; specify method type args "
+                    "(e.g. %s::<T>)",
+                    spec, (int)flen, final_buf, spec);
+            size_t mlen = 0;
+            const char *mname = mono_instantiate(
+                mod, found_fn->module_id, found, margs, msids, melems, mesids,
+                mlens, NULL, &mlen);
+            int midx = rs_find_fn_index_ex(mod, mname, mlen, false, true);
+            if (midx < 0)
+                cf_micro_diag_error_at(1, 1,
+                    "virtual probe '%s': failed to instantiate method '%.*s'",
+                    spec, (int)flen, final_buf);
+            found = midx;
+        }
+        virtual_mark_root(mod, found, spec);
+        return true;
+    }
+
+free_fn_probe:;
+    /* Free-function probe. */
+    RsTypeKind targs[8];
+    int tsids[8];
+    RsTypeKind telems[8];
+    int tesids[8];
+    size_t tlens[8];
+    size_t tcount = 0;
+    if (arg_buf[0]) {
+        VTypeParser av = {mod, arg_buf, arg_buf + strlen(arg_buf), 1, 1};
+        if (!vtp_parse_type_args(&av, targs, tsids, telems, tesids, tlens,
+                                 &tcount))
+            cf_micro_diag_error_at(1, 1,
+                "virtual probe '%s': cannot parse type args '%s'",
+                spec, arg_buf);
+    }
+    int found = -1;
+    int template_found = -1;
+    char qual_norm[256];
+    qual_norm[0] = '\0';
+    if (qualifier && *qualifier) {
+        const char *qlast = qualifier;
+        for (const char *qp = qualifier; *qp; qp++) {
+            if (qp[0] == ':' && qp[1] == ':') qlast = qp + 2;
+        }
+        size_t qi = 0;
+        for (; qlast[qi] && qi + 1 < sizeof(qual_norm); qi++)
+            qual_norm[qi] = qlast[qi] == '-' ? '_' : qlast[qi];
+        qual_norm[qi] = '\0';
+    }
+    for (int pass = 0; pass < 2 && found < 0 && template_found < 0; pass++) {
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            RsFn *fn = &mod->fns[i];
+            bool dmatch = virtual_decl_name_matches(fn->name, fn->name_len,
+                                                    final_buf, flen);
+            if (pass == 0) {
+                if (!dmatch) continue;
+            } else if (!virtual_fn_name_matches(fn, final_buf, flen)) {
+                continue;
+            }
+            if (qual_norm[0] && fn->source_path &&
+                !strstr(fn->source_path, qual_norm) &&
+                !strstr(fn->source_path, qualifier))
+                continue;
+            if (fn->type_param_count > 0) {
+                if (template_found < 0) template_found = (int)i;
+                continue;
+            }
+            if (found < 0) found = (int)i;
+            if (rs_slice_eq(fn->name, fn->name_len, final_buf, flen)) {
+                found = (int)i;
+                break;
+            }
+        }
+    }
+    if (template_found >= 0 && tcount > 0) {
+        RsFn *tpl = &mod->fns[template_found];
+        if (tcount != tpl->type_param_count)
+            cf_micro_diag_error_at(1, 1,
+                "virtual probe '%s': function '%.*s' expects %zu type arg(s), got %zu",
+                spec, (int)flen, final_buf, tpl->type_param_count, tcount);
+        size_t mlen = 0;
+        const char *mname = mono_instantiate(
+            mod, tpl->module_id, template_found, targs, tsids, telems, tesids,
+            tlens, NULL, &mlen);
+        int midx = rs_find_fn_index_ex(mod, mname, mlen, false, true);
+        if (midx >= 0) found = midx;
+    } else if (template_found >= 0 && tcount == 0 && found < 0) {
+        cf_micro_diag_error_at(1, 1,
+            "virtual probe '%s': generic function '%.*s' requires explicit type args "
+            "(e.g. %.*s::<T>)",
+            spec, (int)flen, final_buf, (int)flen, final_buf);
+    }
+    if (found < 0)
+        cf_micro_diag_error_at(1, 1,
+            "virtual probe '%s': function '%.*s' not found in crate graph",
+            spec, (int)flen, final_buf);
+    virtual_mark_root(mod, found, spec);
+    return true;
+}
+
+/* ---- Virtual mono reachability scan ---- */
+static void virtual_mark_name(RsModule *mod, const char *name, size_t len) {
+    if (!name || !len) return;
+    int idx = rs_find_fn_index_ex(mod, name, len, true, true);
+    if (idx >= 0 && (size_t)idx < mod->fn_count &&
+        !mod->fns[idx].virtual_reachable) {
+        mod->fns[idx].virtual_reachable = true;
+    }
+}
+
+static void virtual_scan_expr(RsModule *mod, const RsExpr *e);
+
+static void virtual_scan_block(RsModule *mod, const RsBlock *b) {
+    if (!b) return;
+    for (size_t i = 0; i < b->count; i++) {
+        const RsStmt *st = b->items[i];
+        if (!st) continue;
+        switch (st->kind) {
+        case RS_STMT_LET:
+            virtual_scan_expr(mod, st->u.let_s.init);
+            break;
+        case RS_STMT_ASSIGN:
+            virtual_scan_expr(mod, st->u.assign_s.target);
+            virtual_scan_expr(mod, st->u.assign_s.index);
+            virtual_scan_expr(mod, st->u.assign_s.deref_target);
+            virtual_scan_expr(mod, st->u.assign_s.value);
+            break;
+        case RS_STMT_EXPR:
+            virtual_scan_expr(mod, st->u.expr);
+            break;
+        case RS_STMT_RETURN:
+            virtual_scan_expr(mod, st->u.ret_expr);
+            break;
+        case RS_STMT_IF:
+            virtual_scan_expr(mod, st->u.if_s.cond);
+            virtual_scan_block(mod, &st->u.if_s.then_blk);
+            if (st->u.if_s.has_else)
+                virtual_scan_block(mod, &st->u.if_s.else_blk);
+            break;
+        case RS_STMT_WHILE:
+            virtual_scan_expr(mod, st->u.while_s.cond);
+            virtual_scan_block(mod, &st->u.while_s.body);
+            break;
+        case RS_STMT_FOR:
+            virtual_scan_expr(mod, st->u.for_s.start);
+            virtual_scan_expr(mod, st->u.for_s.end);
+            virtual_scan_block(mod, &st->u.for_s.body);
+            break;
+        case RS_STMT_LOOP:
+            virtual_scan_block(mod, &st->u.loop_s.body);
+            break;
+        case RS_STMT_BLOCK:
+            virtual_scan_block(mod, &st->u.block_s);
+            break;
+        default:
+            break;
+        }
+    }
+    virtual_scan_expr(mod, b->tail);
+}
+
+static void virtual_scan_list(RsModule *mod, const RsExprList *l) {
+    if (!l) return;
+    for (size_t i = 0; i < l->count; i++)
+        virtual_scan_expr(mod, l->items[i]);
+}
+
+static void virtual_scan_expr(RsModule *mod, const RsExpr *e) {
+    if (!e) return;
+    if (e->callee) {
+        ptrdiff_t idx = e->callee - mod->fns;
+        if (idx >= 0 && (size_t)idx < mod->fn_count)
+            mod->fns[idx].virtual_reachable = true;
+    }
+    switch (e->kind) {
+    case RS_EXPR_VAR:
+        virtual_mark_name(mod, e->u.var.name, e->u.var.len);
+        break;
+    case RS_EXPR_UNARY:
+        virtual_scan_expr(mod, e->u.unary.operand);
+        break;
+    case RS_EXPR_BINARY:
+        virtual_scan_expr(mod, e->u.binary.lhs);
+        virtual_scan_expr(mod, e->u.binary.rhs);
+        break;
+    case RS_EXPR_CAST:
+        virtual_scan_expr(mod, e->u.cast.expr);
+        break;
+    case RS_EXPR_CALL:
+        virtual_mark_name(mod, e->u.call.name, e->u.call.name_len);
+        virtual_scan_expr(mod, e->u.call.callee_expr);
+        virtual_scan_list(mod, &e->u.call.args);
+        break;
+    case RS_EXPR_PRINTLN:
+        virtual_scan_list(mod, &e->u.println.args);
+        break;
+    case RS_EXPR_IF:
+        virtual_scan_expr(mod, e->u.if_expr.cond);
+        virtual_scan_block(mod, &e->u.if_expr.then_blk);
+        if (e->u.if_expr.has_else)
+            virtual_scan_block(mod, &e->u.if_expr.else_blk);
+        break;
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            virtual_scan_expr(mod, e->u.struct_lit.fields[i].value);
+        break;
+    case RS_EXPR_FIELD:
+        virtual_scan_expr(mod, e->u.field.base);
+        break;
+    case RS_EXPR_ARRAY_LIT:
+        virtual_scan_list(mod, &e->u.array_lit.elems);
+        break;
+    case RS_EXPR_ARRAY_REPEAT:
+        virtual_scan_expr(mod, e->u.array_repeat.val);
+        break;
+    case RS_EXPR_VEC_LIT:
+        virtual_scan_list(mod, &e->u.vec_lit.elems);
+        virtual_scan_expr(mod, e->u.vec_lit.repeat_val);
+        virtual_scan_expr(mod, e->u.vec_lit.repeat_count);
+        break;
+    case RS_EXPR_INDEX:
+        virtual_scan_expr(mod, e->u.index.base);
+        virtual_scan_expr(mod, e->u.index.index);
+        virtual_scan_expr(mod, e->u.index.hi);
+        break;
+    case RS_EXPR_PATH:
+        virtual_scan_list(mod, &e->u.path.args);
+        for (size_t i = 0; i < e->u.path.field_count; i++)
+            virtual_scan_expr(mod, e->u.path.fields[i].value);
+        if (e->u.path.type_name)
+            virtual_mark_name(mod, e->u.path.type_name, e->u.path.type_len);
+        if (e->u.path.member)
+            virtual_mark_name(mod, e->u.path.member, e->u.path.member_len);
+        break;
+    case RS_EXPR_MATCH:
+        virtual_scan_expr(mod, e->u.match_expr.subject);
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            const RsMatchArm *arm = &e->u.match_expr.arms[i];
+            for (size_t p = 0; p < arm->pat_count; p++) {
+                virtual_scan_expr(mod, arm->pats[p].lo);
+                virtual_scan_expr(mod, arm->pats[p].hi);
+            }
+            virtual_scan_expr(mod, arm->guard);
+            virtual_scan_expr(mod, arm->body);
+        }
+        break;
+    case RS_EXPR_METHOD_CALL:
+        virtual_scan_expr(mod, e->u.method_call.receiver);
+        virtual_scan_list(mod, &e->u.method_call.args);
+        break;
+    case RS_EXPR_TUPLE_LIT:
+        virtual_scan_list(mod, &e->u.tuple_lit.elems);
+        break;
+    case RS_EXPR_TUPLE_INDEX:
+        virtual_scan_expr(mod, e->u.tuple_index.base);
+        break;
+    case RS_EXPR_BORROW:
+        virtual_scan_expr(mod, e->u.borrow.expr);
+        break;
+    case RS_EXPR_TRY:
+        virtual_scan_expr(mod, e->u.try_expr.expr);
+        break;
+    case RS_EXPR_AWAIT:
+        virtual_scan_expr(mod, e->u.await_expr.expr);
+        break;
+    case RS_EXPR_SIZEOF_VAL:
+    case RS_EXPR_ALIGN_VAL:
+        virtual_scan_expr(mod, e->u.sizeof_val.expr);
+        break;
+    case RS_EXPR_ASSERT:
+        virtual_scan_expr(mod, e->u.assert_expr.cond);
+        break;
+    case RS_EXPR_RANGE:
+        virtual_scan_expr(mod, e->u.range_expr.lo);
+        virtual_scan_expr(mod, e->u.range_expr.hi);
+        break;
+    case RS_EXPR_AT_PATTERN:
+        virtual_scan_expr(mod, e->u.at_pattern.subpat);
+        break;
+    default:
+        break;
+    }
+}
+
+static void virtual_configure_probes(RsModule *mod) {
+    s_virtual_mode = cf_driver_virtual_check();
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        mod->fns[i].virtual_root = false;
+        mod->fns[i].virtual_reachable = false;
+        mod->fns[i].virtual_processed = false;
+    }
+    if (!s_virtual_mode) return;
+    cf_diag_provenance_reset();
+    size_t count = cf_driver_probe_count();
+    if (count == 0)
+        cf_micro_diag_error_at(1, 1,
+            "--virtual-check requires at least one --probe <spec>");
+    for (size_t pi = 0; pi < count; pi++) {
+        const char *spec = cf_driver_probe_at(pi);
+        cf_diag_provenance_reset();
+        cf_diag_provenance_push("probe", spec);
+        if (!virtual_resolve_probe(mod, spec))
+            cf_micro_diag_error_at(1, 1, "invalid virtual probe '%s'", spec);
+        extern void cf_diag_provenance_pop(void);
+        cf_diag_provenance_pop();
+    }
+}
+
 void rs_mono_module(RsModule *mod) {
+    virtual_configure_probes(mod);
 
 
 
@@ -18632,6 +19571,7 @@ void rs_mono_module(RsModule *mod) {
 
 
 
+        if (s_virtual_mode) break;
         if (!mod->consts[i].value) continue;
 
 
@@ -18665,10 +19605,13 @@ void rs_mono_module(RsModule *mod) {
 
 
     /* First instantiate calls inside concrete functions (and any newly added ones). */
-
-
-
+    size_t virt_pass_processed = 1;
+    while (!s_virtual_mode || virt_pass_processed > 0) {
+    virt_pass_processed = 0;
     for (size_t i = 0; i < mod->fn_count; i++) {
+        if (s_virtual_mode &&
+            (!mod->fns[i].virtual_reachable || mod->fns[i].virtual_processed))
+            continue;
 
 
 
@@ -18812,9 +19755,14 @@ void rs_mono_module(RsModule *mod) {
 
 
         s_mono_cur_fn_len = 0;
-
-
-
+        if (s_virtual_mode) {
+            mod->fns[i].virtual_processed = true;
+            mod->fns[i].virtual_reachable = true;
+            virtual_scan_block(mod, &mod->fns[i].body);
+            virt_pass_processed++;
+        }
+    }
+    if (!s_virtual_mode) break;
     }
 
 

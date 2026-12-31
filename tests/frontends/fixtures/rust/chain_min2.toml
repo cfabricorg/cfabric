@@ -1,0 +1,5 @@
+name = "rust-chain-min2"
+language = "rust"
+mode = "lower"
+source = "chain_min2.rs"
+expect_exit = 0

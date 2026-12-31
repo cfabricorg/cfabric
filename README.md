@@ -105,6 +105,7 @@ the grep regression tests, benchmark runners and results for macOS and Linux.
 | Targets (every backend) | [`doc/targets.md`](doc/targets.md) |
 | Frontends & languages | [`doc/languages.md`](doc/languages.md) |
 | Frontend debugging | [`docs/frontend-development.md`](docs/frontend-development.md) · [`docs/frontend-debugging-cookbook.md`](docs/frontend-debugging-cookbook.md) |
+| Rust virtual-check diagnostics | [`docs/rust-virtual-check.md`](docs/rust-virtual-check.md) |
 | Using the compiler | [`doc/using.md`](doc/using.md) |
 | Testing & verification | [`doc/testing.md`](doc/testing.md) |
 | Runtime & synthesized capabilities | [`docs/rt-runtime.md`](docs/rt-runtime.md) |

@@ -96,7 +96,30 @@ bool cf_driver_parse_option(int argc, char **argv, int *index) {
         s_driver_opts.recover_check = true;
         return true;
     }
-    const char *val = need_value(argc, argv, index, arg, "--stop-after");
+    if (!strcmp(arg, "--virtual-check")) {
+        s_driver_opts.virtual_check = true;
+        return true;
+    }
+    if (!strcmp(arg, "--virtual-deps=full")) {
+        s_driver_opts.virtual_deps_full = true;
+        return true;
+    }
+    if (!strcmp(arg, "--virtual-deps=auto")) {
+        s_driver_opts.virtual_deps_full = false;
+        return true;
+    }
+    if (!strcmp(arg, "--timing")) {
+        s_driver_opts.timing = true;
+        return true;
+    }
+    const char *val = need_value(argc, argv, index, arg, "--probe");
+    if (val) {
+        if (s_driver_opts.probe_count < sizeof(s_driver_opts.probes) /
+                                              sizeof(s_driver_opts.probes[0]))
+            s_driver_opts.probes[s_driver_opts.probe_count++] = val;
+        return true;
+    }
+    val = need_value(argc, argv, index, arg, "--stop-after");
     if (val) {
         CfStage stage;
         if (!cf_driver_parse_stage(val, &stage))
@@ -155,10 +178,13 @@ bool cf_driver_has_stop_after(void) {
 
 bool cf_driver_effective_stop_stage(CfStage *out) {
     if (s_driver_opts.has_stop_after) {
-        if (out) *out = s_driver_opts.stop_after;
+        CfStage stage = s_driver_opts.stop_after;
+        if (s_driver_opts.virtual_check && stage > CF_STAGE_CHECK)
+            stage = CF_STAGE_CHECK;
+        if (out) *out = stage;
         return true;
     }
-    if (s_driver_opts.check_only) {
+    if (s_driver_opts.virtual_check || s_driver_opts.check_only) {
         if (out) *out = CF_STAGE_CHECK;
         return true;
     }
@@ -265,6 +291,29 @@ bool cf_driver_unit_filter_rejects(const char *unit, const char *path) {
         !(path && contains_ci(path, s_driver_opts.filter_unit)))
         return true;
     return false;
+}
+
+bool cf_driver_virtual_check(void) {
+    return s_driver_opts.virtual_check;
+}
+
+bool cf_driver_virtual_deps_full(void) {
+    return s_driver_opts.virtual_deps_full;
+}
+
+bool cf_driver_timing(void) {
+    if (s_driver_opts.timing) return true;
+    const char *env = getenv("CF_RUST_TIMING");
+    return env && *env && strcmp(env, "0") != 0;
+}
+
+size_t cf_driver_probe_count(void) {
+    return s_driver_opts.probe_count;
+}
+
+const char *cf_driver_probe_at(size_t index) {
+    if (index >= s_driver_opts.probe_count) return NULL;
+    return s_driver_opts.probes[index];
 }
 
 bool cf_driver_trace_active(const char *unit, const char *path) {

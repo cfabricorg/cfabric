@@ -1,0 +1,5 @@
+name = "rust-file-map-err"
+language = "rust"
+mode = "lower"
+source = "file_map_err.rs"
+expect_exit = 0

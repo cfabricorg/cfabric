@@ -1,0 +1,6 @@
+name = "rust-generic-mono-call"
+language = "rust"
+mode = "run"
+source = "generic_mono_call.rs"
+expect_build_exit = 0
+expect_exit = 7

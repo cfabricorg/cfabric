@@ -2,6 +2,7 @@
 #define CF_MICRO_DIAG_H
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdbool.h>
 
 /* Shared diagnostic location/source state for the direct-IR frontends.
@@ -42,6 +43,12 @@ void cf_diag_register_source_map(const char *path, const char *expanded_source,
                                  const char *original_source,
                                  const int *line_map, int line_map_count);
 const char *cf_diag_current_note(void);
+/* Opt-in specialization provenance frames attached to subsequent diagnostics. */
+void cf_diag_provenance_reset(void);
+void cf_diag_provenance_push(const char *kind, const char *detail);
+void cf_diag_provenance_pop(void);
+size_t cf_diag_provenance_count(void);
+const char *cf_diag_provenance_at(size_t index);
 void cf_micro_diag_error_at(int line, int column, const char *fmt, ...)
     __attribute__((noreturn));
 void cf_micro_diag_v_error_at(int line, int column, const char *fmt,

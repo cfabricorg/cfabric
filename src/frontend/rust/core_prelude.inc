@@ -888,6 +888,19 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
                                           core_tok.span));
         return blk;
     }
+    if (is_ptr &&
+        (RS_STR_EQ(fn_tok.text, fn_tok.text_len, "eq") ||
+         RS_STR_EQ(fn_tok.text, fn_tok.text_len, "ne")) && a && b) {
+        /* Pointer address equality (not value equality on references). */
+        bool is_eq = RS_STR_EQ(fn_tok.text, fn_tok.text_len, "eq");
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->struct_id = -1;
+        call->u.call.name = is_eq ? "__cf_ptr_eq" : "__cf_ptr_ne";
+        call->u.call.name_len = is_eq ? 11 : 11;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        rs_expr_list_push(arena, &call->u.call.args, b);
+        return call;
+    }
     if (is_ptr && RS_STR_EQ(fn_tok.text, fn_tok.text_len, "read") && a) {
         RsExpr *d = rs_new_expr(arena, RS_EXPR_UNARY, core_tok.span);
         d->u.unary.op = RS_UN_DEREF;
@@ -963,6 +976,15 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         rs_expr_list_push(arena, &call->u.call.args, a);
         return call;
     }
+    if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "iter") &&
+        RS_STR_EQ(fn_tok.text, fn_tok.text_len, "repeat_with") && a) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "__cf_repeat_with";
+        call->u.call.name_len = 16;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        return call;
+    }
     if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "ascii") &&
         RS_STR_EQ(fn_tok.text, fn_tok.text_len, "escape_default") && a) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
@@ -999,14 +1021,15 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return d;
     }
     if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "env") &&
-
-        !a && RS_STR_EQ(fn_tok.text, fn_tok.text_len, "args")) {
+        !a && ((RS_STR_EQ(fn_tok.text, fn_tok.text_len, "args")) ||
+               (RS_STR_EQ(fn_tok.text, fn_tok.text_len, "args_os")))) {
+        bool is_os_args = RS_STR_EQ(fn_tok.text, fn_tok.text_len, "args_os");
 
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
 
-        call->u.call.name = "__cf_env_args";
+        call->u.call.name = is_os_args ? "__cf_env_args_os" : "__cf_env_args";
 
-        call->u.call.name_len = 13;
+        call->u.call.name_len = is_os_args ? 16 : 13;
 
         call->struct_id = -1;
 

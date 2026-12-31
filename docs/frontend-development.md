@@ -19,6 +19,7 @@ The shared contract lives in:
 - `tools/cfpkg/provider_rust.c` / `provider_generic.c` — provider build integration
 - `tools/bench_frontend_check.py` — staged-check benchmark harness
 - `tools/frontend_loop.py` — shared diagnose/repro/compile/fixture/reduce loop for all frontends
+- `tools/rust_virtual_check.py` — Rust probe-scoped virtual-check wrapper and repro/fixture emitter (see [`rust-virtual-check.md`](rust-virtual-check.md))
 
 ## User-facing commands
 
@@ -41,7 +42,11 @@ Options:
 | `--check-only` | Stop after frontend semantic checking; do not lower to backend codegen, emit, or link |
 | `--stop-after=parse\|resolve\|check\|lower\|codegen\|emit` | Stop after the named stage, where supported by the selected frontend |
 | `--diag-format=human\|jsonl` | Human-readable diagnostics (default) or one JSON object per line |
-| `--filter-file=<substr>` | Restrict checking to matching source paths; C/C++ TUs are skipped before parsing |
+| `--virtual-check` | Rust: run probe-scoped specialization, checking, and validation-only lowering without codegen or object emission |
+| `--probe=<spec>` | Rust virtual-check root (repeatable): `fn::<T>` / `name::<T>`, `Type::method`, `Type<Arg>::method::<U>`, `&Type::method` |
+| `--virtual-deps=<auto\|full>` | Rust virtual-check dependency loading: `auto` (default) parses only crates matching probe declarations plus their dependency closure (failing back to full graph if any probe is unmatched); `full` parses the whole crate graph. No effect outside `--virtual-check` |
+| `--timing` | Emit per-phase timing lines on stderr (parse, resolve, check, borrow+fold, lower) |
+| `--filter-file=<substr>` | Restrict checking to matching source paths; C/C++ TUs are skipped before parsing. Rust filter options are check-only: pair with `--check-only` or `--stop-after=check` |
 | `--filter-unit=<substr>` | Restrict checking to matching units/crates/projects; C/C++ TUs may match by path |
 | `--filter-symbol=<substr>` | Restrict top-level checking to matching functions/constants/symbols |
 | `--recover-check` | Collect recoverable Rust semantic errors at top-level function/constant boundaries instead of aborting on the first |
@@ -273,6 +278,16 @@ as before.
   `CF_TRACE_RESOLUTION_MATCH=<substr>` to narrow output to matching symbols,
   receivers, or details. The shared API is
   `cf_driver_trace_resolution_enabled()` / `cf_driver_trace_resolution()`.
+- **Probe-scoped Rust virtual checks:** `--virtual-check --probe=<spec>`
+  (`src/frontend/rust/mono.c`, `rust.c`, `parse_modules.inc`) reuses the same
+  parse → mono → check/borrow/fold → lowering walk on probe-reachable functions
+  only, discards emitted netlist nodes per function, and stops before codegen.
+  Diagnostics carry `provenance` frames (probe root and instantiation chain)
+  through `diag.h`/`diag.c`. `--virtual-deps=auto` prunes the crate graph by
+  scanning source trees for probe declarations and their dependency closure,
+  with full-graph fallback when any probe cannot be matched. See
+  [`rust-virtual-check.md`](rust-virtual-check.md) for syntax, tooling, and
+  limitations.
 - **Focused Rust crate work:** when a crate graph has a `lower <crate>`
   directive (cfpkg per-crate object builds and `tools/frontend_loop.py --unit`),
   Rust graph reading, macro expansion, module scanning, prepasses, and full AST

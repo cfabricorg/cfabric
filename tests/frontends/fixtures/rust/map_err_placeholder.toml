@@ -1,0 +1,5 @@
+name = "rust-map-err-placeholder"
+language = "rust"
+mode = "lower"
+source = "map_err_placeholder.rs"
+expect_exit = 0

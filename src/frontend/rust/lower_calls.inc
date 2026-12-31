@@ -205,7 +205,8 @@ static int extern_fn_id(Lower *l, const RsFn *fn) {
     for (size_t i = 0; i < fn->param_count; i++) {
         const RsParam *p = &fn->params[i];
         Type t = param_type(p);
-        if (record(l, t) || p->is_ref) t = scalar(RS_TY_PTR);
+        bool fat_slice_ref = p->is_ref && t.kind == RS_TY_SLICE && pair(t);
+        if (record(l, t) || (p->is_ref && !fat_slice_ref)) t = scalar(RS_TY_PTR);
         params[n++] = part(t, 0);
         if (pair(t)) params[n++] = part(t, 1);
     }
@@ -578,11 +579,35 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             !rs_type_is_unresolved(t.kind)) {
             recv_autoderef = ref_pointee_matches(l, t, type(e->type, e->struct_id));
         }
-        Value v = recv_autoderef
-                      ? fetch(l, t, expression(l, e).w, 0)
-                      : (direct_ref || rec_ref_direct || borrow_ref || array_ref_direct)
-                            ? expression(l, e)
-                            : typed_expr(l, e, t);
+        bool recv_wrap_autoderef = false;
+        if (recv && !i && e && e->type == RS_TY_STRUCT && e->struct_id >= 0 &&
+            (size_t)e->struct_id < l->mod->struct_count &&
+            !rs_type_is_unresolved(t.kind)) {
+            const RsStructDef *wsd9 = &l->mod->structs[e->struct_id];
+            if (wsd9->template_arg_count >= 1 && wsd9->field_count >= 1 &&
+                wsd9->fields[0].type == RS_TY_PTR &&
+                wsd9->template_args[0] == t.kind &&
+                wsd9->template_arg_sids[0] == t.id &&
+                (lower_container_name_starts(wsd9->name, wsd9->name_len, "Arc") ||
+                 lower_container_name_starts(wsd9->name, wsd9->name_len, "Rc") ||
+                 lower_container_name_starts(wsd9->name, wsd9->name_len, "Box") ||
+                 lower_container_name_starts(wsd9->name, wsd9->name_len, "RefCell") ||
+                 lower_container_name_starts(wsd9->name, wsd9->name_len, "Mutex")))
+                recv_wrap_autoderef = true;
+        }
+        Value v;
+        if (recv_wrap_autoderef) {
+            Value wv = expression(l, e);
+            Wire handle9 = load(scalar(RS_TY_PTR), wv.w, 0);
+            v = (p->is_ref && record(l, t)) ? value(t, handle9)
+                                            : fetch(l, t, handle9, 0);
+        } else if (recv_autoderef) {
+            v = fetch(l, t, expression(l, e).w, 0);
+        } else if (direct_ref || rec_ref_direct || borrow_ref || array_ref_direct) {
+            v = expression(l, e);
+        } else {
+            v = typed_expr(l, e, t);
+        }
                             /* A reference passed straight through (direct/borrow/rec-ref
 
                              * shortcuts) must still undergo DST unsizing when the
@@ -893,10 +918,12 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
                 store(scalar(RS_TY_USIZE), wv.w, 8, op2(OP_ADD, oldlen, dlen));
             }
         if (wsd && ((RS_STR_EQ(wsd->name, wsd->name_len, "Stdout")) ||
+                    (RS_STR_EQ(wsd->name, wsd->name_len, "Stderr")) ||
+                    (RS_STR_EQ(wsd->name, wsd->name_len, "StdoutLock")) ||
+                    (RS_STR_EQ(wsd->name, wsd->name_len, "StderrLock")))) {
 
-                      (RS_STR_EQ(wsd->name, wsd->name_len, "Stderr")))) {
-
-            int fd9 = RS_STR_EQ(wsd->name, wsd->name_len, "Stderr") ? 2 : 1;
+            int fd9 = (RS_STR_EQ(wsd->name, wsd->name_len, "Stderr") ||
+                       RS_STR_EQ(wsd->name, wsd->name_len, "StderrLock")) ? 2 : 1;
 
             Type fp9[3] = { scalar(RS_TY_I32), scalar(RS_TY_PTR),
 
@@ -1019,7 +1046,8 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         Type t = expr_type(e);
         return default_value(l, t);
     }
-    if (named(e->u.call.name, e->u.call.name_len, "__cf_env_args")) {
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_env_args") ||
+        named(e->u.call.name, e->u.call.name_len, "__cf_env_args_os")) {
 
         Type t = expr_type(e);
 
@@ -1145,6 +1173,48 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         mark(done);
         return value(t, dest);
     }
+    if (named(e->u.call.name, e->u.call.name_len, "alloc_zeroed") ||
+        named(e->u.call.name, e->u.call.name_len, "alloc")) {
+        for (size_t ai9 = 0; ai9 < e->u.call.args.count; ai9++)
+            (void)expression(l, e->u.call.args.items[ai9]);
+        Type ptr_t = expr_type(e);
+        Wire sz9 = num(65536);
+        Wire one9 = num(1);
+        if (named(e->u.call.name, e->u.call.name_len, "alloc_zeroed")) {
+            Wire cargs[2] = { one9, sz9 };
+            return value(ptr_t, call(l, true, runtime_alloc_fn("calloc", 2, true),
+                                     ptr_t, cargs, 2));
+        }
+        return value(ptr_t, call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                 ptr_t, &sz9, 1));
+    }
+    if (named(e->u.call.name, e->u.call.name_len, "dealloc")) {
+        for (size_t ai9 = 0; ai9 < e->u.call.args.count; ai9++)
+            (void)expression(l, e->u.call.args.items[ai9]);
+        if (e->u.call.args.count >= 1) {
+            Wire ptr9 = typed_expr(l, e->u.call.args.items[0], scalar(RS_TY_PTR)).w;
+            (void)call(l, true, runtime_alloc_fn("free", 1, false),
+                       scalar(RS_TY_VOID), &ptr9, 1);
+        }
+        return unit();
+    }
+    if (named(e->u.call.name, e->u.call.name_len, "realloc")) {
+        for (size_t ai9 = 0; ai9 < e->u.call.args.count; ai9++)
+            (void)expression(l, e->u.call.args.items[ai9]);
+        Type ptr_t = expr_type(e);
+        Wire ptr9 = e->u.call.args.count >= 1
+                        ? typed_expr(l, e->u.call.args.items[0], scalar(RS_TY_PTR)).w
+                        : num(0);
+        Wire sz9 = num(65536);
+        Wire rargs[2] = { ptr9, sz9 };
+        return value(ptr_t, call(l, true, runtime_alloc_fn("realloc", 2, true),
+                                 ptr_t, rargs, 2));
+    }
+    if (named(e->u.call.name, e->u.call.name_len, "handle_alloc_error")) {
+        for (size_t ai9 = 0; ai9 < e->u.call.args.count; ai9++)
+            (void)expression(l, e->u.call.args.items[ai9]);
+        return unit();
+    }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_alloc_bytes")) {
         if (g_cf.cli_flags & CLI_VERILOG)
             cf_micro_diag_error_at(e->span.line, e->span.col, "alloc is not supported with --verilog");
@@ -1214,8 +1284,8 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         return ret.kind == RS_TY_VOID ? unit() : value(ret, w);
     }
         if (named(e->u.call.name, e->u.call.name_len, "__cf_io_stdout") ||
-
-            named(e->u.call.name, e->u.call.name_len, "__cf_io_stderr")) {
+            named(e->u.call.name, e->u.call.name_len, "__cf_io_stderr") ||
+            named(e->u.call.name, e->u.call.name_len, "__cf_io_stdin")) {
 
             Type tt9 = expr_type(e);
 
@@ -2722,7 +2792,7 @@ static bool type_has_drops(Lower *l, Type t, int depth) {
                                       depth + 1);
         }
         Type pt;
-        if (lower_box_pointee(l, t, &pt)) return type_has_drops(l, pt, depth + 1);
+        if (lower_box_pointee(l, t, &pt)) return false;
         const RsStructDef *sd = &l->mod->structs[t.id];
         for (size_t i = 0; i < sd->field_count; i++)
             if (type_has_drops(l, field_type(&sd->fields[i]), depth + 1))
@@ -2746,7 +2816,7 @@ static int lower_type_drop_fn(Lower *l, Type t) {
                 return 0;
         }
         Type pt;
-        if (lower_box_pointee(l, t, &pt)) return lower_type_drop_fn(l, pt);
+        if (lower_box_pointee(l, t, &pt)) return -1;
     }
     /* Sentinel 0: struct drop glue is drop_value_at field traversal
      * (no single user fn); callers only gate on >= 0. Tuples are
@@ -2761,10 +2831,13 @@ static int lower_type_drop_fn(Lower *l, Type t) {
     if (t.kind == RS_TY_STRUCT) return type_has_drops(l, t, 0) ? 0 : -1;
     return -1;
 }
+static void drop_value_at_rec(Lower *l, Type t, Wire addr,
+                              Type *stack, int depth);
 /* Drop a Vec's elements (forward normally; reverse for partially
  * constructed vec temps during panic cleanup), then clear the
  * buffer so any aliased drop sees an empty vec. */
-static void vec_drop_elements(Lower *l, Wire addr, Type t, bool reverse) {
+static void vec_drop_elements(Lower *l, Wire addr, Type t, bool reverse,
+                              Type *stack, int depth) {
     const RsStructDef *sd = &l->mod->structs[t.id];
     Type et = scalar(RS_TY_INFER);
     if (sd->template_arg_count >= 1 &&
@@ -2785,13 +2858,15 @@ static void vec_drop_elements(Lower *l, Wire addr, Type t, bool reverse) {
             branch(OP_BRNZ, cmp(CC_EQ, cur9, num(0)), done9);
             Wire i9 = op2(OP_SUB, cur9, num(1));
             store(scalar(RS_TY_USIZE), idxmem9, 0, i9);
-            drop_value_at(l, et, indexed(l, data9, et, i9));
+            drop_value_at_rec(l, et, indexed(l, data9, et, i9),
+                              stack, depth);
             jump(loop9);
         } else {
             set(l, idx9, value(scalar(RS_TY_USIZE), num(0)));
             mark(loop9);
             branch(OP_BRNZ, cmp(CC_GE, get(l, idx9).w, len9), done9);
-            drop_value_at(l, et, indexed(l, data9, et, get(l, idx9).w));
+            drop_value_at_rec(l, et, indexed(l, data9, et, get(l, idx9).w),
+                              stack, depth);
             set(l, idx9, value(scalar(RS_TY_USIZE),
                                op2(OP_ADD, get(l, idx9).w, num(1))));
             jump(loop9);
@@ -2807,15 +2882,31 @@ static void vec_drop_elements(Lower *l, Wire addr, Type t, bool reverse) {
 /* Drop the value at addr according to its type: structs with a __drop
  * call it; arrays/tuples drop elements in reverse; Box drops through
  * its pointer. */
-static void drop_value_at(Lower *l, Type t, Wire addr) {
+static bool drop_type_same(Type a, Type b) {
+    if (a.kind != b.kind) return false;
+    if (a.kind == RS_TY_ARRAY)
+        return a.len == b.len && a.elem == b.elem && a.elem_id == b.elem_id;
+    return a.id == b.id;
+}
+static void drop_value_at_rec(Lower *l, Type t, Wire addr,
+                              Type *stack, int depth) {
     if (addr == WIRE_NONE) return;
+    if (depth >= 32) return;
+    if (t.kind == RS_TY_ARRAY || t.kind == RS_TY_STRUCT ||
+        t.kind == RS_TY_ENUM || t.kind == RS_TY_TUPLE) {
+        for (int si = 0; si < depth; si++)
+            if (drop_type_same(stack[si], t)) return;
+        stack[depth] = t;
+        depth++;
+    }
     if (t.kind == RS_TY_ARRAY) {
         /* Array drop glue drops elements in forward order (unlike
          * partially-constructed array cleanup, which is reverse). */
         Type el = element(l, t);
         unsigned esz = layout(l, el).size;
         for (size_t i = 0; i < t.len; i++)
-            drop_value_at(l, el, offset(addr, (unsigned)(i * esz)));
+            drop_value_at_rec(l, el, offset(addr, (unsigned)(i * esz)),
+                              stack, depth);
         return;
     }
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
@@ -2823,7 +2914,7 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
         const RsStructDef *sd9 = &l->mod->structs[t.id];
         if (lower_container_name_starts(sd9->name, sd9->name_len, "Vec") ||
             lower_container_name_starts(sd9->name, sd9->name_len, "VecDeque")) {
-            vec_drop_elements(l, addr, t, false);
+            vec_drop_elements(l, addr, t, false, stack, depth);
             return;
         }
         if (l->drops[t.id] >= 0) {
@@ -2857,8 +2948,9 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
                 {
                     Layout lay9 = layout(l, t);
                     for (size_t fi9 = 0; fi9 < sd9->field_count; fi9++)
-                        drop_value_at(l, field_type(&sd9->fields[fi9]),
-                                      offset(addr, (unsigned)lay9.offsets[fi9]));
+                        drop_value_at_rec(l, field_type(&sd9->fields[fi9]),
+                                      offset(addr, (unsigned)lay9.offsets[fi9]),
+                                      stack, depth);
                 }
                 {
                     Wire zero9 = num(0);
@@ -2875,22 +2967,23 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
             {
                 Layout lay9 = layout(l, t);
                 for (size_t fi9 = 0; fi9 < sd9->field_count; fi9++)
-                    drop_value_at(l, field_type(&sd9->fields[fi9]),
-                                  offset(addr, (unsigned)lay9.offsets[fi9]));
+                    drop_value_at_rec(l, field_type(&sd9->fields[fi9]),
+                                  offset(addr, (unsigned)lay9.offsets[fi9]),
+                                  stack, depth);
             }
             return;
         }
+        /* Box pointee drops are not expanded inline: recursive data
+         * types would unroll the whole type graph into the caller.
+         * Heap allocations in this lowering are process-lifetime. */
         Type pt;
-        if (lower_box_pointee(l, t, &pt)) {
-            Wire mem = load(scalar(RS_TY_PTR), addr, 0);
-            drop_value_at(l, pt, mem);
-            return;
-        }
+        if (lower_box_pointee(l, t, &pt)) return;
         {
             Layout lay9 = layout(l, t);
             for (size_t fi9 = 0; fi9 < sd9->field_count; fi9++)
-                drop_value_at(l, field_type(&sd9->fields[fi9]),
-                              offset(addr, (unsigned)lay9.offsets[fi9]));
+                drop_value_at_rec(l, field_type(&sd9->fields[fi9]),
+                                  offset(addr, (unsigned)lay9.offsets[fi9]),
+                                  stack, depth);
         }
         return;
     }
@@ -2918,8 +3011,9 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
                 if (!ev9->has_payload) continue;
                 unsigned done9 = label();
                 branch(OP_BRNZ, cmp(CC_NE, tag9, num((int64_t)vi9)), done9);
-                drop_value_at(l, variant_type(ev9),
-                              offset(eaddr9, (unsigned)lay9.offsets[0]));
+                drop_value_at_rec(l, variant_type(ev9),
+                              offset(eaddr9, (unsigned)lay9.offsets[0]),
+                              stack, depth);
                 mark(done9);
             }
         }
@@ -2930,10 +3024,14 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
         const RsTupleDef *td = &l->mod->tuples[t.id];
         Layout lay = layout(l, t);
         for (size_t i = td->count; i-- > 0 && i < RS_MAX_TUPLE;)
-            drop_value_at(l, tuple_elem_type(td, i),
-                          offset(addr, lay.offsets[i]));
+            drop_value_at_rec(l, tuple_elem_type(td, i),
+                          offset(addr, lay.offsets[i]), stack, depth);
         return;
     }
+}
+static void drop_value_at(Lower *l, Type t, Wire addr) {
+    Type stack[32];
+    drop_value_at_rec(l, t, addr, stack, 0);
 }
 /* Or-pattern write-through window: while set, bind() writes into
  * the pre-created canonical slots instead of appending, so the
@@ -3007,8 +3105,10 @@ static void temp_drop_value(Lower *l, Type t, Wire addr) {
          lower_container_name_starts(l->mod->structs[t.id].name,
                                      l->mod->structs[t.id].name_len,
                                      "VecDeque")))
-        vec_drop_elements(l, addr, t, true);
-    else
+    {
+        Type stk[32];
+        vec_drop_elements(l, addr, t, true, stk, 0);
+    } else
         drop_value_at(l, t, addr);
 }
 

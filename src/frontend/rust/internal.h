@@ -460,6 +460,10 @@ struct RsExpr {
     RsTypeKind explicit_types[8];
     int explicit_sids[8];
     size_t explicit_consts[8];
+    RsTypeKind explicit_elem_types[8];
+    int explicit_elem_sids[8];
+    size_t explicit_array_lens[8];
+    size_t explicit_array_inner_lens[8];
     size_t explicit_type_count;
     /* Qualified paths `<Self as Trait>::Assoc::member`: self type and
      * trait/assoc names recorded at parse time for impl resolution. */
@@ -469,6 +473,7 @@ struct RsExpr {
     size_t qual_trait_len;
     const char *qual_assoc_name;
     size_t qual_assoc_len;
+    bool from_type_param_call;
     union {
         struct { uint64_t val; RsTypeKind suffix; } int_lit;
         struct { double val; RsTypeKind suffix; const char *exact; } float_lit;
@@ -528,6 +533,7 @@ struct RsExpr {
         struct {
             RsExpr *val;
             size_t count;
+            RsExpr *count_expr;
         } array_repeat;
         struct {
             RsExprList elems;
@@ -805,6 +811,11 @@ typedef struct RsFn {
     bool is_impl_method; /* method parsed inside an impl block */
     const char *impl_trait_name; /* trait identity for trait-impl methods */
     size_t impl_trait_len;
+    const char *impl_type_name; /* receiver/target type name for impl methods */
+    size_t impl_type_len;
+    bool virtual_root;      /* root selected by --probe in virtual-check mode */
+    bool virtual_reachable; /* reachable from a virtual probe root */
+    bool virtual_processed; /* mono worklist already processed this fn */
     bool export_symbol; /* referenced from another crate; must have external linkage */
     bool is_async;
     bool is_variadic;
@@ -850,6 +861,7 @@ typedef struct {
     int elem_struct_id;
     size_t array_len;
     size_t array_inner_len;
+    RsExpr *array_len_expr;
     const char *array_len_param;
     size_t array_len_param_len;
     const char *elem_type_param;
@@ -902,6 +914,7 @@ typedef enum {
     RS_ITER_CHAR_INDICES,
     RS_ITER_CHARS,
     RS_ITER_MAP,
+    RS_ITER_FLAT_MAP,
     RS_ITER_FILTER,
     RS_ITER_FILTER_MAP,
     RS_ITER_SCAN,
@@ -925,7 +938,10 @@ typedef enum {
     RS_ITER_STEP,
     RS_ITER_CHUNK,
     RS_ITER_SPLIT_PAT,
-    RS_ITER_UTF8_CHUNKS
+    RS_ITER_MATCH_INDICES,
+    RS_ITER_UTF8_CHUNKS,
+    RS_ITER_READ_DIR,
+    RS_ITER_REPEAT_WITH
 } RsIterKind;
 
 typedef struct {
@@ -1048,9 +1064,11 @@ typedef struct {
     RsTypeKind arr_elem_type; /* element kind when elem_type == RS_TY_ARRAY */
     int arr_elem_sid;
     size_t arr_len;
+    size_t arr_inner_len; /* row width for 2-D flattened array pointees */
     bool is_mut;
     bool is_atomic;
     bool is_raw;
+    bool is_nonnull;
     bool is_fn;
     RsTypeKind fn_arg_types[8];
     int fn_arg_sids[8];
@@ -1106,6 +1124,8 @@ typedef struct {
     int struct_id;
     RsTypeKind elem_type;
     int elem_struct_id;
+    struct RsExpr *default_value;
+    bool has_default;
     RsSpan span;
 } RsTraitConstSig;
 
@@ -1333,8 +1353,11 @@ int rs_intern_slice_full(RsModule *mod, RsTypeKind elem_type, int elem_struct_id
                          size_t arr_len, size_t arr_inner_len);
 int rs_intern_str_slice(RsModule *mod, int is_mut);
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
+int rs_intern_nonnull_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 int rs_intern_ptr_array(RsModule *mod, RsTypeKind elem_type, int elem_sid,
                         size_t arr_len, bool is_mut);
+int rs_intern_ptr_array_full(RsModule *mod, RsTypeKind elem_type, int elem_sid,
+                             size_t arr_len, size_t arr_inner_len, bool is_mut);
 int rs_intern_ptr_ex(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_raw,
                      bool is_mut, bool is_atomic);
 int rs_intern_raw_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
@@ -1344,6 +1367,7 @@ int rs_intern_fn_ptr(RsModule *mod, const RsTypeKind *arg_types, const int *arg_
 int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool is_mut);
 int rs_instantiate_generic_struct(RsModule *mod, int tpl_sid,
                                   RsTypeKind arg, int arg_sid, RsSpan span);
+int rs_instantiate_fresh_generic_struct1(RsModule *mod, int tpl_sid, RsSpan span);
 int rs_intern_dyn_ex(RsModule *mod, const char *trait_name, size_t trait_len,
                      bool is_mut, bool is_fn, const RsTypeKind *fn_arg_types,
                      const int *fn_arg_sids, size_t fn_arg_count,
@@ -1430,6 +1454,10 @@ int rs_intern_generic_enum_n(RsModule *mod, int tpl_eid,
 int rs_intern_generic_enum1(RsModule *mod, int tpl_eid, RsTypeKind arg,
                             int arg_sid, RsSpan span);
 int rs_intern_abstract_iter(RsModule *mod, RsTypeKind item_type, int item_sid);
+int rs_intern_chars_iter(RsModule *mod);
+int rs_intern_map_iter_struct(RsModule *mod, const char *name,
+                              size_t name_len, RsTypeKind kty, int ksid,
+                              RsTypeKind vty, int vsid);
 int rs_intern_split_pat_iter(RsModule *mod);
 int rs_intern_chunk_iter(RsModule *mod, RsTypeKind elem_ty, int elem_sid,
                          int mode);
@@ -1474,6 +1502,9 @@ int rs_module_crate_order(int position);
 const char *rs_module_crate_name(int crate, size_t *len);
 bool rs_module_crate_trusted(int module_id);
 bool rs_crate_trusted(int crate);
+bool rs_virtual_active(void);
+void rs_virtual_deactivate(void);
+void rs_virtual_provenance_reset(void);
 bool rs_module_crate_active(int module_id);
 bool rs_module_has_lower_crate(void);
 bool rs_module_crate_consumes_lower(int module_id);
@@ -1486,6 +1517,10 @@ void rs_report_crate_done(int crate);
 void rs_mono_module(RsModule *mod);
 void rs_mono_functions_from(RsModule *mod, size_t start);
 void rs_set_part(int index, int count);
+bool rs_eval_const_usize(RsModule *mod, const RsExpr *e, uint64_t *out);
+bool rs_primitive_assoc_const_lookup(const char *tn, size_t tnl,
+                                     const char *name, size_t nlen,
+                                     uint64_t *out, RsTypeKind *out_ty);
 void rs_activate_struct_instance(RsModule *mod, int sid);
 void rs_activate_enum_instance(RsModule *mod, int eid);
 void rs_activate_struct_instance_force(RsModule *mod, int sid);
@@ -1494,6 +1529,10 @@ bool rs_fn_filter_matches(const RsModule *mod, const RsFn *fn);
 bool rs_const_filter_matches(const RsConstDef *cd);
 void rs_infer_assoc_bound_params(RsModule *mod, const RsTypeParam *tps,
                                    size_t n, RsTypeKind *types, int *sids);
+int rs_prepare_blanket_trait_call(RsModule *mod,
+                                  const char *type_name, size_t type_len,
+                                  const char *method_name, size_t method_len,
+                                  int *out_fn_idx);
 int rs_prepare_assoc_generic_call(RsModule *mod,
                                   const char *type_name, size_t type_len,
                                   const char *method_name, size_t method_len,

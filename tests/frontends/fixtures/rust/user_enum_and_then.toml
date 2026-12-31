@@ -1,0 +1,5 @@
+name = "rust-user-enum-and-then"
+language = "rust"
+mode = "lower"
+source = "user_enum_and_then.rs"
+expect_exit = 0

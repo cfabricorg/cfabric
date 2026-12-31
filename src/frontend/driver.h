@@ -48,6 +48,11 @@ typedef struct {
     const char *probe_unit;
     const char *probe_file;
     bool trace_resolution;
+    bool virtual_check;
+    bool virtual_deps_full;
+    bool timing;
+    const char *probes[64];
+    size_t probe_count;
 } CfDriverOptions;
 
 /* Process-wide options for the current frontend invocation. Defaults are
@@ -83,6 +88,11 @@ bool cf_driver_match(const char *unit, const char *path, const char *symbol);
 /* True when a file/unit should be skipped before parsing/checking.  Symbol
  * filters cannot reject a translation unit because symbols live inside it. */
 bool cf_driver_unit_filter_rejects(const char *unit, const char *path);
+bool cf_driver_virtual_check(void);
+bool cf_driver_virtual_deps_full(void);
+bool cf_driver_timing(void);
+size_t cf_driver_probe_count(void);
+const char *cf_driver_probe_at(size_t index);
 bool cf_driver_trace_active(const char *unit, const char *path);
 bool cf_driver_probe_active(const char *unit, const char *path);
 void cf_driver_trace_event(const char *stage, const char *unit,

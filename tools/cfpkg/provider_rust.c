@@ -549,7 +549,7 @@ static size_t find_graph_node(const CfPkgPackageGraph *graph,
     return graph->node_count;
 }
 
-#define RUST_MAX_PARTS 8
+#define RUST_MAX_PARTS 32
 
 /* A single crate object has a fixed 16-bit netlist wire space. Very large
  * crates can exceed it even after reachability pruning; in that case the
@@ -671,6 +671,210 @@ static int rust_part_paths(const char *objects_dir, const char *crate_name,
     return 0;
 }
 
+
+static void rust_append_env_dep(const char *src, const char *dst);
+
+typedef struct {
+    int active;
+    int spawned;
+    int have_key;
+    pid_t pid;
+    char part_arg[48];
+    char object_path[CFPKG_PATH_MAX];
+    char fingerprint_path[CFPKG_PATH_MAX];
+    char fail_path[CFPKG_PATH_MAX];
+    char cache_key[65];
+    char result_path[CFPKG_PATH_MAX];
+    char dep_path[CFPKG_PATH_MAX];
+} RustPartJob;
+
+/* Compile all uncached parts of a crate concurrently. The normal sequential
+ * loop below then either reuses these cached objects/failures or compiles any
+ * remaining parts (for example if a key was unavailable). */
+static void rust_precompile_parts_parallel(const CfPkgBuildRequest *request,
+                                           const RustSplitCtx *ctx,
+                                           size_t node_index,
+                                           const char *graph_path,
+                                           int parts) {
+#ifndef _WIN32
+    if (parts <= 1 || !ctx->cache_enabled || !request->node_hashes ||
+        !request->cfabric_hash)
+        return;
+    const CfPkgPackageNode *node = &ctx->graph->nodes[node_index];
+    RustPartJob *jobs = (RustPartJob *)calloc((size_t)parts, sizeof(*jobs));
+    if (!jobs) return;
+    int pending = 0;
+    for (int part = 0; part < parts; part++) {
+        RustPartJob *job = &jobs[part];
+        char path_error[128];
+        if (rust_part_paths(ctx->objects_dir, node->crate_name, parts, part,
+                            job->object_path, sizeof(job->object_path),
+                            job->fingerprint_path, sizeof(job->fingerprint_path),
+                            job->fail_path, sizeof(job->fail_path),
+                            path_error, sizeof(path_error)) != 0)
+            goto done;
+        if (compute_object_cache_key(request, node_index, part, parts,
+                                     ctx->graph_hash, job->cache_key) != 0)
+            goto done;
+        job->have_key = 1;
+        if (cfpkg_is_regular_file(job->object_path) &&
+            fingerprint_matches(job->fingerprint_path, job->cache_key)) {
+            char meta_error[256];
+            meta_error[0] = '\0';
+            if (validate_crate_metadata(job->object_path, node->crate_name,
+                                        meta_error, sizeof(meta_error)) == 0)
+                continue;
+        }
+        int cached_status = 0;
+        char *cached_out = NULL;
+        size_t cached_len = 0;
+        if (rust_load_failure(job->fail_path, job->cache_key, &cached_status,
+                              &cached_out, &cached_len)) {
+            free(cached_out);
+            goto done;
+        }
+        if (snprintf(job->result_path, sizeof(job->result_path), "%s.pres",
+                     job->object_path) >= (int)sizeof(job->result_path) ||
+            snprintf(job->dep_path, sizeof(job->dep_path), "%s.pdep",
+                     job->object_path) >= (int)sizeof(job->dep_path))
+            goto done;
+        job->active = 1;
+        pending++;
+    }
+    if (!pending) goto done;
+    for (int part = 0; part < parts; part++) {
+        RustPartJob *job = &jobs[part];
+        if (!job->active) continue;
+        remove(job->result_path);
+        remove(job->dep_path);
+        pid_t pid = fork();
+        if (pid < 0) continue;
+        if (pid == 0) {
+            size_t argv_cap = 64 + ctx->profile->flag_count +
+                              (ctx->target ? ctx->target->flag_count : 0) +
+                              request->feature_count * 2 +
+                              request->extra_cfg_count * 2;
+            char **cargv = (char **)calloc(argv_cap, sizeof(*cargv));
+            if (!cargv) _exit(1);
+            size_t argc = 0;
+            cargv[argc++] = (char *)request->cfabric_path;
+            argc = append_compile_flags(cargv, argc, request, ctx->profile,
+                                        ctx->target, ctx->feature_args);
+            cargv[argc++] = (char *)"--crate-graph";
+            cargv[argc++] = (char *)graph_path;
+            snprintf(job->part_arg, sizeof(job->part_arg), "--rust-part=%d/%d",
+                     part, parts);
+            cargv[argc++] = job->part_arg;
+            cargv[argc++] = (char *)"-c";
+            cargv[argc++] = (char *)"-o";
+            cargv[argc++] = job->object_path;
+            cargv[argc++] = (char *)node->source_path;
+            cargv[argc] = NULL;
+            CfPkgBuildRequest child_req = *request;
+            if (child_req.rust_env_depfile && child_req.rust_env_depfile[0])
+                child_req.rust_env_depfile = job->dep_path;
+            char *captured = NULL;
+            size_t captured_len = 0;
+            int status = run_with_request_env_capture(
+                cargv, &child_req, &captured, &captured_len);
+            FILE *rf = fopen(job->result_path, "wb");
+            if (!rf) status = 127;
+            if (rf) {
+                fprintf(rf, "%d %zu\n", status, captured_len);
+                if (captured_len && captured)
+                    fwrite(captured, 1, captured_len, rf);
+                if (fclose(rf) != 0 && status == 0) status = 1;
+            }
+            free(captured);
+            _exit(status == 0 ? 0 : 1);
+        }
+        job->pid = pid;
+        job->spawned = 1;
+    }
+    for (int part = 0; part < parts; part++) {
+        RustPartJob *job = &jobs[part];
+        if (!job->active || !job->spawned) continue;
+        int wstatus = 0;
+        (void)waitpid(job->pid, &wstatus, 0);
+        char *result = NULL;
+        size_t result_len = 0;
+        char read_error[128];
+        int status = 1;
+        char *captured = NULL;
+        size_t captured_len = 0;
+        if (cfpkg_read_file(job->result_path, &result, &result_len,
+                            read_error, sizeof(read_error)) == 0) {
+            char *nl = result ? (char *)memchr(result, '\n', result_len) : NULL;
+            if (nl) {
+                long parsed_status = 1;
+                unsigned long parsed_len = 0;
+                if (sscanf(result, "%ld %lu", &parsed_status, &parsed_len) == 2) {
+                    status = (int)parsed_status;
+                    size_t payload = result_len - (size_t)((nl + 1) - result);
+                    captured = nl + 1;
+                    captured_len = (size_t)parsed_len <= payload
+                                       ? (size_t)parsed_len : payload;
+                }
+            }
+        }
+        if (request->rust_env_depfile && request->rust_env_depfile[0])
+            rust_append_env_dep(job->dep_path, request->rust_env_depfile);
+        remove(job->dep_path);
+        remove(job->result_path);
+        char meta_error[256];
+        meta_error[0] = '\0';
+        if (status == 0) {
+            if (!cfpkg_is_regular_file(job->object_path)) {
+                snprintf(meta_error, sizeof(meta_error),
+                         "cfpkg: error: cfabric reported success but did not produce '%s'\n",
+                         job->object_path);
+                captured = meta_error;
+                captured_len = strlen(meta_error);
+                status = 1;
+            } else if (validate_crate_metadata(job->object_path,
+                                               node->crate_name,
+                                               meta_error,
+                                               sizeof(meta_error)) != 0) {
+                size_t mlen = strlen(meta_error);
+                memmove(meta_error + 14, meta_error,
+                        mlen < sizeof(meta_error) - 15
+                            ? mlen + 1 : sizeof(meta_error) - 15);
+                memcpy(meta_error, "cfpkg: error: ", 14);
+                captured = meta_error;
+                captured_len = strlen(meta_error);
+                status = 1;
+            }
+        }
+        if (status == 0) {
+            remove(job->fail_path);
+            char fp_text[66];
+            snprintf(fp_text, sizeof(fp_text), "%s\n", job->cache_key);
+            char fp_error[256];
+            fp_error[0] = '\0';
+            if (cfpkg_write_file_atomic(job->fingerprint_path, fp_text,
+                                        strlen(fp_text), fp_error,
+                                        sizeof(fp_error)) != 0)
+                fprintf(stderr,
+                        "cfpkg: warning: cannot write object cache: %s\n",
+                        fp_error);
+        } else if (job->have_key) {
+            rust_store_failure(job->fail_path, job->cache_key,
+                               status > 0 ? status : 1,
+                               captured, captured_len);
+        }
+        free(result);
+    }
+done:
+    free(jobs);
+#else
+    (void)request;
+    (void)ctx;
+    (void)node_index;
+    (void)graph_path;
+    (void)parts;
+#endif
+}
+
 /* Compile all parts of one crate in the current process, handing retries and
  * per-part cache entries. Returns 0 and sets *out_parts on success. */
 static int rust_build_crate_parts(const CfPkgBuildRequest *request,
@@ -690,6 +894,7 @@ static int rust_build_crate_parts(const CfPkgBuildRequest *request,
     if (!argv) return 1;
     int parts = rust_part_count();
     for (;;) {
+        rust_precompile_parts_parallel(request, ctx, node_index, graph_path, parts);
         int all_ok = 1;
         int retryable_failure = 0;
         for (int part = 0; part < parts; part++) {

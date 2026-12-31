@@ -1,0 +1,8 @@
+name = "rust-virtual-probe-error"
+language = "rust"
+mode = "lower"
+source = "virtual_probe_error.rs"
+jsonl = true
+args = ["--virtual-check", "--probe", "generic::<Marker>"]
+expect_exit = 1
+expect = { jsonl_contains = { message_contains = "does not implement trait" } }

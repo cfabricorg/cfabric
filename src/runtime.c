@@ -950,6 +950,102 @@ int cf_rust_command_run(void *cmdp, int *status, char **out, size_t *outlen,
     return 0;
 }
 
+typedef struct CfRustChild {
+    pid_t pid;
+    int stdout_fd;
+    int stderr_fd;
+    int waited;
+    int status;
+} CfRustChild;
+
+void *cf_rust_command_spawn(void *cmdp, int *out_fd, int *err_fd) {
+    CfRustCommand *cmd = (CfRustCommand *)cmdp;
+    if (!cmd || !cmd->prog) return NULL;
+    int outp[2] = { -1, -1 }, errp[2] = { -1, -1 };
+    if (pipe(outp) < 0) return NULL;
+    if (pipe(errp) < 0) { close(outp[0]); close(outp[1]); return NULL; }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(outp[0]); close(outp[1]);
+        close(errp[0]); close(errp[1]);
+        return NULL;
+    }
+    if (pid == 0) {
+        dup2(outp[1], 1);
+        dup2(errp[1], 2);
+        close(outp[0]); close(outp[1]);
+        close(errp[0]); close(errp[1]);
+        execvp(cmd->prog, cmd->argv);
+        _exit(127);
+    }
+    close(outp[1]);
+    close(errp[1]);
+    CfRustChild *ch = (CfRustChild *)calloc(1, sizeof(CfRustChild));
+    if (!ch) {
+        close(outp[0]); close(errp[0]);
+        return NULL;
+    }
+    ch->pid = pid;
+    ch->stdout_fd = outp[0];
+    ch->stderr_fd = errp[0];
+    if (out_fd) *out_fd = outp[0];
+    if (err_fd) *err_fd = errp[0];
+    return ch;
+}
+
+int cf_rust_child_wait(void *p) {
+    CfRustChild *ch = (CfRustChild *)p;
+    if (!ch) return 1;
+    if (!ch->waited) {
+        int st = 0;
+        while (waitpid(ch->pid, &st, 0) < 0 && errno == EINTR) { }
+        if (WIFEXITED(st)) ch->status = WEXITSTATUS(st);
+        else if (WIFSIGNALED(st)) ch->status = 128 + WTERMSIG(st);
+        else ch->status = 1;
+        ch->waited = 1;
+    }
+    return ch->status;
+}
+
+int cf_rust_child_kill(void *p) {
+    CfRustChild *ch = (CfRustChild *)p;
+    if (!ch) return -1;
+    return kill(ch->pid, SIGKILL);
+}
+
+int cf_rust_fd_isatty(int fd) {
+    return fd >= 0 && isatty(fd) ? 1 : 0;
+}
+
+long cf_rust_fd_read(int fd, char *buf, size_t len) {
+    if (fd < 0 || (!buf && len)) return -1;
+    ssize_t n;
+    do { n = read(fd, buf, len); } while (n < 0 && errno == EINTR);
+    return (long)n;
+}
+
+int cf_rust_fd_read_all(int fd, char **out, size_t *outlen) {
+    if (out) *out = NULL;
+    if (outlen) *outlen = 0;
+    if (fd < 0) return -1;
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    for (;;) {
+        char chunk[4096];
+        ssize_t n;
+        do { n = read(fd, chunk, sizeof(chunk)); } while (n < 0 && errno == EINTR);
+        if (n < 0) { free(buf); return -1; }
+        if (n == 0) break;
+        if (cf_rust_buf_append(&buf, &len, &cap, chunk, (size_t)n) < 0) {
+            free(buf);
+            return -1;
+        }
+    }
+    if (out) *out = buf;
+    if (outlen) *outlen = len;
+    return 0;
+}
+
 int cf_rust_fs_read_file(const char *path, size_t pathlen,
                          char **out, size_t *outlen) {
     if (out) *out = NULL;
@@ -980,6 +1076,249 @@ int cf_rust_fs_read_file(const char *path, size_t pathlen,
     if (out) *out = buf;
     if (outlen) *outlen = len;
     return 0;
+}
+void *cf_rust_file_open(const char *path, size_t pathlen, int create) {
+    if (!path) return NULL;
+    char *p = (char *)malloc(pathlen + 1);
+    if (!p) return NULL;
+    memcpy(p, path, pathlen);
+    p[pathlen] = '\0';
+    FILE *f = fopen(p, create ? "wb" : "rb");
+    free(p);
+    return (void *)f;
+}
+long cf_rust_file_read(void *f, char *buf, size_t len) {
+    if (!f || !buf) return -1;
+    return (long)fread(buf, 1, len, (FILE *)f);
+}
+long cf_rust_file_write(void *f, const char *buf, size_t len) {
+    if (!f || (!buf && len)) return -1;
+    return (long)fwrite(buf, 1, len, (FILE *)f);
+}
+void cf_rust_file_close(void *f) {
+    if (f) fclose((FILE *)f);
+}
+int cf_rust_file_read_all(void *f, char **out, size_t *outlen) {
+    if (out) *out = NULL;
+    if (outlen) *outlen = 0;
+    if (!f) return -1;
+    FILE *fp = (FILE *)f;
+    size_t cap = 4096, len = 0;
+    char *buf = (char *)malloc(cap + 1);
+    if (!buf) return -1;
+    for (;;) {
+        if (len + 4096 + 1 > cap) {
+            size_t ncap = cap * 2;
+            while (ncap < len + 4096 + 1) ncap *= 2;
+            char *nb = (char *)realloc(buf, ncap + 1);
+            if (!nb) { free(buf); return -1; }
+            buf = nb; cap = ncap;
+        }
+        size_t n = fread(buf + len, 1, 4096, fp);
+        len += n;
+        if (n < 4096) break;
+    }
+    if (ferror(fp)) { free(buf); return -1; }
+    buf[len] = '\0';
+    if (out) *out = buf;
+    if (outlen) *outlen = len;
+    return 0;
+}
+
+typedef struct CfRustMetadata {
+    uint64_t dev, ino, mode, nlink, uid, gid, size;
+    int kind;
+} CfRustMetadata;
+
+static int cf_rust_mode_kind(mode_t mode) {
+    if (S_ISREG(mode)) return 1;
+    if (S_ISDIR(mode)) return 2;
+    if (S_ISLNK(mode)) return 3;
+    if (S_ISFIFO(mode)) return 5;
+    if (S_ISSOCK(mode)) return 6;
+    if (S_ISBLK(mode)) return 7;
+    if (S_ISCHR(mode)) return 8;
+    return 4;
+}
+
+static CfRustMetadata *cf_rust_metadata_from_stat(const struct stat *st) {
+    CfRustMetadata *md = (CfRustMetadata *)calloc(1, sizeof(CfRustMetadata));
+    if (!md) return NULL;
+    md->dev = (uint64_t)st->st_dev;
+    md->ino = (uint64_t)st->st_ino;
+    md->mode = (uint64_t)st->st_mode;
+    md->nlink = (uint64_t)st->st_nlink;
+    md->uid = (uint64_t)st->st_uid;
+    md->gid = (uint64_t)st->st_gid;
+    md->size = (uint64_t)st->st_size;
+    md->kind = cf_rust_mode_kind(st->st_mode);
+    return md;
+}
+
+void *cf_rust_metadata_new(const char *path, size_t len, int follow) {
+    if (!path) return NULL;
+    char *p = cf_rust_dup_range(path, len);
+    if (!p) return NULL;
+    struct stat st;
+    int rc = follow ? stat(p, &st) : lstat(p, &st);
+    free(p);
+    if (rc != 0) return NULL;
+    return cf_rust_metadata_from_stat(&st);
+}
+
+void *cf_rust_file_metadata(void *f) {
+    if (!f) return NULL;
+    struct stat st;
+    if (fstat(fileno((FILE *)f), &st) != 0) return NULL;
+    return cf_rust_metadata_from_stat(&st);
+}
+
+uint64_t cf_rust_metadata_field(void *m, int field) {
+    CfRustMetadata *md = (CfRustMetadata *)m;
+    if (!md) return 0;
+    switch (field) {
+    case 0: return md->dev;
+    case 1: return md->ino;
+    case 2: return md->size;
+    case 3: return md->mode;
+    case 4: return md->nlink;
+    case 5: return md->uid;
+    case 6: return md->gid;
+    case 7: return md->size;
+    default: return 0;
+    }
+}
+
+int cf_rust_metadata_kind(void *m) {
+    CfRustMetadata *md = (CfRustMetadata *)m;
+    return md ? md->kind : 4;
+}
+
+typedef struct CfRustDirEntry {
+    char *path;
+    size_t path_len;
+    size_t name_off;
+    size_t name_len;
+    uint64_t ino;
+    int kind;
+} CfRustDirEntry;
+
+typedef struct CfRustReadDir {
+    CfRustDirEntry *ents;
+    size_t count;
+    size_t cap;
+    size_t next_pos;
+} CfRustReadDir;
+
+void *cf_rust_fs_read_dir(const char *path, size_t len) {
+    if (!path) return NULL;
+    char *p = cf_rust_dup_range(path, len);
+    if (!p) return NULL;
+    DIR *dir = opendir(p);
+    if (!dir) { free(p); return NULL; }
+    CfRustReadDir *rd = (CfRustReadDir *)calloc(1, sizeof(CfRustReadDir));
+    if (!rd) { closedir(dir); free(p); return NULL; }
+    size_t base_len = len;
+    for (;;) {
+        struct dirent *de = readdir(dir);
+        if (!de) break;
+        const char *nm = de->d_name;
+        size_t nlen = strlen(nm);
+        if ((nlen == 1 && nm[0] == '.') ||
+            (nlen == 2 && nm[0] == '.' && nm[1] == '.'))
+            continue;
+        size_t sep = (base_len > 0 && p[base_len - 1] != '/') ? 1 : 0;
+        size_t plen = base_len + sep + nlen;
+        char *fp = (char *)malloc(plen + 1);
+        if (!fp) continue;
+        if (base_len) memcpy(fp, p, base_len);
+        if (sep) fp[base_len] = '/';
+        memcpy(fp + base_len + sep, nm, nlen);
+        fp[plen] = '\0';
+        if (rd->count == rd->cap) {
+            size_t ncap = rd->cap ? rd->cap * 2 : 16;
+            CfRustDirEntry *ne = (CfRustDirEntry *)realloc(rd->ents,
+                                                           ncap * sizeof(*ne));
+            if (!ne) { free(fp); continue; }
+            rd->ents = ne;
+            rd->cap = ncap;
+        }
+        CfRustDirEntry *e = &rd->ents[rd->count++];
+        memset(e, 0, sizeof(*e));
+        e->path = fp;
+        e->path_len = plen;
+        e->name_off = base_len + sep;
+        e->name_len = nlen;
+        struct stat st;
+        if (lstat(fp, &st) == 0) {
+            e->ino = (uint64_t)st.st_ino;
+            e->kind = cf_rust_mode_kind(st.st_mode);
+        } else {
+            e->ino = (uint64_t)de->d_ino;
+            e->kind = 4;
+        }
+    }
+    closedir(dir);
+    free(p);
+    return rd;
+}
+
+void *cf_rust_readdir_next(void *h) {
+    CfRustReadDir *rd = (CfRustReadDir *)h;
+    if (!rd || rd->next_pos >= rd->count) return NULL;
+    return &rd->ents[rd->next_pos++];
+}
+
+void *cf_rust_readdir_nth(void *h, size_t idx) {
+    CfRustReadDir *rd = (CfRustReadDir *)h;
+    if (!rd || idx >= rd->count) return NULL;
+    return &rd->ents[idx];
+}
+
+size_t cf_rust_readdir_len(void *h) {
+    CfRustReadDir *rd = (CfRustReadDir *)h;
+    return rd ? rd->count : 0;
+}
+
+int cf_rust_direntry_kind(void *e) {
+    CfRustDirEntry *de = (CfRustDirEntry *)e;
+    return de ? de->kind : 4;
+}
+
+uint64_t cf_rust_direntry_ino(void *e) {
+    CfRustDirEntry *de = (CfRustDirEntry *)e;
+    return de ? de->ino : 0;
+}
+
+char *cf_rust_direntry_path(void *e, size_t *out_len) {
+    CfRustDirEntry *de = (CfRustDirEntry *)e;
+    if (out_len) *out_len = de ? de->path_len : 0;
+    return de ? de->path : NULL;
+}
+
+char *cf_rust_direntry_name(void *e, size_t *out_len) {
+    CfRustDirEntry *de = (CfRustDirEntry *)e;
+    if (!de) { if (out_len) *out_len = 0; return NULL; }
+    if (out_len) *out_len = de->name_len;
+    return de->path + de->name_off;
+}
+
+void *cf_rust_direntry_metadata(void *e, int follow) {
+    CfRustDirEntry *de = (CfRustDirEntry *)e;
+    if (!de) return NULL;
+    return cf_rust_metadata_new(de->path, de->path_len, follow);
+}
+
+char *cf_rust_fs_canonicalize(const char *path, size_t len, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!path) return NULL;
+    char *p = cf_rust_dup_range(path, len);
+    if (!p) return NULL;
+    char *rp = realpath(p, NULL);
+    free(p);
+    if (!rp) return NULL;
+    if (out_len) *out_len = strlen(rp);
+    return rp;
 }
 
 /* Decode one UTF-8 step at s[i]. Returns the number of bytes consumed
@@ -1962,6 +2301,26 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_rust_command_new") == 0) return (void *)(uintptr_t)&cf_rust_command_new;
     if (strcmp(name, "cf_rust_command_arg") == 0) return (void *)(uintptr_t)&cf_rust_command_arg;
     if (strcmp(name, "cf_rust_command_run") == 0) return (void *)(uintptr_t)&cf_rust_command_run;
+    if (strcmp(name, "cf_rust_command_spawn") == 0) return (void *)(uintptr_t)&cf_rust_command_spawn;
+    if (strcmp(name, "cf_rust_child_wait") == 0) return (void *)(uintptr_t)&cf_rust_child_wait;
+    if (strcmp(name, "cf_rust_child_kill") == 0) return (void *)(uintptr_t)&cf_rust_child_kill;
+    if (strcmp(name, "cf_rust_fd_isatty") == 0) return (void *)(uintptr_t)&cf_rust_fd_isatty;
+    if (strcmp(name, "cf_rust_fd_read") == 0) return (void *)(uintptr_t)&cf_rust_fd_read;
+    if (strcmp(name, "cf_rust_fd_read_all") == 0) return (void *)(uintptr_t)&cf_rust_fd_read_all;
+    if (strcmp(name, "cf_rust_metadata_new") == 0) return (void *)(uintptr_t)&cf_rust_metadata_new;
+    if (strcmp(name, "cf_rust_file_metadata") == 0) return (void *)(uintptr_t)&cf_rust_file_metadata;
+    if (strcmp(name, "cf_rust_metadata_field") == 0) return (void *)(uintptr_t)&cf_rust_metadata_field;
+    if (strcmp(name, "cf_rust_metadata_kind") == 0) return (void *)(uintptr_t)&cf_rust_metadata_kind;
+    if (strcmp(name, "cf_rust_fs_read_dir") == 0) return (void *)(uintptr_t)&cf_rust_fs_read_dir;
+    if (strcmp(name, "cf_rust_readdir_next") == 0) return (void *)(uintptr_t)&cf_rust_readdir_next;
+    if (strcmp(name, "cf_rust_readdir_nth") == 0) return (void *)(uintptr_t)&cf_rust_readdir_nth;
+    if (strcmp(name, "cf_rust_readdir_len") == 0) return (void *)(uintptr_t)&cf_rust_readdir_len;
+    if (strcmp(name, "cf_rust_direntry_kind") == 0) return (void *)(uintptr_t)&cf_rust_direntry_kind;
+    if (strcmp(name, "cf_rust_direntry_ino") == 0) return (void *)(uintptr_t)&cf_rust_direntry_ino;
+    if (strcmp(name, "cf_rust_direntry_path") == 0) return (void *)(uintptr_t)&cf_rust_direntry_path;
+    if (strcmp(name, "cf_rust_direntry_name") == 0) return (void *)(uintptr_t)&cf_rust_direntry_name;
+    if (strcmp(name, "cf_rust_direntry_metadata") == 0) return (void *)(uintptr_t)&cf_rust_direntry_metadata;
+    if (strcmp(name, "cf_rust_fs_canonicalize") == 0) return (void *)(uintptr_t)&cf_rust_fs_canonicalize;
     if (strcmp(name, "cf_rust_char_encode") == 0) return (void *)(uintptr_t)&cf_rust_char_encode;
     if (strcmp(name, "cf_rust_utf8_valid") == 0) return (void *)(uintptr_t)&cf_rust_utf8_valid;
     if (strcmp(name, "cf_rust_utf8_check") == 0) return (void *)(uintptr_t)&cf_rust_utf8_check;
@@ -1969,6 +2328,11 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_rust_utf8_lossy") == 0) return (void *)(uintptr_t)&cf_rust_utf8_lossy;
     if (strcmp(name, "cf_rust_fd_write") == 0) return (void *)(uintptr_t)&cf_rust_fd_write;
     if (strcmp(name, "cf_rust_fs_read_file") == 0) return (void *)(uintptr_t)&cf_rust_fs_read_file;
+    if (strcmp(name, "cf_rust_file_open") == 0) return (void *)(uintptr_t)&cf_rust_file_open;
+    if (strcmp(name, "cf_rust_file_read") == 0) return (void *)(uintptr_t)&cf_rust_file_read;
+    if (strcmp(name, "cf_rust_file_write") == 0) return (void *)(uintptr_t)&cf_rust_file_write;
+    if (strcmp(name, "cf_rust_file_close") == 0) return (void *)(uintptr_t)&cf_rust_file_close;
+    if (strcmp(name, "cf_rust_file_read_all") == 0) return (void *)(uintptr_t)&cf_rust_file_read_all;
     if (strcmp(name, "cf_rust_str_trim") == 0) return (void *)(uintptr_t)&cf_rust_str_trim;
     if (strcmp(name, "cf_rust_str_find") == 0) return (void *)(uintptr_t)&cf_rust_str_find;
     if (strcmp(name, "cf_rust_str_split_next") == 0) return (void *)(uintptr_t)&cf_rust_str_split_next;

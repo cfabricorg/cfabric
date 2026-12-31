@@ -1,0 +1,5 @@
+name = "rust-dyn-read-trait"
+language = "rust"
+mode = "lower"
+source = "dyn_read_trait.rs"
+expect_exit = 0

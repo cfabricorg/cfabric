@@ -1,0 +1,5 @@
+name = "rust-generic-enum-map"
+language = "rust"
+mode = "lower"
+source = "generic_enum_map.rs"
+expect_exit = 0

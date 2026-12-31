@@ -1,0 +1,5 @@
+name = "rust-arc-closure"
+language = "rust"
+mode = "lower"
+source = "arc_closure.rs"
+expect_exit = 0

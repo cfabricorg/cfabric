@@ -300,6 +300,7 @@ static void fold_block(RsModule *ctx, RsBlock *blk) {
 
 void rs_fold_crate(RsModule *mod, int crate) {
     for (size_t i = 0; i < mod->const_count; i++) {
+        if (rs_virtual_active()) break;
         if (!rs_module_crate_active(mod->consts[i].module_id)) continue;
         if (rs_module_crate_index(mod->consts[i].module_id) != crate) continue;
         if (cf_driver_filter_active() &&
@@ -314,6 +315,7 @@ void rs_fold_crate(RsModule *mod, int crate) {
         if (fn->type_param_count > 0) continue;
         if (!rs_module_crate_active(fn->module_id)) continue;
         if (rs_module_crate_index(fn->module_id) != crate) continue;
+        if (rs_virtual_active() && !fn->checked) continue;
         if (cf_driver_filter_active() && !fn->checked &&
             !rs_fn_filter_matches(mod, fn))
             continue;
@@ -323,6 +325,7 @@ void rs_fold_crate(RsModule *mod, int crate) {
 
 void rs_fold_module(RsModule *mod) {
     for (size_t i = 0; i < mod->const_count; i++) {
+        if (rs_virtual_active()) break;
         if (!rs_module_crate_active(mod->consts[i].module_id)) continue;
         if (cf_driver_filter_active() &&
             !mod->consts[i].checked &&
@@ -334,6 +337,7 @@ void rs_fold_module(RsModule *mod) {
         if (mod->fns[i].is_test && !mod->test_mode) continue;
         if (mod->fns[i].type_param_count > 0) continue;
         if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
+        if (rs_virtual_active() && !mod->fns[i].checked) continue;
         if (cf_driver_filter_active() &&
             !mod->fns[i].checked &&
             !rs_fn_filter_matches(mod, &mod->fns[i]))

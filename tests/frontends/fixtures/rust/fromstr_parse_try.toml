@@ -1,0 +1,5 @@
+name = "rust-fromstr-parse-try"
+language = "rust"
+mode = "lower"
+source = "fromstr_parse_try.rs"
+expect_exit = 0

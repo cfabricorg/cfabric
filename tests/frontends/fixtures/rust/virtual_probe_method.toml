@@ -1,0 +1,8 @@
+name = "rust-virtual-probe-method"
+language = "rust"
+mode = "lower"
+source = "virtual_probe_method.rs"
+jsonl = true
+args = ["--virtual-check", "--probe", "Parsed<i32>::map_it::<i32>"]
+expect_exit = 0
+expect = { not_contains = ["broken_unrelated"] }

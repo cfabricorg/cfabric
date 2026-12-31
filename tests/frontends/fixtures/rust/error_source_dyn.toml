@@ -1,0 +1,5 @@
+name = "rust-error-source-dyn"
+language = "rust"
+mode = "lower"
+source = "error_source_dyn.rs"
+expect_exit = 0

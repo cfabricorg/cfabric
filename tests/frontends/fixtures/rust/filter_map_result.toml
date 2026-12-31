@@ -1,0 +1,5 @@
+name = "rust-filter-map-result"
+language = "rust"
+mode = "lower"
+source = "filter_map_result.rs"
+expect_exit = 0

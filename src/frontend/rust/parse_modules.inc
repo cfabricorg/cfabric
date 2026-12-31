@@ -6,6 +6,7 @@
  * small single-process compiler and reports clear errors when they are hit. */
 
 extern bool s_mb_export_all_current;
+extern int s_mb_expand_module;
 #define RS_MG_MAX_MODULES 4096
 #define RS_MG_MAX_ITEMS 32768
 #define RS_MG_MAX_USES 32768
@@ -43,6 +44,7 @@ typedef struct {
     int target_module; /* for modules and imported module aliases */
     int vis_target_module; /* visibility-restriction target for pub(in/super) */
     int origin;        /* 0 declared, 1 imported alias */
+    int extern_crate_alias; /* `extern crate foo as bar` binding */
     int line;
     int col;
 } RsMgItem;
@@ -1369,7 +1371,10 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
         const char *original_source_m = source;
         source = mg_expand_bitflags(&mod->arena, source);
         source = mg_expand_bitflags(&mod->arena, source);
+        int saved_mb_expand_m = s_mb_expand_module;
+        s_mb_expand_module = s_mg.module_count;
         const char *expanded = expand_macro_rules(source, &mod->arena);
+        s_mb_expand_module = saved_mb_expand_m;
         if (cf_safe_getenv("CF_RUST_TRACE")) {
             fprintf(stderr, "TRACE expanded-module %s\n", candidate ? candidate : "(inline)");
             fflush(stderr);
@@ -2003,11 +2008,21 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                                     cname.span.col, -1);
                 } else {
                     int ci = mg_find_crate(cname.text, cname.text_len);
-                    if (ci >= 0)
+                    if (ci >= 0) {
                         mg_add_decl(mod, module_id, bind_name, bind_len,
                                     RS_MG_ITEM_MODULE, vis, cname.span.line,
                                     cname.span.col,
                                     mg_crate_root_module(ci));
+                        for (int ii = 0; ii < s_mg.item_count; ii++) {
+                            RsMgItem *it = &s_mg.items[ii];
+                            if (it->home_module == module_id && it->origin == 0 &&
+                                it->kind == RS_MG_ITEM_MODULE &&
+                                rs_slice_eq(it->name, it->len,
+                                            bind_name, bind_len) &&
+                                it->target_module == mg_crate_root_module(ci))
+                                it->extern_crate_alias = 1;
+                        }
+                    }
                 }
                 mexpect_tok(&lex, RS_TOK_SEMI, "';' after extern crate");
                 continue;
@@ -2268,8 +2283,11 @@ static int mg_lookup_scope_ns_ex(int from_module, int module, const char *name,
 static int mg_lookup_scope_ns(int from_module, int module, const char *name,
                               size_t len, int want, RsMgResolved *out, char *err,
                               size_t errsz) {
+    /* Rust module scopes are lexical per module: a child module does not
+     * inherit its parent's unqualified item names without an explicit
+     * `use super::*;` or similar import. */
     return mg_lookup_scope_depth_ns(from_module, module, name, len, out, 0, want,
-                                    err, errsz, true);
+                                    err, errsz, false);
 }
 
 __attribute__((unused))
@@ -2356,6 +2374,27 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
                 }
             }
         }
+        if (found == 0) {
+            for (int ii = 0; ii < s_mg.item_count && found == 0; ii++) {
+                RsMgItem *it = &s_mg.items[ii];
+                if (!it->extern_crate_alias ||
+                    !rs_slice_eq(it->name, it->len, segs[0], lens[0]) ||
+                    !mg_item_visible(it, from_module) ||
+                    !mg_item_matches_ns(it, count == 1 ? (want == 2 ? 4 : want) : 2))
+                    continue;
+                if (out) {
+                    memset(out, 0, sizeof(*out));
+                    out->kind = it->kind;
+                    out->mangled = it->mangled;
+                    out->mlen = it->mlen;
+                    out->target_module = it->target_module;
+                    out->home_module = it->home_module;
+                }
+                first = *out;
+                found = 1;
+            }
+        }
+
         if (found == 0 && count == 1 && want == 2) {
 
             RsMgResolved mres;
@@ -2653,6 +2692,7 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
             { "vars", 4, "__cf_env_vars", 13 },
             { "vars_os", 7, "__cf_env_vars_os", 16 },
             { "args", 4, "__cf_env_args", 13 },
+            { "args_os", 7, "__cf_env_args_os", 16 },
         };
         for (size_t fi = 0; fi < sizeof(env_fns) / sizeof(env_fns[0]); fi++) {
             if (s_mg.item_count >= RS_MG_MAX_ITEMS) return;
@@ -3108,7 +3148,10 @@ static void mg_finish_graph_scan(RsModule *mod) {
             int saved_cfg_crate9 = s_cfg_active_crate;
             s_parse_module_id = i;
             s_cfg_active_crate = module->crate;
+            int saved_mb_expand9 = s_mb_expand_module;
+            s_mb_expand_module = i;
             module->source = expand_macro_rules(module->source, &mod->arena);
+            s_mb_expand_module = saved_mb_expand9;
             s_cfg_active_crate = saved_cfg_crate9;
             {
                 const char *crate_name = NULL;
@@ -3556,7 +3599,10 @@ static void mg_build_single(RsModule *mod, const char *source,
     const char *bf_inc = mg_expand_bitflags(&mod->arena, with_inc);
     int saved_cfg_crate_s = s_cfg_active_crate;
     rs_cfg_set_active_crate(0);
+    int saved_mb_expand_s = s_mb_expand_module;
+    s_mb_expand_module = s_mg.module_count;
     const char *expanded = expand_macro_rules(bf_inc, &mod->arena);
+    s_mb_expand_module = saved_mb_expand_s;
     s_cfg_active_crate = saved_cfg_crate_s;
     char *dir = mg_path_dirname(&mod->arena, path);
     int root = mg_new_module(mod, -1, 0, "main", 4, dir, path, expanded,
@@ -3596,6 +3642,202 @@ typedef struct {
     char to[64];
     int line;
 } MgDepLine;
+
+
+/* ---- Virtual-check dependency pruning ---------------------------------- */
+#include <dirent.h>
+#include <sys/stat.h>
+
+typedef struct {
+    char type_name[128];
+    char fn_name[128];
+    int need_type;
+    char qualifier[128];
+} MgProbePattern;
+
+static bool mg_is_ident_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_';
+}
+
+static bool mg_text_has_decl(const char *text, const char *kw, const char *name) {
+    if (!text || !kw || !name || !*name) return false;
+    size_t kl = strlen(kw), nl = strlen(name);
+    for (const char *p = text; (p = strstr(p, kw)) != NULL; p += kl) {
+        if (p > text && (mg_is_ident_char(p[-1]) || p[-1] == '!')) continue;
+        if (mg_is_ident_char(p[kl])) continue;
+        const char *q = p + kl;
+        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+        if (strncmp(q, name, nl) != 0) continue;
+        if (mg_is_ident_char(q[nl])) continue;
+        return true;
+    }
+    return false;
+}
+
+static void mg_dir_scan_pattern(const char *dir, const MgProbePattern *pat,
+                                bool *found_fn, bool *found_type) {
+    if (*found_fn && (!pat->need_type || *found_type)) return;
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (*found_fn && (!pat->need_type || *found_type)) break;
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+        size_t dl = strlen(dir), nl = strlen(ent->d_name);
+        char *path = (char *)malloc(dl + nl + 2);
+        if (!path) break;
+        snprintf(path, dl + nl + 2, "%s/%s", dir, ent->d_name);
+        struct stat st;
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+            mg_dir_scan_pattern(path, pat, found_fn, found_type);
+        } else if (nl > 3 && strcmp(ent->d_name + nl - 3, ".rs") == 0) {
+            FILE *f = cf_safe_fopen(path);
+            if (f) {
+                if (fseek(f, 0, SEEK_END) == 0) {
+                    long sz = ftell(f);
+                    if (sz >= 0 && sz < 64 * 1024 * 1024 &&
+                        fseek(f, 0, SEEK_SET) == 0) {
+                        char *buf = (char *)malloc((size_t)sz + 1);
+                        if (buf) {
+                            size_t got = fread(buf, 1, (size_t)sz, f);
+                            buf[got] = '\0';
+                            if (got == (size_t)sz) {
+                                if (!*found_fn &&
+                                    mg_text_has_decl(buf, "fn", pat->fn_name))
+                                    *found_fn = true;
+                                if (pat->need_type && !*found_type) {
+                                    static const char *const type_kws[] = {
+                                        "struct", "enum", "union", "trait",
+                                        "type"
+                                    };
+                                    for (size_t ki = 0;
+                                         ki < sizeof(type_kws) / sizeof(type_kws[0]);
+                                         ki++)
+                                        if (mg_text_has_decl(buf, type_kws[ki],
+                                                             pat->type_name)) {
+                                            *found_type = true;
+                                            break;
+                                        }
+                                }
+                            }
+                            free(buf);
+                        }
+                    }
+                }
+                fclose(f);
+            }
+        }
+        free(path);
+    }
+    closedir(d);
+}
+
+static bool mg_crate_has_probe(const char *root_path,
+                               const MgProbePattern *pat) {
+    const char *slash = strrchr(root_path, '/');
+    char dir[2048];
+    if (slash) {
+        size_t dl = (size_t)(slash - root_path);
+        if (dl >= sizeof(dir)) return false;
+        memcpy(dir, root_path, dl);
+        dir[dl] = '\0';
+    } else {
+        snprintf(dir, sizeof(dir), ".");
+    }
+    bool found_fn = false, found_type = false;
+    mg_dir_scan_pattern(dir, pat, &found_fn, &found_type);
+    return found_fn && (!pat->need_type || found_type);
+}
+
+static void mg_probe_extract_pattern(const char *spec, MgProbePattern *out) {
+    memset(out, 0, sizeof(*out));
+    const char *s = spec;
+    if (!strncmp(s, "method:", 7)) { out->need_type = 1; s += 7; }
+    else if (!strncmp(s, "fn:", 3)) s += 3;
+    else if (!strncmp(s, "type:", 5)) { out->need_type = 1; s += 5; }
+    char buf[512];
+    size_t n = strlen(s);
+    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+    memcpy(buf, s, n);
+    buf[n] = '\0';
+    /* Strip final turbofish. */
+    int depth = 0;
+    size_t tf = (size_t)-1;
+    for (size_t i = 0; i + 2 < n; i++) {
+        if (buf[i] == '<') depth++;
+        else if (buf[i] == '>') { if (depth > 0) depth--; }
+        else if (depth == 0 && buf[i] == ':' && buf[i + 1] == ':' &&
+                 buf[i + 2] == '<') { tf = i; break; }
+    }
+    size_t blen = n;
+    if (tf != (size_t)-1) blen = tf;
+    /* Split last top-level :: into lhs/rhs. */
+    size_t sep = (size_t)-1;
+    depth = 0;
+    for (size_t i = 0; i < blen; i++) {
+        if (buf[i] == '<') depth++;
+        else if (buf[i] == '>') { if (depth > 0) depth--; }
+        else if (depth == 0 && buf[i] == ':' && i + 1 < blen &&
+                 buf[i + 1] == ':') { sep = i; i++; }
+    }
+    const char *fnp = buf;
+    size_t fnl = blen;
+    if (sep != (size_t)-1) {
+        fnp = buf + sep + 2;
+        fnl = blen - sep - 2;
+        if (!out->need_type) {
+            /* Module-qualified free fn, or Type::method.  Treat a capitalized
+             * lhs as a receiver type and lowercase/path lhs as qualifier. */
+            size_t lhs_len = sep;
+            const char *lhs = buf;
+            while (lhs_len > 0 && (*lhs == ' ' || *lhs == '\t')) { lhs++; lhs_len--; }
+            const char *base = lhs;
+            size_t bl = 0;
+            while (bl < lhs_len && mg_is_ident_char(lhs[bl])) bl++;
+            /* Skip leading &, *, mut, lifetime markers. */
+            while (base < lhs + lhs_len && (*base == '&' || *base == '*' ||
+                                             *base == ' ')) base++;
+            if (base + 3 < lhs + lhs_len && !strncmp(base, "mut", 3) &&
+                !mg_is_ident_char(base[3])) base += 3;
+            bl = 0;
+            while (bl < (size_t)(lhs + lhs_len - base) &&
+                   mg_is_ident_char(base[bl])) bl++;
+            if (bl > 0 && base[0] >= 'A' && base[0] <= 'Z') {
+                out->need_type = 1;
+                size_t tl = bl < sizeof(out->type_name) - 1 ? bl
+                                                            : sizeof(out->type_name) - 1;
+                memcpy(out->type_name, base, tl);
+                out->type_name[tl] = '\0';
+            } else if (bl > 0) {
+                size_t ql = bl < sizeof(out->qualifier) - 1 ? bl
+                                                           : sizeof(out->qualifier) - 1;
+                memcpy(out->qualifier, base, ql);
+                out->qualifier[ql] = '\0';
+            }
+        } else {
+            const char *base = buf;
+            size_t lhs_len = sep;
+            while (lhs_len > 0 && (*base == '&' || *base == '*' || *base == ' ')) {
+                base++;
+                lhs_len--;
+            }
+            if (lhs_len > 3 && !strncmp(base, "mut", 3) &&
+                !mg_is_ident_char(base[3])) { base += 3; lhs_len -= 3; }
+            size_t bl = 0;
+            while (bl < lhs_len && mg_is_ident_char(base[bl])) bl++;
+            if (bl > 0) {
+                size_t tl = bl < sizeof(out->type_name) - 1 ? bl
+                                                            : sizeof(out->type_name) - 1;
+                memcpy(out->type_name, base, tl);
+                out->type_name[tl] = '\0';
+            }
+        }
+    }
+    size_t fl = fnl < sizeof(out->fn_name) - 1 ? fnl : sizeof(out->fn_name) - 1;
+    memcpy(out->fn_name, fnp, fl);
+    out->fn_name[fl] = '\0';
+}
 
 static void mg_build_graph(RsModule *mod, const char *graph_path,
                            const char *path_hint) {
@@ -3831,6 +4073,73 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
     } else {
         for (int i = 0; i < crate_lines; i++) crate_keep[i] = 1;
     }
+    if (cf_driver_virtual_check() && !cf_driver_virtual_deps_full()) {
+        MgProbePattern pats[64];
+        size_t pat_count = 0;
+        size_t probe_n = cf_driver_probe_count();
+        if (probe_n > 64) probe_n = 64;
+        for (size_t pi = 0; pi < probe_n; pi++) {
+            const char *spec = cf_driver_probe_at(pi);
+            if (!spec) continue;
+            mg_probe_extract_pattern(spec, &pats[pat_count]);
+            if (pats[pat_count].fn_name[0]) pat_count++;
+        }
+        if (pat_count > 0) {
+            int selected[RS_MG_MAX_CRATES];
+            bool matched_pat[64];
+            memset(selected, 0, sizeof(selected));
+            memset(matched_pat, 0, sizeof(matched_pat));
+            int selected_count = 0;
+            for (int ci = 0; ci < crate_lines; ci++) {
+                bool ok = false;
+                for (size_t pi = 0; pi < pat_count; pi++) {
+                    if (pats[pi].qualifier[0] &&
+                        strcmp(pats[pi].qualifier, crates[ci].name) != 0)
+                        continue;
+                    if (mg_crate_has_probe(crates[ci].path, &pats[pi])) {
+                        matched_pat[pi] = true;
+                        ok = true;
+                    }
+                }
+                if (ok) { selected[ci] = 1; selected_count++; }
+            }
+            /* Only prune when every probe matched at least one crate; an
+             * unmatched probe falls back to the complete graph so it cannot
+             * be silently pruned away. */
+            bool all_probes_matched = selected_count > 0;
+            for (size_t pi = 0; pi < pat_count; pi++)
+                if (!matched_pat[pi]) all_probes_matched = false;
+            if (!all_probes_matched) selected_count = 0;
+            if (selected_count > 0) {
+                memset(crate_keep, 0, sizeof(int) * (size_t)crate_lines);
+                for (int ci = 0; ci < crate_lines; ci++)
+                    if (selected[ci]) crate_keep[ci] = 1;
+                /* Keep transitive dependencies of selected crates. */
+                for (int changed = 1; changed;) {
+                    changed = 0;
+                    for (int di = 0; di < dep_count; di++) {
+                        int from = -1, to = -1;
+                        for (int c = 0; c < crate_lines; c++) {
+                            if (!strcmp(crates[c].name, deps[di].from)) from = c;
+                            if (!strcmp(crates[c].name, deps[di].to)) to = c;
+                        }
+                        if (from >= 0 && to >= 0 && crate_keep[from] &&
+                            !crate_keep[to]) {
+                            crate_keep[to] = 1;
+                            changed = 1;
+                        }
+                    }
+                }
+                int kept_count = 0;
+                for (int ci = 0; ci < crate_lines; ci++)
+                    if (crate_keep[ci]) kept_count++;
+                if (cf_driver_timing())
+                    fprintf(stderr,
+                            "cfabric: virtual-deps crates=%d/%d probes=%zu\n",
+                            kept_count, crate_lines, pat_count);
+            }
+        }
+    }
     for (int oi = 0; oi < crate_lines; oi++) {
         int i = expand_order[oi];
         if (!crate_keep[i]) continue;
@@ -3846,7 +4155,10 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
         s_mb_cur_crate_len = strlen(crates[i].name);
         int saved_cfg_crate_c = s_cfg_active_crate;
         rs_cfg_set_active_crate(i);
+        int saved_mb_expand_c = s_mb_expand_module;
+        s_mb_expand_module = s_mg.module_count;
         const char *expanded = expand_macro_rules(source, &mod->arena);
+        s_mb_expand_module = saved_mb_expand_c;
         s_cfg_active_crate = saved_cfg_crate_c;
         if (cf_safe_getenv("CF_RUST_TRACE")) {
             fprintf(stderr, "TRACE crate-expanded %s\n", crates[i].name);
@@ -3871,6 +4183,15 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
         s_mg.root_crate = crate_lines - 1;
     }
     s_mg.root_module = s_mg.crates[s_mg.root_crate].root_module;
+    if (s_mg.root_module < 0) {
+        for (int ci = 0; ci < crate_lines; ci++) {
+            if (s_mg.crates[ci].root_module >= 0) {
+                s_mg.root_crate = ci;
+                s_mg.root_module = s_mg.crates[ci].root_module;
+                break;
+            }
+        }
+    }
     for (int i = 0; i < dep_count; i++) {
         int from = -1, to = -1;
         for (int c = 0; c < crate_lines; c++) {

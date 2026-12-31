@@ -182,6 +182,50 @@ cfpkg check --unit app --file src/main.rs --symbol main \
   --stop-after=check --diag-format=jsonl
 ```
 
+### 2b. Probe one Rust specialization without rebuilding the whole graph
+
+For cross-crate generic failures, seed the Rust frontend with an explicit probe
+root instead of compiling or lowering the whole graph:
+
+```sh
+./cfabric --virtual-check --diag-format=jsonl --timing \
+  --probe 'to_value::<&str>' --crate-graph target/cfg/rust-crates.txt \
+  crates/core/main.rs
+```
+
+Virtual check runs the normal parse → monomorphize → check/borrow/fold →
+lowering-validation pipeline, but only instantiates/checks/lowers functions
+reachable from the probes and discards emitted netlist nodes per function before
+codegen. By default (`--virtual-deps=auto`) it also prunes dependency crates to
+those whose source declares the probe target plus their dependency closure;
+`--virtual-deps=full` disables pruning. Diagnostics include `provenance` frames
+(probe root and instantiation chain) in JSONL.
+
+Probe forms:
+
+- `name` / `name::<T>` / `fn:name::<T>` for concrete or generic functions;
+  qualified forms such as `serde_json::to_value::<&str>` disambiguate by crate
+  or source-path qualifier.
+- `Type::method`, `Type<Arg>::method`, `Type<Arg>::method::<U>`, and
+  `&Type::method` for inherent/trait methods.
+
+Use the workflow wrapper for summaries, slowness timing, and automatic repro
+output:
+
+```sh
+tools/rust_virtual_check.py \
+  --source crates/core/main.rs \
+  --crate-graph target/cfg/rust-crates.txt \
+  --probe 'to_value::<&str>' --timing \
+  --emit-fixture /tmp/vrepro
+```
+
+`--emit-fixture DIR` delta-reduces single-file probes into a ready `.rs`/`.toml`
+regression fixture, or writes an exact JSON repro record + replay script for
+cross-crate probes. See [`rust-virtual-check.md`](rust-virtual-check.md) for
+probe syntax details, dependency-pruning behavior, JSONL provenance, examples,
+and current limitations.
+
 ### 3. Collect multiple independent errors
 
 ```sh

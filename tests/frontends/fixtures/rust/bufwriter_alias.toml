@@ -1,0 +1,5 @@
+name = "rust-bufwriter-alias"
+language = "rust"
+mode = "lower"
+source = "bufwriter_alias.rs"
+expect_exit = 0

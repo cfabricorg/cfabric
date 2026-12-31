@@ -1,0 +1,5 @@
+name = "rust-path-to-str-trait"
+language = "rust"
+mode = "lower"
+source = "path_to_str_trait.rs"
+expect_exit = 0

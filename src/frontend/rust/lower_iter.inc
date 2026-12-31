@@ -162,10 +162,74 @@ static Value iter_map_entry_value(Lower *l, const RsIterDef *def, Wire handle,
     return value(it, tf);
 }
 
+static Wire iter_clone_flatmap_state(Lower *l, const RsIterDef *idf, Wire src) {
+    Type rt = type(RS_TY_STRUCT, idf->struct_id);
+    uint32_t rsz = layout(l, rt).size;
+    if (!rsz) rsz = 8;
+    Wire tmp = stack_bytes(l, rsz, 8);
+    copy_bytes(tmp, src, rsz);
+    Type it = type(idf->state_type, idf->state_sid);
+    uint32_t isz = (it.kind == RS_TY_STRUCT && it.id >= 0 &&
+                    (size_t)it.id < l->mod->struct_count)
+                       ? layout(l, it).size : 0;
+    if (isz) {
+        Wire cell = load(scalar(RS_TY_PTR), offset(src, ITER_OFF_SECOND), 0);
+        unsigned have = label(), done = label();
+        branch(OP_BRNZ, cell, have);
+        store(scalar(RS_TY_PTR), offset(tmp, ITER_OFF_SECOND), 0, num(0));
+        jump(done);
+        mark(have);
+        Wire sz = num(isz);
+        Wire nc = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                       scalar(RS_TY_PTR), &sz, 1);
+        copy_bytes(nc, cell, isz);
+        store(scalar(RS_TY_PTR), offset(tmp, ITER_OFF_SECOND), 0, nc);
+        mark(done);
+    }
+    return tmp;
+}
+
+static Value iter_fs_dir_result(Lower *l, const RsIterDef *idf, Wire ent) {
+    Type rt = type(idf->item_type, idf->item_sid);
+    Wire dest = frame(l, rt);
+    copy_bytes(dest, WIRE_NONE, layout(l, rt).size);
+    if (rt.kind != RS_TY_ENUM || rt.id < 0 ||
+        (size_t)rt.id >= l->mod->enum_count)
+        return value(rt, dest);
+    const RsEnumDef *ed = &l->mod->enums[rt.id];
+    int okv = rs_find_enum_variant(ed, "Ok", 2);
+    int errv = rs_find_enum_variant(ed, "Err", 3);
+    if (okv < 0) okv = 0;
+    if (errv < 0) errv = 1;
+    if (ent == WIRE_NONE) {
+        tag_store(l, dest, rt, num(errv));
+        return value(rt, dest);
+    }
+    tag_store(l, dest, rt, num(okv));
+    if (ed->variants[okv].has_payload) {
+        Type pt = variant_type(&ed->variants[okv]);
+        Wire pf = frame(l, pt);
+        copy_bytes(pf, WIRE_NONE, layout(l, pt).size);
+        store(scalar(RS_TY_PTR), pf, 0, ent);
+        put(l, dest, (int)layout(l, rt).offsets[0], value(pt, pf));
+    }
+    return value(rt, dest);
+}
+
 static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
     if (def_id < 0 || (size_t)def_id >= l->mod->iter_count)
         return unit();
     const RsIterDef *idf = &l->mod->iters[def_id];
+    if (idf->kind == RS_ITER_READ_DIR) {
+        Wire handle = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
+        Type ap[2] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE) };
+        Wire aa[2] = { handle, idx };
+        Wire ent = call(l, true,
+                        runtime_cfrt_fn(l, "cf_rust_readdir_nth",
+                                        scalar(RS_TY_PTR), ap, 2),
+                        scalar(RS_TY_PTR), aa, 2);
+        return iter_fs_dir_result(l, idf, ent);
+    }
     if (idf->kind == RS_ITER_MAP_ENTRIES) {
         Wire handle = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
         Wire base = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_MBASE), 0);
@@ -274,24 +338,29 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         mark(done_lbl);
         return get(l, v);
     }
-    if (idf->kind == RS_ITER_CHARS) {
+    if (idf->kind == RS_ITER_CHARS || idf->kind == RS_ITER_CHAR_INDICES) {
+        bool with_idx = idf->kind == RS_ITER_CHAR_INDICES;
         Wire ptr = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
         Wire blen = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_LEN), 0);
         Binding i = temporary(l, scalar(RS_TY_USIZE));
         Binding ord = temporary(l, scalar(RS_TY_USIZE));
         Binding cp = temporary(l, scalar(RS_TY_U32));
+        Binding bidx = temporary(l, scalar(RS_TY_USIZE));
         set(l, i, value(scalar(RS_TY_USIZE), num(0)));
         set(l, ord, value(scalar(RS_TY_USIZE), num(0)));
         set(l, cp, value(scalar(RS_TY_U32), num(0)));
+        set(l, bidx, value(scalar(RS_TY_USIZE), num(0)));
         unsigned lp = label(), have = label(), done = label();
         mark(lp);
         branch(OP_BRNZ, cmp(CC_GE, get(l, i).w, blen), done);
         {
             Binding next_out = temporary(l, scalar(RS_TY_USIZE));
-            Wire cv = iter_utf8_decode(l, ptr, get(l, i).w, next_out, true).w;
+            Wire old = get(l, i).w;
+            Wire cv = iter_utf8_decode(l, ptr, old, next_out, true).w;
             unsigned not_target = label();
             branch(OP_BRZ, cmp(CC_EQ, get(l, ord).w, idx), not_target);
             set(l, cp, value(scalar(RS_TY_U32), cv));
+            set(l, bidx, value(scalar(RS_TY_USIZE), old));
             jump(done);
             mark(not_target);
             set(l, i, value(scalar(RS_TY_USIZE), get(l, next_out).w));
@@ -299,8 +368,20 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         }
         jump(lp);
         mark(done);
-        return convert(l, type(idf->item_type, idf->item_sid),
-                       value(scalar(RS_TY_U32), get(l, cp).w));
+        Type it = type(idf->item_type, idf->item_sid);
+        if (with_idx && it.kind == RS_TY_TUPLE && it.id >= 0 &&
+            (size_t)it.id < l->mod->tuple_count) {
+            Wire dest = frame(l, it);
+            Layout tl = layout(l, it);
+            const RsTupleDef *td = &l->mod->tuples[it.id];
+            put(l, dest, (int)tl.offsets[0],
+                convert(l, tuple_elem_type(td, 0), get(l, bidx)));
+            put(l, dest, (int)tl.offsets[1],
+                convert(l, tuple_elem_type(td, 1),
+                       value(scalar(RS_TY_U32), get(l, cp).w)));
+            return value(it, dest);
+        }
+        return convert(l, it, value(scalar(RS_TY_U32), get(l, cp).w));
     }
     if (idf->kind == RS_ITER_SLICE) {
         Type elem = type(idf->base_elem_type, idf->base_elem_sid);
@@ -390,11 +471,17 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         Wire actual = op2(OP_MUL, idx, stepv);
         return iter_index_item(l, idf->base1, inner, actual);
     }
-    if (idf->kind == RS_ITER_SPLIT_PAT || idf->kind == RS_ITER_CHUNK) {
+    if (idf->kind == RS_ITER_SPLIT_PAT || idf->kind == RS_ITER_MATCH_INDICES ||
+        idf->kind == RS_ITER_CHUNK || idf->kind == RS_ITER_FLAT_MAP) {
         Type rt = type(RS_TY_STRUCT, idf->struct_id);
         uint32_t rsz = layout(l, rt).size;
-        Wire tmp = stack_bytes(l, rsz ? rsz : 8, 8);
-        copy_bytes(tmp, iter_addr, rsz);
+        Wire tmp;
+        if (idf->kind == RS_ITER_FLAT_MAP)
+            tmp = iter_clone_flatmap_state(l, idf, iter_addr);
+        else {
+            tmp = stack_bytes(l, rsz ? rsz : 8, 8);
+            copy_bytes(tmp, iter_addr, rsz);
+        }
         Binding i = temporary(l, scalar(RS_TY_USIZE));
         set(l, i, value(scalar(RS_TY_USIZE), num(0)));
         unsigned lp = label(), done = label();

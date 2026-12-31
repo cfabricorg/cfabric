@@ -1,0 +1,5 @@
+name = "rust-refcell-into-inner"
+language = "rust"
+mode = "lower"
+source = "refcell_into_inner.rs"
+expect_exit = 0

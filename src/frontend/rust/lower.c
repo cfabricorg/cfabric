@@ -823,6 +823,7 @@ static Value zero_value(Lower *l, Type t);
 #define ITER_FLAG_TERMINATOR 32
 #define ITER_FLAG_INCLUSIVE 64
 #define ITER_FLAG_LINES 128
+#define ITER_FLAG_INNER 256
 
 static void lower_fn_diag_scope_enter(CfDiagScope *scope, const RsFn *fn,
                                       const char *fallback_path) {
@@ -1460,7 +1461,20 @@ static void assignment(Lower *l, const RsStmt *s) {
         (void)expression(l, s->u.assign_s.value);
         return;
     }
-    Binding b = l->locals[s->binding];
+    unsigned abi9 = s->binding;
+    if (abi9 >= l->count ||
+        !rs_slice_eq(l->local_names[abi9], l->local_name_lens[abi9],
+                     s->u.assign_s.name, s->u.assign_s.name_len)) {
+        int found9 = -1;
+        for (unsigned li9 = l->count; li9 > 0; li9--)
+            if (rs_slice_eq(l->local_names[li9 - 1], l->local_name_lens[li9 - 1],
+                            s->u.assign_s.name, s->u.assign_s.name_len)) {
+                found9 = (int)(li9 - 1);
+                break;
+            }
+        if (found9 >= 0) abi9 = (unsigned)found9;
+    }
+    Binding b = l->locals[abi9];
     Type t = b.value.type;
     if (s->u.assign_s.generic_target) {
         Wire addr = WIRE_NONE;
@@ -1702,6 +1716,26 @@ static void assignment(Lower *l, const RsStmt *s) {
                     break;
                 }
                 unsigned index = s->u.assign_s.field_index;
+                if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+                    (size_t)t.id < l->mod->struct_count &&
+                    s->u.assign_s.field && s->u.assign_s.field_len) {
+                    const RsStructDef *fsd9 = &l->mod->structs[t.id];
+                    for (size_t ffi9 = 0; ffi9 < fsd9->field_count; ffi9++) {
+                        if (rs_slice_eq(fsd9->fields[ffi9].name,
+                                        fsd9->fields[ffi9].name_len,
+                                        s->u.assign_s.field,
+                                        s->u.assign_s.field_len)) {
+                            index = (unsigned)ffi9;
+                            break;
+                        }
+                    }
+                }
+                if (t.kind != RS_TY_STRUCT || t.id < 0 ||
+                    (size_t)t.id >= l->mod->struct_count ||
+                    index >= l->mod->structs[t.id].field_count) {
+                    (void)expression(l, s->u.assign_s.value);
+                    return;
+                }
                 off += layout(l, t).offsets[index];
                 t = field_type(&l->mod->structs[t.id].fields[index]);
             }
@@ -2379,8 +2413,10 @@ static void let_statement(Lower *l, const RsStmt *s) {
               s->u.let_s.elem_struct_id, s->u.let_s.array_len};
 
     const RsExpr *e = s->u.let_s.init;
-    if (rs_type_is_unresolved(t.kind) && e &&
-        !rs_type_is_unresolved(e->type))
+    bool let_t_invalid = rs_type_is_unresolved(t.kind) ||
+        ((t.kind == RS_TY_STRUCT || t.kind == RS_TY_ENUM || t.kind == RS_TY_TUPLE ||
+          t.kind == RS_TY_PTR || t.kind == RS_TY_SLICE) && t.id < 0);
+    if (let_t_invalid && e && !rs_type_is_unresolved(e->type))
         t = expr_type(e);
     /* Annotation with placeholder template args (`Vec<_>`): adopt
      * the initializer's concrete instance of the same template. */
@@ -2742,16 +2778,75 @@ static Value zero_value(Lower *l, Type t) {
     return value(t, num(0));
 }
 
-/* Does this statement diverge (never falls through)? Used to type
- * blocks ending in a diverging statement where a value is expected
+/* Does this statement/expression diverge (never fall through)? Used to
+ * type blocks ending in a diverging statement where a value is expected
  * (e.g. `if c { my_err(..); } else { return 42; }` with my_err -> !). */
-static bool stmt_diverges(Lower *l, const RsStmt *s) {
+static bool expr_diverges(Lower *l, const RsExpr *e);
+static bool stmt_diverges(Lower *l, const RsStmt *s);
+static bool stmt_breaks_to_block(const RsBlock *b, const char *label,
+                                 size_t label_len, bool same_loop);
+static bool stmt_breaks_to(const RsStmt *s, const char *label, size_t label_len,
+                           bool same_loop) {
     if (!s) return false;
-    if (s->kind == RS_STMT_RETURN || s->kind == RS_STMT_BREAK ||
-        s->kind == RS_STMT_CONTINUE)
-        return true;
-    if (s->kind != RS_STMT_EXPR || !s->u.expr) return false;
-    const RsExpr *e = s->u.expr;
+    switch (s->kind) {
+    case RS_STMT_BREAK:
+        if (s->label && s->label_len)
+            return label && rs_slice_eq(s->label, s->label_len, label, label_len);
+        return same_loop;
+    case RS_STMT_BLOCK:
+        for (size_t i = 0; i < s->u.block_s.count; i++)
+            if (stmt_breaks_to(s->u.block_s.items[i], label, label_len, same_loop))
+                return true;
+        if (s->u.block_s.tail && s->u.block_s.tail->kind == RS_EXPR_IF) {
+            /* Tail expressions only carry structured if/match bodies. */
+            const RsExpr *te = s->u.block_s.tail;
+            if (stmt_breaks_to_block(&te->u.if_expr.then_blk, label, label_len, same_loop))
+                return true;
+            if (te->u.if_expr.has_else &&
+                stmt_breaks_to_block(&te->u.if_expr.else_blk, label, label_len, same_loop))
+                return true;
+        }
+        return false;
+    case RS_STMT_IF:
+        if (stmt_breaks_to_block(&s->u.if_s.then_blk, label, label_len, same_loop))
+            return true;
+        return s->u.if_s.has_else &&
+               stmt_breaks_to_block(&s->u.if_s.else_blk, label, label_len, same_loop);
+    case RS_STMT_WHILE:
+        return stmt_breaks_to_block(&s->u.while_s.body, label, label_len, false);
+    case RS_STMT_FOR:
+        return stmt_breaks_to_block(&s->u.for_s.body, label, label_len, false);
+    case RS_STMT_LOOP:
+        /* A break inside a nested loop only reaches this loop when it
+         * carries this loop's label. */
+        return stmt_breaks_to_block(&s->u.loop_s.body, label, label_len, false);
+    case RS_STMT_EXPR:
+        return s->u.expr && s->u.expr->kind == RS_EXPR_IF &&
+               (stmt_breaks_to_block(&s->u.expr->u.if_expr.then_blk, label,
+                                     label_len, same_loop) ||
+                (s->u.expr->u.if_expr.has_else &&
+                 stmt_breaks_to_block(&s->u.expr->u.if_expr.else_blk, label,
+                                      label_len, same_loop)));
+    default:
+        return false;
+    }
+}
+static bool stmt_breaks_to_block(const RsBlock *b, const char *label,
+                                 size_t label_len, bool same_loop) {
+    if (!b) return false;
+    for (size_t i = 0; i < b->count; i++)
+        if (stmt_breaks_to(b->items[i], label, label_len, same_loop))
+            return true;
+    return false;
+}
+static bool block_diverges(Lower *l, const RsBlock *b) {
+    if (!b) return false;
+    if (b->tail) return expr_diverges(l, b->tail);
+    if (!b->count) return false;
+    return stmt_diverges(l, b->items[b->count - 1]);
+}
+static bool expr_diverges(Lower *l, const RsExpr *e) {
+    if (!e) return false;
     if (e->kind == RS_EXPR_ASSERT && e->u.assert_expr.cond) {
         const RsExpr *c = e->u.assert_expr.cond;
         if (c->kind == RS_EXPR_BOOL && !c->u.bool_val) return true;
@@ -2764,12 +2859,40 @@ static bool stmt_diverges(Lower *l, const RsStmt *s) {
             if (rs_slice_eq(f->name, f->name_len, e->u.call.name, e->u.call.name_len))
                 return f->ret_never;
         }
+        return false;
     }
-    if (e->kind == RS_EXPR_IF && e->u.if_expr.then_blk.count > 0 &&
-        !e->u.if_expr.then_blk.tail)
-        return stmt_diverges(l, e->u.if_expr.then_blk.items[
-                                  e->u.if_expr.then_blk.count - 1]);
+    if (e->kind == RS_EXPR_IF) {
+        if (!block_diverges(l, &e->u.if_expr.then_blk)) return false;
+        if (!e->u.if_expr.has_else) return true;
+        return block_diverges(l, &e->u.if_expr.else_blk);
+    }
+    if (e->kind == RS_EXPR_MATCH) {
+        if (e->u.match_expr.arm_count == 0) return false;
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++)
+            if (!expr_diverges(l, e->u.match_expr.arms[i].body))
+                return false;
+        return true;
+    }
     return false;
+}
+static bool stmt_diverges(Lower *l, const RsStmt *s) {
+    if (!s) return false;
+    if (s->kind == RS_STMT_RETURN || s->kind == RS_STMT_BREAK ||
+        s->kind == RS_STMT_CONTINUE)
+        return true;
+    if (s->kind == RS_STMT_IF) {
+        if (!block_diverges(l, &s->u.if_s.then_blk)) return false;
+        if (!s->u.if_s.has_else) return false;
+        return block_diverges(l, &s->u.if_s.else_blk);
+    }
+    if (s->kind == RS_STMT_BLOCK)
+        return block_diverges(l, &s->u.block_s);
+    if (s->kind == RS_STMT_LOOP) {
+        /* `loop { ... }` only exits through a break targeting it. */
+        return !stmt_breaks_to_block(&s->u.loop_s.body, s->label, s->label_len, true);
+    }
+    if (s->kind != RS_STMT_EXPR || !s->u.expr) return false;
+    return expr_diverges(l, s->u.expr);
 }
 
 static Value block(Lower *l, const RsBlock *b, Type expected) {
@@ -3691,7 +3814,8 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         return_value(l, v);
     } else if (!fn->body.count || fn->body.items[fn->body.count - 1]->kind != RS_STMT_RETURN) {
         if (ret.kind == RS_TY_VOID) return_value(l, unit());
-        else if (!indirect_result(l, ret)) return_value(l, value(scalar(RS_TY_I64), num(0)));
+        else if (!indirect_result(l, ret))
+            return_value(l, default_value(l, ret));
         else node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     }
     if (do_panic_handler) {
@@ -3792,6 +3916,7 @@ static void reach_mark(FnReach *r, int idx) {
     if (idx < 0 || (size_t)idx >= r->mod->fn_count) return;
     const RsFn *fn = &r->mod->fns[idx];
     if (!rs_module_crate_active(fn->module_id)) return;
+    if (rs_virtual_active() && fn->type_param_count == 0 && !fn->checked) return;
     if (r->cross && !fn->emitted_generic_copy &&
         !(RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_")) &&
         !is_compiler_synthetic_fn(fn))
@@ -4224,6 +4349,16 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
     r.keep = keep;
     r.queue = (int *)rs_alloc(&mod->arena, (mod->fn_count ? mod->fn_count : 1) * sizeof(int));
     reach_build_map(&r);
+    if (rs_virtual_active()) {
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            const RsFn *fn = &mod->fns[i];
+            if (!rs_module_crate_active(fn->module_id)) continue;
+            if (fn->type_param_count > 0) continue;
+            if (!fn->virtual_reachable) continue;
+            reach_mark(&r, (int)i);
+        }
+        goto reach_worklist;
+    }
     /* Root any active-crate function referenced from another crate's code,
      * and from generic method templates that may be instantiated by a
      * consumer crate. Those referenced functions must be exported so the
@@ -4296,6 +4431,7 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
     for (size_t i = 0; i < mod->const_count; i++) {
         if (mod->consts[i].value) reach_expr(&r, mod->consts[i].value);
     }
+reach_worklist:
     bool closures_done = false;
     for (;;) {
         while (r.queue_count > 0) {
@@ -4370,21 +4506,71 @@ static bool skip_closure_template(const RsModule *mod, size_t i) {
     const RsFn *fn = &mod->fns[i];
     if (!RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
         return false;
-    bool unresolved = false;
-    for (size_t pi = 0; pi < fn->param_count; pi++)
-        if (rs_type_is_unresolved(fn->params[pi].type)) {
-            unresolved = true;
-            break;
-        }
-    if (!unresolved) return false;
+    /* A lifted closure with at least one specialized copy (`__sN`) is the
+     * generic template; lowering the template itself would duplicate the
+     * body with unresolved or contextually mis-inferred capture types. */
     for (size_t j = 0; j < mod->fn_count; j++) {
         const RsFn *g = &mod->fns[j];
-        if (g->name_len > fn->name_len + 3 &&
+        if (g != fn && g->name_len > fn->name_len + 3 &&
             memcmp(g->name, fn->name, fn->name_len) == 0 &&
             memcmp(g->name + fn->name_len, "__s", 3) == 0)
             return true;
     }
     return false;
+}
+
+static bool lower_type_has_param_placeholder(const RsModule *mod,
+                                              RsTypeKind ty, int sid,
+                                              int depth) {
+    if (depth > 8) return false;
+    if (ty == RS_TY_INFER && rs_type_param_sid_index(sid) >= 0) return true;
+    if (ty == RS_TY_STRUCT && sid >= 0 && (size_t)sid < mod->struct_count) {
+        const RsStructDef *sd = &mod->structs[sid];
+        if (sd->is_instance)
+            for (size_t k = 0; k < sd->template_arg_count && k < 8; k++)
+                if (lower_type_has_param_placeholder(
+                        mod, sd->template_args[k], sd->template_arg_sids[k],
+                        depth + 1))
+                    return true;
+    } else if (ty == RS_TY_ENUM && sid >= 0 && (size_t)sid < mod->enum_count) {
+        const RsEnumDef *ed = &mod->enums[sid];
+        if (ed->is_instance)
+            for (size_t k = 0; k < ed->template_arg_count && k < 8; k++)
+                if (lower_type_has_param_placeholder(
+                        mod, ed->template_args[k], ed->template_arg_sids[k],
+                        depth + 1))
+                    return true;
+    } else if (ty == RS_TY_PTR && sid >= 0 && (size_t)sid < mod->ptr_count) {
+        const RsPtrDef *pd = &mod->ptrs[sid];
+        if (!pd->is_fn && lower_type_has_param_placeholder(
+                              mod, pd->elem_type, pd->elem_struct_id,
+                              depth + 1))
+            return true;
+    } else if (ty == RS_TY_SLICE && sid >= 0 &&
+               (size_t)sid < mod->slice_count) {
+        const RsSliceDef *sl = &mod->slices[sid];
+        if (lower_type_has_param_placeholder(
+                mod, sl->elem_type, sl->elem_struct_id, depth + 1))
+            return true;
+    } else if (ty == RS_TY_TUPLE && sid >= 0 &&
+               (size_t)sid < mod->tuple_count) {
+        const RsTupleDef *td = &mod->tuples[sid];
+        for (size_t k = 0; k < td->count && k < RS_MAX_TUPLE; k++)
+            if (lower_type_has_param_placeholder(
+                    mod, td->types[k], td->struct_ids[k], depth + 1))
+                return true;
+    }
+    return false;
+}
+static bool lower_fn_has_param_placeholder(const RsModule *mod,
+                                           const RsFn *fn) {
+    for (size_t i = 0; i < fn->param_count; i++) {
+        const RsParam *p = &fn->params[i];
+        if (lower_type_has_param_placeholder(mod, p->type, p->struct_id, 0))
+            return true;
+    }
+    return lower_type_has_param_placeholder(mod, fn->ret_type,
+                                            fn->ret_struct_id, 0);
 }
 
 void rs_lower_module(RsModule *mod, const char *path) {
@@ -4395,6 +4581,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
         if (!rs_module_crate_active(fn->module_id)) continue;
+        if (rs_virtual_active() && !fn->virtual_reachable) continue;
         if (fn->is_test && !mod->test_mode) continue;
         lowered_count++;
     }
@@ -4403,8 +4590,10 @@ void rs_lower_module(RsModule *mod, const char *path) {
     memset(reachable, 0, (mod->fn_count ? mod->fn_count : 1) * sizeof(bool));
     mark_reachable_fns(mod, reachable);
     for (size_t i = 0; i < mod->fn_count; i++)
-        if (skip_closure_template(mod, i)) reachable[i] = false;
-    if (s_rust_part_count > 1) {
+        if (skip_closure_template(mod, i) ||
+            lower_fn_has_param_placeholder(mod, &mod->fns[i]))
+            reachable[i] = false;
+    if (s_rust_part_count > 1 && !rs_virtual_active()) {
         for (size_t i = 0; i < mod->fn_count; i++) {
             const RsFn *fn = &mod->fns[i];
             if (!rs_module_crate_active(fn->module_id)) continue;
@@ -4443,6 +4632,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
                                  sizeof(uint32_t));
     for (size_t i = 0; i < mod->const_count; i++) {
         const RsConstDef *cd = &mod->consts[i];
+        if (rs_virtual_active()) continue;
         if (!cd->is_static) continue;
         RsTypeKind k = cd->type;
         bool scalar_static = (k == RS_TY_BOOL || (k >= RS_TY_I8 && k <= RS_TY_USIZE) ||
@@ -4656,8 +4846,15 @@ void rs_lower_module(RsModule *mod, const char *path) {
         if (!reachable[i]) continue;
         CfDiagScope dscope;
         lower_fn_diag_scope_enter(&dscope, &mod->fns[i], path);
+        uint32_t vnode_base = g_cf.node_count;
         lower_function(&l, (unsigned)i);
         cf_diag_scope_leave(&dscope);
+        if (rs_virtual_active()) {
+            /* Validation-only lowering: discard the per-function netlist once
+             * structural checks complete so large probes cannot hit the global
+             * wire/node limit. */
+            g_cf.node_count = vnode_base;
+        }
     }
     if (mod->test_mode) {
         unsigned id = g_cf.core_count++;

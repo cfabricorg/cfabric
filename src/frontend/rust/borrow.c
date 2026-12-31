@@ -557,8 +557,18 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         break;
     case RS_EXPR_PATH:
         if (e->u.path.is_call) {
+            bool file_open_call = false;
+            if (e->u.path.type_name &&
+                (rs_slice_eq(e->u.path.member, e->u.path.member_len, "open", 4) ||
+                 rs_slice_eq(e->u.path.member, e->u.path.member_len, "create", 6))) {
+                const char *tn = e->u.path.type_name;
+                size_t tl = e->u.path.type_len;
+                if (tl >= 4 && memcmp(tn + tl - 4, "File", 4) == 0 &&
+                    (tl == 4 || (tn[tl - 5] == '_' && tn[tl - 6] == '_')))
+                    file_open_call = true;
+            }
             for (size_t i = 0; i < e->u.path.args.count; i++) {
-                bool consume_arg = true;
+                bool consume_arg = !file_open_call;
                 if (e->callee && i < e->callee->param_count &&
                     (e->callee->params[i].is_ref ||
                      e->callee->params[i].is_closure_capture))
@@ -1062,6 +1072,7 @@ void rs_borrow_check_crate(RsModule *mod, int crate) {
             if (fn->type_param_count > 0) continue;
             if (!rs_module_crate_active(fn->module_id)) continue;
             if (rs_module_crate_index(fn->module_id) != crate) continue;
+            if (rs_virtual_active() && !fn->checked) continue;
             if (cf_driver_filter_active() && !fn->checked &&
                 !rs_fn_filter_matches(mod, fn))
                 continue;
@@ -1078,6 +1089,7 @@ void rs_borrow_check_module(RsModule *mod) {
             if (mod->fns[i].is_test && !mod->test_mode) continue;
             if (mod->fns[i].type_param_count > 0) continue;
             if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
+            if (rs_virtual_active() && !mod->fns[i].checked) continue;
             if (cf_driver_filter_active() &&
                 !mod->fns[i].checked &&
                 !rs_fn_filter_matches(mod, &mod->fns[i]))

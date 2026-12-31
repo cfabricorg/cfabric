@@ -1,0 +1,5 @@
+name = "rust-atomic-arc"
+language = "rust"
+mode = "lower"
+source = "atomic_arc.rs"
+expect_exit = 0

@@ -20,6 +20,9 @@ static int s_pending_diag_line;
 static int s_pending_diag_column;
 static int s_diag_error_count;
 static const char *s_pending_diag_note;
+#define CF_DIAG_PROV_MAX 32
+static char s_diag_prov[CF_DIAG_PROV_MAX][512];
+static size_t s_diag_prov_depth;
 
 #define CF_DIAG_MAX_SOURCE_MAPS 512
 static struct {
@@ -76,6 +79,32 @@ static void diag_refresh_source_map(const char *path, const char *source) {
 
 const char *cf_diag_current_note(void) {
     return s_pending_diag_note;
+}
+
+void cf_diag_provenance_reset(void) {
+    s_diag_prov_depth = 0;
+}
+
+void cf_diag_provenance_push(const char *kind, const char *detail) {
+    if (s_diag_prov_depth >= CF_DIAG_PROV_MAX) return;
+    char *dst = s_diag_prov[s_diag_prov_depth++];
+    if (detail && *detail)
+        snprintf(dst, 512, "%s: %s", kind ? kind : "frame", detail);
+    else
+        snprintf(dst, 512, "%s", kind ? kind : "frame");
+}
+
+void cf_diag_provenance_pop(void) {
+    if (s_diag_prov_depth > 0) s_diag_prov_depth--;
+}
+
+size_t cf_diag_provenance_count(void) {
+    return s_diag_prov_depth;
+}
+
+const char *cf_diag_provenance_at(size_t index) {
+    if (index >= s_diag_prov_depth) return NULL;
+    return s_diag_prov[index];
 }
 
 void cf_micro_diag_set_source(const char *lang, const char *path,
@@ -226,6 +255,14 @@ static void diag_print_json(CfDiagSeverity severity, const char *phase,
     json_string(out, message);
     fputs(",\"note\":", out);
     json_string(out, note);
+    if (s_diag_prov_depth > 0) {
+        fputs(",\"provenance\":[", out);
+        for (size_t pi = 0; pi < s_diag_prov_depth; pi++) {
+            if (pi) fputc(',', out);
+            json_string(out, s_diag_prov[pi]);
+        }
+        fputc(']', out);
+    }
     fputs("}\n", out);
     fflush(out);
 }
@@ -250,6 +287,8 @@ void cf_diag_emit(CfDiagSeverity severity, const char *phase,
     else
         fprintf(stderr, "cfabric: %s: %s\n", sev, message ? message : "");
     if (note && *note) fprintf(stderr, "  note: %s\n", note);
+    for (size_t pi = 0; pi < s_diag_prov_depth; pi++)
+        fprintf(stderr, "  in %s\n", s_diag_prov[pi]);
 }
 
 int cf_diag_error_count(void) {

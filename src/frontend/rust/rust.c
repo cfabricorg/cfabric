@@ -71,8 +71,43 @@ static void rust_check_cleanup(RsModule *mod) {
     cf_diag_clear_context();
 }
 
+static void rust_timing_line(const char *phase, int64_t t0, const char *path) {
+    if (!cf_driver_timing()) return;
+    int64_t now = cf_now_ns();
+    double ms = (double)(now - t0) / 1000000.0;
+    fprintf(stderr, "cfabric: timing phase=%s ms=%.1f path=%s\n",
+            phase ? phase : "?", ms, path ? path : "");
+    fflush(stderr);
+}
+
+static void rust_virtual_provenance_probes(void) {
+    if (!cf_driver_virtual_check()) return;
+    cf_diag_provenance_reset();
+    for (size_t i = 0; i < cf_driver_probe_count(); i++)
+        cf_diag_provenance_push("probe", cf_driver_probe_at(i));
+}
+
 void rust_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
+    if (cf_driver_virtual_check() && cf_driver_filter_active())
+        cf_die(0, "--filter-* options cannot be combined with --virtual-check; "
+                  "select roots with --probe instead");
+    if (cf_driver_virtual_check() && cf_driver_probe_count() == 0)
+        cf_die(0, "--virtual-check requires at least one --probe <spec>");
+    if (cf_driver_virtual_check() && cf_driver_has_stop_after()) {
+        CfStage vs;
+        if (cf_driver_effective_stop_stage(&vs) && vs < CF_STAGE_CHECK)
+            cf_die(0, "--virtual-check cannot stop before check; "
+                      "remove --stop-after=%s",
+                   cf_driver_stage_name(vs));
+    }
+    if (cf_driver_filter_active()) {
+        CfStage stop_stage;
+        if (!cf_driver_effective_stop_stage(&stop_stage) ||
+            stop_stage != CF_STAGE_CHECK)
+            cf_die(0, "--filter-* options only restrict semantic checking; "
+                      "use --check-only or --stop-after=check");
+    }
     rs_env_dep_reset();
     cf_diag_source_maps_reset();
     cf_micro_diag_set_source("rust", path, source);
@@ -83,6 +118,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
     const char *tr9 = getenv("CF_RUST_TRACE");
     if (tr9 && *tr9) { fprintf(stderr, "TRACE parse-start %s\n", path); fflush(stderr); }
     rs_parse_program(source, path, &mod);
+    cf_micro_diag_set_source("rust", path, source);
     rs_env_dep_write();
     const char *dump_ast = getenv("CF_RUST_DUMP_AST");
     if (dump_ast && *dump_ast) {
@@ -92,6 +128,8 @@ void rust_compile_pipeline(const char *source, const char *path) {
     if (tr9 && *tr9) { fprintf(stderr, "TRACE parse-done\n"); fflush(stderr); }
     cf_driver_trace_event("parse", path, path, NULL);
     cf_driver_probe_event("parse", path, path, NULL);
+    int64_t phase_t0 = cf_now_ns();
+    rust_timing_line("parse", start, path);
     if (cf_driver_should_stop(CF_STAGE_PARSE)) {
         rust_check_cleanup(&mod);
         return;
@@ -99,12 +137,16 @@ void rust_compile_pipeline(const char *source, const char *path) {
     cf_diag_set_phase("resolve");
     rs_mono_module(&mod);
     if (tr9 && *tr9) { fprintf(stderr, "TRACE mono-done\n"); fflush(stderr); }
+    rust_timing_line("resolve", phase_t0, path);
+    phase_t0 = cf_now_ns();
     if (cf_driver_should_stop(CF_STAGE_RESOLVE)) {
         rust_check_cleanup(&mod);
         return;
     }
     cf_diag_set_context("check", path, NULL);
-    bool stop_check = cf_driver_should_stop(CF_STAGE_CHECK);
+    bool virtual_check = cf_driver_virtual_check();
+    rust_virtual_provenance_probes();
+    bool stop_check = cf_driver_should_stop(CF_STAGE_CHECK) && !virtual_check;
     if (rs_check_cache_active() && !mod.test_mode && stop_check) {
         /* cfpkg check mode: run per-crate frontend analysis so completed
          * dependency crates can be cached as trusted. No machine-code lowering
@@ -140,6 +182,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
             rust_check_cleanup(&mod);
             exit(1);
         }
+        rust_timing_line("check", phase_t0, path);
         if (stop_check) {
             rust_check_cleanup(&mod);
             return;
@@ -171,6 +214,8 @@ void rust_compile_pipeline(const char *source, const char *path) {
     rs_check_module(&mod);
     cf_driver_trace_event("check-done", trace_unit, path, NULL);
     cf_driver_probe_event("check", trace_unit, path, NULL);
+    rust_timing_line("check", phase_t0, path);
+    int64_t borrow_t0 = cf_now_ns();
     if (!cf_recovery_budget_exhausted()) {
         cf_driver_trace_event("borrow-start", trace_unit, path, NULL);
         rs_borrow_check_module(&mod);
@@ -179,6 +224,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
         rs_fold_module(&mod);
         cf_driver_trace_event("fold-done", trace_unit, path, NULL);
     }
+    rust_timing_line("borrow+fold", borrow_t0, path);
     if (cf_diag_error_count() > 0) {
         rust_check_cleanup(&mod);
         exit(1);
@@ -190,17 +236,26 @@ void rust_compile_pipeline(const char *source, const char *path) {
     int64_t checked = cf_now_ns();
 
     cf_diag_set_context("lower", path, NULL);
+    rust_virtual_provenance_probes();
     cf_reset_ir();
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
     const char *meta_out = getenv("CF_RUST_META_OUT");
     if (meta_out && *meta_out) rs_emit_crate_metadata(&mod, meta_out);
     cf_driver_trace_event("lower-start", path, path, NULL);
+    int64_t lower_t0 = cf_now_ns();
     rs_lower_module(&mod, path);
+    rust_timing_line("lower", lower_t0, path);
     cf_driver_trace_event("lower-done", path, path, NULL);
     rs_module_free(&mod);
     cf_micro_diag_clear_source();
-    if (cf_driver_should_stop(CF_STAGE_LOWER)) {
+    if (virtual_check || cf_driver_should_stop(CF_STAGE_LOWER)) {
+        if (virtual_check) {
+            fprintf(stderr, "cfabric: virtual-check passed (%zu probe%s)\n",
+                    cf_driver_probe_count(),
+                    cf_driver_probe_count() == 1 ? "" : "s");
+            fflush(stderr);
+        }
         cf_diag_clear_context();
         return;
     }

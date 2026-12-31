@@ -1,0 +1,5 @@
+name = "rust-repeat-with"
+language = "rust"
+mode = "lower"
+source = "repeat_with.rs"
+expect_exit = 0

@@ -1,0 +1,8 @@
+name = "rust-virtual-probe-fn"
+language = "rust"
+mode = "lower"
+source = "virtual_probe_fn.rs"
+jsonl = true
+args = ["--virtual-check", "--probe", "target::<Value>"]
+expect_exit = 0
+expect = { not_contains = ["broken_unrelated"] }
