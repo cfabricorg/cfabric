@@ -4726,9 +4726,14 @@ static int reach_find_name(const FnReach *r, const char *name, size_t len) {
 static bool promotable_dep_helper(const RsFn *fn) {
     /* These helpers get per-parse-instance names (sequence numbers) or are
      * synthesized wrappers, so a consumer crate cannot link to the owning
-     * dependency object's copy by name. Emit a local copy instead. */
+     * dependency object's copy by name. Emit a local copy instead.
+     * __cf_iter_* method copies are instantiated for synthetic iterator
+     * structs created during this compile; the dependency object cannot
+     * contain them, so they must be emitted locally as well. */
     return RS_STR_PREFIX(fn->name, fn->name_len, "T__") ||
-           RS_STR_PREFIX(fn->name, fn->name_len, "__cf_ctor_");
+           RS_STR_PREFIX(fn->name, fn->name_len, "__cf_ctor_") ||
+           RS_STR_PREFIX(fn->name, fn->name_len, "__cf_iter_") ||
+           (fn->name_len > 9 && memmem(fn->name, fn->name_len, "__cf_iter_", 10) != NULL);
 }
 static void reach_mark(FnReach *r, int idx) {
     if (idx < 0 || (size_t)idx >= r->mod->fn_count) return;
@@ -5887,7 +5892,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
         mark(list_lbl);
         for (size_t i = 0; i < mod->fn_count; i++) {
             const RsFn *fn = &mod->fns[i];
-            if (!fn->is_test) continue;
+            if (!fn->is_test || !rs_module_crate_active(fn->module_id)) continue;
             const char *tn = fn->test_name ? fn->test_name : fn->name;
             size_t tl = fn->test_name ? fn->test_name_len : fn->name_len;
             const char *tag_s = fn->is_should_panic ? " [should_panic]" : "";
@@ -5906,7 +5911,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
         mark(dispatch_lbl);
         for (size_t i = 0; i < mod->fn_count; i++) {
             const RsFn *fn = &mod->fns[i];
-            if (!fn->is_test) continue;
+            if (!fn->is_test || !rs_module_crate_active(fn->module_id)) continue;
             const char *tn = fn->test_name ? fn->test_name : fn->name;
             size_t tl = fn->test_name ? fn->test_name_len : fn->name_len;
             char *zname = rs_alloc(&mod->arena, tl + 1);
