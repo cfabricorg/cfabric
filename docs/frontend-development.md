@@ -43,7 +43,7 @@ Options:
 | `--stop-after=parse\|resolve\|check\|lower\|codegen\|emit` | Stop after the named stage, where supported by the selected frontend |
 | `--diag-format=human\|jsonl` | Human-readable diagnostics (default) or one JSON object per line |
 | `--virtual-check` | Rust: run probe-scoped specialization, checking, and validation-only lowering without codegen or object emission |
-| `--probe=<spec>` | Rust virtual-check root (repeatable): `fn::<T>` / `name::<T>`, `Type::method`, `Type<Arg>::method::<U>`, `&Type::method` |
+| `--probe=<spec>` | Rust virtual-check root (repeatable): `fn::<T>` / `name::<T>`, `Type::method`, `Type<Arg>::method::<U>`, `&Type::method`, qualified type args (`&crate::Type`), and exact/generated symbol probes `sym:<name>` / `sym_prefix:<prefix>` |
 | `--virtual-deps=<auto\|full>` | Rust virtual-check dependency loading: `auto` (default) parses only crates matching probe declarations plus their dependency closure (failing back to full graph if any probe is unmatched); `full` parses the whole crate graph. No effect outside `--virtual-check` |
 | `--timing` | Emit per-phase timing lines on stderr (parse, resolve, check, borrow+fold, lower) |
 | `--filter-file=<substr>` | Restrict checking to matching source paths; C/C++ TUs are skipped before parsing. Rust filter options are check-only: pair with `--check-only` or `--stop-after=check` |

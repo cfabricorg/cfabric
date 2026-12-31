@@ -16285,10 +16285,24 @@ static bool check_builtin_method(RsCheckCtx *ctx, RsExpr *e) {
             const RsExpr *base9 = mrecv;
             if (mrecv->type != RS_TY_PTR && mrecv->type != RS_TY_SLICE)
                 base9 = e->u.method_call.receiver;
+            if (base9 && base9->type == RS_TY_PTR && base9->struct_id >= 0 &&
+                (size_t)base9->struct_id < ctx->mod->ptr_count &&
+                !ctx->mod->ptrs[base9->struct_id].is_fn) {
+                size_t ref_inst_len = 0;
+                (void)rs_tuple_impl_inst_name(ctx->mod, base9->type,
+                                              base9->struct_id, &ref_inst_len);
+            }
 
             RsTypeKind bk = base9->type;
 
             int bsid = base9->struct_id;
+            if (base9 && base9->type == RS_TY_PTR && base9->struct_id >= 0 &&
+                (size_t)base9->struct_id < ctx->mod->ptr_count &&
+                !ctx->mod->ptrs[base9->struct_id].is_fn) {
+                size_t ref_inst_len = 0;
+                (void)rs_tuple_impl_inst_name(ctx->mod, base9->type,
+                                              base9->struct_id, &ref_inst_len);
+            }
 
             unsigned rdepth = 0;
 
@@ -19893,11 +19907,30 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         type_name_starts_with_ident(wsd->name, wsd->name_len, "MappedRwLockWriteGuard") ||
                         type_name_starts_with_ident(wsd->name, wsd->name_len, "MappedMutexGuard") ||
                         is_synthetic_ref_guard(wsd->name, wsd->name_len);
+                    const char *mname9 = e->u.method_call.name;
+                    size_t mlen9 = e->u.method_call.name_len;
+                    bool cell_intrinsic =
+                        (RS_STR_EQ(mname9, mlen9, "into_inner") ||
+                         RS_STR_EQ(mname9, mlen9, "get_mut") ||
+                         RS_STR_EQ(mname9, mlen9, "borrow") ||
+                         RS_STR_EQ(mname9, mlen9, "borrow_mut") ||
+                         RS_STR_EQ(mname9, mlen9, "try_borrow") ||
+                         RS_STR_EQ(mname9, mlen9, "try_borrow_mut") ||
+                         RS_STR_EQ(mname9, mlen9, "replace") ||
+                         RS_STR_EQ(mname9, mlen9, "swap") ||
+                         RS_STR_EQ(mname9, mlen9, "lock") ||
+                         RS_STR_EQ(mname9, mlen9, "try_lock") ||
+                         RS_STR_EQ(mname9, mlen9, "read") ||
+                         RS_STR_EQ(mname9, mlen9, "write") ||
+                         RS_STR_EQ(mname9, mlen9, "try_read") ||
+                         RS_STR_EQ(mname9, mlen9, "try_write"));
+                    bool is_refcell9 =
+                        type_name_starts_with_ident(wsd->name, wsd->name_len, "RefCell");
                     bool wrapper =
                         type_name_starts_with_ident(wsd->name, wsd->name_len, "Arc") ||
                         type_name_starts_with_ident(wsd->name, wsd->name_len, "Rc") ||
                         type_name_starts_with_ident(wsd->name, wsd->name_len, "Box") ||
-                        type_name_starts_with_ident(wsd->name, wsd->name_len, "RefCell") ||
+                        (is_refcell9 && !cell_intrinsic) ||
                         type_name_starts_with_ident(wsd->name, wsd->name_len, "Lazy") ||
                         type_name_starts_with_ident(wsd->name, wsd->name_len, "OnceLock") ||
                         type_name_starts_with_ident(wsd->name, wsd->name_len, "Mutex");
@@ -27357,6 +27390,21 @@ static void check_consumer_fns(RsModule *mod, int crate) {
     s_suppress_errors = prev_suppress;
     mod->fn_count = fn_save;
     mod->trait_impl_count = ti_save;
+}
+
+void rs_check_virtual_unchecked(RsModule *mod) {
+    if (!mod || !rs_virtual_active()) return;
+    for (size_t step = 0; step < mod->fn_count; step++) {
+        if (cf_recovery_budget_exhausted()) break;
+        RsFn *fn = &mod->fns[step];
+        if (!fn->virtual_reachable || fn->checked) continue;
+        if (fn->type_param_count > 0) continue;
+        if (fn->is_test && !mod->test_mode) continue;
+        if (!rs_module_crate_active(fn->module_id)) continue;
+        if (fn->source_path && fn->source)
+            cf_micro_diag_set_source("rust", fn->source_path, fn->source);
+        check_fn_recoverable(mod, fn);
+    }
 }
 
 void rs_check_module_begin(RsModule *mod) {

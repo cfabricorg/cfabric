@@ -8461,6 +8461,7 @@ static Value lower_receiver_method(Lower *l, const RsExpr *e, Value a, Value *ar
 
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
+
     if (list->count == 0 && expr_type(e).kind == RS_TY_ENUM &&
         (named(e->u.method_call.name, e->u.method_call.name_len, "source") ||
          named(e->u.method_call.name, e->u.method_call.name_len, "cause"))) {

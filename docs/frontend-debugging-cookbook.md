@@ -208,6 +208,12 @@ Probe forms:
   or source-path qualifier.
 - `Type::method`, `Type<Arg>::method`, `Type<Arg>::method::<U>`, and
   `&Type::method` for inherent/trait methods.
+- Qualified type arguments such as `serde_json::to_value::<&grep_printer::Stats>`
+  disambiguate duplicate type names; `--virtual-deps=auto` includes crates that
+  declare those referenced types.
+- `sym:<mangled-name>` or `sym_prefix:<prefix>` roots an exact or checker/mono
+  generated specialization (including deferred `__gi_...` copies); a trailing
+  `*` is accepted as a prefix hint.
 
 Use the workflow wrapper for summaries, slowness timing, and automatic repro
 output:

@@ -1,0 +1,7 @@
+name = "rust-virtual-probe-qualified-type"
+language = "rust"
+mode = "lower"
+source = "virtual_probe_qualified_type.rs"
+jsonl = true
+args = ["--virtual-check", "--probe", "probe::<first::Thing>"]
+expect_exit = 0

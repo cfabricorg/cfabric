@@ -1,0 +1,7 @@
+name = "rust-virtual-probe-enum-late-impl"
+language = "rust"
+mode = "lower"
+source = "virtual_probe_enum_late_impl.rs"
+jsonl = true
+args = ["--virtual-check", "--probe", "Boxed<i32>::get"]
+expect_exit = 0

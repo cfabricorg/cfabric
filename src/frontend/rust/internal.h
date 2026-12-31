@@ -1019,6 +1019,7 @@ typedef struct {
     bool is_prelude;
     bool is_public;
     bool is_instance;
+    bool impls_activated;
     bool instantiating;
     bool from_placeholder;
     int template_eid;
@@ -1267,6 +1268,11 @@ void rs_block_push(RsArena *arena, RsBlock *blk, RsStmt *stmt);
 void rs_module_init(RsModule *mod);
 void rs_module_free(RsModule *mod);
 const char *rs_type_name(RsTypeKind kind);
+/* Human-readable Rust-ish type rendering for diagnostics. Returns bytes
+ * written (excluding NUL), never exceeds cap when cap > 0. */
+int rs_format_type_buf(const RsModule *mod, RsTypeKind ty, int sid,
+                       RsTypeKind elem_ty, int elem_sid, size_t array_len,
+                       char *buf, size_t cap, int depth);
 /* Same-width integer type aliases: literal inference defaults to
  * i64/u64 while annotations often say isize/usize. One predicate
  * for kind pairs and one for names, used by every alias site. */
@@ -1502,6 +1508,13 @@ int rs_module_crate_order(int position);
 const char *rs_module_crate_name(int crate, size_t *len);
 bool rs_module_crate_trusted(int module_id);
 bool rs_crate_trusted(int crate);
+/* Resolve a probe type reference with optional `crate::module` qualifier
+ * against the parsed module graph/declaration tables. Returns struct or
+ * enum index, or -1 when no unique matching declaration exists. */
+int rs_probe_find_type(const RsModule *mod, const char *qual, size_t qual_len,
+                       const char *name, size_t name_len, bool want_enum);
+int rs_virtual_resolve_deferred_probes(RsModule *mod, bool fail_unresolved);
+void rs_check_virtual_unchecked(RsModule *mod);
 bool rs_virtual_active(void);
 void rs_virtual_deactivate(void);
 void rs_virtual_provenance_reset(void);

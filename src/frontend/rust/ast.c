@@ -886,6 +886,215 @@ const char *rs_type_name(RsTypeKind kind) {
     }
 }
 
+static size_t fmt_append(char *buf, size_t cap, size_t used, const char *text) {
+    if (!text) return used;
+    size_t n = strlen(text);
+    if (buf && cap > 0) {
+        if (used < cap - 1) {
+            size_t take = n < cap - 1 - used ? n : cap - 1 - used;
+            memcpy(buf + used, text, take);
+            used += take;
+            buf[used] = '\0';
+        }
+    } else {
+        used += n;
+    }
+    return used;
+}
+static size_t fmt_append_n(char *buf, size_t cap, size_t used,
+                           const char *text, size_t n) {
+    if (!text) return used;
+    if (buf && cap > 0) {
+        if (used < cap - 1) {
+            size_t take = n < cap - 1 - used ? n : cap - 1 - used;
+            memcpy(buf + used, text, take);
+            used += take;
+            buf[used] = '\0';
+        }
+    } else used += n;
+    return used;
+}
+static const char *fmt_short_decl(const char *name, size_t len, size_t *out_len) {
+    if (!name) { *out_len = 0; return ""; }
+    /* Strip a leading module-mangle prefix `_rs_m<digits>__`. */
+    if (len > 5 && memcmp(name, "_rs_m", 5) == 0) {
+        size_t p = 5;
+        while (p < len && name[p] >= '0' && name[p] <= '9') p++;
+        if (p > 5 && p + 2 <= len && name[p] == '_' && name[p + 1] == '_') {
+            name += p + 2;
+            len -= p + 2;
+        }
+    }
+    *out_len = len;
+    return name;
+}
+int rs_format_type_buf(const RsModule *mod, RsTypeKind ty, int sid,
+                       RsTypeKind elem_ty, int elem_sid, size_t array_len,
+                       char *buf, size_t cap, int depth) {
+    if (buf && cap > 0) buf[0] = '\0';
+    if (depth > 10) return snprintf(buf, cap, "...");
+    size_t used = 0;
+    char tmp[64];
+    switch (ty) {
+    case RS_TY_INFER: {
+        int pi = rs_type_param_sid_index(sid);
+        if (pi >= 0) {
+            snprintf(tmp, sizeof(tmp), "T#%d", pi);
+            return (int)fmt_append(buf, cap, used, tmp);
+        }
+        return (int)fmt_append(buf, cap, used, "_");
+    }
+    case RS_TY_VOID: return (int)fmt_append(buf, cap, used, "()");
+    case RS_TY_UNKNOWN: return (int)fmt_append(buf, cap, used, "<unknown>");
+    case RS_TY_STRUCT:
+        if (sid >= 0 && (size_t)sid < mod->struct_count) {
+            const RsStructDef *sd = &mod->structs[sid];
+            size_t nl = 0;
+            const char *nm = fmt_short_decl(sd->name, sd->name_len, &nl);
+            used = fmt_append_n(buf, cap, used, nm, nl);
+            if (sd->is_instance && sd->template_arg_count > 0 && depth < 10) {
+                used = fmt_append(buf, cap, used, "<");
+                size_t ac = sd->template_arg_count < 8 ? sd->template_arg_count : 8;
+                for (size_t k = 0; k < ac; k++) {
+                    if (k) used = fmt_append(buf, cap, used, ", ");
+                    char ab[128];
+                    rs_format_type_buf(mod, sd->template_args[k],
+                                       sd->template_arg_sids[k],
+                                       sd->template_arg_elem_types[k],
+                                       sd->template_arg_elem_sids[k],
+                                       sd->template_arg_array_lens[k], ab,
+                                       sizeof(ab), depth + 1);
+                    used = fmt_append(buf, cap, used, ab);
+                }
+                used = fmt_append(buf, cap, used, ">");
+            }
+            return (int)used;
+        }
+        return (int)fmt_append(buf, cap, used, "struct");
+    case RS_TY_ENUM:
+        if (sid >= 0 && (size_t)sid < mod->enum_count) {
+            const RsEnumDef *ed = &mod->enums[sid];
+            size_t nl = 0;
+            const char *nm = fmt_short_decl(ed->name, ed->name_len, &nl);
+            used = fmt_append_n(buf, cap, used, nm, nl);
+            if (ed->is_instance && ed->template_arg_count > 0 && depth < 10) {
+                used = fmt_append(buf, cap, used, "<");
+                size_t ac = ed->template_arg_count < 8 ? ed->template_arg_count : 8;
+                for (size_t k = 0; k < ac; k++) {
+                    if (k) used = fmt_append(buf, cap, used, ", ");
+                    char ab[128];
+                    rs_format_type_buf(mod, ed->template_args[k],
+                                       ed->template_arg_sids[k],
+                                       ed->template_arg_elem_types[k],
+                                       ed->template_arg_elem_sids[k],
+                                       ed->template_arg_array_lens[k], ab,
+                                       sizeof(ab), depth + 1);
+                    used = fmt_append(buf, cap, used, ab);
+                }
+                used = fmt_append(buf, cap, used, ">");
+            }
+            return (int)used;
+        }
+        return (int)fmt_append(buf, cap, used, "enum");
+    case RS_TY_PTR:
+        if (sid >= 0 && (size_t)sid < mod->ptr_count) {
+            const RsPtrDef *pd = &mod->ptrs[sid];
+            if (pd->is_fn) {
+                used = fmt_append(buf, cap, used, "fn(");
+                for (size_t k = 0; k < pd->fn_arg_count && k < 8; k++) {
+                    if (k) used = fmt_append(buf, cap, used, ", ");
+                    char ab[128];
+                    rs_format_type_buf(mod, pd->fn_arg_types[k],
+                                       pd->fn_arg_sids[k], RS_TY_INFER, -1, 0,
+                                       ab, sizeof(ab), depth + 1);
+                    used = fmt_append(buf, cap, used, ab);
+                }
+                used = fmt_append(buf, cap, used, ")");
+                if (pd->fn_ret_type != RS_TY_VOID) {
+                    used = fmt_append(buf, cap, used, " -> ");
+                    char rb[128];
+                    rs_format_type_buf(mod, pd->fn_ret_type, pd->fn_ret_sid,
+                                       RS_TY_INFER, -1, 0, rb, sizeof(rb),
+                                       depth + 1);
+                    used = fmt_append(buf, cap, used, rb);
+                }
+                return (int)used;
+            }
+            if (pd->is_raw)
+                used = fmt_append(buf, cap, used, pd->is_mut ? "*mut " : "*const ");
+            else if (pd->is_nonnull)
+                used = fmt_append(buf, cap, used, "NonNull<");
+            else
+                used = fmt_append(buf, cap, used, pd->is_mut ? "&mut " : "&");
+            char eb[160];
+            if (pd->elem_type == RS_TY_ARRAY && pd->arr_elem_type != RS_TY_INFER)
+                rs_format_type_buf(mod, RS_TY_ARRAY, -1, pd->arr_elem_type,
+                                   pd->arr_elem_sid, pd->arr_len, eb,
+                                   sizeof(eb), depth + 1);
+            else
+                rs_format_type_buf(mod, pd->elem_type, pd->elem_struct_id,
+                                   RS_TY_INFER, -1, 0, eb, sizeof(eb),
+                                   depth + 1);
+            used = fmt_append(buf, cap, used, eb);
+            if (pd->is_nonnull) used = fmt_append(buf, cap, used, ">");
+            return (int)used;
+        }
+        return (int)fmt_append(buf, cap, used, "&?");
+    case RS_TY_SLICE:
+        used = fmt_append(buf, cap, used, "[");
+        if (sid >= 0 && (size_t)sid < mod->slice_count) {
+            const RsSliceDef *sd = &mod->slices[sid];
+            char eb[160];
+            rs_format_type_buf(mod, sd->elem_type, sd->elem_struct_id,
+                               RS_TY_INFER, -1, 0, eb, sizeof(eb), depth + 1);
+            used = fmt_append(buf, cap, used, eb);
+        } else {
+            used = fmt_append(buf, cap, used, "?");
+        }
+        used = fmt_append(buf, cap, used, "]");
+        return (int)used;
+    case RS_TY_ARRAY:
+        used = fmt_append(buf, cap, used, "[");
+        {
+            char eb[160];
+            rs_format_type_buf(mod, elem_ty, elem_sid, RS_TY_INFER, -1, 0,
+                               eb, sizeof(eb), depth + 1);
+            used = fmt_append(buf, cap, used, eb);
+        }
+        snprintf(tmp, sizeof(tmp), "; %zu]", array_len);
+        used = fmt_append(buf, cap, used, tmp);
+        return (int)used;
+    case RS_TY_TUPLE:
+        used = fmt_append(buf, cap, used, "(");
+        if (sid >= 0 && (size_t)sid < mod->tuple_count) {
+            const RsTupleDef *td = &mod->tuples[sid];
+            for (size_t k = 0; k < td->count && k < RS_MAX_TUPLE; k++) {
+                if (k) used = fmt_append(buf, cap, used, ", ");
+                char eb[160];
+                rs_format_type_buf(mod, td->types[k], td->struct_ids[k],
+                                   td->elem_types[k], td->elem_struct_ids[k],
+                                   td->array_lens[k], eb, sizeof(eb), depth + 1);
+                used = fmt_append(buf, cap, used, eb);
+            }
+            if (td->count == 1) used = fmt_append(buf, cap, used, ",");
+        }
+        used = fmt_append(buf, cap, used, ")");
+        return (int)used;
+    case RS_TY_DYN:
+        used = fmt_append(buf, cap, used, "dyn ");
+        if (sid >= 0 && (size_t)sid < mod->dyn_count) {
+            const RsDynDef *dd = &mod->dyns[sid];
+            size_t nl = 0;
+            const char *nm = fmt_short_decl(dd->trait_name, dd->trait_len, &nl);
+            used = fmt_append_n(buf, cap, used, nm, nl);
+            if (dd->is_mut) used = fmt_append(buf, cap, used, " /*mut*/");
+        }
+        return (int)used;
+    default:
+        return (int)fmt_append(buf, cap, used, rs_type_name(ty));
+    }
+}
+
 static void stable_hash_bytes(uint64_t *h, const void *p, size_t n) {
     const unsigned char *b = (const unsigned char *)p;
     for (size_t i = 0; i < n; i++) {

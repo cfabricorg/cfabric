@@ -428,7 +428,7 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
                                       const size_t *const_args,
                                       size_t arg_count);
 static void instantiate_generic_impls_for_existing(RsModule *mod, int gsid);
-static void instantiate_generic_impls_for_existing_enums(RsModule *mod, int geid);
+static void instantiate_generic_impls_for_existing_enums(RsModule *mod, int geid, bool force);
 static void activate_struct_instance(RsModule *mod, int sid);
 static void activate_type_tree(RsModule *mod, RsTypeKind ty, int sid,
                                RsTypeKind ety, int esid, size_t alen,
@@ -3011,8 +3011,13 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
         if (mod->enums[existing].instantiating)
             return existing;
         if (!(mod->enums[existing].is_instance &&
-              mod->enums[existing].from_placeholder && !tpl_placeholder))
+              mod->enums[existing].from_placeholder && !tpl_placeholder)) {
+            /* The instance may have been created while its crate was
+             * inactive; retry generic impl instantiation on demand. */
+            if (!mod->enums[existing].impls_activated)
+                instantiate_generic_impls_for_existing_enums(mod, tpl_eid, false);
             return existing;
+        }
     }
     char *mangled = (char *)rs_alloc(&mod->arena, mlen + 1);
     memcpy(mangled, buf, mlen + 1);
@@ -3211,7 +3216,7 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
     }
     mod->enums[idx].variants = variants;
     mod->enums[idx].instantiating = false;
-    instantiate_generic_impls_for_existing_enums(mod, tpl_eid);
+    instantiate_generic_impls_for_existing_enums(mod, tpl_eid, false);
     return idx;
 }
 int rs_intern_generic_enum_n(RsModule *mod, int tpl_eid,
@@ -11412,8 +11417,7 @@ bool saved_nobb = s_no_binary_after_block;
                     return be;
                 }
                 if (RS_STR_EQ(last_seg, last_len, "format_args"))
-                    cf_micro_diag_error_at(tok.span.line, tok.span.col,
-                                           "format_args! requires core::fmt::Arguments construction, which is not supported");
+                    return parse_format_macro_call(p, tok, true);
                 if ((RS_STR_EQ(last_seg, last_len, "panic")) ||
                     (RS_STR_EQ(last_seg, last_len, "todo")) ||
                     (RS_STR_EQ(last_seg, last_len, "unimplemented"))) {
@@ -12159,8 +12163,7 @@ bool saved_nobb = s_no_binary_after_block;
         }
         if (cur(p)->kind == RS_TOK_BANG && RS_STR_EQ(tok.text, tok.text_len, "format_args")) {
             advance(p);
-            cf_micro_diag_error_at(tok.span.line, tok.span.col,
-                                   "format_args! requires core::fmt::Arguments construction, which is not supported");
+            return parse_format_macro_call(p, tok, true);
         }
         if (cur(p)->kind == RS_TOK_BANG) {
             RS_SHIM(RS_SHIM_PARSER_UNKNOWN_MACRO_DROP, tok.span);
@@ -18412,6 +18415,8 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     int ref_target_depth = 0;
     bool ref_target_mut = false;
     int ref_target_slice_sid = -1;
+    int ref_target_tparam_index = -1;
+    int ref_target_tparam_sid = -1;
     (void)impl_tp_count;
     MgPath first_path;
     parse_qualified_name(p, &first_path);
@@ -18526,7 +18531,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
                                 tpl->module_id = s_parse_module_id;
                                 tpl->active = false;
                                 if (target_is_enum)
-                                    instantiate_generic_impls_for_existing_enums(p->mod, gsid);
+                                    instantiate_generic_impls_for_existing_enums(p->mod, gsid, true);
                                 else
                                     instantiate_generic_impls_for_existing(p->mod, gsid);
                             }
@@ -18765,6 +18770,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
              * &Foo` registers under a synthetic receiver name
              * (__cf_ref<depth>_<base>) so exact-receiver trait methods
              * win over autoderef inherent methods. */
+            bool ref_target_is_raw_star = cur(p)->kind == RS_TOK_STAR;
             const RsTypeParam *saved_rtps = s_active_tps;
             size_t saved_rtpc = s_active_tp_count;
             bool saved_rsubst = s_active_subst;
@@ -18792,6 +18798,15 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
                 ref_depth++;
                 bkind = pd9->elem_type;
                 bsid = pd9->elem_struct_id;
+            }
+            if (!ref_target_is_raw_star && bkind == RS_TY_INFER &&
+                impl_tp_count > 0) {
+                int bpi9 = rs_type_param_sid_index(bsid);
+                if (bpi9 >= 0 && (size_t)bpi9 < impl_tp_count &&
+                    !impl_tps[bpi9].is_const) {
+                    ref_target_tparam_index = bpi9;
+                    ref_target_tparam_sid = bsid;
+                }
             }
             const char *bname = NULL;
             size_t bname_len = 0;
@@ -18828,43 +18843,45 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
                     bname_len = strlen(bname);
                 }
             }
-            if (!bname) {
+            if (!bname && ref_target_tparam_index < 0) {
                 skip_parser_item_tail(p);
                 return;
             }
             ref_target_depth = (int)ref_depth;
-            if (bkind == RS_TY_STRUCT && bsid >= 0 &&
-                (size_t)bsid < p->mod->struct_count &&
-                p->mod->structs[bsid].is_instance &&
-                p->mod->structs[bsid].template_sid >= 0) {
-                ref_target_tpl_sid = p->mod->structs[bsid].template_sid;
-                ref_target_arg_count = p->mod->structs[bsid].template_arg_count;
-                if (ref_target_arg_count > 8) ref_target_arg_count = 8;
-                for (size_t ra9 = 0; ra9 < ref_target_arg_count; ra9++) {
-                    ref_target_args[ra9] = p->mod->structs[bsid].template_args[ra9];
-                    ref_target_arg_sids[ra9] = p->mod->structs[bsid].template_arg_sids[ra9];
+            if (ref_target_tparam_index < 0) {
+                if (bkind == RS_TY_STRUCT && bsid >= 0 &&
+                    (size_t)bsid < p->mod->struct_count &&
+                    p->mod->structs[bsid].is_instance &&
+                    p->mod->structs[bsid].template_sid >= 0) {
+                    ref_target_tpl_sid = p->mod->structs[bsid].template_sid;
+                    ref_target_arg_count = p->mod->structs[bsid].template_arg_count;
+                    if (ref_target_arg_count > 8) ref_target_arg_count = 8;
+                    for (size_t ra9 = 0; ra9 < ref_target_arg_count; ra9++) {
+                        ref_target_args[ra9] = p->mod->structs[bsid].template_args[ra9];
+                        ref_target_arg_sids[ra9] = p->mod->structs[bsid].template_arg_sids[ra9];
+                    }
+                } else if (bkind == RS_TY_ENUM && bsid >= 0 &&
+                           (size_t)bsid < p->mod->enum_count &&
+                           p->mod->enums[bsid].is_instance &&
+                           p->mod->enums[bsid].template_eid >= 0) {
+                    ref_target_is_enum = true;
+                    ref_target_tpl_sid = p->mod->enums[bsid].template_eid;
+                    ref_target_arg_count = p->mod->enums[bsid].template_arg_count;
+                    if (ref_target_arg_count > 8) ref_target_arg_count = 8;
+                    for (size_t ra9 = 0; ra9 < ref_target_arg_count; ra9++) {
+                        ref_target_args[ra9] = p->mod->enums[bsid].template_args[ra9];
+                        ref_target_arg_sids[ra9] = p->mod->enums[bsid].template_arg_sids[ra9];
+                    }
                 }
-            } else if (bkind == RS_TY_ENUM && bsid >= 0 &&
-                       (size_t)bsid < p->mod->enum_count &&
-                       p->mod->enums[bsid].is_instance &&
-                       p->mod->enums[bsid].template_eid >= 0) {
-                ref_target_is_enum = true;
-                ref_target_tpl_sid = p->mod->enums[bsid].template_eid;
-                ref_target_arg_count = p->mod->enums[bsid].template_arg_count;
-                if (ref_target_arg_count > 8) ref_target_arg_count = 8;
-                for (size_t ra9 = 0; ra9 < ref_target_arg_count; ra9++) {
-                    ref_target_args[ra9] = p->mod->enums[bsid].template_args[ra9];
-                    ref_target_arg_sids[ra9] = p->mod->enums[bsid].template_arg_sids[ra9];
-                }
+                size_t synth_len = 0;
+                char *synth = rs_synth_ref_name(&p->mod->arena, ref_depth, bname, bname_len, &synth_len);
+                memset(&target_path, 0, sizeof(target_path));
+                target_path.segs[0] = synth;
+                target_path.lens[0] = synth_len > 0 ? (size_t)synth_len : 0;
+                target_path.count = 1;
+                ref_target_synth = synth;
+                ref_target_synth_len = target_path.lens[0];
             }
-            size_t synth_len = 0;
-            char *synth = rs_synth_ref_name(&p->mod->arena, ref_depth, bname, bname_len, &synth_len);
-            memset(&target_path, 0, sizeof(target_path));
-            target_path.segs[0] = synth;
-            target_path.lens[0] = synth_len > 0 ? (size_t)synth_len : 0;
-            target_path.count = 1;
-            ref_target_synth = synth;
-            ref_target_synth_len = target_path.lens[0];
             goto trait_impl_common;
         }
         if (cur(p)->kind == RS_TOK_ID &&
@@ -18944,6 +18961,44 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
         } else {
             cf_micro_diag_error_at(itok.span.line, itok.span.col,
                                    "'%s' is not a trait", raw_trait);
+        }
+        if (ref_target_tparam_index >= 0 && impl_tp_count > 0) {
+            parse_where_clause_bounds(p, impl_tps, impl_tp_count);
+            if (cur(p)->kind == RS_TOK_LBRACE &&
+                s_tuple_impl_count <
+                    sizeof(s_tuple_impls) / sizeof(s_tuple_impls[0])) {
+                RsGenericImplTpl *tpl = &s_tuple_impls[s_tuple_impl_count++];
+                memset(tpl, 0, sizeof(*tpl));
+                tpl->is_enum = false;
+                tpl->is_unsafe = is_unsafe;
+                tpl->struct_id = -1;
+                tpl->trait_name = trait_name;
+                tpl->trait_len = trait_len;
+                memcpy(tpl->tps, impl_tps, impl_tp_count * sizeof(RsTypeParam));
+                tpl->tp_count = impl_tp_count;
+                tpl->target_arg_count = 1;
+                tpl->has_target_arg_types = true;
+                tpl->target_arg_types[0] = RS_TY_INFER;
+                tpl->target_arg_sids[0] = ref_target_tparam_sid;
+                tpl->target_arg_to_tp[0] = (size_t)ref_target_tparam_index;
+                tpl->ref_prefix_depth = ref_target_depth;
+                tpl->ref_target_mut = ref_target_mut;
+                tpl->body_start = *p;
+                tpl->module_id = s_parse_module_id;
+                tpl->active = false;
+                if (trait_name && trait_len > 0) {
+                    push_trait_impl(p->mod, (RsTraitImpl){
+                        .trait_name = trait_name,
+                        .trait_len = trait_len,
+                        .type_name = "__cf_ref<T>",
+                        .type_len = 11,
+                        .is_template = true,
+                        .span = itok.span
+                    });
+                }
+            }
+            skip_parser_item_tail(p);
+            return;
         }
         if (ref_target_synth && impl_tp_count > 0 && ref_target_tpl_sid >= 0) {
             parse_where_clause_bounds(p, impl_tps, impl_tp_count);
@@ -19150,7 +19205,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
                             });
                         }
                         if (target_is_enum)
-                            instantiate_generic_impls_for_existing_enums(p->mod, target_id);
+                            instantiate_generic_impls_for_existing_enums(p->mod, target_id, true);
                         else
                             instantiate_generic_impls_for_existing(p->mod, target_id);
                     }
@@ -19987,6 +20042,20 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
     if (declared && has_unrestricted_blanket_impl(mod, tb, tbl))
         return true;
     if (rs_type_is_unresolved(arg)) return true;
+    if (arg == RS_TY_PTR && arg_sid >= 0 &&
+        (size_t)arg_sid < mod->ptr_count &&
+        !mod->ptrs[arg_sid].is_fn && !mod->ptrs[arg_sid].is_raw) {
+        size_t rl = 0;
+        const char *rn = rs_tuple_impl_inst_name(mod, arg, arg_sid, &rl);
+        if (!rn || !rl) return false;
+        for (size_t i = 0; i < mod->trait_impl_count; i++) {
+            const RsTraitImpl *ti = &mod->trait_impls[i];
+            if (trait_bound_name_matches(tb, tbl, ti->trait_name, ti->trait_len) &&
+                rs_slice_eq(ti->type_name, ti->type_len, rn, rl))
+                return true;
+        }
+        return false;
+    }
     if (arg == RS_TY_VOID) {
         for (size_t i = 0; i < mod->trait_impl_count; i++) {
             const RsTraitImpl *ti = &mod->trait_impls[i];
@@ -21089,6 +21158,9 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
     int eesids[16];
     size_t earrs[16] = {0};
     size_t count = 0;
+    bool ptr_recv = ty == RS_TY_PTR && sid >= 0 &&
+                    (size_t)sid < mod->ptr_count &&
+                    !mod->ptrs[sid].is_fn && !mod->ptrs[sid].is_raw;
     if (ty == RS_TY_TUPLE) {
         if (sid < 0 || (size_t)sid >= mod->tuple_count) return NULL;
         const RsTupleDef *td = &mod->tuples[sid];
@@ -21112,15 +21184,51 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
             etys[count - 1] = pd9->fn_ret_type;
             esids[count - 1] = pd9->fn_ret_sid;
         }
+    } else if (ptr_recv) {
+        count = 0;
     } else if (ty == RS_TY_VOID) {
         count = 0;
     } else {
         return NULL;
     }
-    if (count > 8) return NULL;
+    if (!ptr_recv && count > 8) return NULL;
     for (size_t ti = 0; ti < s_tuple_impl_count; ti++) {
         RsGenericImplTpl *tpl = &s_tuple_impls[ti];
-        if (tpl->target_arg_count != count) continue;
+        if (ptr_recv) {
+            if (tpl->ref_prefix_depth <= 0 || tpl->target_arg_count != 1)
+                continue;
+            RsTypeKind bty = ty;
+            int bsid = sid;
+            bool okref = true;
+            for (int d = 0; d < tpl->ref_prefix_depth; d++) {
+                if (bty != RS_TY_PTR || bsid < 0 ||
+                    (size_t)bsid >= mod->ptr_count ||
+                    mod->ptrs[bsid].is_fn) {
+                    okref = false;
+                    break;
+                }
+                if (d == 0 &&
+                    mod->ptrs[bsid].is_mut != tpl->ref_target_mut) {
+                    okref = false;
+                    break;
+                }
+                bty = mod->ptrs[bsid].elem_type;
+                bsid = mod->ptrs[bsid].elem_struct_id;
+            }
+            if (!okref) continue;
+            if (rs_type_is_unresolved(bty) ||
+                type_has_symbolic_params(mod, bty, bsid, 0))
+                continue;
+            etys[0] = bty;
+            esids[0] = bsid;
+            eelems[0] = RS_TY_INFER;
+            eesids[0] = -1;
+            earrs[0] = 0;
+            count = 1;
+        } else {
+            if (tpl->ref_prefix_depth > 0) continue;
+            if (tpl->target_arg_count != count) continue;
+        }
         RsTypeKind fargs[8];
         int fsids[8];
         bool fmapped[8] = {0};
@@ -21142,12 +21250,54 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
         }
         if (!ok) continue;
         char buf[1024];
-        int n = snprintf(buf, sizeof(buf), "Tuple");
-        for (size_t k = 0; k < count && n > 0 && (size_t)n < sizeof(buf) - 200; k++) {
-            char suf[256];
-            rs_stable_type_suffix(mod, suf, sizeof(suf), etys[k], esids[k],
-                                  eelems[k], eesids[k], earrs[k], 0);
-            n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__%s", suf);
+        int n = -1;
+        if (tpl->ref_prefix_depth > 0) {
+            const char *bn = NULL;
+            size_t bnl = 0;
+            char bbuf[256];
+            RsTypeKind bty = etys[0];
+            int bsid = esids[0];
+            if (bty == RS_TY_STRUCT && bsid >= 0 &&
+                (size_t)bsid < mod->struct_count) {
+                bn = mod->structs[bsid].name;
+                bnl = mod->structs[bsid].name_len;
+            } else if (bty == RS_TY_ENUM && bsid >= 0 &&
+                       (size_t)bsid < mod->enum_count) {
+                bn = mod->enums[bsid].name;
+                bnl = mod->enums[bsid].name_len;
+            } else if (bty == RS_TY_SLICE && bsid >= 0 &&
+                       (size_t)bsid < mod->slice_count) {
+                const char *en = rs_type_name(mod->slices[bsid].elem_type);
+                int bl = snprintf(bbuf, sizeof(bbuf), "[%s]", en ? en : "?");
+                if (bl > 0) {
+                    bn = bbuf;
+                    bnl = (size_t)bl;
+                }
+            } else if (bty >= RS_TY_BOOL && bty <= RS_TY_F64) {
+                bn = rs_type_name(bty);
+                bnl = strlen(bn);
+            } else if (bty == RS_TY_I128 || bty == RS_TY_U128) {
+                bn = rs_type_name(bty);
+                bnl = strlen(bn);
+            }
+            if (bn && bnl > 0) {
+                size_t snl = 0;
+                char *syn = rs_synth_ref_name(&mod->arena,
+                        (unsigned)tpl->ref_prefix_depth, bn, bnl, &snl);
+                if (syn && snl > 0 && snl < sizeof(buf)) {
+                    memcpy(buf, syn, snl);
+                    buf[snl] = '\0';
+                    n = (int)snl;
+                }
+            }
+        } else {
+            n = snprintf(buf, sizeof(buf), "Tuple");
+            for (size_t k = 0; k < count && n > 0 && (size_t)n < sizeof(buf) - 200; k++) {
+                char suf[256];
+                rs_stable_type_suffix(mod, suf, sizeof(suf), etys[k], esids[k],
+                                      eelems[k], eesids[k], earrs[k], 0);
+                n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__%s", suf);
+            }
         }
         if (n <= 0 || (size_t)n >= sizeof(buf)) continue;
         char *iname = (char *)rs_alloc(&mod->arena, (size_t)n + 1);
@@ -21205,6 +21355,8 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
             int saved_emit_module = s_active_emit_module;
             const char *saved_impl_trait = s_impl_trait_name;
             size_t saved_impl_trait_len = s_impl_trait_len;
+            bool saved_impl_ref_mut = s_parse_impl_ref_mut;
+            int saved_impl_slice_sid = s_parse_impl_slice_sid;
             s_active_tps = tpl->tps;
             s_active_tp_count = tpl->tp_count;
             s_active_subst = true;
@@ -21255,13 +21407,16 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
             }
             s_impl_trait_name = tpl->trait_name;
             s_impl_trait_len = tpl->trait_len;
+            s_parse_impl_ref_mut = tpl->ref_target_mut;
+            s_parse_impl_slice_sid = -1;
             size_t fn_before = mod->fn_count;
             parse_impl_body(&ip, iname, (size_t)n);
             for (size_t fi = fn_before; fi < mod->fn_count; fi++) {
                 mod->fns[fi].mono_instantiated = true;
                 mod->fns[fi].type_param_count = 0;
                 mod->fns[fi].emitted_generic_copy = true;
-                if (mod->fns[fi].param_count > 0 &&
+                if (tpl->ref_prefix_depth <= 0 &&
+                    mod->fns[fi].param_count > 0 &&
                     RS_STR_EQ(mod->fns[fi].params[0].name, mod->fns[fi].params[0].name_len, "self")) {
                     mod->fns[fi].params[0].type = ty;
                     mod->fns[fi].params[0].struct_id = sid;
@@ -21271,6 +21426,8 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
             }
             s_impl_trait_name = saved_impl_trait;
             s_impl_trait_len = saved_impl_trait_len;
+            s_parse_impl_ref_mut = saved_impl_ref_mut;
+            s_parse_impl_slice_sid = saved_impl_slice_sid;
             s_active_emit_module = saved_emit_module;
             memcpy(s_parse_locals, saved_local_entries, sizeof(saved_local_entries));
             s_parse_local_count = saved_locals;
@@ -21291,6 +21448,54 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
         }
         if (out_len) *out_len = (size_t)n;
         return iname;
+    }
+    if (ptr_recv) {
+        /* No ref impl template matched; still return the conventional
+         * synthetic receiver name so concrete `impl Trait for &T` records
+         * registered directly by the parser are visible to callers. */
+        RsTypeKind bty = ty;
+        int bsid = sid;
+        unsigned depth = 0;
+        while (bty == RS_TY_PTR && bsid >= 0 &&
+               (size_t)bsid < mod->ptr_count && depth < 16) {
+            const RsPtrDef *pd = &mod->ptrs[bsid];
+            if (pd->is_fn) break;
+            depth++;
+            bty = pd->elem_type;
+            bsid = pd->elem_struct_id;
+        }
+        const char *bn = NULL;
+        size_t bnl = 0;
+        char bbuf[256];
+        if (bty == RS_TY_STRUCT && bsid >= 0 &&
+            (size_t)bsid < mod->struct_count) {
+            bn = mod->structs[bsid].name;
+            bnl = mod->structs[bsid].name_len;
+        } else if (bty == RS_TY_ENUM && bsid >= 0 &&
+                   (size_t)bsid < mod->enum_count) {
+            bn = mod->enums[bsid].name;
+            bnl = mod->enums[bsid].name_len;
+        } else if (bty == RS_TY_SLICE && bsid >= 0 &&
+                   (size_t)bsid < mod->slice_count) {
+            const char *en = rs_type_name(mod->slices[bsid].elem_type);
+            int bl = snprintf(bbuf, sizeof(bbuf), "[%s]", en ? en : "?");
+            if (bl > 0) { bn = bbuf; bnl = (size_t)bl; }
+        } else if ((bty >= RS_TY_BOOL && bty <= RS_TY_F64) ||
+                   bty == RS_TY_I128 || bty == RS_TY_U128) {
+            bn = rs_type_name(bty);
+            bnl = strlen(bn);
+        }
+        if (bn && bnl > 0 && depth > 0 &&
+            !rs_type_is_unresolved(bty) &&
+            !type_has_symbolic_params(mod, bty, bsid, 0)) {
+            size_t snl = 0;
+            const char *syn = rs_synth_ref_name(&mod->arena, depth, bn, bnl,
+                                                &snl);
+            if (syn && snl > 0) {
+                if (out_len) *out_len = snl;
+                return syn;
+            }
+        }
     }
     return NULL;
 }
@@ -21341,11 +21546,24 @@ static void instantiate_generic_impls_for_existing(RsModule *mod, int gsid) {
         s_active_emit_module = saved_emit;
     }
 }
-static void instantiate_generic_impls_for_existing_enums(RsModule *mod, int geid) {
+static void instantiate_generic_impls_for_existing_enums(RsModule *mod, int geid,
+                                                         bool force) {
     size_t count = mod->enum_count;
     for (size_t i = 0; i < count; i++) {
         if (!mod->enums[i].is_instance || mod->enums[i].template_eid != geid)
             continue;
+        if (!force && mod->enums[i].impls_activated) continue;
+        bool any_active_tpl = false;
+        for (int gi = rs_gimpl_chain_head(geid, true); gi >= 0;
+             gi = s_gimpl_next[gi]) {
+            const RsGenericImplTpl *gt = &s_generic_impls[gi];
+            if (gt->module_id < 0 || rs_module_crate_active(gt->module_id)) {
+                any_active_tpl = true;
+                break;
+            }
+        }
+        if (!any_active_tpl) continue;
+        mod->enums[i].impls_activated = true;
         RsTypeKind a[8];
         int as[8];
         size_t ac[8] = {0};
@@ -21956,7 +22174,7 @@ void rs_activate_enum_instance(RsModule *mod, int eid) {
     /* instantiate_generic_impls_for_existing_enums expects the
      * template id (it scans instances by template_eid). */
     int tpl = mod->enums[eid].template_eid;
-    if (tpl >= 0) instantiate_generic_impls_for_existing_enums(mod, tpl);
+    if (tpl >= 0) instantiate_generic_impls_for_existing_enums(mod, tpl, true);
 }
 void rs_activate_all_generic_impls(RsModule *mod) {
     if (!mod) return;
@@ -30142,6 +30360,100 @@ void rs_emit_crate_metadata(const RsModule *mod, const char *path) {
     fclose(f);
 }
 
+static int rs_probe_decl_module(const char *full, size_t flen) {
+    if (!full || flen <= 5 || memcmp(full, "_rs_m", 5) != 0) return -1;
+    size_t p = 5;
+    long long mid = 0;
+    bool have = false;
+    while (p < flen && full[p] >= '0' && full[p] <= '9') {
+        have = true;
+        mid = mid * 10 + (full[p] - '0');
+        p++;
+    }
+    if (!have || p + 1 >= flen || full[p] != '_' || full[p + 1] != '_')
+        return -1;
+    for (int i = 0; i < s_mg.module_count; i++)
+        if (s_mg.modules[i].mangle_id == (int)mid) return i;
+    return -1;
+}
+
+static bool rs_probe_qual_matches_module(const char *qual, size_t qlen,
+                                         int module_id) {
+    if (!qual || qlen == 0) return true;
+    if (module_id < 0 || module_id >= s_mg.module_count) return false;
+    const RsMgModule *m = &s_mg.modules[module_id];
+    const RsMgCrate *crate = (m->crate >= 0 && m->crate < s_mg.crate_count)
+                                 ? &s_mg.crates[m->crate] : NULL;
+    /* Use the final qualifier segment as the module/crate selector. */
+    size_t start = 0;
+    for (size_t i = 0; i + 1 < qlen; i++)
+        if (qual[i] == ':' && qual[i + 1] == ':') start = i + 2;
+    const char *seg = qual + start;
+    size_t slen = qlen - start;
+    if (slen == 0) return true;
+    if (crate && rs_slice_eq(crate->name, crate->name_len, seg, slen))
+        return true;
+    if (crate && crate->name_len > slen && crate->name[slen] == '_' &&
+        memcmp(crate->name, seg, slen) == 0)
+        return true;
+    if (m->name && rs_slice_eq(m->name, m->name_len, seg, slen))
+        return true;
+    if (m->path) {
+        size_t pl = strlen(m->path);
+        for (size_t off = 0; off + slen <= pl; off++) {
+            if (memcmp(m->path + off, seg, slen) == 0) {
+                bool bstart = off == 0 || m->path[off - 1] == '/' ||
+                              m->path[off - 1] == '-';
+                bool bend = off + slen == pl || m->path[off + slen] == '/' ||
+                            m->path[off + slen] == '.' || m->path[off + slen] == '-' ||
+                            m->path[off + slen] == '_';
+                if (bstart && bend) return true;
+            }
+        }
+    }
+    return false;
+}
+
+int rs_probe_find_type(const RsModule *mod, const char *qual, size_t qlen,
+                       const char *name, size_t nlen, bool want_enum) {
+    int best = -1;
+    if (want_enum) {
+        for (size_t i = 0; i < mod->enum_count; i++) {
+            const RsEnumDef *ed = &mod->enums[i];
+            bool match = rs_slice_eq(ed->name, ed->name_len, name, nlen);
+            size_t off = 0;
+            if (!match && ed->name_len > nlen + 2 &&
+                memcmp(ed->name + ed->name_len - nlen, name, nlen) == 0 &&
+                ed->name[ed->name_len - nlen - 1] == '_' &&
+                ed->name[ed->name_len - nlen - 2] == '_')
+                match = true;
+            if (!match) continue;
+            (void)off;
+            if (!qual || qlen == 0) return (int)i;
+            int mid = rs_probe_decl_module(ed->name, ed->name_len);
+            if (mid < 0 && s_mg.root_module >= 0)
+                mid = s_mg.root_module;
+            if (rs_probe_qual_matches_module(qual, qlen, mid)) return (int)i;
+        }
+    } else {
+        for (size_t i = 0; i < mod->struct_count; i++) {
+            const RsStructDef *sd = &mod->structs[i];
+            bool match = rs_slice_eq(sd->name, sd->name_len, name, nlen);
+            if (!match && sd->name_len > nlen + 2 &&
+                memcmp(sd->name + sd->name_len - nlen, name, nlen) == 0 &&
+                sd->name[sd->name_len - nlen - 1] == '_' &&
+                sd->name[sd->name_len - nlen - 2] == '_')
+                match = true;
+            if (!match) continue;
+            if (!qual || qlen == 0) return (int)i;
+            int mid = rs_probe_decl_module(sd->name, sd->name_len);
+            if (mid < 0 && s_mg.root_module >= 0)
+                mid = s_mg.root_module;
+            if (rs_probe_qual_matches_module(qual, qlen, mid)) return (int)i;
+        }
+    }
+    return best;
+}
 void rs_parse_program(const char *source, const char *path, RsModule *mod) {
     rs_virtual_deactivate();
     parse_program_common(source, path, mod);

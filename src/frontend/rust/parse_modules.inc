@@ -3649,11 +3649,14 @@ typedef struct {
 #include <dirent.h>
 #include <sys/stat.h>
 
+#define MG_PROBE_MAX_TYPEREFS 8
 typedef struct {
     char type_name[128];
     char fn_name[128];
     int need_type;
     char qualifier[128];
+    char type_refs[MG_PROBE_MAX_TYPEREFS][256];
+    size_t type_ref_count;
 } MgProbePattern;
 
 static bool mg_is_ident_char(char c) {
@@ -3751,6 +3754,182 @@ static bool mg_crate_has_probe(const char *root_path,
     return found_fn && (!pat->need_type || found_type);
 }
 
+static bool mg_text_has_type_kw(const char *text, const char *name) {
+    static const char *const kws[] = { "struct", "enum", "union", "trait", "type" };
+    for (size_t i = 0; i < sizeof(kws) / sizeof(kws[0]); i++)
+        if (mg_text_has_decl(text, kws[i], name)) return true;
+    return false;
+}
+static bool mg_dir_has_type_decl(const char *dir, const char *name) {
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    bool found = false;
+    struct dirent *ent;
+    while (!found && (ent = readdir(d)) != NULL) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+        size_t dl = strlen(dir), nl = strlen(ent->d_name);
+        char *path = (char *)malloc(dl + nl + 2);
+        if (!path) break;
+        snprintf(path, dl + nl + 2, "%s/%s", dir, ent->d_name);
+        struct stat st;
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (mg_dir_has_type_decl(path, name)) found = true;
+        } else if (nl > 3 && strcmp(ent->d_name + nl - 3, ".rs") == 0) {
+            FILE *f = cf_safe_fopen(path);
+            if (f) {
+                if (fseek(f, 0, SEEK_END) == 0) {
+                    long sz = ftell(f);
+                    if (sz >= 0 && sz < 64 * 1024 * 1024 &&
+                        fseek(f, 0, SEEK_SET) == 0) {
+                        char *buf = (char *)malloc((size_t)sz + 1);
+                        if (buf) {
+                            size_t got = fread(buf, 1, (size_t)sz, f);
+                            buf[got] = '\0';
+                            if (got == (size_t)sz &&
+                                mg_text_has_type_kw(buf, name))
+                                found = true;
+                            free(buf);
+                        }
+                    }
+                }
+                fclose(f);
+            }
+        }
+        free(path);
+    }
+    closedir(d);
+    return found;
+}
+static bool mg_crate_has_type_decl(const char *root_path, const char *name) {
+    const char *slash = strrchr(root_path, '/');
+    char dir[2048];
+    if (slash) {
+        size_t dl = (size_t)(slash - root_path);
+        if (dl >= sizeof(dir)) return false;
+        memcpy(dir, root_path, dl);
+        dir[dl] = '\0';
+    } else {
+        snprintf(dir, sizeof(dir), ".");
+    }
+    return mg_dir_has_type_decl(dir, name);
+}
+static bool mg_qual_matches_crate(const char *qual, const char *crate_name,
+                                  const char *root_path) {
+    if (!qual || !*qual) return true;
+    const char *last = qual;
+    const char *p = qual;
+    while ((p = strstr(p, "::")) != NULL) { last = p + 2; p += 2; }
+    size_t ll = strlen(last);
+    if (!ll || strcmp(last, "crate") == 0 || strcmp(last, "self") == 0)
+        return true;
+    if (crate_name && strcmp(last, crate_name) == 0) return true;
+    if (crate_name) {
+        size_t cl = strlen(crate_name);
+        if (cl > ll && crate_name[ll] == '_' && !strncmp(crate_name, last, ll))
+            return true;
+    }
+    if (root_path) {
+        size_t pl = strlen(root_path);
+        for (size_t off = 0; off + ll <= pl; off++) {
+            if (strncmp(root_path + off, last, ll) == 0) {
+                bool bs = off == 0 || root_path[off - 1] == '/' ||
+                          root_path[off - 1] == '-';
+                bool be = off + ll == pl || root_path[off + ll] == '/' ||
+                          root_path[off + ll] == '.' || root_path[off + ll] == '-';
+                if (bs && be) return true;
+            }
+        }
+    }
+    return false;
+}
+static bool mg_probe_type_ref_is_prelude(const char *name) {
+    static const char *const pre[] = {
+        "String", "Vec", "Box", "Arc", "Rc", "Weak", "Option", "Result",
+        "RefCell", "Cell", "Mutex", "RwLock", "OnceLock", "Lazy", "Path",
+        "PathBuf", "OsStr", "OsString", "CString", "CStr", "Cow", "HashMap",
+        "BTreeMap", "HashSet", "BTreeSet", "VecDeque", "MaybeUninit",
+        "ManuallyDrop", "Pin", "NonNull", "Unique", "Ordering", "Duration",
+        "Instant", "SystemTime", "Self", "Sized", "Copy", "Clone", "Send",
+        "Sync", "Debug", "Display", "Default", "Iterator", "IntoIterator",
+        "Fn", "FnMut", "FnOnce", "Write", "Read", "Error"
+    };
+    for (size_t i = 0; i < sizeof(pre) / sizeof(pre[0]); i++)
+        if (!strcmp(name, pre[i])) return true;
+    return false;
+}
+static void mg_probe_add_type_ref(MgProbePattern *out, const char *path,
+                                  size_t plen) {
+    while (plen > 0 && (path[0] == ':' || path[0] == '&' || path[0] == '*' ||
+                        path[0] == ' ')) { path++; plen--; }
+    if (!plen || plen >= 256) return;
+    const char *last = path;
+    for (size_t i = 0; i + 1 < plen; i++)
+        if (path[i] == ':' && path[i + 1] == ':') { last = path + i + 2; i++; }
+    size_t ll = (size_t)((path + plen) - last);
+    if (!ll || !(last[0] >= 'A' && last[0] <= 'Z')) return;
+    char name[128];
+    size_t nl = ll < sizeof(name) - 1 ? ll : sizeof(name) - 1;
+    memcpy(name, last, nl);
+    name[nl] = '\0';
+    if (mg_probe_type_ref_is_prelude(name)) return;
+    char full[256];
+    if (plen >= sizeof(full)) plen = sizeof(full) - 1;
+    memcpy(full, path, plen);
+    full[plen] = '\0';
+    for (size_t i = 0; i < out->type_ref_count; i++)
+        if (!strcmp(out->type_refs[i], full)) return;
+    if (out->type_ref_count < MG_PROBE_MAX_TYPEREFS) {
+        snprintf(out->type_refs[out->type_ref_count],
+                 sizeof(out->type_refs[out->type_ref_count]), "%s", full);
+        out->type_ref_count++;
+    }
+}
+/* Collect concrete type identifiers mentioned anywhere in a probe spec
+ * (generic args, receiver, nested generics), keeping crate/module paths so
+ * --virtual-deps=auto can include crates that declare them. */
+static void mg_probe_collect_type_refs(const char *spec, MgProbePattern *out) {
+    const char *p = spec;
+    if (!strncmp(p, "method:", 7)) p += 7;
+    else if (!strncmp(p, "fn:", 3)) p += 3;
+    else if (!strncmp(p, "type:", 5)) p += 5;
+    char buf[512];
+    size_t n = strlen(p);
+    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+    memcpy(buf, p, n);
+    buf[n] = '\0';
+    size_t i = 0;
+    while (i < n) {
+        char c = buf[i];
+        if (c == '\'' || c == '"') {
+            char q = c;
+            i++;
+            while (i < n && buf[i] != q) i++;
+            if (i < n) i++;
+            continue;
+        }
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+            size_t start = i;
+            while (i < n && (mg_is_ident_char(buf[i]) || buf[i] == ':')) i++;
+            size_t len = i - start;
+            /* Trim trailing :: if any. */
+            while (len > 0 && buf[start + len - 1] == ':') len--;
+            if (len > 0) {
+                char tpath[256];
+                size_t tl = len < sizeof(tpath) - 1 ? len : sizeof(tpath) - 1;
+                memcpy(tpath, buf + start, tl);
+                tpath[tl] = '\0';
+                /* Skip lifetime-like tokens and the probe's target method/fn
+                 * segment (last lowercase identifier). */
+                if (strcmp(tpath, "mut") != 0 && strcmp(tpath, "const") != 0 &&
+                    strcmp(tpath, "dyn") != 0 && strcmp(tpath, "impl") != 0)
+                    mg_probe_add_type_ref(out, tpath, tl);
+            }
+            continue;
+        }
+        i++;
+    }
+}
+
 static void mg_probe_extract_pattern(const char *spec, MgProbePattern *out) {
     memset(out, 0, sizeof(*out));
     const char *s = spec;
@@ -3838,6 +4017,7 @@ static void mg_probe_extract_pattern(const char *spec, MgProbePattern *out) {
     size_t fl = fnl < sizeof(out->fn_name) - 1 ? fnl : sizeof(out->fn_name) - 1;
     memcpy(out->fn_name, fnp, fl);
     out->fn_name[fl] = '\0';
+    mg_probe_collect_type_refs(spec, out);
 }
 
 static void mg_build_graph(RsModule *mod, const char *graph_path,
@@ -4088,8 +4268,10 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
         if (pat_count > 0) {
             int selected[RS_MG_MAX_CRATES];
             bool matched_pat[64];
+            bool matched_ty[64][MG_PROBE_MAX_TYPEREFS];
             memset(selected, 0, sizeof(selected));
             memset(matched_pat, 0, sizeof(matched_pat));
+            memset(matched_ty, 0, sizeof(matched_ty));
             int selected_count = 0;
             for (int ci = 0; ci < crate_lines; ci++) {
                 bool ok = false;
@@ -4102,14 +4284,41 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
                         ok = true;
                     }
                 }
+                for (size_t pi = 0; pi < pat_count; pi++) {
+                    for (size_t ti = 0; ti < pats[pi].type_ref_count; ti++) {
+                        const char *tp = pats[pi].type_refs[ti];
+                        const char *last = tp;
+                        const char *qq = tp;
+                        while ((qq = strstr(qq, "::")) != NULL) {
+                            last = qq + 2;
+                            qq += 2;
+                        }
+                        char qual[160];
+                        size_t ql = (size_t)(last - tp);
+                        while (ql > 0 && tp[ql - 1] == ':') ql--;
+                        if (ql >= sizeof(qual)) ql = sizeof(qual) - 1;
+                        memcpy(qual, tp, ql);
+                        qual[ql] = '\0';
+                        if (!mg_qual_matches_crate(qual, crates[ci].name,
+                                                   crates[ci].path))
+                            continue;
+                        if (mg_crate_has_type_decl(crates[ci].path, last)) {
+                            matched_ty[pi][ti] = true;
+                            ok = true;
+                        }
+                    }
+                }
                 if (ok) { selected[ci] = 1; selected_count++; }
             }
-            /* Only prune when every probe matched at least one crate; an
-             * unmatched probe falls back to the complete graph so it cannot
-             * be silently pruned away. */
+            /* Only prune when every probe and referenced type matched; an
+             * unmatched probe/type falls back to the complete graph so it
+             * cannot be silently pruned away. */
             bool all_probes_matched = selected_count > 0;
-            for (size_t pi = 0; pi < pat_count; pi++)
+            for (size_t pi = 0; pi < pat_count; pi++) {
                 if (!matched_pat[pi]) all_probes_matched = false;
+                for (size_t ti = 0; ti < pats[pi].type_ref_count; ti++)
+                    if (!matched_ty[pi][ti]) all_probes_matched = false;
+            }
             if (!all_probes_matched) selected_count = 0;
             if (selected_count > 0) {
                 memset(crate_keep, 0, sizeof(int) * (size_t)crate_lines);

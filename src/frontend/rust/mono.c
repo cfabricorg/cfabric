@@ -10666,7 +10666,19 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
-        if (tp_types[i] == RS_TY_STRUCT && tp_sids[i] >= 0) {
+        if (tp_types[i] == RS_TY_PTR && tp_sids[i] >= 0 &&
+            (size_t)tp_sids[i] < mod->ptr_count &&
+            !mod->ptrs[tp_sids[i]].is_fn && !mod->ptrs[tp_sids[i]].is_raw) {
+            size_t rl9 = 0;
+            const char *rn9 = rs_tuple_impl_inst_name(mod, tp_types[i],
+                                                      tp_sids[i], &rl9);
+            /* Instantiating a ref impl appends method fns; refresh tpl. */
+            tpl = &mod->fns[tpl_idx];
+            if (rn9 && rl9 > 0) {
+                tn = rn9;
+                tl = rl9;
+            }
+        } else if (tp_types[i] == RS_TY_STRUCT && tp_sids[i] >= 0) {
 
 
 
@@ -10915,6 +10927,10 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
          * for a concrete struct. Non-struct impls can be missing. */
         bool any_impl_info9 = tp_types[i] == RS_TY_STRUCT && tp_sids[i] >= 0 &&
                               (size_t)tp_sids[i] < mod->struct_count;
+        if (tp_types[i] == RS_TY_PTR && tp_sids[i] >= 0 &&
+            (size_t)tp_sids[i] < mod->ptr_count &&
+            !mod->ptrs[tp_sids[i]].is_fn)
+            any_impl_info9 = true;
 
         for (size_t ii9 = 0; ii9 < mod->trait_impl_count; ii9++)
             if (rs_slice_eq(mod->trait_impls[ii9].trait_name, mod->trait_impls[ii9].trait_len, tb, tbl))
@@ -18678,6 +18694,68 @@ void rs_mono_functions_from(RsModule *mod, size_t start) {
 
 
 
+
+typedef struct {
+    const char *pattern;
+    size_t pat_len;
+    bool prefix;
+    bool resolved;
+    bool reported;
+} VirtualSymProbe;
+static VirtualSymProbe s_vsym_probes[64];
+static size_t s_vsym_count;
+
+static int virtual_try_resolve_sym_probe(RsModule *mod, VirtualSymProbe *vp) {
+    if (!vp || vp->resolved || !mod) return 0;
+    int marked = 0;
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        bool match = false;
+        if (vp->prefix) {
+            match = fn->name_len >= vp->pat_len &&
+                    memcmp(fn->name, vp->pattern, vp->pat_len) == 0;
+        } else {
+            match = rs_slice_eq(fn->name, fn->name_len, vp->pattern, vp->pat_len);
+            if (!match && fn->name_len > vp->pat_len + 2 &&
+                memcmp(fn->name + fn->name_len - vp->pat_len,
+                       vp->pattern, vp->pat_len) == 0 &&
+                fn->name[fn->name_len - vp->pat_len - 1] == '_' &&
+                fn->name[fn->name_len - vp->pat_len - 2] == '_')
+                match = true;
+        }
+        if (!match || fn->type_param_count > 0) continue;
+        if (!fn->virtual_reachable) marked++;
+        mod->fns[i].virtual_reachable = true;
+        mod->fns[i].virtual_root = true;
+        vp->resolved = true;
+        if (!vp->reported) {
+            fprintf(stderr, "cfabric: virtual probe '%s%.*s' -> %.*s\n",
+                    vp->prefix ? "sym_prefix:" : "sym:",
+                    (int)vp->pat_len, vp->pattern,
+                    (int)fn->name_len, fn->name);
+            vp->reported = true;
+        }
+    }
+    return marked;
+}
+
+int rs_virtual_resolve_deferred_probes(RsModule *mod, bool fail_unresolved) {
+    if (!s_virtual_mode) return 0;
+    int total_marked = 0;
+    for (size_t i = 0; i < s_vsym_count; i++)
+        total_marked += virtual_try_resolve_sym_probe(mod, &s_vsym_probes[i]);
+    if (fail_unresolved) {
+        for (size_t i = 0; i < s_vsym_count; i++) {
+            if (s_vsym_probes[i].resolved) continue;
+            cf_micro_diag_error_at(1, 1,
+                "virtual symbol probe '%s%.*s' did not match any generated function",
+                s_vsym_probes[i].prefix ? "sym_prefix:" : "sym:",
+                (int)s_vsym_probes[i].pat_len, s_vsym_probes[i].pattern);
+        }
+    }
+    return total_marked;
+}
+
 /* ---- Virtual probe-scoped specialization (--virtual-check/--probe) ---- */
 
 bool rs_virtual_active(void) {
@@ -18740,7 +18818,10 @@ static bool virtual_decl_name_matches(const char *full, size_t flen,
 }
 
 static int virtual_find_named_type(const RsModule *mod, const char *name,
-                                   size_t nlen, bool want_enum) {
+                                   size_t nlen, bool want_enum,
+                                   const char *qual, size_t qlen) {
+    if (qual && qlen > 0)
+        return rs_probe_find_type(mod, qual, qlen, name, nlen, want_enum);
     if (!want_enum) {
         int sid = rs_find_struct(mod, name, nlen);
         if (sid >= 0) return sid;
@@ -18880,12 +18961,21 @@ static bool vtp_parse_type(VTypeParser *v, RsTypeKind *out, int *out_sid,
     const char *name = NULL;
     size_t nlen = 0;
     if (!vtp_parse_ident(v, &name, &nlen)) return false;
-    /* Qualified path: keep the final segment. */
+    char qual[256];
+    size_t qlen = 0;
+    qual[0] = '\0';
+    /* Qualified path: preserve the qualifier segments and final name. */
     while (v->p + 1 < v->end && v->p[0] == ':' && v->p[1] == ':') {
         v->p += 2;
         const char *seg = NULL;
         size_t sl = 0;
         if (!vtp_parse_ident(v, &seg, &sl)) break;
+        if (qlen + (qlen ? 2 : 0) + nlen < sizeof(qual)) {
+            if (qlen) { qual[qlen++] = ':'; qual[qlen++] = ':'; }
+            memcpy(qual + qlen, name, nlen);
+            qlen += nlen;
+            qual[qlen] = '\0';
+        }
         name = seg;
         nlen = sl;
     }
@@ -18916,7 +19006,7 @@ static bool vtp_parse_type(VTypeParser *v, RsTypeKind *out, int *out_sid,
         *out_sid = -1;
         return true;
     }
-    int sid = virtual_find_named_type(mod, name, nlen, false);
+    int sid = virtual_find_named_type(mod, name, nlen, false, qual, qlen);
     if (sid >= 0) {
         const RsStructDef *sd = &mod->structs[sid];
         if (has_generic) {
@@ -18931,7 +19021,7 @@ static bool vtp_parse_type(VTypeParser *v, RsTypeKind *out, int *out_sid,
         *out_sid = sid;
         return true;
     }
-    int eid = virtual_find_named_type(mod, name, nlen, true);
+    int eid = virtual_find_named_type(mod, name, nlen, true, qual, qlen);
     if (eid >= 0) {
         const RsEnumDef *ed = &mod->enums[eid];
         if (has_generic) {
@@ -18977,6 +19067,44 @@ static bool virtual_resolve_probe(RsModule *mod, const char *spec) {
     const char *raw = spec;
     bool method_kind = false;
     bool explicit_method = false;
+    bool sym_prefix = false;
+    const char *sym_raw = NULL;
+    if (!strncmp(raw, "sym_prefix:", 11)) { sym_prefix = true; sym_raw = raw + 11; }
+    else if (!strncmp(raw, "symbol:", 7)) sym_raw = raw + 7;
+    else if (!strncmp(raw, "sym:", 4)) sym_raw = raw + 4;
+    if (sym_raw) {
+        while (*sym_raw == ' ' || *sym_raw == '\t') sym_raw++;
+        size_t spl = strlen(sym_raw);
+        while (spl > 0 && (sym_raw[spl - 1] == ' ' || sym_raw[spl - 1] == '\t'))
+            spl--;
+        if (spl > 0 && sym_raw[spl - 1] == '*') { spl--; sym_prefix = true; }
+        for (size_t wi = 0; wi < spl; wi++)
+            if (sym_raw[wi] == '*') { spl = wi; sym_prefix = true; break; }
+        if (spl == 0 || spl >= 240)
+            cf_micro_diag_error_at(1, 1,
+                "virtual probe '%s': empty symbol pattern", spec);
+        bool already_registered = false;
+        for (size_t si = 0; si < s_vsym_count; si++) {
+            if (s_vsym_probes[si].prefix == sym_prefix &&
+                s_vsym_probes[si].pat_len == spl &&
+                memcmp(s_vsym_probes[si].pattern, sym_raw, spl) == 0) {
+                already_registered = true;
+                break;
+            }
+        }
+        if (!already_registered && s_vsym_count < 64) {
+            VirtualSymProbe *vp = &s_vsym_probes[s_vsym_count++];
+            memset(vp, 0, sizeof(*vp));
+            vp->pattern = sym_raw;
+            vp->pat_len = spl;
+            vp->prefix = sym_prefix;
+            (void)virtual_try_resolve_sym_probe(mod, vp);
+            if (!vp->resolved)
+                fprintf(stderr, "cfabric: virtual probe '%s' deferred (no matching function yet)\n",
+                        spec);
+        }
+        return true;
+    }
     if (!strncmp(raw, "method:", 7)) { method_kind = true; explicit_method = true; raw += 7; }
     else if (!strncmp(raw, "fn:", 3)) raw += 3;
     else if (!strncmp(raw, "type:", 5)) { raw += 5; }
@@ -19541,6 +19669,7 @@ static void virtual_configure_probes(RsModule *mod) {
         mod->fns[i].virtual_processed = false;
     }
     if (!s_virtual_mode) return;
+    s_vsym_count = 0;
     cf_diag_provenance_reset();
     size_t count = cf_driver_probe_count();
     if (count == 0)
@@ -19605,6 +19734,7 @@ void rs_mono_module(RsModule *mod) {
 
     /* First instantiate calls inside concrete functions (and any newly added ones). */
     size_t virt_pass_processed = 1;
+    for (int vsym_pass = 0;; vsym_pass++) {
     while (!s_virtual_mode || virt_pass_processed > 0) {
     virt_pass_processed = 0;
     for (size_t i = 0; i < mod->fn_count; i++) {
@@ -19762,6 +19892,13 @@ void rs_mono_module(RsModule *mod) {
         }
     }
     if (!s_virtual_mode) break;
+    }
+    if (!s_virtual_mode || vsym_pass > 0) break;
+    if (rs_virtual_resolve_deferred_probes(mod, false) > 0) {
+        virt_pass_processed = 1;
+        continue;
+    }
+    break;
     }
 
 

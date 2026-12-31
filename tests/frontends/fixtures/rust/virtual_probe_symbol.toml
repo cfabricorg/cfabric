@@ -1,0 +1,7 @@
+name = "rust-virtual-probe-symbol"
+language = "rust"
+mode = "lower"
+source = "virtual_probe_symbol.rs"
+jsonl = true
+args = ["--virtual-check", "--probe", "sym:chosen_helper"]
+expect_exit = 0

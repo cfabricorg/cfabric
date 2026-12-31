@@ -212,6 +212,15 @@ void rust_compile_pipeline(const char *source, const char *path) {
     const char *trace_unit = root_unit[0] ? root_unit : path;
     cf_driver_trace_event("check-start", trace_unit, path, NULL);
     rs_check_module(&mod);
+    if (virtual_check) {
+        for (int vs_it = 0; vs_it < 4; vs_it++) {
+            int sym_found = rs_virtual_resolve_deferred_probes(&mod, false);
+            rs_check_virtual_unchecked(&mod);
+            if (!sym_found) break;
+        }
+        rs_virtual_resolve_deferred_probes(&mod, true);
+        rs_check_virtual_unchecked(&mod);
+    }
     cf_driver_trace_event("check-done", trace_unit, path, NULL);
     cf_driver_probe_event("check", trace_unit, path, NULL);
     rust_timing_line("check", phase_t0, path);

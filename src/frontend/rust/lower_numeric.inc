@@ -1859,21 +1859,15 @@ static Value convert(Lower *l, Type t, Value v) {
                     return value(t, dest);
                 }
             }
-            const char *wn = "-";
-            const char *gn = "-";
-            if (t.kind == RS_TY_STRUCT && t.id >= 0 && (size_t)t.id < l->mod->struct_count)
-                wn = l->mod->structs[t.id].name;
-            else if (t.kind == RS_TY_ENUM && t.id >= 0 && (size_t)t.id < l->mod->enum_count)
-                wn = l->mod->enums[t.id].name;
-            if (from.kind == RS_TY_STRUCT && from.id >= 0 && (size_t)from.id < l->mod->struct_count)
-                gn = l->mod->structs[from.id].name;
-            else if (from.kind == RS_TY_ENUM && from.id >= 0 && (size_t)from.id < l->mod->enum_count)
-                gn = l->mod->enums[from.id].name;
+            char wantb[256], gotb[256];
+            rs_format_type_buf(l->mod, t.kind, t.id, t.elem, t.elem_id,
+                               t.len, wantb, sizeof(wantb), 0);
+            rs_format_type_buf(l->mod, from.kind, from.id, from.elem,
+                               from.elem_id, from.len, gotb, sizeof(gotb), 0);
             cf_micro_diag_error_at(l->span.line, l->span.col,
-                                   "incompatible aggregate types (want %d/%d %s len=%zu elem=%d/%d, got %d/%d %s len=%zu elem=%d/%d, fn=%s)",
-                                   (int)t.kind, t.id, wn, t.len, (int)t.elem, t.elem_id,
-                                   (int)from.kind, from.id, gn, from.len,
-                                   (int)from.elem, from.elem_id,
+                                   "incompatible aggregate types: want %s (%d/%d), got %s (%d/%d), fn=%s",
+                                   wantb, (int)t.kind, t.id,
+                                   gotb, (int)from.kind, from.id,
                                    s_cur_fn ? s_cur_fn : "");
         }
         return v;
