@@ -7859,6 +7859,8 @@ static void lower_map_mark_order(Lower *l, const RsStructDef *csd,
         }
     }
 }
+static Value enum_method(Lower *l, const RsExpr *e, Value a, Value *args);
+
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
 
@@ -12963,7 +12965,11 @@ if (!list->count &&
         return fmt_ok_result(l, expr_type(e));
     }
     if (a.type.kind != RS_TY_ENUM) return numeric_method(l, e, a, args);
+    return enum_method(l, e, a, args);
+}
 
+static Value enum_method(Lower *l, const RsExpr *e, Value a, Value *args) {
+    const RsExprList *list = &e->u.method_call.args;
     const RsEnumDef *ed = &l->mod->enums[a.type.id];
     int ok = rs_find_enum_variant(ed, "Some", 4);
     if (ok < 0) ok = rs_find_enum_variant(ed, "Ok", 2);
@@ -16494,10 +16500,6 @@ static Value expression(Lower *l, const RsExpr *e) {
                 return v9;
             }
         }
-        if (e->binding == (unsigned)-1) {
-            RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
-            return default_value(l, t);
-        }
         if (!bound) {
             int fid = find_fn_idx(l->mod, e);
             if (fid >= 0) {
@@ -16520,6 +16522,10 @@ static Value expression(Lower *l, const RsExpr *e) {
             if ((RS_STR_PREFIX(e->u.var.name, e->u.var.len, "_rs_closure_")) ||
                 (RS_STR_EQ(e->u.var.name, e->u.var.len, "core::mem::take")))
                 return value(scalar(RS_TY_PTR), num(0));
+        }
+        if (e->binding == (unsigned)-1) {
+            RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
+            return default_value(l, t);
         }
         Binding b;
         if (bound) {

@@ -2933,15 +2933,10 @@ static bool block_uses_iter_method_on(const RsBlock *b, const char *name,
                                       size_t name_len, int depth);
 
 static bool iter_consumer_name(const char *n, size_t len) {
-    return (RS_STR_EQ(n, len, "next")) ||
-           (RS_STR_EQ(n, len, "next_back")) ||
-           (RS_STR_EQ(n, len, "nth")) ||
-           (RS_STR_EQ(n, len, "count")) ||
-           (RS_STR_EQ(n, len, "last")) ||
-           (RS_STR_EQ(n, len, "sum")) ||
-           RS_STR_EQ(n, len, "for_each") ||
-           (RS_STR_EQ(n, len, "find")) ||
-           (RS_STR_EQ(n, len, "position"));
+    /* Only advancing operations need persistent state. In particular,
+     * last() on a borrowed slice must leave the slice intact. */
+    return RS_STR_EQ(n, len, "next") || RS_STR_EQ(n, len, "next_back") ||
+           RS_STR_EQ(n, len, "nth");
 }
 
 static bool expr_uses_iter_method_on(const RsExpr *e, const char *name,
@@ -3661,10 +3656,12 @@ static void lower_function(Lower *l, unsigned fn_idx) {
             b.slots = true;
             if (!p->is_mut) b = direct(get(l, b));
         }
+        if (t.kind == RS_TY_SLICE &&
+            block_uses_iter_method_on(&fn->body, p->name, p->name_len, 0)) {
+            Value it = iter_slice_from_value(l, get(l, b));
+            if (it.type.kind == RS_TY_STRUCT) b = direct(it);
+        }
         bind(l, b, !p->is_ref, true, p->name, p->name_len);
-
-
-
     }
     /* Panic handler for this frame: on unwind, drop live locals in
      * reverse order, then re-panic to the next enclosing handler. */

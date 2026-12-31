@@ -4561,7 +4561,8 @@ static int run_cli(int argc, char **argv) {
     CfLanguage stdin_language = CF_LANG_AUTO;
     const char *out_path  = NULL;
     int prog_arg_start    = argc;
-    char *link_inputs[256];
+    enum { MAX_LINK_INPUTS = 512 };
+    char *link_inputs[MAX_LINK_INPUTS];
     const char **group_inputs = NULL;
     int group_count = 0;
     char **native_inputs = NULL;
@@ -4654,13 +4655,13 @@ static int run_cli(int argc, char **argv) {
                           !strncmp(a, "--side-deck=", 12) ||
                           !strncmp(a, "--keep-section=", 15) || !strncmp(a, "--defsym=", 9) ||
                           !strcmp(a, "-nostdlib") || !strncmp(a, "--entry=", 8) || !strcmp(a, "--entry"))) {
-            if (link_count >= 256) {
-                fprintf(stderr, "cfabric: too many input files (max 256)\n");
+            if (link_count >= MAX_LINK_INPUTS) {
+                fprintf(stderr, "cfabric: too many input files (max %d)\n", MAX_LINK_INPUTS);
                 return 1;
             }
             link_inputs[link_count++] = argv[i];
             if (!strcmp(a, "--entry")) {
-                if (i + 1 >= argc || link_count == 256) cf_die(0, "--entry requires a symbol");
+                if (i + 1 >= argc || link_count == MAX_LINK_INPUTS) cf_die(0, "--entry requires a symbol");
                 link_inputs[link_count++] = argv[++i];
             }
             continue;

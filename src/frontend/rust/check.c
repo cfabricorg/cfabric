@@ -2485,12 +2485,19 @@ static void check_pattern_value_mut(RsCheckCtx *ctx, RsTypeKind ty, int sid,
             pat->span = sp;
         }
         if (pat->kind == RS_EXPR_PATH && pat->u.path.is_struct_lit) {
-            pat->u.path.type_name = psd->name;
-            pat->u.path.type_len = psd->name_len;
+            /* Normalize named struct patterns so matching and binding both
+             * visit their fields, including inside enum payloads. */
+            RsFieldInit *fields = pat->u.path.fields;
+            size_t count = pat->u.path.field_count;
+            pat->kind = RS_EXPR_STRUCT_LIT;
             pat->type = RS_TY_STRUCT;
             pat->struct_id = sid;
-            check_struct_pattern_fields(ctx, sid, pat->u.path.fields,
-                                        pat->u.path.field_count, pat->span, bind_mut);
+            pat->u.struct_lit.name = psd->name;
+            pat->u.struct_lit.name_len = psd->name_len;
+            pat->u.struct_lit.struct_id = sid;
+            pat->u.struct_lit.fields = fields;
+            pat->u.struct_lit.field_count = count;
+            check_struct_pattern_fields(ctx, sid, fields, count, pat->span, bind_mut);
             return;
         }
         bool tuple_struct_pat = pat->kind == RS_EXPR_PATH &&

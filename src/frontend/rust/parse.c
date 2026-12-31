@@ -10948,7 +10948,8 @@ bool saved_nobb = s_no_binary_after_block;
                     return be;
                 }
                 if (RS_STR_EQ(last_seg, last_len, "format_args"))
-                    return parse_format_macro_call(p, tok, true);
+                    cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                           "format_args! requires core::fmt::Arguments construction, which is not supported");
                 if ((RS_STR_EQ(last_seg, last_len, "panic")) ||
                     (RS_STR_EQ(last_seg, last_len, "todo")) ||
                     (RS_STR_EQ(last_seg, last_len, "unimplemented"))) {
@@ -11694,7 +11695,8 @@ bool saved_nobb = s_no_binary_after_block;
         }
         if (cur(p)->kind == RS_TOK_BANG && RS_STR_EQ(tok.text, tok.text_len, "format_args")) {
             advance(p);
-            return parse_format_macro_call(p, tok, true);
+            cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                   "format_args! requires core::fmt::Arguments construction, which is not supported");
         }
         if (cur(p)->kind == RS_TOK_BANG) {
             RS_SHIM(RS_SHIM_PARSER_UNKNOWN_MACRO_DROP, tok.span);
@@ -13421,27 +13423,30 @@ static void predeclare_local_block_types(RsParser *p) {
 static void predeclare_nested_fns(RsParser *p) {
     RsLexer lx = p->lex;
     int depth = 0;
-    bool skip_fn = false;
     while (lx.cur.kind != RS_TOK_EOF) {
         RsTokKind k = lx.cur.kind;
         if (k == RS_TOK_RBRACE) {
             if (depth == 0) break;
             depth--;
-            skip_fn = false;
             rs_lex_next(&lx);
             continue;
         }
         if (k == RS_TOK_LBRACE) {
             depth++;
-            skip_fn = false;
             rs_lex_next(&lx);
             continue;
         }
+        if (depth == 0 && k == RS_TOK_HASH) {
+            RsParser scan = *p;
+            scan.lex = lx;
+            int enabled = 1;
+            (void)parse_attrs(&scan, &enabled);
+            if (!enabled) skip_disabled_statement(&scan);
+            lx = scan.lex;
+            continue;
+        }
         if (k == RS_TOK_FN && depth == 0) {
-            bool skip = skip_fn;
-            skip_fn = false;
             rs_lex_next(&lx);
-            if (skip) continue;
             if (lx.cur.kind == RS_TOK_ID) {
                 RsTok name = lx.cur;
                 char pbuf[40];
@@ -13468,7 +13473,6 @@ static void predeclare_nested_fns(RsParser *p) {
             }
             continue;
         }
-        skip_fn = (k == RS_TOK_CONST);
         rs_lex_next(&lx);
     }
 }
@@ -13860,7 +13864,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 .array_len = static_alen,
                 .value = static_val,
                 .span = sname.span,
-                .local = true,
+                /* The block alias is scoped, the unique storage symbol is global. */
                 .is_static = true,
                 .is_mut = static_is_mut
             });
@@ -24760,6 +24764,10 @@ static int mb_macro_pattern_simple(const char *s, const char *end) {
                                *s == '\r')) s++;
             if (s >= end || !(isalpha((unsigned char)*s) || *s == '_')) return 0;
             while (s < end && (isalnum((unsigned char)*s) || *s == '_')) s++;
+            /* Adjacent fragments (e.g. visibility and name) require matching. */
+            const char *next = s;
+            while (next < end && isspace((unsigned char)*next)) next++;
+            if (next < end && *next != ',') return 0;
             simple_params++;
             rep_without_sep = 0;
             continue;
@@ -25858,7 +25866,7 @@ static bool mb_consume_frag(MbMatch *m, const char *name, size_t nlen,
         else if (len == 1 && s[0] == ']') { if (bd > 0) bd--; }
         else if (len == 1 && s[0] == '{') cd++;
         else if (len == 1 && s[0] == '}') { if (cd > 0) cd--; }
-        else if ((is_ty9 || after_coloncolon) && len == 1 && s[0] == '<') gd++;
+        else if ((is_ty9 || after_coloncolon || gd > 0) && len == 1 && s[0] == '<') gd++;
         else if (gd > 0 && len == 1 && s[0] == '>') { if (gd > 0) gd--; }
         else if (gd > 0 && len == 2 && s[0] == '>' && s[1] == '>') {
             gd -= 2;
@@ -26310,17 +26318,34 @@ static void mb_hyg_char(MbHygState *st, char c) {
     else st->colon_run = 0;
     st->last_char = c;
 }
-/* Hygiene: copy a label/lifetime token from a macro template with a
- * per-expansion suffix so it cannot capture call-site labels (or be
- * captured by them). Char literals ('a') and 'static are exempt.
- * Returns true when *bpp was advanced past a renamed token. */
+/* Rename only labels introduced by the template. Lifetimes and labels
+ * from the enclosing context must keep their original spelling. */
 static bool mb_hyg_copy(char **out, size_t *olen, size_t *ocap,
-                        const char **bpp, const char *be, unsigned hyg_id) {
-    /* Lifetimes/labels are resolved textually across macro boundaries
-     * (a macro template may reference a lifetime declared by the
-     * enclosing impl/fn), so they must not be alpha-renamed here. */
-    (void)out; (void)olen; (void)ocap; (void)bpp; (void)be; (void)hyg_id;
-    return false;
+                        const char **bpp, const char *be, MbHygState *hyg) {
+    const char *bp = *bpp;
+    if (bp >= be || *bp != '\'' || bp + 1 >= be ||
+        !(isalpha((unsigned char)bp[1]) || bp[1] == '_')) return false;
+    const char *id_end = bp + 1;
+    while (id_end < be && (isalnum((unsigned char)*id_end) || *id_end == '_'))
+        id_end++;
+    if (id_end < be && *id_end == '\'') return false;
+    size_t len = (size_t)(id_end - bp);
+    const char *q = id_end;
+    while (q < be && isspace((unsigned char)*q)) q++;
+    if (q < be && *q == ':') {
+        q++;
+        while (q < be && isspace((unsigned char)*q)) q++;
+        const char *word = q;
+        while (q < be && (isalnum((unsigned char)*q) || *q == '_')) q++;
+        if ((word < be && *word == '{') || RS_STR_EQ(word, q - word, "loop") ||
+            RS_STR_EQ(word, q - word, "for") || RS_STR_EQ(word, q - word, "while"))
+            mb_hyg_register_at(hyg, bp, len, hyg->depth + 1);
+        else return false;
+    } else if (!mb_hyg_active(hyg, bp, len)) return false;
+    mb_grow_copy(out, olen, ocap, bp, len);
+    mb_hyg_emit_suffix(hyg, out, olen, ocap);
+    *bpp = id_end;
+    return true;
 }
 static bool mb_try_general(const RsMacroRule *r, const char *in,
                            const char *in_end, char **out, size_t *olen,
@@ -26755,7 +26780,7 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygStat
             mb_hyg_emit_ident(hyg, out, olen, ocap, is9, (size_t)(bp - is9), bp);
             continue;
         }
-        if (mb_hyg_copy(out, olen, ocap, &bp, be, m->hygiene_id))
+        if (mb_hyg_copy(out, olen, ocap, &bp, be, hyg))
             continue;
         if (bp + 1 < be && bp[0] == '/' && bp[1] == '/') {
             /* Line comment: copy verbatim through its terminating
@@ -26925,29 +26950,11 @@ static int mb_preceding_cfg_enabled(const char *src, const char *before) {
     tmp[alen] = '\0';
     RsLexer lex;
     rs_lex_init(&lex, tmp);
-    RsTok toks[1024];
-    size_t ntoks = 0;
-    while (ntoks < 64) {
-        rs_lex_next(&lex);
-        toks[ntoks++] = lex.cur;
-        if (lex.cur.kind == RS_TOK_EOF) break;
-    }
     int enabled = 1;
-    for (size_t i = 0; i < ntoks; i++) {
-        if (toks[i].kind == RS_TOK_ID && RS_STR_EQ(toks[i].text, toks[i].text_len, "cfg")) {
-            /* Pass only up to the cfg parens' matching ')': trailing
-             * tokens (']', EOF) would trip the evaluator's hard error. */
-            size_t cn = 0;
-            int cdepth = 0;
-            for (size_t j = i + 1; j < ntoks; j++) {
-                if (toks[j].kind == RS_TOK_LPAREN) cdepth++;
-                else if (toks[j].kind == RS_TOK_RPAREN) cdepth--;
-                cn = j - i;
-                if (cdepth == 0) break;
-            }
-            enabled = rs_cfg_eval_tokens(toks + i + 1, cn);
-            break;
-        }
+    if (mmatch(&lex, RS_TOK_HASH) && mmatch(&lex, RS_TOK_LBRACKET) &&
+        lex.cur.kind == RS_TOK_ID && RS_STR_EQ(lex.cur.text, lex.cur.text_len, "cfg")) {
+        madv(&lex);
+        enabled = rs_cfg_eval_attribute(&lex);
     }
     free(tmp);
     return enabled;
@@ -28251,7 +28258,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         }
                         if (*p == inv_close) break;
                         const char *as = p;
-                        int pd = 0, bd = 0, cd = 0;
+                        int pd = 0, bd = 0, cd = 0, gd = 0;
                         while (*p) {
                             const char *skip = mb_skip_noise(p);
                             if (skip != p) { p = skip; continue; }
@@ -28266,7 +28273,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                             else if (*p == ']') { if (bd > 0) bd--; }
                             else if (*p == '{') cd++;
                             else if (*p == '}') { if (cd > 0) cd--; }
-                            else if (*p == ',' && pd == 0 && bd == 0 && cd == 0) break;
+                            else if (!pd && !bd && !cd) {
+                                /* Commas inside ::<...> belong to the type arguments. */
+                                if (*p == '<' && (gd || (p - as >= 2 && p[-2] == ':' && p[-1] == ':'))) gd++;
+                                else if (*p == '>' && gd && p[-1] != '-') gd--;
+                                else if (*p == ',' && !gd) break;
+                            }
                             p++;
                         }
                         const char *ae = p;
@@ -28366,7 +28378,10 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                                 matched = (int)ri;
                                 break;
                             }
-                            continue;
+                            /* Generic type arguments can contain commas. Let the
+                             * fragment matcher resolve ambiguous argument counts. */
+                            if (ac <= rules[ri].param_count ||
+                                !memchr(inv_start, '<', (size_t)(inv_end - inv_start))) continue;
                         }
                         if (mb_try_general(&rules[ri], inv_start, inv_end,
                                            &out, &olen, &ocap)) {
@@ -28487,7 +28502,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                                                     mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(ip - is9), ip);
                                                 }
                                             }
-                                        } else if (mb_hyg_copy(&out, &olen, &ocap, &ip, inner_end, hyg_id)) {
+                                        } else if (mb_hyg_copy(&out, &olen, &ocap, &ip, inner_end, &hyg)) {
                                             continue;
                                         } else if (ip + 1 < inner_end && ip[0] == '/' && ip[1] == '/') {
                                             const char *cs9 = ip;
@@ -28596,7 +28611,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                                     mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(bp - is9), bp);
                                 }
                             }
-                        } else if (mb_hyg_copy(&out, &olen, &ocap, &bp, be, hyg_id)) {
+                        } else if (mb_hyg_copy(&out, &olen, &ocap, &bp, be, &hyg)) {
                             continue;
                         } else if (bp + 1 < be && bp[0] == '/' && bp[1] == '/') {
                             const char *cs9 = bp;
