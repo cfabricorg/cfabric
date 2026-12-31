@@ -2696,7 +2696,9 @@ def test_split_failure_retry_policy_and_failed_object_cache():
         fake = tmp / "fake-cfabric"
         fake.write_text(
             "#!/bin/sh\n"
-            f"echo call >> '{log}'\n"
+            "part=whole\n"
+            "for arg do case $arg in --rust-part=*) part=${arg#*=} ;; esac; done\n"
+            f"echo $part >> '{log}'\n"
             "echo 'rust: netlist node limit exceeded' >&2\n"
             "exit 1\n"
         )
@@ -2705,11 +2707,15 @@ def test_split_failure_retry_policy_and_failed_object_cache():
                    CFPKG_OFFLINE="1", CFABRIC=str(fake))
         res = run(["build"], cwd=app, env=env)
         assert res.returncode != 0, res.stdout + res.stderr
-        # Only netlist capacity failures ask for 2/4/8 object splits.
-        assert log.read_text().splitlines() == ["call"] * 4, log.read_text()
-        assert res.stderr.count("retrying crate 'dep' in 2 objects") == 1, res.stderr
-        assert res.stderr.count("retrying crate 'dep' in 4 objects") == 1, res.stderr
-        assert res.stderr.count("retrying crate 'dep' in 8 objects") == 1, res.stderr
+        # Capacity retries double the split up to 32. Parallel workers
+        # can finish in any order, but each part should run exactly once.
+        calls = log.read_text().splitlines()
+        expected = ["whole"]
+        for parts in (2, 4, 8, 16, 32):
+            assert res.stderr.count(f"retrying crate 'dep' in {parts} objects") == 1, res.stderr
+            count = 1 if os.name == "nt" else parts
+            expected.extend(f"{part}/{parts}" for part in range(count))
+        assert sorted(calls) == sorted(expected), calls
 
 
 def test_frontend_loop_result_cache():

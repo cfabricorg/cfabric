@@ -4184,7 +4184,9 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
         s_mg.root_crate = crate_lines - 1;
     }
     s_mg.root_module = s_mg.crates[s_mg.root_crate].root_module;
-    if (s_mg.root_module < 0) {
+    /* Only a virtual probe can replace a pruned root. Dependency objects
+     * need their module prefix to match references from the root crate. */
+    if (rs_virtual_active() && s_mg.root_module < 0) {
         for (int ci = 0; ci < crate_lines; ci++) {
             if (s_mg.crates[ci].root_module >= 0) {
                 s_mg.root_crate = ci;
