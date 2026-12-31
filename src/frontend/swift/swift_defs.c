@@ -7635,7 +7635,7 @@ static void sw_class_members(SwiftParser *p, SwClass *cd, int extension) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             int known = 0;
             if (extension) for (int i = 0; i < cd->naliases; i++)
-                if (cd->alias_pos[i] == p->lex.pos) known = 1;
+                if (cd->alias_pos[i] == (unsigned)p->lex.pos) known = 1;
             sw_parse_typealias(p, known ? NULL : &cd->naliases, cd->alias_names,
                                cd->alias_types, SW_MAX_TYPEALIASES);
             continue;

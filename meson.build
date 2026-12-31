@@ -70,6 +70,7 @@ sources = files(
   'src/embed/image.c',
   'src/frontend/frontend.c',
   'src/frontend/assembly.c',
+  'src/frontend/diag.c',
   'src/frontend/driver.c',
   'src/frontend/c/c_decl.c',
   'src/frontend/c/c_lexer.c',

@@ -1087,8 +1087,7 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
         if (e->u.path.member && e->u.path.type_name && e->u.path.type_len) {
             const char *tn = e->u.path.type_name;
             size_t tnl = e->u.path.type_len;
-            if (RS_STR_EQ(tn, tnl, "Self") || tnl == 4 &&
-                (memcmp(tn, "Self", 4) == 0)) {
+            if (RS_STR_EQ(tn, tnl, "Self")) {
                 if (s_impl_self_name) {
                     tn = s_impl_self_name;
                     tnl = s_impl_self_len;
@@ -28687,75 +28686,6 @@ static void reset_parse_state(void) {
     s_active_subst = false;
     s_parse_import_scope = 0;
     s_next_parse_import_scope = 0;
-}
-static size_t scan_type_param_decls(RsLexer *lx, RsTypeParam out[8]) {
-    memset(out, 0, sizeof(RsTypeParam) * 8);
-    if (lx->cur.kind != RS_TOK_LT) return 0;
-    rs_lex_next(lx);
-    size_t count = 0;
-    int depth = 0;
-    bool expect_param = true;
-    while (lx->cur.kind != RS_TOK_EOF) {
-        RsTokKind k = lx->cur.kind;
-        if (depth == 0 && k == RS_TOK_GT) {
-            rs_lex_next(lx);
-            break;
-        }
-        if (depth == 0 && k == RS_TOK_SHR) {
-            rs_lex_next(lx);
-            break;
-        }
-        if (k == RS_TOK_SHR && depth > 0) {
-            rs_lex_next(lx);
-            if (depth >= 2) {
-                depth -= 2;
-                continue;
-            }
-            break;
-        }
-        if (depth == 0 && k == RS_TOK_COMMA) {
-            expect_param = true;
-            rs_lex_next(lx);
-            continue;
-        }
-        if (expect_param) {
-            if (k == RS_TOK_LABEL || k == RS_TOK_HASH) {
-                expect_param = false;
-                rs_lex_next(lx);
-                continue;
-            }
-            if (k == RS_TOK_CONST) {
-                rs_lex_next(lx);
-                if (lx->cur.kind == RS_TOK_ID && count < 8) {
-                    out[count].name = lx->cur.text;
-                    out[count].len = lx->cur.text_len;
-                    out[count].is_const = true;
-                }
-                if (lx->cur.kind == RS_TOK_ID) rs_lex_next(lx);
-                count++;
-                expect_param = false;
-                continue;
-            }
-            if (k == RS_TOK_ID) {
-                if (count < 8) {
-                    out[count].name = lx->cur.text;
-                    out[count].len = lx->cur.text_len;
-                }
-                count++;
-                expect_param = false;
-                rs_lex_next(lx);
-                continue;
-            }
-        }
-        if (k == RS_TOK_LT || k == RS_TOK_LPAREN || k == RS_TOK_LBRACKET) {
-            depth++;
-        } else if ((k == RS_TOK_GT || k == RS_TOK_RPAREN ||
-                    k == RS_TOK_RBRACKET) && depth > 0) {
-            depth--;
-        }
-        rs_lex_next(lx);
-    }
-    return count;
 }
 static bool predeclare_attrs_enabled(RsParser *pp) {
     bool enabled = true;

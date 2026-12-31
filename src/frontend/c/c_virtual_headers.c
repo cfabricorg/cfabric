@@ -1512,6 +1512,7 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                            "extern intptr_t _spawnlpe(int, const char *, const char *, ...);\n"
                            "extern intptr_t _spawnvp(int, const char *, const char * const *);\n"
                            "extern intptr_t _spawnvpe(int, const char *, const char * const *, const char * const *);\n"
+                           "extern intptr_t _cwait(int *, intptr_t, int);\n"
                            "extern int _execl(const char *, const char *, ...);\n"
                            "extern int _execv(const char *, const char * const *);\n"
                            "extern int _execlp(const char *, const char *, ...);\n"

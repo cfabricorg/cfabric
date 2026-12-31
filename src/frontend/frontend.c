@@ -337,6 +337,9 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
     case CF_LANG_ASM: cf_assemble(source, path); return;
 #if CF_FRONTEND_C
     case CF_LANG_C:
+#ifndef CF_EMBED
+        /* The check/lower-only stages run the C analysis pipeline, which the
+         * embedded runtime does not carry. */
         if (cf_driver_should_stop(CF_STAGE_CHECK) ||
             cf_driver_should_stop(CF_STAGE_LOWER)) {
             cf_micro_diag_set_source("c", path, source);
@@ -358,6 +361,7 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
             if (rc != 0) cf_die(0, "C frontend analysis failed");
             return;
         }
+#endif
         cf_compile_pipeline(source);
         return;
 #endif

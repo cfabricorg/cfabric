@@ -1942,9 +1942,11 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             if (target_arch != ARCH_ARM64 && target_arch != ARCH_RV64 &&
                 !(target_arch == ARCH_X64) &&
                 slot_last[slot] > (uint32_t)end_use) preg = REG_NONE;
-            bool reg_ok = (live_until[preg] <= i) ||
-                          (non_pin_until[preg] <= i && pin_slot[preg] == slot);
-            if (preg != REG_SPILLED && preg != REG_NONE && reg_ok) {
+            /* The live ranges are indexed by physical register, so the
+             * REG_SPILLED/REG_NONE sentinels are rejected before the lookup. */
+            if (preg < sizeof(live_until) / sizeof(live_until[0]) &&
+                (live_until[preg] <= i ||
+                 (non_pin_until[preg] <= i && pin_slot[preg] == slot))) {
                 bool clobbered = false;
                 for (uint32_t k = i + 1; k < end_use; k++) {
                     Node *kn = &g_cf.nodes[k];
