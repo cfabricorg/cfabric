@@ -1836,12 +1836,27 @@ static void pnr_one_core(IPCore *core, int target_arch) {
     /* Step 4: Linear-scan register allocation and coalescing. The latest
      * end of a previously assigned wire answers register conflicts in O(1). */
     uint32_t live_until[64] = {0};
+    uint32_t non_pin_until[64] = {0};
+    int32_t  pin_slot[64];
+    for (int k = 0; k < 64; k++) pin_slot[k] = -1;
     for (uint32_t i = start; i < end; i++) {
         if (i > start) {
             const Node *previous = &g_cf.nodes[i - 1];
             uint8_t reg = previous->reg;
-            if (!(previous->flags & FLAG_DEAD) && reg < 64 && s_last_use[i - 1] > live_until[reg])
-                live_until[reg] = s_last_use[i - 1];
+            if (!(previous->flags & FLAG_DEAD) && reg < 64) {
+                uint32_t old_live = live_until[reg];
+                uint32_t lu = s_last_use[i - 1];
+                if (lu > live_until[reg]) live_until[reg] = lu;
+                if (previous->op == OP_FFLOP_RD && (previous->flags & FLAG_PINNED)) {
+                    if (old_live <= i || pin_slot[reg] == -1 || pin_slot[reg] == previous->imm) {
+                        pin_slot[reg] = previous->imm;
+                    } else if (lu > non_pin_until[reg]) {
+                        non_pin_until[reg] = lu;
+                    }
+                } else if (lu > non_pin_until[reg]) {
+                    non_pin_until[reg] = lu;
+                }
+            }
         }
         Node *n = &g_cf.nodes[i];
         if ((n->flags & FLAG_DEAD) || !op_produces_value(n->op)) continue;
@@ -1927,7 +1942,9 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             if (target_arch != ARCH_ARM64 && target_arch != ARCH_RV64 &&
                 !(target_arch == ARCH_X64) &&
                 slot_last[slot] > (uint32_t)end_use) preg = REG_NONE;
-            if (preg != REG_SPILLED && preg != REG_NONE && live_until[preg] <= i) {
+            bool reg_ok = (live_until[preg] <= i) ||
+                          (non_pin_until[preg] <= i && pin_slot[preg] == slot);
+            if (preg != REG_SPILLED && preg != REG_NONE && reg_ok) {
                 bool clobbered = false;
                 for (uint32_t k = i + 1; k < end_use; k++) {
                     Node *kn = &g_cf.nodes[k];
