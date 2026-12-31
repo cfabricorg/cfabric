@@ -674,6 +674,7 @@ static int rust_part_paths(const char *objects_dir, const char *crate_name,
 
 static void rust_append_env_dep(const char *src, const char *dst);
 
+#ifndef _WIN32
 typedef struct {
     int active;
     int spawned;
@@ -687,6 +688,7 @@ typedef struct {
     char result_path[CFPKG_PATH_MAX];
     char dep_path[CFPKG_PATH_MAX];
 } RustPartJob;
+#endif
 
 /* Compile all uncached parts of a crate concurrently. The normal sequential
  * loop below then either reuses these cached objects/failures or compiles any

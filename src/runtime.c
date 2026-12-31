@@ -1130,7 +1130,7 @@ typedef struct CfRustMetadata {
     int kind;
 } CfRustMetadata;
 
-static int cf_rust_mode_kind(mode_t mode) {
+static int cf_rust_mode_kind(unsigned int mode) {
     if (S_ISREG(mode)) return 1;
     if (S_ISDIR(mode)) return 2;
     if (S_ISLNK(mode)) return 3;
@@ -1254,7 +1254,9 @@ void *cf_rust_fs_read_dir(const char *path, size_t len) {
             e->ino = (uint64_t)st.st_ino;
             e->kind = cf_rust_mode_kind(st.st_mode);
         } else {
+#ifndef _WIN32
             e->ino = (uint64_t)de->d_ino;
+#endif
             e->kind = 4;
         }
     }
