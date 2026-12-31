@@ -946,12 +946,13 @@ static Value convert(Lower *l, Type t, Value v) {
              (size_t)csid < l->mod->struct_count; depth++) {
             const RsStructDef *wsd = &l->mod->structs[csid];
             bool wrapper =
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "Box")) ||
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "Arc")) ||
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "Rc")) ||
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "RefCell")) ||
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "OnceLock")) ||
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "Mutex"));
+                lower_container_name_starts(wsd->name, wsd->name_len, "Box") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "Arc") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "Rc") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "RefCell") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "Lazy") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "OnceLock") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "Mutex");
             if (!wrapper || wsd->field_count < 1) break;
             const RsStructField *wf = &wsd->fields[0];
             Type ft = field_type(wf);
@@ -986,12 +987,13 @@ static Value convert(Lower *l, Type t, Value v) {
              (size_t)csid < l->mod->struct_count; depth++) {
             const RsStructDef *wsd = &l->mod->structs[csid];
             bool wrapper =
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "Box")) ||
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "Arc")) ||
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "Rc")) ||
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "RefCell")) ||
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "OnceLock")) ||
-                (RS_STR_PREFIX(wsd->name, wsd->name_len, "Mutex"));
+                lower_container_name_starts(wsd->name, wsd->name_len, "Box") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "Arc") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "Rc") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "RefCell") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "Lazy") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "OnceLock") ||
+                lower_container_name_starts(wsd->name, wsd->name_len, "Mutex");
             if (!wrapper || wsd->field_count < 1) break;
             const RsStructField *wf = &wsd->fields[0];
             Type ft = field_type(wf);
@@ -1352,6 +1354,9 @@ static Value convert(Lower *l, Type t, Value v) {
         from.id >= 0 && (size_t)from.id < l->mod->struct_count) {
         const RsStructDef *td = &l->mod->structs[t.id];
         const RsStructDef *fd = &l->mod->structs[from.id];
+        if (t.id != from.id && lower_struct_is_string_like(td) &&
+            lower_struct_is_string_like(fd))
+            return value(t, v.w);
         bool tb = RS_STR_EQ(td->name, td->name_len, "Box") ||
                   RS_STR_PREFIX_GT(td->name, td->name_len, "Box__");
         bool fb = RS_STR_EQ(fd->name, fd->name_len, "Box") ||
@@ -1629,6 +1634,7 @@ static Value convert(Lower *l, Type t, Value v) {
                     lower_container_name_starts(tsd->name, tsd->name_len, "Mutex") ||
                     lower_container_name_starts(tsd->name, tsd->name_len, "RefCell") ||
                     lower_container_name_starts(tsd->name, tsd->name_len, "Cow") ||
+                    lower_container_name_starts(tsd->name, tsd->name_len, "Lazy") ||
                     lower_container_name_starts(tsd->name, tsd->name_len, "OnceLock");
                 if (wrapper) {
                     int match_field = -1;

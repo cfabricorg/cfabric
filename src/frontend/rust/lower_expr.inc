@@ -411,6 +411,25 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                 t.elem = e->elem_type;
                 t.elem_id = e->elem_struct_id;
             }
+            if (e->kind == RS_EXPR_ARRAY_LIT && e->array_len != t.len &&
+                e->u.array_lit.elems.count > 0) {
+                Type it0 = expr_type(e->u.array_lit.elems.items[0]);
+                if (it0.kind == RS_TY_ARRAY && it0.len > 0 &&
+                    e->u.array_lit.elems.count == e->array_len &&
+                    e->array_len * it0.len == t.len) {
+                    Type inner = it0;
+                    inner.elem = t.elem;
+                    inner.elem_id = t.elem_id;
+                    Layout il = layout(l, inner);
+                    for (size_t ai = 0; ai < e->u.array_lit.elems.count; ai++) {
+                        Value ev = typed_expr(l, e->u.array_lit.elems.items[ai],
+                                              inner);
+                        put(l, dest, (int)(ai * il.size), ev);
+                    }
+                    temp_register(l, dest, t);
+                    return value(t, dest);
+                }
+            }
             if (e->array_len != t.len)
                 cf_micro_diag_error_at(e->span.line, e->span.col, "array length mismatch");
             if (t.len == 0) return value(t, dest);
@@ -2608,6 +2627,13 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
         bool handled = false;
         Value rv = lower_str_extra(l, e, s, args, &handled);
         if (handled) return rv;
+    }
+    if (!e->u.method_call.args.count &&
+        (named(name, n, "as_ref") || named(name, n, "as_mut"))) {
+        Type rt = expr_type(e);
+        if (rt.kind == RS_TY_SLICE)
+            return (Value){rt, s.w, s.hi};
+        return s;
     }
     if (named(name, n, "parse") && !e->u.method_call.args.count) {
 
@@ -7836,6 +7862,7 @@ static void lower_map_mark_order(Lower *l, const RsStructDef *csd,
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
 
+
     /* Vec::swap has no lowered impl fn; fall through to the
 
      * container intercept below. */
@@ -8128,13 +8155,30 @@ static Value method(Lower *l, const RsExpr *e) {
         return value(rt, dest);
     }
     Value a = expression(l, e->u.method_call.receiver);
-    if (!e->callee && a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
-        (size_t)a.type.id < l->mod->ptr_count &&
-        l->mod->ptrs[a.type.id].elem_type == RS_TY_STRUCT &&
-        l->mod->ptrs[a.type.id].elem_struct_id >= 0 &&
-        (size_t)l->mod->ptrs[a.type.id].elem_struct_id < l->mod->struct_count) {
-        Type pt = type(RS_TY_STRUCT, l->mod->ptrs[a.type.id].elem_struct_id);
-        a = fetch(l, pt, a.w, 0);
+    {
+        const char *rmn = e->u.method_call.name;
+        size_t rml = e->u.method_call.name_len;
+        bool ptr_intrinsic =
+            named(rmn, rml, "is_null") || named(rmn, rml, "is_aligned") ||
+            named(rmn, rml, "addr") || named(rmn, rml, "expose_provenance") ||
+            named(rmn, rml, "add") || named(rmn, rml, "sub") ||
+            named(rmn, rml, "offset") || named(rmn, rml, "wrapping_add") ||
+            named(rmn, rml, "wrapping_sub") ||
+            named(rmn, rml, "wrapping_offset") ||
+            named(rmn, rml, "byte_offset") ||
+            named(rmn, rml, "byte_offset_from") || named(rmn, rml, "cast") ||
+            named(rmn, rml, "as_ptr") || named(rmn, rml, "as_mut_ptr");
+        bool auto_deref = a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
+                          (size_t)a.type.id < l->mod->ptr_count &&
+                          !l->mod->ptrs[a.type.id].is_atomic &&
+                          !ptr_intrinsic;
+        if (!e->callee && auto_deref &&
+            l->mod->ptrs[a.type.id].elem_type == RS_TY_STRUCT &&
+            l->mod->ptrs[a.type.id].elem_struct_id >= 0 &&
+            (size_t)l->mod->ptrs[a.type.id].elem_struct_id < l->mod->struct_count) {
+            Type pt = type(RS_TY_STRUCT, l->mod->ptrs[a.type.id].elem_struct_id);
+            a = fetch(l, pt, a.w, 0);
+        }
     }
     if (list->count == 0 && a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
         (size_t)a.type.id < l->mod->struct_count &&
@@ -10729,6 +10773,19 @@ static Value method(Lower *l, const RsExpr *e) {
             Wire len = load(scalar(RS_TY_USIZE), a.w, 8);
             return (Value){rt, ptr, len};
         }
+        if ((lower_container_name_starts(csd->name, csd->name_len, "String") ||
+             lower_container_name_starts(csd->name, csd->name_len, "OsString")) &&
+            list->count == 0 &&
+            (named(e->u.method_call.name, e->u.method_call.name_len, "into_bytes") ||
+             named(e->u.method_call.name, e->u.method_call.name_len, "into_vec"))) {
+            RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+            Type rt = expr_type(e);
+            Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
+            Wire len = load(scalar(RS_TY_USIZE), a.w, 8);
+            int sid = rs_intern_slice(l->mod, RS_TY_U8, -1, false);
+            Value sv = {type(RS_TY_SLICE, sid), ptr, len};
+            return vec_from_value(l, rt, scalar(RS_TY_U8), sv);
+        }
         if (container && list->count == 1 &&
             named(e->u.method_call.name, e->u.method_call.name_len, "join")) {
             RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
@@ -13114,10 +13171,27 @@ if (!list->count &&
     }
     if (named(name, len, "map_err") && list->count == 1) {
         int fid = find_fn_idx(l->mod, list->items[0]);
+        const RsExpr *fe = list->items[0];
+        bool path_conv = fe && fe->kind == RS_EXPR_PATH && !fe->u.path.is_call &&
+                         fe->u.path.type_name && fe->u.path.member &&
+                         (lower_path_is_ident(fe->u.path.type_name,
+                                              fe->u.path.type_len, "PathBuf") ||
+                          lower_path_is_ident(fe->u.path.type_name,
+                                              fe->u.path.type_len, "OsString") ||
+                          lower_path_is_ident(fe->u.path.type_name,
+                                              fe->u.path.type_len, "Path") ||
+                          lower_path_is_ident(fe->u.path.type_name,
+                                              fe->u.path.type_len, "OsStr") ||
+                          lower_path_is_ident(fe->u.path.type_name,
+                                              fe->u.path.type_len, "String")) &&
+                         (named(fe->u.path.member, fe->u.path.member_len, "from") ||
+                          named(fe->u.path.member, fe->u.path.member_len, "new") ||
+                          named(fe->u.path.member, fe->u.path.member_len, "from_bytes"));
         int err_v = rs_find_enum_variant(ed, "Err", 3);
         Type rt = expr_type(e);
-        if (fid >= 0 && ok >= 0 && err_v >= 0 && rt.kind == RS_TY_ENUM &&
-            rt.id >= 0 && (size_t)rt.id < l->mod->enum_count) {
+        if ((fid >= 0 || path_conv) && ok >= 0 && err_v >= 0 &&
+            rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+            (size_t)rt.id < l->mod->enum_count) {
             const RsEnumDef *red = &l->mod->enums[rt.id];
             int rok = rs_find_enum_variant(red, "Ok", 2);
             if (rok < 0) rok = rs_find_enum_variant(red, "Some", 4);
@@ -13130,11 +13204,16 @@ if (!list->count &&
                 mark(map_err_lbl);
                 Value ev = payload(l, a, err_v);
                 Type closure_ret = variant_type(&red->variants[rerr]);
-                Wire argv[2];
-                unsigned n = 0;
-                argv[n++] = ev.w;
-                if (pair(ev.type)) argv[n++] = ev.hi;
-                Value mapped = call_fn_value(l, fid, closure_ret, argv, n);
+                Value mapped;
+                if (fid >= 0) {
+                    Wire argv[2];
+                    unsigned n = 0;
+                    argv[n++] = ev.w;
+                    if (pair(ev.type)) argv[n++] = ev.hi;
+                    mapped = call_fn_value(l, fid, closure_ret, argv, n);
+                } else {
+                    mapped = convert(l, closure_ret, ev);
+                }
                 Wire dest = frame(l, rt);
                 tag_store(l, dest, rt, num(rerr));
                 put(l, dest, layout(l, rt).offsets[0],
@@ -16753,8 +16832,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                 Wire dest = frame(l, t);
                 unsigned sz = layout(l, t).size;
                 copy_bytes(dest, WIRE_NONE, sz);
-                Type pw = part(t, 0);
-                store(pw, dest, 0, v.w);
+                store(v.type, dest, 0, v.w);
                 return value(t, dest);
             }
             if (v.type.kind == RS_TY_PTR && !record(l, t) && !pair(t) &&

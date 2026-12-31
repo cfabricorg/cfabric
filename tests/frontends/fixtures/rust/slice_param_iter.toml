@@ -1,0 +1,5 @@
+name = "rust-slice-param-iter"
+language = "rust"
+mode = "run"
+source = "slice_param_iter/main.rs"
+expect_exit = 6

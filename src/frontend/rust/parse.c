@@ -188,6 +188,7 @@ static size_t s_local_alias_base = (size_t)-1;
 static bool is_builtin_trait_name(const char *name, size_t len);
 static const char *s_impl_self_name = NULL;
 static bool s_parse_impl_ref_mut = false;
+static int s_parse_impl_slice_sid = -1;
 static bool s_impl_header_self_ok = false;
 static int s_parse_unsafe_depth = 0;
 static const char *s_impl_trait_name = NULL;
@@ -6883,6 +6884,23 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
                 *out_kind = RS_TY_ENUM;
                 *out_sid = eid;
                 return 1;
+            }
+            if (s_impl_self_name[0] == '[') {
+                for (size_t si9 = 0; si9 < p->mod->slice_count; si9++) {
+                    const RsSliceDef *sld9 = &p->mod->slices[si9];
+                    const char *en9 = rs_type_name(sld9->elem_type);
+                    char sn9[64];
+                    int snl9 = en9 ? snprintf(sn9, sizeof(sn9), "[%s]", en9) : -1;
+                    if (snl9 > 0 &&
+                        rs_slice_eq(s_impl_self_name, s_impl_self_len,
+                                    sn9, (size_t)snl9)) {
+                        *out_name = s_impl_self_name;
+                        *out_len = s_impl_self_len;
+                        *out_kind = RS_TY_SLICE;
+                        *out_sid = (int)si9;
+                        return 1;
+                    }
+                }
             }
         }
         int sid = rs_find_struct(p->mod, name, len);
@@ -14024,10 +14042,11 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 RsTypeKind annot_ty = RS_TY_INFER;
                 int annot_sid = -1, annot_esid = -1;
                 RsTypeKind annot_ety = RS_TY_INFER;
-                size_t annot_alen = 0;
+                size_t annot_alen = 0, annot_ainner = 0;
                 if (match(p, RS_TOK_COLON))
-                    annot_ty = parse_type_full(p, &annot_sid, &annot_ety,
-                                                &annot_esid, &annot_alen);
+                    annot_ty = parse_type_full_ex(p, &annot_sid, &annot_ety,
+                                                   &annot_esid, &annot_alen,
+                                                   &annot_ainner);
                 if (!match(p, RS_TOK_EQ)) {
                     expect(p, RS_TOK_SEMI);
                     for (size_t bi = 0; bi < bcount; bi++) {
@@ -14059,6 +14078,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 ts->u.let_s.elem_type = annot_ety;
                 ts->u.let_s.elem_struct_id = annot_esid;
                 ts->u.let_s.array_len = annot_alen;
+                ts->u.let_s.array_inner_len = annot_ainner;
                 ts->u.let_s.init = init;
                 rs_block_push(&p->mod->arena, blk, ts);
                 for (size_t bi = 0; bi < bcount; bi++) {
@@ -14223,10 +14243,11 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             s->u.let_s.elem_type = RS_TY_INFER;
             s->u.let_s.elem_struct_id = -1;
             if (match(p, RS_TOK_COLON)) {
-                s->u.let_s.type = parse_type_full(p, &s->u.let_s.struct_id,
-                                                  &s->u.let_s.elem_type,
-                                                  &s->u.let_s.elem_struct_id,
-                                                  &s->u.let_s.array_len);
+                s->u.let_s.type = parse_type_full_ex(p, &s->u.let_s.struct_id,
+                                                     &s->u.let_s.elem_type,
+                                                     &s->u.let_s.elem_struct_id,
+                                                     &s->u.let_s.array_len,
+                                                     &s->u.let_s.array_inner_len);
             }
             if (match(p, RS_TOK_EQ)) {
                 if (cur(p)->kind == RS_TOK_PIPE || cur(p)->kind == RS_TOK_OROR) {
@@ -17515,7 +17536,8 @@ static bool builtin_trait_allows_generic_impl(const char *name, size_t len) {
            mg_text_eq(name, len, "IndexMut") ||
            mg_text_eq(name, len, "Future") ||
            mg_text_eq(name, len, "Debug") ||
-           mg_text_eq(name, len, "Display");
+           mg_text_eq(name, len, "Display") ||
+           mg_text_eq(name, len, "Write");
 }
 static void instantiate_trait_default_methods(RsModule *mod,
                                                const char *trait_name,
@@ -17889,6 +17911,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     int ref_target_arg_sids[8];
     int ref_target_depth = 0;
     bool ref_target_mut = false;
+    int ref_target_slice_sid = -1;
     (void)impl_tp_count;
     MgPath first_path;
     parse_qualified_name(p, &first_path);
@@ -18193,6 +18216,34 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
         return;
     }
         if (cur(p)->kind == RS_TOK_LBRACKET) {
+            /* Bare slice trait impl: `impl Trait for [u8]` registers
+             * under the slice name `[u8]` so trait defaults such as
+             * ByteSlice::to_str are materialized for byte slices. */
+            if (impl_tp_count == 0) {
+                int ssz = -1;
+                RsTypeKind sty = parse_type_full(p, &ssz, NULL, NULL, NULL);
+                if (sty == RS_TY_SLICE && ssz >= 0 &&
+                    (size_t)ssz < p->mod->slice_count) {
+                    const RsSliceDef *sld = &p->mod->slices[ssz];
+                    const char *en = rs_type_name(sld->elem_type);
+                    if (en && en[0] != '?') {
+                        size_t enl = strlen(en);
+                        char *nm = (char *)rs_alloc(&p->mod->arena, enl + 3);
+                        nm[0] = '[';
+                        memcpy(nm + 1, en, enl);
+                        nm[enl + 1] = ']';
+                        nm[enl + 2] = '\0';
+                        memset(&target_path, 0, sizeof(target_path));
+                        target_path.segs[0] = nm;
+                        target_path.lens[0] = enl + 2;
+                        target_path.count = 1;
+                        ref_target_synth = nm;
+                        ref_target_synth_len = enl + 2;
+                        ref_target_slice_sid = ssz;
+                        goto trait_impl_common;
+                    }
+                }
+            }
             /* Generic array trait impl. */
             skip_parser_item_tail(p);
             return;
@@ -18232,6 +18283,9 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
             }
             const char *bname = NULL;
             size_t bname_len = 0;
+            if (bkind == RS_TY_SLICE && bsid >= 0 &&
+                (size_t)bsid < p->mod->slice_count)
+                ref_target_slice_sid = bsid;
             if (ref_depth > 0 || bkind == RS_TY_SLICE) {
                 if (bkind == RS_TY_STRUCT && bsid >= 0 &&
                     (size_t)bsid < p->mod->struct_count &&
@@ -18337,10 +18391,6 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
             trait_name = last_trait;
             trait_len = last_trait_len;
             external_trait_impl = true;
-            if (impl_tp_count > 0) {
-                skip_parser_item_tail(p);
-                return;
-            }
         } else if (first_path.count > 1 &&
                    (mg_text_eq(first_path.segs[0], first_path.lens[0], "core") ||
                     (mg_text_eq(first_path.segs[0], first_path.lens[0], "alloc") &&
@@ -18779,7 +18829,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
         int arg_sids[8];
         size_t const_args[8] = {0};
         size_t ac = parse_type_arg_list(p, args, arg_sids, const_args);
-        if (is_trait_impl && !external_trait_impl && impl_tp_count > 0 &&
+        if (is_trait_impl && impl_tp_count > 0 &&
             target_gsid >= 0 &&
             (size_t)target_gsid < p->mod->struct_count &&
             p->mod->structs[target_gsid].type_param_count == impl_tp_count &&
@@ -18963,8 +19013,11 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     }
     size_t fn_before = p->mod->fn_count;
     bool saved_impl_ref_mut = s_parse_impl_ref_mut;
+    int saved_impl_slice_sid = s_parse_impl_slice_sid;
     s_parse_impl_ref_mut = ref_target_mut;
+    s_parse_impl_slice_sid = ref_target_slice_sid;
     parse_impl_body(p, tname_ptr, tname_len);
+    s_parse_impl_slice_sid = saved_impl_slice_sid;
     s_parse_impl_ref_mut = saved_impl_ref_mut;
     if (impl_tp_count > 0) {
         for (size_t fi = fn_before; fi < p->mod->fn_count; fi++)
@@ -19195,6 +19248,8 @@ static bool generic_impl_arg_allows_trait(RsModule *mod, RsTypeKind arg,
         return true;
     if (rs_type_is_unresolved(arg)) return false;
     if (arg != RS_TY_ARRAY && arg != RS_TY_SLICE) return true;
+    if (mod && rs_find_trait(mod, trait_name, trait_len) >= 0)
+        return true;
     static const char *const array_safe[] = {
         "Clone", "Copy", "Default", "Debug", "Display", "PartialEq", "Eq",
         "PartialOrd", "Ord", "Hash", "From", "Into", "TryFrom", "TryInto",
@@ -19289,6 +19344,16 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
          * containers and primitive/pointer/slice forms. User types still
          * need an explicit impl/trait template below. */
         if (rs_type_is_unresolved(arg)) return true;
+        bool mutable_ref_trait = RS_STR_EQ(tb, tbl, "AsMut") ||
+                                 RS_STR_EQ(tb, tbl, "BorrowMut");
+        if (mutable_ref_trait && arg == RS_TY_SLICE && arg_sid >= 0 &&
+            (size_t)arg_sid < mod->slice_count &&
+            !mod->slices[arg_sid].is_mut)
+            return false;
+        if (arg == RS_TY_PTR && arg_sid >= 0 &&
+            (size_t)arg_sid < mod->ptr_count &&
+            mod->ptrs[arg_sid].elem_type == RS_TY_VOID)
+            return false;
         if (arg == RS_TY_SLICE || arg == RS_TY_ARRAY || arg == RS_TY_PTR ||
             (arg >= RS_TY_BOOL && arg <= RS_TY_F64) ||
             arg == RS_TY_I128 || arg == RS_TY_U128)
@@ -19432,8 +19497,28 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
                arg == RS_TY_I128 || arg == RS_TY_U128) {
         tn = rs_type_name(arg);
         tnl = strlen(tn);
+    } else if (arg == RS_TY_DYN && arg_sid >= 0 &&
+               (size_t)arg_sid < mod->dyn_count) {
+        const RsDynDef *dd = &mod->dyns[arg_sid];
+        return dd->trait_name &&
+               trait_names_match(dd->trait_name, dd->trait_len, tb, tbl);
+    } else if (arg == RS_TY_SLICE && arg_sid >= 0 &&
+               (size_t)arg_sid < mod->slice_count) {
+        const char *en = rs_type_name(mod->slices[arg_sid].elem_type);
+        char sbuf[128];
+        int sl = en ? snprintf(sbuf, sizeof(sbuf), "[%s]", en) : -1;
+        if (sl > 0) {
+            for (size_t i = 0; i < mod->trait_impl_count; i++) {
+                const RsTraitImpl *ti = &mod->trait_impls[i];
+                if (ti->is_template) continue;
+                if (trait_names_match(tb, tbl, ti->trait_name, ti->trait_len) &&
+                    rs_slice_eq(ti->type_name, ti->type_len, sbuf, (size_t)sl))
+                    return true;
+            }
+        }
+        return false;
     } else {
-        return true;
+        return false;
     }
     for (size_t i = 0; i < mod->trait_impl_count; i++) {
         const RsTraitImpl *ti = &mod->trait_impls[i];
@@ -22022,7 +22107,14 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                 else if (prim != RS_TY_INFER) { pty = prim; psid = -1; }
                 else if (lplen >= 3 && lpref[0] == '[' &&
                            lpref[lplen - 1] == ']') {
-                    /* Slice ref-target: elem is the bracketed name. */
+                    /* Slice ref-target: prefer the actual interned slice
+                     * type from the impl target (preserves tuple element
+                     * ids that the bracketed text name cannot encode). */
+                    if (s_parse_impl_slice_sid >= 0 &&
+                        (size_t)s_parse_impl_slice_sid < p->mod->slice_count) {
+                        pty = RS_TY_SLICE;
+                        psid = s_parse_impl_slice_sid;
+                    } else {
                     RsTypeKind et9 = rs_parse_type_name(lpref + 1, lplen - 2);
                     if (et9 == RS_TY_INFER &&
                         (RS_STR_EQ(lpref + 1, lplen - 2, "tuple") ||
@@ -22035,24 +22127,25 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                               RS_TY_DYN;
                     if (et9 != RS_TY_INFER) {
                         pty = RS_TY_SLICE;
-                        psid = rs_intern_slice(p->mod, et9, -1, false);
+                        psid = rs_intern_slice(p->mod, et9, -1, is_mut);
                     } else {
                         int esid9 = rs_find_struct(p->mod, lpref + 1, lplen - 2);
                         if (esid9 >= 0) {
                             pty = RS_TY_SLICE;
-                            psid = rs_intern_slice(p->mod, RS_TY_STRUCT, esid9, false);
+                            psid = rs_intern_slice(p->mod, RS_TY_STRUCT, esid9, is_mut);
                         } else {
                             cf_micro_diag_error_at(pname.span.line, pname.span.col,
                                                    "unknown impl type '%.*s'",
                                                    (int)prefix_len, prefix);
                         }
                     }
+                    }
                 }
                 else if (RS_STR_EQ(lpref, lplen, "str") ||
                          RS_STR_EQ(lpref, lplen, "Path") ||
                          RS_STR_EQ(lpref, lplen, "OsStr")) {
                     pty = RS_TY_SLICE;
-                    psid = rs_intern_str_slice(p->mod, false);
+                    psid = rs_intern_str_slice(p->mod, is_mut);
                 } else if (s_active_tps && rs_active_tp_index(prefix, prefix_len) >= 0) {
                     /* Blanket impl self type: one of the impl's type params. */
                     pty = RS_TY_INFER;
@@ -22069,6 +22162,20 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     memcmp(prefix, "__cf_ref", 8) == 0 &&
                     s_parse_impl_ref_mut)
                     is_mut = true;
+                if (is_mut && pty == RS_TY_SLICE && psid >= 0 &&
+                    (size_t)psid < p->mod->slice_count &&
+                    !p->mod->slices[psid].is_mut) {
+                    const RsSliceDef *sl9 = &p->mod->slices[psid];
+                    if (sl9->is_str)
+                        psid = rs_intern_str_slice(p->mod, true);
+                    else
+                        psid = rs_intern_slice_full(p->mod, sl9->elem_type,
+                                                    sl9->elem_struct_id, true,
+                                                    sl9->arr_elem_type,
+                                                    sl9->arr_elem_sid,
+                                                    sl9->arr_len,
+                                                    sl9->arr_inner_len);
+                }
                 if (match(p, RS_TOK_COLON)) {
                     /* Keep the receiver name bound to the impl type, but
                      * recognize Pin<&mut Self>/&mut Self as mutable receivers. */

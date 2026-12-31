@@ -157,9 +157,6 @@ static bool is_compiler_synthetic_fn(const RsFn *fn) {
 static bool part_owned_fn(const RsFn *fn, size_t index) {
     if (s_rust_part_count <= 1) return false;
     if (fn->type_param_count > 0) return false;
-    if (fn->emitted_generic_copy) return false;
-    if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
-        return false;
     return (int)(index % (size_t)s_rust_part_count) == s_rust_part_index;
 }
 static int s_cur_line = 0;
@@ -970,6 +967,14 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
         }
         if (p.type.kind == RS_TY_STRUCT || p.type.kind == RS_TY_ENUM) {
             *out_addr = p.w;
+            *out_off = 0;
+            *out_type = p.type;
+            return;
+        }
+        if (p.type.kind == RS_TY_SLICE) {
+            Wire tmp = frame(l, p.type);
+            put(l, tmp, 0, p);
+            *out_addr = tmp;
             *out_off = 0;
             *out_type = p.type;
             return;
@@ -3660,20 +3665,6 @@ static void lower_function(Lower *l, unsigned fn_idx) {
 
 
 
-        /* Slice-typed parameters consumed as iterators in the body get
-         * persistent iterator state materialized once at entry. */
-        if (t.kind == RS_TY_SLICE &&
-            block_uses_iter_method_on(&fn->body, p->name, p->name_len, 0)) {
-            Value pv2 = get(l, l->locals[l->count - 1]);
-            Value sv2 = iter_slice_from_value(l, pv2);
-            if (sv2.type.kind == RS_TY_STRUCT) {
-                Binding *bp4 = &l->locals[l->count - 1];
-                bp4->value = sv2;
-                bp4->memory = false;
-                bp4->slots = false;
-                bp4->live = WIRE_NONE;
-            }
-        }
     }
     /* Panic handler for this frame: on unwind, drop live locals in
      * reverse order, then re-panic to the next enclosing handler. */
@@ -4363,6 +4354,10 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
         RsFn *fn = &mod->fns[i];
         if (!rs_module_crate_active(fn->module_id)) continue;
         if (!keep[i] || fn->type_param_count > 0) continue;
+        if (s_rust_part_count > 1) {
+            fn->export_symbol = true;
+            continue;
+        }
         if (fn->emitted_generic_copy) continue;
         if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
             continue;
@@ -4417,10 +4412,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
             const RsFn *fn = &mod->fns[i];
             if (!rs_module_crate_active(fn->module_id)) continue;
             if (fn->type_param_count > 0) continue;
-            if (fn->emitted_generic_copy) continue;
-            if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
-                continue;
-            if ((int)(i % (size_t)s_rust_part_count) != s_rust_part_index)
+            if (!part_owned_fn(fn, i))
                 reachable[i] = false;
         }
     }

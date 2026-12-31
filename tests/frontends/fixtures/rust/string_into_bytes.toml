@@ -1,0 +1,5 @@
+name = "rust-string-into-bytes"
+language = "rust"
+mode = "run"
+source = "string_into_bytes/main.rs"
+expect_exit = 0
