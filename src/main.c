@@ -460,6 +460,7 @@ static void print_usage(void) {
         "  --wasm-names           wasm: emit the \"name\" section (debug symbols)\n"
         "  --netlist              Print synthesized FPGA circuit netlist\n"
         "  --timing[=<ns>]        Print static timing (longest/shortest path) per IP core\n"
+        "                         --timing also reports Rust phase timings\n"
         "  --disasm               Dump emitted machine-code hex bitstream\n"
         "  --stats                Print compile/run telemetry\n"
         "  --size-report          Rank emitted functions and source files by code size\n"
@@ -488,7 +489,6 @@ static void print_usage(void) {
         "  --virtual-check        Rust: probe-scoped specialization/validation check only\n"
         "  --probe=<spec>         Rust: probe root for --virtual-check (repeatable)\n"
         "  --virtual-deps=<mode>  Rust virtual-check deps: auto|full (default auto)\n"
-        "  --timing               Emit per-phase timing lines on stderr\n"
         "  --frontend-info        Print enabled frontend stage capabilities as JSONL\n"
         "  -E, --preprocess-only  Write preprocessed text to -o (or stdout) and stop\n"
         "  --build-py-ext         Build a Stable-ABI CPython extension from scalar functions (alias --py-build-ext)\n"
@@ -5183,7 +5183,6 @@ static int run_cli(int argc, char **argv) {
         }
         if (strcmp(a, "--netlist") == 0)    { g_cf.cli_flags |= CLI_DUMP_NETLIST; continue; }
         if (strcmp(a, "--heatmap") == 0)    { g_cf.cli_flags |= CLI_HEATMAP;      continue; }
-        if (strcmp(a, "--timing") == 0)     { g_cf.cli_flags |= CLI_TIMING;       continue; }
         if (strncmp(a, "--timing=", 9) == 0) {
             cf_set_timing_unit(atof(a + 9));
             g_cf.cli_flags |= CLI_TIMING;

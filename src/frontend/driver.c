@@ -110,6 +110,7 @@ bool cf_driver_parse_option(int argc, char **argv, int *index) {
     }
     if (!strcmp(arg, "--timing")) {
         s_driver_opts.timing = true;
+        g_cf.cli_flags |= CLI_TIMING;
         return true;
     }
     const char *val = need_value(argc, argv, index, arg, "--probe");
