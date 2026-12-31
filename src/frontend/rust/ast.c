@@ -99,9 +99,27 @@ typedef struct {
 
 typedef struct {
     size_t bucket_count;
+    size_t entry_cap;
+    size_t indexed_count;
     int *buckets;
+    int *tails;
     RsFnLookupEntry *entries;
 } RsFnLookup;
+
+typedef struct {
+    RsFnLookup structs;
+    RsFnLookup enums;
+    RsFnLookup traits;
+    RsFnLookup consts;
+} RsSymLookups;
+
+static void rs_lookup_free(RsFnLookup *idx) {
+    if (!idx) return;
+    free(idx->buckets);
+    free(idx->tails);
+    free(idx->entries);
+    memset(idx, 0, sizeof(*idx));
+}
 
 void rs_module_init(RsModule *mod) {
     memset(mod, 0, sizeof(*mod));
@@ -133,9 +151,16 @@ void rs_module_free(RsModule *mod) {
     free(mod->fns);
     if (mod->fn_lookup) {
         RsFnLookup *idx = (RsFnLookup *)mod->fn_lookup;
-        free(idx->buckets);
-        free(idx->entries);
+        rs_lookup_free(idx);
         free(idx);
+    }
+    if (mod->sym_lookups) {
+        RsSymLookups *sl = (RsSymLookups *)mod->sym_lookups;
+        rs_lookup_free(&sl->structs);
+        rs_lookup_free(&sl->enums);
+        rs_lookup_free(&sl->traits);
+        rs_lookup_free(&sl->consts);
+        free(sl);
     }
     free(mod->unknowns);
     memset(mod, 0, sizeof(*mod));
@@ -150,7 +175,49 @@ static unsigned long long rs_fn_hash_name(const char *name, size_t len) {
     return h;
 }
 
-static void rs_fn_lookup_build(const RsModule *mod) {
+static bool rs_lookup_ensure_cap(RsFnLookup *idx, size_t count, bool *need_rebuild) {
+    if (count > idx->entry_cap) {
+        size_t ncap = idx->entry_cap ? idx->entry_cap : 32;
+        while (ncap < count) ncap <<= 1;
+        RsFnLookupEntry *ne = (RsFnLookupEntry *)realloc(
+            idx->entries, ncap * sizeof(*ne));
+        if (!ne) return false;
+        idx->entries = ne;
+        idx->entry_cap = ncap;
+    }
+    size_t min_buckets = 16;
+    while (min_buckets < count * 2 + 8) min_buckets <<= 1;
+    if (idx->bucket_count < min_buckets) {
+        int *nb = (int *)realloc(idx->buckets, min_buckets * sizeof(*nb));
+        if (!nb) return false;
+        idx->buckets = nb;
+        int *nt = (int *)realloc(idx->tails, min_buckets * sizeof(*nt));
+        if (!nt) return false;
+        idx->tails = nt;
+        idx->bucket_count = min_buckets;
+        *need_rebuild = true;
+    }
+    return true;
+}
+
+static inline void rs_lookup_append_entry(RsFnLookup *idx, size_t i,
+                                          unsigned long long h) {
+    size_t b = (size_t)h & (idx->bucket_count - 1);
+    idx->entries[i].hash = h;
+    idx->entries[i].next = -1;
+    if (idx->tails[b] >= 0) idx->entries[idx->tails[b]].next = (int)i;
+    else idx->buckets[b] = (int)i;
+    idx->tails[b] = (int)i;
+}
+
+static RsSymLookups *rs_get_sym_lookups(const RsModule *mod) {
+    RsModule *m = (RsModule *)mod;
+    if (!m->sym_lookups)
+        m->sym_lookups = calloc(1, sizeof(RsSymLookups));
+    return (RsSymLookups *)m->sym_lookups;
+}
+
+static void rs_fn_lookup_sync(const RsModule *mod) {
     RsModule *m = (RsModule *)mod;
     RsFnLookup *idx = (RsFnLookup *)m->fn_lookup;
     size_t count = mod->fn_count;
@@ -159,32 +226,26 @@ static void rs_fn_lookup_build(const RsModule *mod) {
         if (!idx) return;
         m->fn_lookup = idx;
     }
-    size_t buckets = 8;
-    while (buckets < count * 2 + 8) buckets <<= 1;
-    if (idx->bucket_count != buckets) {
-        int *nb = (int *)realloc(idx->buckets, buckets * sizeof(*nb));
-        if (!nb) return;
-        idx->buckets = nb;
-        idx->bucket_count = buckets;
+    bool need_rebuild = (m->fn_lookup_count == (size_t)-1) ||
+                        (m->fn_lookup_count > count) ||
+                        (idx->bucket_count == 0);
+    if (!rs_lookup_ensure_cap(idx, count, &need_rebuild)) return;
+    size_t start = 0;
+    if (need_rebuild) {
+        for (size_t b = 0; b < idx->bucket_count; b++) {
+            idx->buckets[b] = -1;
+            idx->tails[b] = -1;
+        }
+    } else {
+        start = m->fn_lookup_count;
     }
-    if (count) {
-        RsFnLookupEntry *ne = (RsFnLookupEntry *)realloc(
-            idx->entries, count * sizeof(*ne));
-        if (!ne) return;
-        idx->entries = ne;
-    }
-    for (size_t b = 0; b < buckets; b++) idx->buckets[b] = -1;
-    /* Insert in reverse order so each bucket chain is in ascending index
-     * order, preserving the first-match semantics of linear scans. */
-    for (size_t i = count; i-- > 0;) {
+    for (size_t i = start; i < count; i++) {
         const RsFn *fn = &mod->fns[i];
         unsigned long long h = rs_fn_hash_name(fn->name, fn->name_len);
-        size_t b = (size_t)h & (buckets - 1);
-        idx->entries[i].hash = h;
-        idx->entries[i].next = idx->buckets[b];
-        idx->buckets[b] = (int)i;
+        rs_lookup_append_entry(idx, i, h);
     }
     m->fn_lookup_count = count;
+    idx->indexed_count = count;
 }
 
 void rs_fn_lookup_reset(RsModule *mod) {
@@ -195,13 +256,13 @@ void rs_fn_lookup_reset(RsModule *mod) {
 int rs_find_fn_index_ex(const RsModule *mod, const char *name, size_t len,
                         bool include_generic, bool ignore_test) {
     if (!mod || !name) return -1;
+    if (!mod->fn_count) return -1;
     RsModule *m = (RsModule *)mod;
     RsFnLookup *idx = (RsFnLookup *)m->fn_lookup;
     if (!idx || m->fn_lookup_count != mod->fn_count)
-        rs_fn_lookup_build(mod);
+        rs_fn_lookup_sync(mod);
     idx = (RsFnLookup *)m->fn_lookup;
     if (!idx || !idx->buckets || !idx->bucket_count) return -1;
-    if (!mod->fn_count) return -1;
     unsigned long long h = rs_fn_hash_name(name, len);
     size_t b = (size_t)h & (idx->bucket_count - 1);
     for (int i = idx->buckets[b]; i >= 0; i = idx->entries[i].next) {
@@ -216,7 +277,45 @@ int rs_find_fn_index_ex(const RsModule *mod, const char *name, size_t len,
     return -1;
 }
 
+static RsFnLookup *rs_trait_lookup_sync(const RsModule *mod) {
+    RsSymLookups *sl = rs_get_sym_lookups(mod);
+    if (!sl) return NULL;
+    RsFnLookup *idx = &sl->traits;
+    size_t count = mod->trait_count;
+    if (idx->indexed_count == count && idx->bucket_count > 0) return idx;
+    bool need_rebuild = (idx->indexed_count > count) || (idx->bucket_count == 0);
+    if (!rs_lookup_ensure_cap(idx, count, &need_rebuild)) return NULL;
+    size_t start = 0;
+    if (need_rebuild) {
+        for (size_t b = 0; b < idx->bucket_count; b++) {
+            idx->buckets[b] = -1;
+            idx->tails[b] = -1;
+        }
+    } else {
+        start = idx->indexed_count;
+    }
+    for (size_t i = start; i < count; i++) {
+        const RsTraitDef *td = &mod->traits[i];
+        rs_lookup_append_entry(idx, i, rs_fn_hash_name(td->name, td->name_len));
+    }
+    idx->indexed_count = count;
+    return idx;
+}
+
 int rs_find_trait(const RsModule *mod, const char *name, size_t len) {
+    if (!mod || !name || !mod->trait_count) return -1;
+    RsFnLookup *idx = rs_trait_lookup_sync(mod);
+    if (idx && idx->buckets && idx->bucket_count) {
+        unsigned long long h = rs_fn_hash_name(name, len);
+        size_t b = (size_t)h & (idx->bucket_count - 1);
+        for (int i = idx->buckets[b]; i >= 0; i = idx->entries[i].next) {
+            if ((size_t)i >= mod->trait_count) continue;
+            if (idx->entries[i].hash != h) continue;
+            const RsTraitDef *td = &mod->traits[i];
+            if (rs_slice_eq(td->name, td->name_len, name, len)) return i;
+        }
+        return -1;
+    }
     for (size_t i = 0; i < mod->trait_count; i++) {
         const RsTraitDef *td = &mod->traits[i];
         if (rs_slice_eq(td->name, td->name_len, name, len)) return (int)i;
@@ -663,7 +762,46 @@ int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_id
     return rs_intern_tuple_ex(mod, types, struct_ids, NULL, NULL, NULL, NULL, count);
 }
 
+static RsFnLookup *rs_const_lookup_sync(const RsModule *mod) {
+    RsSymLookups *sl = rs_get_sym_lookups(mod);
+    if (!sl) return NULL;
+    RsFnLookup *idx = &sl->consts;
+    size_t count = mod->const_count;
+    if (idx->indexed_count == count && idx->bucket_count > 0) return idx;
+    bool need_rebuild = (idx->indexed_count > count) || (idx->bucket_count == 0);
+    if (!rs_lookup_ensure_cap(idx, count, &need_rebuild)) return NULL;
+    size_t start = 0;
+    if (need_rebuild) {
+        for (size_t b = 0; b < idx->bucket_count; b++) {
+            idx->buckets[b] = -1;
+            idx->tails[b] = -1;
+        }
+    } else {
+        start = idx->indexed_count;
+    }
+    for (size_t i = start; i < count; i++) {
+        const RsConstDef *cd = &mod->consts[i];
+        rs_lookup_append_entry(idx, i, rs_fn_hash_name(cd->name, cd->name_len));
+    }
+    idx->indexed_count = count;
+    return idx;
+}
+
 int rs_find_const(const RsModule *mod, const char *name, size_t len) {
+    if (!mod || !name || !mod->const_count) return -1;
+    RsFnLookup *idx = rs_const_lookup_sync(mod);
+    if (idx && idx->buckets && idx->bucket_count) {
+        unsigned long long h = rs_fn_hash_name(name, len);
+        size_t b = (size_t)h & (idx->bucket_count - 1);
+        for (int i = idx->buckets[b]; i >= 0; i = idx->entries[i].next) {
+            if ((size_t)i >= mod->const_count) continue;
+            if (idx->entries[i].hash != h) continue;
+            const RsConstDef *cd = &mod->consts[i];
+            if (!cd->local && rs_slice_eq(cd->name, cd->name_len, name, len))
+                return i;
+        }
+        return -1;
+    }
     for (size_t i = 0; i < mod->const_count; i++) {
         const RsConstDef *cd = &mod->consts[i];
         if (!cd->local && rs_slice_eq(cd->name, cd->name_len, name, len)) {
@@ -673,11 +811,73 @@ int rs_find_const(const RsModule *mod, const char *name, size_t len) {
     return -1;
 }
 
+static RsFnLookup *rs_enum_lookup_sync(const RsModule *mod) {
+    RsSymLookups *sl = rs_get_sym_lookups(mod);
+    if (!sl) return NULL;
+    RsFnLookup *idx = &sl->enums;
+    size_t count = mod->enum_count;
+    if (idx->indexed_count == count && idx->bucket_count > 0) return idx;
+    bool need_rebuild = (idx->indexed_count > count) || (idx->bucket_count == 0);
+    if (!rs_lookup_ensure_cap(idx, count, &need_rebuild)) return NULL;
+    size_t start = 0;
+    if (need_rebuild) {
+        for (size_t b = 0; b < idx->bucket_count; b++) {
+            idx->buckets[b] = -1;
+            idx->tails[b] = -1;
+        }
+    } else {
+        start = idx->indexed_count;
+    }
+    for (size_t i = start; i < count; i++) {
+        const RsEnumDef *ed = &mod->enums[i];
+        rs_lookup_append_entry(idx, i, rs_fn_hash_name(ed->name, ed->name_len));
+    }
+    idx->indexed_count = count;
+    return idx;
+}
+
 int rs_lookup_line = 0;
 int rs_find_enum(const RsModule *mod, const char *name, size_t len) {
+    if (!mod || !name || !mod->enum_count) return -1;
     int found = -1;
     int best = -1, best_line = -1;
     int first_after = -1, first_after_line = 0;
+    RsFnLookup *idx = rs_enum_lookup_sync(mod);
+    if (idx && idx->buckets && idx->bucket_count) {
+        unsigned long long h = rs_fn_hash_name(name, len);
+        size_t b = (size_t)h & (idx->bucket_count - 1);
+        for (int i = idx->buckets[b]; i >= 0; i = idx->entries[i].next) {
+            if ((size_t)i >= mod->enum_count) continue;
+            if (idx->entries[i].hash != h) continue;
+            const RsEnumDef *ed = &mod->enums[i];
+            if (!rs_slice_eq(ed->name, ed->name_len, name, len)) continue;
+            if (ed->is_prelude) {
+                if (found < 0) found = i;
+                continue;
+            }
+            if (ed->placeholder) {
+                if (found < 0) found = i;
+                continue;
+            }
+            if (ed->span.line > 0 && rs_lookup_line > 0) {
+                if (ed->span.line <= rs_lookup_line) {
+                    if (ed->span.line >= best_line) {
+                        best = i;
+                        best_line = ed->span.line;
+                    }
+                } else if (first_after < 0 ||
+                           ed->span.line < first_after_line) {
+                    first_after = i;
+                    first_after_line = ed->span.line;
+                }
+            } else {
+                if (found < 0 || mod->enums[found].is_prelude) found = i;
+            }
+        }
+        if (best >= 0) return best;
+        if (first_after >= 0) return first_after;
+        return found;
+    }
     for (size_t i = 0; i < mod->enum_count; i++) {
         const RsEnumDef *ed = &mod->enums[i];
         if (!rs_slice_eq(ed->name, ed->name_len, name, len)) continue;
@@ -719,8 +919,49 @@ int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len) {
     return -1;
 }
 
+static RsFnLookup *rs_struct_lookup_sync(const RsModule *mod) {
+    RsSymLookups *sl = rs_get_sym_lookups(mod);
+    if (!sl) return NULL;
+    RsFnLookup *idx = &sl->structs;
+    size_t count = mod->struct_count;
+    if (idx->indexed_count == count && idx->bucket_count > 0) return idx;
+    bool need_rebuild = (idx->indexed_count > count) || (idx->bucket_count == 0);
+    if (!rs_lookup_ensure_cap(idx, count, &need_rebuild)) return NULL;
+    size_t start = 0;
+    if (need_rebuild) {
+        for (size_t b = 0; b < idx->bucket_count; b++) {
+            idx->buckets[b] = -1;
+            idx->tails[b] = -1;
+        }
+    } else {
+        start = idx->indexed_count;
+    }
+    for (size_t i = start; i < count; i++) {
+        const RsStructDef *sd = &mod->structs[i];
+        rs_lookup_append_entry(idx, i, rs_fn_hash_name(sd->name, sd->name_len));
+    }
+    idx->indexed_count = count;
+    return idx;
+}
+
 int rs_find_struct(const RsModule *mod, const char *name, size_t len) {
+    if (!mod || !name || !mod->struct_count) return -1;
     int found = -1;
+    RsFnLookup *idx = rs_struct_lookup_sync(mod);
+    if (idx && idx->buckets && idx->bucket_count) {
+        unsigned long long h = rs_fn_hash_name(name, len);
+        size_t b = (size_t)h & (idx->bucket_count - 1);
+        for (int i = idx->buckets[b]; i >= 0; i = idx->entries[i].next) {
+            if ((size_t)i >= mod->struct_count) continue;
+            if (idx->entries[i].hash != h) continue;
+            const RsStructDef *sd = &mod->structs[i];
+            if (rs_slice_eq(sd->name, sd->name_len, name, len)) {
+                if (!sd->is_prelude) return i;
+                if (found < 0) found = i;
+            }
+        }
+        return found;
+    }
     for (size_t i = 0; i < mod->struct_count; i++) {
         const RsStructDef *sd = &mod->structs[i];
         if (rs_slice_eq(sd->name, sd->name_len, name, len)) {

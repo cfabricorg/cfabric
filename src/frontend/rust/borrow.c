@@ -165,11 +165,9 @@ static void borrow_add_loan(RsBorrowCtx *ctx, const RsExpr *borrow, RsSpan span)
     if (!borrow_root_var(borrow->u.borrow.expr, &base)) return;
     if (base->binding >= ctx->count) return;
     /* Ignore borrows of function items / explicitly recognized constants. */
-    for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
-        if (rs_slice_eq(ctx->mod->fns[fi].name, ctx->mod->fns[fi].name_len,
-                        base->u.var.name, base->u.var.len))
-            return;
-    }
+    if (rs_find_fn_index_ex(ctx->mod, base->u.var.name, base->u.var.len,
+                            true, true) >= 0)
+        return;
     RsBorrowSlot *slot = &ctx->slots[base->binding];
     /* Keep scalar/Copy borrows permissive: existing generic code and
      * shims take overlapping scalar references. */
@@ -430,15 +428,10 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         break;
     case RS_EXPR_VAR: {
         if (e->constant) break;
-        bool is_fn = false;
-        for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
-            if (rs_slice_eq(ctx->mod->fns[fi].name, ctx->mod->fns[fi].name_len, e->u.var.name, e->u.var.len)) {
-                is_fn = true;
-                break;
-            }
-        }
-        if (is_fn) break;
         if (e->binding == (unsigned)-1) break;
+        if (rs_find_fn_index_ex(ctx->mod, e->u.var.name, e->u.var.len,
+                                true, true) >= 0)
+            break;
         if (RS_STR_PREFIX_GT(e->u.var.name, e->u.var.len, "_rs_m"))
             break;
         RsBorrowSlot *slot = &ctx->slots[e->binding];
@@ -707,13 +700,9 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         while (base->kind == RS_EXPR_INDEX || base->kind == RS_EXPR_FIELD)
             base = base->kind == RS_EXPR_INDEX ? base->u.index.base : base->u.field.base;
         bool base_is_fn = false;
-        if (base->kind == RS_EXPR_VAR) {
-            for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
-                if (rs_slice_eq(ctx->mod->fns[fi].name, ctx->mod->fns[fi].name_len, base->u.var.name, base->u.var.len)) {
-                    base_is_fn = true;
-                    break;
-                }
-            }
+        if (base->kind == RS_EXPR_VAR && base->binding != (unsigned)-1) {
+            base_is_fn = rs_find_fn_index_ex(ctx->mod, base->u.var.name,
+                                             base->u.var.len, true, true) >= 0;
         }
         if (e->u.borrow.is_mut && base->kind == RS_EXPR_VAR && !base_is_fn &&
             base->binding != (unsigned)-1) {

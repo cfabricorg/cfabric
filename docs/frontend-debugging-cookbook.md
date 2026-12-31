@@ -462,6 +462,17 @@ With no file arguments it generates a synthetic Rust fixture and measures
 comparisons; record timings on the target host rather than treating the sample
 numbers in `frontend-development.md` as absolute.
 
+For multi-crate cold-build comparisons against `cargo` / `rustc`:
+
+```sh
+python3 bench/bench_rust_workspace.py --phases
+python3 bench/bench_rust_workspace.py --crates 32 --fns-per-crate 400 --phases
+```
+
+Pass `CF_RUST_PARSE_TIMING=1` alongside `cfabric --timing` to break `parse`
+down into `mg_build_graph`, `mg_resolve_imports`, `predeclare_all`, and
+`parse_module_tree`.
+
 ## Workflow for fixing a Rust frontend failure
 
 1. **Reproduce with the smallest useful scope**
@@ -552,10 +563,12 @@ crates is *cumulative*, not per-function. Two mechanisms deal with it:
   `src/ir/native_batches.inc`, already used by the TypeScript and Swift
   frontends): after lowering a batch of functions, the node table is copied
   out and `node_count` resets to 0, giving the next batch a fresh 0-based
-  wire namespace while externs, constants, labels, and literals stay global.
-  Emission replays the batches through the normal per-core PnR/emitters and
-  patches cross-batch fixups at the end. This makes wire usage O(batch), not
-  O(crate), in a single parse/check/lower pass.
+  wire namespace while externs, constants, and literals stay global. On
+  x86-64 (when no `OP_LABEL_ADDR` or inline-asm sections are present),
+  `g_cf.label_count` also resets per batch (flushing on label pressure at
+  `STATIC_LABELS / 2`) and intra-core `XFIX_LBL_REL32` fixups resolve
+  immediately in `cf_x64_emit_batch`, making both wire and label usage
+  O(batch) rather than O(crate) in a single parse/check/lower pass.
 
 When a build dies with `netlist node limit exceeded in '<fn>'`, check whether
 the named function alone is huge (`CF_RUST_PART_STATS=1` prints per-function

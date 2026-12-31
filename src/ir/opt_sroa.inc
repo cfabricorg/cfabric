@@ -1059,9 +1059,15 @@ static void pass_cfg_peephole(IPCore *core) {
      * the next OP_LABEL.  Iterate: pruning unreachable jumps can orphan
      * the labels they targeted (every leaf of a folded switch tree jumps
      * to the default label), whose blocks then prune on the next round. */
+    static uint32_t s_cfg_lbl_mark[MAX_LABELS];
+    static uint32_t s_cfg_lbl_gen = 0;
     for (int iter = 0; iter < 4; iter++) {
         bool changed = false;
-        memset(s_cfg_lbl_ref, 0, g_cf.label_count * sizeof(*s_cfg_lbl_ref));
+        s_cfg_lbl_gen++;
+        if (s_cfg_lbl_gen == 0) {
+            memset(s_cfg_lbl_mark, 0, sizeof(s_cfg_lbl_mark));
+            s_cfg_lbl_gen = 1;
+        }
         bool has_indirect_br = false;
         for (uint32_t i = start; i < end; i++) {
             const Node *n = &g_cf.nodes[i];
@@ -1071,14 +1077,15 @@ static void pass_cfg_peephole(IPCore *core) {
             } else if ((n->op == OP_JMP || n->op == OP_BRZ || n->op == OP_BRNZ ||
                         n->op == OP_BR_CMP || n->op == OP_BR_CMP_IMM || n->op == OP_BR_FCMP ||
                         n->op == OP_LABEL_ADDR) && (uint32_t)n->imm < MAX_LABELS) {
-                s_cfg_lbl_ref[n->imm] = 1;
+                s_cfg_lbl_mark[n->imm] = s_cfg_lbl_gen;
             }
         }
         if (!has_indirect_br) {
             for (uint32_t i = start; i < end; i++) {
                 Node *n = &g_cf.nodes[i];
                 if (!(n->flags & FLAG_DEAD) && n->op == OP_LABEL &&
-                    (uint32_t)n->imm < MAX_LABELS && !s_cfg_lbl_ref[n->imm] &&
+                    (uint32_t)n->imm < MAX_LABELS &&
+                    s_cfg_lbl_mark[n->imm] != s_cfg_lbl_gen &&
                     !in_loop_span[i - start]) {
                     n->op = OP_NOP; n->flags |= FLAG_DEAD;
                     changed = true;

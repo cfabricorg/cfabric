@@ -102,8 +102,8 @@ static inline void pnr_ext_iv(uint32_t *s_first, uint32_t *s_last, uint8_t *s_ha
 }
 
 static inline void pnr_ext_mask(uint32_t *s_first, uint32_t *s_last, uint8_t *s_has,
-                                const uint64_t *m, uint32_t pos) {
-    for (int w = 0; w < PNR_WORDS; w++) {
+                                const uint64_t *m, int nwords, uint32_t pos) {
+    for (int w = 0; w < nwords; w++) {
         uint64_t bits = m[w];
         while (bits) {
             uint16_t s = (uint16_t)((uint32_t)w * 64u + (uint32_t)__builtin_ctzll(bits));
@@ -850,14 +850,22 @@ static void pnr_one_core(IPCore *core, int target_arch) {
     }
 
     /* Step 2: Per-Flip-Flop exact CFG backwards dataflow liveness, loop-depth weight & call-crossing */
+    uint32_t nloc = core->num_locals;
+    if (core->num_params > nloc) nloc = core->num_params;
+    if (nloc > MAX_LOCALS) nloc = MAX_LOCALS;
+    int nwords = (int)((nloc + 63u) / 64u);
+    if (nwords < 1) nwords = 1;
+    if (nwords > PNR_WORDS) nwords = PNR_WORDS;
     uint32_t slot_first[MAX_LOCALS];
     uint32_t slot_last[MAX_LOCALS];
     uint32_t slot_weight[MAX_LOCALS];
     uint8_t  slot_used[MAX_LOCALS];
     uint8_t  slot_cross_call[MAX_LOCALS];
-    memset(slot_used, 0, sizeof(slot_used));
-    memset(slot_cross_call, 0, sizeof(slot_cross_call));
-    memset(slot_weight, 0, sizeof(slot_weight));
+    if (nloc > 0) {
+        memset(slot_used, 0, nloc * sizeof(*slot_used));
+        memset(slot_cross_call, 0, nloc * sizeof(*slot_cross_call));
+        memset(slot_weight, 0, nloc * sizeof(*slot_weight));
+    }
 
     cf_compute_core_heat(core);
 
@@ -904,7 +912,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             s_bb_end[b]   = main_end;
             s_bb_succ0[b] = -1;
             s_bb_succ1[b] = -1;
-            for (int w = 0; w < PNR_WORDS; w++) {
+            for (int w = 0; w < nwords; w++) {
                 s_bb_use[b][w]  = 0;
                 s_bb_def[b][w]  = 0;
                 s_bb_cold[b][w] = 0;
@@ -982,15 +990,16 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         bool ch = true;
         while (ch) {
             ch = false;
-            uint64_t indirect_in[PNR_WORDS] = {0};
+            uint64_t indirect_in[PNR_WORDS];
+            memset(indirect_in, 0, (size_t)nwords * sizeof(uint64_t));
             for (unsigned i = 0; i < n_indirect_targets; i++) {
-                for (int w = 0; w < PNR_WORDS; w++)
+                for (int w = 0; w < nwords; w++)
                     indirect_in[w] |= s_bb_in[indirect_targets[i]][w];
             }
             for (int32_t b = n_bbs - 1; b >= 0; b--) {
                 int32_t s0 = s_bb_succ0[b], s1 = s_bb_succ1[b];
                 bool changed_bb = false;
-                for (int w = 0; w < PNR_WORDS; w++) {
+                for (int w = 0; w < nwords; w++) {
                     uint64_t o = s_bb_cold[b][w];
                     if (s0 >= 0) o |= s_bb_in[s0][w];
                     else if (s0 == PNR_INDIRECT) o |= indirect_in[w];
@@ -1018,22 +1027,22 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         }
         /* Rebuild exact [slot_first, slot_last] & exact call-crossing from dataflow solution */
         uint8_t has_iv[MAX_LOCALS];
-        memset(has_iv, 0, sizeof(has_iv));
+        if (nloc > 0) memset(has_iv, 0, nloc * sizeof(*has_iv));
         for (uint8_t p = 0; p < core->num_params; p++) {
             pnr_ext_iv(slot_first, slot_last, has_iv, p, start);
         }
         for (int32_t b = 0; b < n_bbs; b++) {
             uint32_t bs = s_bb_start[b], be = s_bb_end[b];
             uint64_t cur[PNR_WORDS];
-            for (int w = 0; w < PNR_WORDS; w++) cur[w] = s_bb_out[b][w];
-            pnr_ext_mask(slot_first, slot_last, has_iv, cur, be - 1);
+            for (int w = 0; w < nwords; w++) cur[w] = s_bb_out[b][w];
+            pnr_ext_mask(slot_first, slot_last, has_iv, cur, nwords, be - 1);
             for (int32_t i = (int32_t)be - 1; i >= (int32_t)bs; i--) {
                 const Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
                 if (n->op == OP_CORE_CALL || n->op == OP_EXTERN_CALL || n->op == OP_CALL_IND ||
                     n->op == OP_TLS_ADDR || n->op == OP_CTX_SWITCH || n->op == OP_SYSCALL ||
                     n->op == OP_ENTER_USER) {
-                    for (int w = 0; w < PNR_WORDS; w++) {
+                    for (int w = 0; w < nwords; w++) {
                         uint64_t bits = cur[w];
                         while (bits) {
                             uint32_t s = (uint32_t)w * 64u + (uint32_t)__builtin_ctzll(bits);
@@ -1059,7 +1068,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                     cur[s >> 6] |= (1ULL << (s & 63));
                 }
             }
-            pnr_ext_mask(slot_first, slot_last, has_iv, s_bb_in[b], bs);
+            pnr_ext_mask(slot_first, slot_last, has_iv, s_bb_in[b], nwords, bs);
         }
         for (uint32_t k = main_end; k < end; k++) {
             const Node *kn = &g_cf.nodes[k];

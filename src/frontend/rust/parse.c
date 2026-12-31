@@ -768,6 +768,7 @@ static void record_trait_default_fn(const char *inst_name, size_t inst_len,
 static bool s_next_fn_async = false;
 static bool s_next_fn_foreign = false;
 static bool s_next_fn_unsafe = false;
+static bool s_next_fn_const = false;
 static RsTypeKind nonzero_prim_type(const char *name, size_t len) {
     if (len < 9 || !RS_STR_PREFIX(name, len, "NonZero")) return RS_TY_INFER;
     const char *rest = name + 7;
@@ -8049,9 +8050,12 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
     if (path->count == 1 && !parse_local_shadowed(path->segs[0], path->lens[0])) {
         /* Top-level glob-imported variants used as bare constructors:
          * `Variant(payload)` and unit `Variant`. */
-        for (int ui = 0; ui < s_mg.use_count; ui++) {
+        mg_use_index_sync();
+        for (int ui = (s_parse_module_id >= 0 && s_parse_module_id < RS_MG_MAX_MODULES)
+                          ? s_mg_mod_use_head[s_parse_module_id] : -1;
+             ui >= 0; ui = s_mg_use_next[ui]) {
             const RsMgUse *gu = &s_mg.uses[ui];
-            if (!gu->is_glob || !gu->resolved ||
+            if (!gu->is_glob || !gu->resolved || gu->builtin_glob ||
                 gu->module != s_parse_module_id || gu->seg_count == 0)
                 continue;
             const char *eseg = gu->segs[gu->seg_count - 1];
@@ -8116,9 +8120,12 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 /* A top-level glob import (`use Enum::*`) brings variants
                  * into scope; their aliases can only be resolved now that
                  * the enum definition itself has been parsed. */
-                for (int ui = 0; ui < s_mg.use_count; ui++) {
+                mg_use_index_sync();
+                for (int ui = (s_parse_module_id >= 0 && s_parse_module_id < RS_MG_MAX_MODULES)
+                                  ? s_mg_mod_use_head[s_parse_module_id] : -1;
+                     ui >= 0; ui = s_mg_use_next[ui]) {
                     const RsMgUse *gu = &s_mg.uses[ui];
-                    if (!gu->is_glob || !gu->resolved ||
+                    if (!gu->is_glob || !gu->resolved || gu->builtin_glob ||
                         gu->module != s_parse_module_id || gu->seg_count == 0)
                         continue;
                     const char *eseg = gu->segs[gu->seg_count - 1];
@@ -8674,7 +8681,9 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
              * the same name may exist in the value namespace. */
             const char *last = path->segs[path->count - 1];
             size_t last_len = path->lens[path->count - 1];
-            for (int ii = 0; ii < s_mg.item_count; ii++) {
+            mg_item_index_sync();
+            unsigned cb = mg_item_bucket(full.home_module, last, last_len);
+            for (int ii = s_mg_item_buckets[cb]; ii >= 0; ii = s_mg_item_next[ii]) {
                 RsMgItem *item = &s_mg.items[ii];
                 if (item->kind == RS_MG_ITEM_CONST &&
                     item->home_module == full.home_module &&
@@ -9038,9 +9047,12 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                     /* Enum glob-re-exported through the prefix module
                      * (`pub use m2::Foo::*` in m, then `m::A`): the enum
                      * lives in the glob target module. */
-                    for (int ui9 = 0; ui9 < s_mg.use_count; ui9++) {
+                    mg_use_index_sync();
+                    for (int ui9 = (pres.target_module >= 0 && pres.target_module < RS_MG_MAX_MODULES)
+                                       ? s_mg_mod_use_head[pres.target_module] : -1;
+                         ui9 >= 0; ui9 = s_mg_use_next[ui9]) {
                         const RsMgUse *u9 = &s_mg.uses[ui9];
-                        if (!u9->is_glob || !u9->resolved ||
+                        if (!u9->is_glob || !u9->resolved || u9->builtin_glob ||
                             u9->module != pres.target_module ||
                             u9->seg_count == 0)
                             continue;
@@ -13907,11 +13919,15 @@ static void predeclare_local_block_types(RsParser *p) {
                 }
                 if (!parsed) {
                     bool already = false;
-                    for (int li = 0; li < s_mg.item_count; li++) {
+                    mg_item_index_sync();
+                    unsigned lb = mg_item_bucket(s_parse_module_id, nm, nl);
+                    for (int li = s_mg_item_buckets[lb]; li >= 0; li = s_mg_item_next[li]) {
                         RsMgItem *it = &s_mg.items[li];
                         if (it->home_module == s_parse_module_id &&
-                            it->origin == 0 && rs_slice_eq(it->name, it->len, nm, nl) && it->kind == lkind)
+                            it->origin == 0 && rs_slice_eq(it->name, it->len, nm, nl) && it->kind == lkind) {
                             already = true;
+                            break;
+                        }
                     }
                     if (!already)
                         mg_add_decl(p->mod, s_parse_module_id, nm, nl, lkind, 0,
@@ -14329,12 +14345,16 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             RsTok lname = expect(&peek, RS_TOK_ID);
             int lkind = (tok.kind == RS_TOK_ENUM) ? RS_MG_ITEM_ENUM : RS_MG_ITEM_STRUCT;
             bool already = false;
-            for (int li = 0; li < s_mg.item_count; li++) {
+            mg_item_index_sync();
+            unsigned lb2 = mg_item_bucket(s_parse_module_id, lname.text, lname.text_len);
+            for (int li = s_mg_item_buckets[lb2]; li >= 0; li = s_mg_item_next[li]) {
                 RsMgItem *it = &s_mg.items[li];
                 if (it->home_module == s_parse_module_id && it->origin == 0 &&
                     rs_slice_eq(it->name, it->len, lname.text, lname.text_len) &&
-                    it->kind == lkind)
+                    it->kind == lkind) {
                     already = true;
+                    break;
+                }
             }
             size_t pre_mlen = 0;
             const char *pre_mangled = mg_mangle_decl(p->mod, s_parse_module_id,
@@ -19843,6 +19863,7 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
                    memcmp(cur(p)->text, "async", 5) == 0) ||
                   (cur(p)->text_len == 6 &&
                    memcmp(cur(p)->text, "extern", 6) == 0)))) {
+                s_next_fn_const = true;
                 parse_fn_with_prefix(p, attrs, is_public, tname_ptr, tname_len);
                 continue;
             }
@@ -22460,8 +22481,9 @@ static void push_fn(RsModule *mod, RsFn fn) {
      * (for example Debug::fmt and Display::fmt). Keep the first concrete
      * definition when the signatures agree, but disambiguate overloaded
      * associated functions such as From::from for different source types. */
-    for (size_t i = 0; i < mod->fn_count; i++) {
-        if (rs_slice_eq(mod->fns[i].name, mod->fns[i].name_len, fn.name, fn.name_len)) {
+    int existing_idx = rs_find_fn_index_ex(mod, fn.name, fn.name_len, true, true);
+    if (existing_idx >= 0) do {
+        size_t i = (size_t)existing_idx;
             const RsFn *ef = &mod->fns[i];
             bool same_sig = ef->param_count == fn.param_count &&
                             ef->ret_type == fn.ret_type &&
@@ -22541,13 +22563,7 @@ static void push_fn(RsModule *mod, RsFn fn) {
                     /* Keep names unique if the same signature was renamed
                      * before (for example across repeated instantiation). */
                     for (int bump = 0; bump < 16; bump++) {
-                        bool taken = false;
-                        for (size_t k = 0; k < mod->fn_count; k++) {
-                            if (rs_slice_eq(mod->fns[k].name, mod->fns[k].name_len, nn, nlen)) {
-                                taken = true;
-                                break;
-                            }
-                        }
+                        bool taken = rs_find_fn_index_ex(mod, nn, nlen, true, true) >= 0;
                         if (!taken) break;
                         int add = snprintf(nn + nlen, 16, "_%d", bump + 2);
                         if (add <= 0) break;
@@ -22557,9 +22573,7 @@ static void push_fn(RsModule *mod, RsFn fn) {
                     fn.name_len = nlen;
                 }
             }
-            break;
-        }
-    }
+    } while (0);
     if (mod->fn_count == mod->fn_cap) {
         size_t ncap = mod->fn_cap ? mod->fn_cap * 2 : 8;
         (void)rs_module_realloc_fns(mod, ncap);
@@ -22756,12 +22770,109 @@ static void parse_impl_fn_param(RsParser *p, RsTypeParam *tp) {
     }
     skip_impl_plus_bounds(p);
 }
+/* Fast Rust-aware raw-byte balanced brace skipper for skipped dependency
+ * function bodies. Caller must be positioned on the opening `{` token
+ * (p->lex.pos already points immediately after `{`). Handles line comments,
+ * nested block comments, normal/byte/raw strings, and char/byte literals vs
+ * lifetimes without running the full tokenizer on every skipped token. */
+static void skip_balanced_braces_raw(RsParser *p) {
+    const char *s = p->lex.src;
+    size_t pos = p->lex.pos;
+    int line = p->lex.line;
+    int col = p->lex.col;
+    int depth = 1;
+    while (s[pos] && depth > 0) {
+        char c = s[pos];
+        if (c == '{') {
+            depth++; pos++; col++;
+        } else if (c == '}') {
+            depth--; pos++; col++;
+        } else if (c == '\n') {
+            pos++; line++; col = 1;
+        } else if (c == '/' && s[pos + 1] == '/') {
+            pos += 2; col += 2;
+            while (s[pos] && s[pos] != '\n') { pos++; col++; }
+        } else if (c == '/' && s[pos + 1] == '*') {
+            int cdepth = 1;
+            pos += 2; col += 2;
+            while (s[pos] && cdepth > 0) {
+                if (s[pos] == '/' && s[pos + 1] == '*') {
+                    cdepth++; pos += 2; col += 2;
+                } else if (s[pos] == '*' && s[pos + 1] == '/') {
+                    cdepth--; pos += 2; col += 2;
+                } else if (s[pos] == '\n') {
+                    pos++; line++; col = 1;
+                } else {
+                    pos++; col++;
+                }
+            }
+        } else if (c == '"') {
+            pos++; col++;
+            while (s[pos] && s[pos] != '"') {
+                if (s[pos] == '\\' && s[pos + 1]) {
+                    if (s[pos + 1] == '\n') { pos += 2; line++; col = 1; }
+                    else { pos += 2; col += 2; }
+                } else if (s[pos] == '\n') {
+                    pos++; line++; col = 1;
+                } else {
+                    pos++; col++;
+                }
+            }
+            if (s[pos] == '"') { pos++; col++; }
+        } else if ((c == 'r' || (c == 'b' && s[pos + 1] == 'r')) &&
+                   (pos == 0 || !(isalnum((unsigned char)s[pos - 1]) || s[pos - 1] == '_'))) {
+            size_t rpos = pos + (c == 'b' ? 2 : 1);
+            size_t hashes = 0;
+            while (s[rpos + hashes] == '#') hashes++;
+            if (s[rpos + hashes] == '"') {
+                size_t adv = (rpos + hashes + 1) - pos;
+                pos += adv; col += (int)adv;
+                while (s[pos]) {
+                    if (s[pos] == '"') {
+                        size_t h = 0;
+                        while (h < hashes && s[pos + 1 + h] == '#') h++;
+                        if (h == hashes) {
+                            pos += 1 + hashes; col += (int)(1 + hashes);
+                            break;
+                        }
+                    }
+                    if (s[pos] == '\n') { pos++; line++; col = 1; }
+                    else { pos++; col++; }
+                }
+            } else {
+                pos++; col++;
+            }
+        } else if (c == '\'') {
+            /* Distinguish char/byte literals ('a', '\'', '\x7b', '\u{7b}') from lifetimes ('a). */
+            if (s[pos + 1] == '\\') {
+                pos += 2; col += 2;
+                while (s[pos] && s[pos] != '\'' && s[pos] != '\n') {
+                    pos++; col++;
+                }
+                if (s[pos] == '\'') { pos++; col++; }
+            } else if (s[pos + 1] && s[pos + 1] != '\n' && s[pos + 2] == '\'') {
+                pos += 3; col += 3;
+            } else {
+                pos++; col++;
+            }
+        } else {
+            pos++; col++;
+        }
+    }
+    p->lex.pos = pos;
+    p->lex.line = line;
+    p->lex.col = col;
+    rs_lex_next(&p->lex);
+}
+
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                                  const char *prefix, size_t prefix_len) {
     bool is_unsafe = s_next_fn_unsafe;
     bool is_foreign = s_next_fn_foreign;
+    bool is_const_fn = s_next_fn_const;
     s_next_fn_unsafe = false;
     s_next_fn_foreign = false;
+    s_next_fn_const = false;
     int saved_import_scope = s_parse_import_scope;
     int new_import_scope = ++s_next_parse_import_scope;
     ensure_import_scope_parent(new_import_scope);
@@ -23917,10 +24028,32 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         };
     }
     {
-        int saved_unsafe_depth = s_parse_unsafe_depth;
-        s_parse_unsafe_depth = is_unsafe ? 1 : 0;
-        parse_block(p, &fn.body);
-        s_parse_unsafe_depth = saved_unsafe_depth;
+        static int s_skip_dep_bodies_opt = -1;
+        if (s_skip_dep_bodies_opt < 0) {
+            const char *env = getenv("CF_RUST_NO_SKIP_DEP_BODIES");
+            s_skip_dep_bodies_opt = !(env && *env && strcmp(env, "0") != 0);
+        }
+        bool skip_dep_body =
+            s_skip_dep_bodies_opt &&
+            rs_module_has_lower_crate() &&
+            !rs_module_crate_active(s_parse_module_id) &&
+            !rs_virtual_active() &&
+            fn.type_param_count == 0 &&
+            saved_item_tpc == 0 &&
+            !is_const_fn &&
+            !fn.is_async &&
+            (fn.is_public || fn.impl_trait_len > 0 || fn.is_test) &&
+            fn.ret_type != RS_TY_INFER &&
+            fn.ret_type != RS_TY_UNKNOWN &&
+            cur(p)->kind == RS_TOK_LBRACE;
+        if (skip_dep_body) {
+            skip_balanced_braces_raw(p);
+        } else {
+            int saved_unsafe_depth = s_parse_unsafe_depth;
+            s_parse_unsafe_depth = is_unsafe ? 1 : 0;
+            parse_block(p, &fn.body);
+            s_parse_unsafe_depth = saved_unsafe_depth;
+        }
     }
     if (prologue_count > 0) {
         RsBlock nb;
@@ -23981,6 +24114,26 @@ bool rs_module_crate_trusted(int module_id) {
 }
 bool rs_module_has_lower_crate(void) {
     return s_mg.lower_crate >= 0;
+}
+int rs_set_lower_crate_by_name(const char *name) {
+    if (!name || !*name) {
+        s_mg.lower_crate = -1;
+        s_mg.lower_mask_for = -2;
+        return -1;
+    }
+    size_t len = strlen(name);
+    for (int i = 0; i < s_mg.crate_count; i++) {
+        if (s_mg.crates[i].name_len == len &&
+            memcmp(s_mg.crates[i].name, name, len) == 0) {
+            s_mg.lower_crate = i;
+            s_mg.lower_mask_for = -2;
+            return i;
+        }
+    }
+    return -1;
+}
+bool rs_lower_crate_is_root(void) {
+    return s_mg.lower_crate < 0 || s_mg.lower_crate == s_mg.root_crate;
 }
 static void ensure_lower_closure_masks(int lower) {
     if (s_mg.lower_mask_for == lower) return;
@@ -24729,6 +24882,7 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
                    memcmp(cur(p)->text, "safe", 4) == 0) ||
                   (cur(p)->text_len == 6 &&
                    memcmp(cur(p)->text, "extern", 6) == 0)))) {
+                s_next_fn_const = true;
                 parse_fn_with_prefix(p, attrs, is_public, NULL, 0);
                 continue;
             }
@@ -28284,6 +28438,10 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
     size_t olen = 0, ocap = 0;
     const char *cur_src = src;
     bool mb_still_expanding = false;
+    int mb_rule_head[256];
+    int *mb_rule_next = NULL;
+    size_t mb_rule_next_cap = 0;
+    size_t mb_rule_indexed = (size_t)-1;
     for (int pass = 0; pass < 4096; pass++) {
         olen = 0;
         if (out) out[0] = '\0';
@@ -28294,6 +28452,9 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
         int mb_next_scope = 1;
         int mb_pending_mod = 0;
         const char *p = cur_src;
+        const char *inv_line_pos = cur_src;
+        int inv_line_cur = 1;
+        int inv_col_cur = 0;
     while (*p) {
         if (p[0] == '/' && p[1] == '/') {
             const char *cs = p;
@@ -29169,7 +29330,9 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 size_t mb_name_len = il;
                 if (s_parse_module_id >= 0 &&
                     s_parse_module_id < s_mg.module_count) {
-                    for (int ai9 = 0; ai9 < s_mg.item_count; ai9++) {
+                    mg_item_index_sync();
+                    unsigned mb_b = mg_item_bucket(s_parse_module_id, is, il);
+                    for (int ai9 = s_mg_item_buckets[mb_b]; ai9 >= 0; ai9 = s_mg_item_next[ai9]) {
                         const RsMgItem *ait = &s_mg.items[ai9];
                         if (ait->home_module != s_parse_module_id ||
                             ait->kind != RS_MG_ITEM_MACRO || ait->origin != 1 ||
@@ -29212,19 +29375,71 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         }
                     }
                 }
+                if (mb_rule_indexed != rule_count) {
+                    if (rule_count > mb_rule_next_cap) {
+                        size_t ncap = rule_count * 2 + 16;
+                        int *nn = (int *)realloc(mb_rule_next, ncap * sizeof(*nn));
+                        if (nn) { mb_rule_next = nn; mb_rule_next_cap = ncap; }
+                    }
+                    if (mb_rule_next_cap >= rule_count) {
+                        int mb_rule_tail[256];
+                        memset(mb_rule_head, -1, sizeof(mb_rule_head));
+                        memset(mb_rule_tail, -1, sizeof(mb_rule_tail));
+                        for (size_t ri = 0; ri < rule_count; ri++) {
+                            unsigned h = 2166136261u;
+                            for (size_t k = 0; k < rules[ri].name_len; k++) {
+                                h ^= (unsigned char)rules[ri].name[k];
+                                h *= 16777619u;
+                            }
+                            unsigned b = h & 255u;
+                            mb_rule_next[ri] = -1;
+                            if (mb_rule_tail[b] >= 0) mb_rule_next[mb_rule_tail[b]] = (int)ri;
+                            else mb_rule_head[b] = (int)ri;
+                            mb_rule_tail[b] = (int)ri;
+                        }
+                        mb_rule_indexed = rule_count;
+                    }
+                }
+                unsigned mb_bucket = 0;
+                if (mb_rule_indexed == rule_count) {
+                    unsigned h = 2166136261u;
+                    for (size_t k = 0; k < mb_name_len; k++) {
+                        h ^= (unsigned char)mb_name[k];
+                        h *= 16777619u;
+                    }
+                    mb_bucket = h & 255u;
+                }
                 if (!mb_unresolved_path_qualifier(out, olen)) {
-                    for (size_t ri = 0; ri < rule_count; ri++) {
-                        if (qual_crate_len &&
-                            !(rules[ri].def_crate_len == qual_crate_len &&
-                              rules[ri].def_crate &&
-                              !memcmp(rules[ri].def_crate, qual_crate, qual_crate_len)))
-                            continue;
-                        if (rs_slice_eq(rules[ri].name, rules[ri].name_len, mb_name, mb_name_len)) {
-                            if (mb_rule_usable(&rules[ri], mb_scopes, mb_nscopes,
-                                               cur_src, is, il, mb_alias))
-                                name_known = true;
-                            else if (!rules[ri].from_global)
-                                name_invisible = true;
+                    if (mb_rule_indexed == rule_count) {
+                        for (int rii = mb_rule_head[mb_bucket]; rii >= 0; rii = mb_rule_next[rii]) {
+                            size_t ri = (size_t)rii;
+                            if (qual_crate_len &&
+                                !(rules[ri].def_crate_len == qual_crate_len &&
+                                  rules[ri].def_crate &&
+                                  !memcmp(rules[ri].def_crate, qual_crate, qual_crate_len)))
+                                continue;
+                            if (rs_slice_eq(rules[ri].name, rules[ri].name_len, mb_name, mb_name_len)) {
+                                if (mb_rule_usable(&rules[ri], mb_scopes, mb_nscopes,
+                                                   cur_src, is, il, mb_alias))
+                                    name_known = true;
+                                else if (!rules[ri].from_global)
+                                    name_invisible = true;
+                            }
+                        }
+                    } else {
+                        for (size_t ri = 0; ri < rule_count; ri++) {
+                            if (qual_crate_len &&
+                                !(rules[ri].def_crate_len == qual_crate_len &&
+                                  rules[ri].def_crate &&
+                                  !memcmp(rules[ri].def_crate, qual_crate, qual_crate_len)))
+                                continue;
+                            if (rs_slice_eq(rules[ri].name, rules[ri].name_len, mb_name, mb_name_len)) {
+                                if (mb_rule_usable(&rules[ri], mb_scopes, mb_nscopes,
+                                                   cur_src, is, il, mb_alias))
+                                    name_known = true;
+                                else if (!rules[ri].from_global)
+                                    name_invisible = true;
+                            }
                         }
                     }
                 }
@@ -29402,19 +29617,28 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     }
                     s_mb_rules = rules;
                     s_mb_rule_count = rule_count;
-                    s_mb_inv_line = 1;
-                    s_mb_inv_col = 0;
-                    for (const char *q9 = cur_src; q9 < is; q9++) {
-                        if (*q9 == '\n') {
-                            s_mb_inv_line++;
-                            s_mb_inv_col = 0;
-                        } else {
-                            s_mb_inv_col++;
-                        }
+                    if (is < inv_line_pos) {
+                        inv_line_pos = cur_src;
+                        inv_line_cur = 1;
+                        inv_col_cur = 0;
                     }
+                    while (inv_line_pos < is) {
+                        if (*inv_line_pos == '\n') {
+                            inv_line_cur++;
+                            inv_col_cur = 0;
+                        } else {
+                            inv_col_cur++;
+                        }
+                        inv_line_pos++;
+                    }
+                    s_mb_inv_line = inv_line_cur;
+                    s_mb_inv_col = inv_col_cur;
                     int matched = -1;
                     bool general_matched = false;
-                    for (size_t ri = 0; ri < rule_count; ri++) {
+                    for (int rii = (mb_rule_indexed == rule_count ? mb_rule_head[mb_bucket] : (rule_count ? 0 : -1));
+                         rii >= 0;
+                         rii = (mb_rule_indexed == rule_count ? mb_rule_next[rii] : ((size_t)(rii + 1) < rule_count ? rii + 1 : -1))) {
+                        size_t ri = (size_t)rii;
                         if (qual_crate_len &&
                             !(rules[ri].def_crate_len == qual_crate_len &&
                               rules[ri].def_crate &&
@@ -29711,7 +29935,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
         mb_grow_copy(&out, &olen, &ocap, p, 1);
         p++;
     }
-    if (!out) break;
+    if (!out) { mb_still_expanding = false; break; }
+    if (!did_expand) { mb_still_expanding = false; break; }
     char *next_src = (char *)rs_alloc(arena, olen + 1);
     memcpy(next_src, out, olen + 1);
     if (getenv("CF_RUST_DEBUG_MACROS_DUMP")) {
@@ -29728,6 +29953,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
     if (getenv("CF_RUST_DEBUG_MATCH") && strstr(src, "@TARGET: x86"))
         fprintf(stderr, "EXPAND features source orig=%zu result=%zu still=%d\n",
                 strlen(src), olen, mb_still_expanding);
+    free(mb_rule_next);
     free(out);
     free(rules);
     if (mb_still_expanding)
@@ -29903,6 +30129,7 @@ static void predeclare_all_type_aliases(RsModule *mod) {
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->disabled ||
                 module->crate != target_crate) continue;
+            if (!strstr(module->source, "type ")) continue;
             s_parse_module_id = i;
             s_cfg_active_crate = module->crate;
             if (module->path) {
@@ -30113,6 +30340,8 @@ static void predeclare_all_consts(RsModule *mod) {
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->disabled ||
                 module->crate != target_crate) continue;
+            if (!strstr(module->source, "const ") && !strstr(module->source, "static "))
+                continue;
             s_parse_module_id = i;
             s_cfg_active_crate = module->crate;
             if (module->path) {
@@ -30186,6 +30415,8 @@ static void predeclare_all_impl_assoc_types(RsModule *mod) {
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->disabled ||
                 module->crate != target_crate) continue;
+            if (!strstr(module->source, "impl") || !strstr(module->source, "type "))
+                continue;
             s_parse_module_id = i;
             s_cfg_active_crate = module->crate;
             if (module->path) {
@@ -30239,7 +30470,8 @@ static void parse_module_tree(RsModule *mod, int module_id) {
     RsParser p;
     memset(&p, 0, sizeof(p));
     p.mod = mod;
-    predeclare_module_types(&p, module->source);
+    if (probe_module >= 0)
+        predeclare_module_types(&p, module->source);
     rs_lex_init(&p.lex, module->source);
     parse_top_items_until(&p, RS_TOK_EOF);
     s_parse_module_id = saved_module;
@@ -30353,17 +30585,29 @@ static int find_probe_module(const char *path) {
 
 static void parse_program_common(const char *source, const char *path,
                                  RsModule *mod) {
+    bool pt = cf_driver_timing() && getenv("CF_RUST_PARSE_TIMING") != NULL;
+    int64_t pt0 = pt ? cf_now_ns() : 0;
     reset_parse_state();
     s_parse_current_mod = mod;
     if (s_crate_graph_file && s_crate_graph_file[0])
         mg_build_graph(mod, s_crate_graph_file, path);
     else
         mg_build_single(mod, source, path);
+    if (pt) {
+        int64_t now = cf_now_ns();
+        fprintf(stderr, "cfabric: parse-sub step=mg_build_graph ms=%.1f\n", (double)(now - pt0) / 1e6);
+        pt0 = now;
+    }
     if (cf_safe_getenv("CF_RUST_TRACE")) {
         fprintf(stderr, "TRACE graph-built\n");
         fflush(stderr);
     }
     mg_resolve_imports(mod);
+    if (pt) {
+        int64_t now = cf_now_ns();
+        fprintf(stderr, "cfabric: parse-sub step=mg_resolve_imports ms=%.1f\n", (double)(now - pt0) / 1e6);
+        pt0 = now;
+    }
     if (cf_safe_getenv("CF_RUST_TRACE")) {
         fprintf(stderr, "TRACE imports-resolved\n");
         fflush(stderr);
@@ -30428,7 +30672,8 @@ static void parse_program_common(const char *source, const char *path,
     /* Reparse aggregate definitions now that all constants are
      * registered, so array field lengths and discriminants that name
      * constants defined in later modules resolve correctly. */
-    predeclare_all_enum_bodies(mod);
+    if (mod->const_count > 0)
+        predeclare_all_enum_bodies(mod);
     /* Discriminants referencing consts could not evaluate during
      * the enum-bodies prepass (which runs before consts); retry
      * now that consts are registered, then renumber sequentials. */
@@ -30457,6 +30702,11 @@ static void parse_program_common(const char *source, const char *path,
         }
     }
     predeclare_all_impl_assoc_types(mod);
+    if (pt) {
+        int64_t now = cf_now_ns();
+        fprintf(stderr, "cfabric: parse-sub step=predeclare_all ms=%.1f\n", (double)(now - pt0) / 1e6);
+        pt0 = now;
+    }
     probe_module = -1;
     const char *probe = cf_safe_getenv("CFABRIC_RUST_PROBE");
     if (probe && *probe) {
@@ -30468,6 +30718,11 @@ static void parse_program_common(const char *source, const char *path,
     }
     for (int i = 0; i < s_mg.crate_count; i++)
         parse_module_tree(mod, s_mg.crates[s_mg.order[i]].root_module);
+    if (pt) {
+        int64_t now = cf_now_ns();
+        fprintf(stderr, "cfabric: parse-sub step=parse_module_tree ms=%.1f\n", (double)(now - pt0) / 1e6);
+        pt0 = now;
+    }
     resolve_deferred_struct_array_lengths(mod);
     for (size_t ti = 0; ti < mod->trait_impl_count; ti++) {
         const RsTraitImpl *impl = &mod->trait_impls[ti];

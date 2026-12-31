@@ -2230,7 +2230,60 @@ typedef struct {
     uint32_t *core_order, core_order_count;              /* cores sorted by jit_offset */
     uint32_t *glob_order, glob_order_count;              /* globals sorted by data_off */
     uint32_t text_relocs_default;
+    uint32_t *sym_ht;                                    /* name -> first symbol id (1-based) */
+    uint32_t sym_ht_cap;
 } X64ElfObject;
+
+static uint32_t x64elf_hash_name(const char *s) {
+    uint32_t h = 2166136261u;
+    while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; }
+    return h;
+}
+
+static void x64elf_sym_ht_rehash(X64ElfObject *obj, uint32_t ncap) {
+    uint32_t *nt = calloc(ncap, sizeof(*nt));
+    if (!nt) cf_die(0, "cannot allocate x86-64 symbol hash table");
+    uint32_t mask = ncap - 1;
+    for (uint32_t i = 1; i < obj->nsym; i++) {
+        if (!obj->symbols[i].st_name) continue;
+        const char *nm = (const char *)obj->strings + obj->symbols[i].st_name;
+        uint32_t sl = x64elf_hash_name(nm) & mask;
+        while (nt[sl]) {
+            if (!strcmp((const char *)obj->strings + obj->symbols[nt[sl]].st_name, nm))
+                break;
+            sl = (sl + 1) & mask;
+        }
+        if (!nt[sl]) nt[sl] = i;
+    }
+    free(obj->sym_ht);
+    obj->sym_ht = nt;
+    obj->sym_ht_cap = ncap;
+}
+
+static void x64elf_sym_ht_insert(X64ElfObject *obj, uint32_t id, const char *name) {
+    if (!name || !*name) return;
+    if (!obj->sym_ht_cap || obj->nsym * 10 >= obj->sym_ht_cap * 7)
+        x64elf_sym_ht_rehash(obj, obj->sym_ht_cap ? obj->sym_ht_cap * 2 : 512);
+    uint32_t mask = obj->sym_ht_cap - 1;
+    uint32_t sl = x64elf_hash_name(name) & mask;
+    while (obj->sym_ht[sl]) {
+        if (!strcmp((const char *)obj->strings + obj->symbols[obj->sym_ht[sl]].st_name, name))
+            return;
+        sl = (sl + 1) & mask;
+    }
+    obj->sym_ht[sl] = id;
+}
+
+static uint32_t x64elf_sym_ht_find(const X64ElfObject *obj, const char *name) {
+    if (!obj->sym_ht_cap || !name || !*name) return 0;
+    uint32_t mask = obj->sym_ht_cap - 1;
+    for (uint32_t sl = x64elf_hash_name(name) & mask;; sl = (sl + 1) & mask) {
+        uint32_t id = obj->sym_ht[sl];
+        if (!id) return 0;
+        if (!strcmp((const char *)obj->strings + obj->symbols[id].st_name, name))
+            return id;
+    }
+}
 
 static X64CustomSec *x64elf_custom(X64ElfObject *obj, const char *name, bool exec) {
     for (uint32_t i = 0; i < obj->ncustom; i++)
@@ -2300,6 +2353,7 @@ static uint32_t x64elf_symbol(X64ElfObject *obj, const char *name, unsigned sect
                   visibility == VIS_INTERNAL ? STV_INTERNAL : STV_DEFAULT;
     s->st_value = value;
     s->st_size = size;
+    if (name && *name) x64elf_sym_ht_insert(obj, id, name);
     return id;
 }
 
@@ -2310,9 +2364,8 @@ static uint32_t x64elf_extern(X64ElfObject *obj, uint32_t id) {
     const char *name = x64_extern_name(ef);
     /* Scan locals too: a TU-local definition (e.g. an inline-asm label)
      * satisfies the extern reference within this object. */
-    for (uint32_t i = 1; i < obj->nsym; i++)
-        if (!strcmp((const char *)obj->strings + obj->symbols[i].st_name, name))
-            return obj->externs[id] = i;
+    uint32_t found = x64elf_sym_ht_find(obj, name);
+    if (found) return obj->externs[id] = found;
     return obj->externs[id] = x64elf_symbol(obj, name, SHN_UNDEF,
         ef->weak_undefined ? STB_WEAK : STB_GLOBAL, ef->thread_local ? STT_TLS : STT_NOTYPE,
         ef->visibility, 0, 0);
@@ -3144,7 +3197,7 @@ int cf_x64_write_elf_object(const char *path) {
 done:
     cf_dwarf_free(&dw);
     free(sec);
-    free(obj.symbols); free(obj.strings); free(obj.cores);
+    free(obj.symbols); free(obj.strings); free(obj.cores); free(obj.sym_ht);
     free(obj.data.buf); free(obj.data.ptrs); free(obj.tls.buf); free(obj.tls.ptrs);
     free(obj.tbss.buf); free(obj.tbss.ptrs);
     for (uint32_t i = 0; i < obj.ncustom; i++) {

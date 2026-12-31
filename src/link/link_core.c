@@ -48,11 +48,35 @@ typedef struct {
 
 static GlobalEnt *g_glob;
 static uint32_t   g_nglob, g_cap;
+static int       *g_glob_ht;
+static uint32_t   g_glob_ht_cap;
 
+static uint32_t glob_hash(const char *s) {
+    uint32_t h = 2166136261u;
+    while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; }
+    return h;
+}
+static void glob_ht_rehash(uint32_t ncap) {
+    int *nt = malloc(ncap * sizeof(*nt));
+    if (!nt) return;
+    for (uint32_t i = 0; i < ncap; i++) nt[i] = -1;
+    for (uint32_t i = 0; i < g_nglob; i++) {
+        uint32_t sl = glob_hash(g_glob[i].name) & (ncap - 1);
+        while (nt[sl] >= 0) sl = (sl + 1) & (ncap - 1);
+        nt[sl] = (int)i;
+    }
+    free(g_glob_ht);
+    g_glob_ht = nt;
+    g_glob_ht_cap = ncap;
+}
 static int glob_find(const char *name) {
-    for (uint32_t i = 0; i < g_nglob; i++)
-        if (strcmp(g_glob[i].name, name) == 0) return (int)i;
-    return -1;
+    if (!g_glob_ht_cap) return -1;
+    uint32_t mask = g_glob_ht_cap - 1;
+    for (uint32_t sl = glob_hash(name) & mask;; sl = (sl + 1) & mask) {
+        int idx = g_glob_ht[sl];
+        if (idx < 0) return -1;
+        if (strcmp(g_glob[idx].name, name) == 0) return idx;
+    }
 }
 static GlobalEnt *glob_get(const char *name) {
     int i = glob_find(name);
@@ -63,14 +87,25 @@ static GlobalEnt *glob_get(const char *name) {
         if (!np) return NULL;
         g_glob = np;
     }
-    GlobalEnt *e = &g_glob[g_nglob];
+    if (!g_glob_ht_cap || (g_nglob + 1) * 10 >= g_glob_ht_cap * 7)
+        glob_ht_rehash(g_glob_ht_cap ? g_glob_ht_cap * 2 : 512);
+    uint32_t idx = g_nglob++;
+    GlobalEnt *e = &g_glob[idx];
     memset(e, 0, sizeof(*e));
     e->name = name;
     e->module = -1;
     e->sym = -1;
-    return &g_glob[g_nglob++];
+    if (g_glob_ht_cap) {
+        uint32_t sl = glob_hash(name) & (g_glob_ht_cap - 1);
+        while (g_glob_ht[sl] >= 0) sl = (sl + 1) & (g_glob_ht_cap - 1);
+        g_glob_ht[sl] = (int)idx;
+    }
+    return e;
 }
-static void glob_reset(void) { free(g_glob); g_glob = NULL; g_nglob = g_cap = 0; }
+static void glob_reset(void) {
+    free(g_glob); g_glob = NULL; g_nglob = g_cap = 0;
+    free(g_glob_ht); g_glob_ht = NULL; g_glob_ht_cap = 0;
+}
 
 /* --- Archive member selection ---------------------------------------------
  * A linker pulls an archive member only when it defines a symbol that is

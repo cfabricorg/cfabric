@@ -1249,9 +1249,10 @@ typedef struct {
     size_t fn_cap;
     /* Lazily built exact-name function lookup index (owned by ast.c).
      * Indices remain valid across realloc of the fns array; the cache is
-     * rebuilt when fn_count changes or an existing function is renamed. */
+     * updated incrementally on append and rebuilt on reset/truncation. */
     void *fn_lookup;
     size_t fn_lookup_count;
+    void *sym_lookups;
     RsUnknownNote *unknowns;
     size_t unknown_count;
     size_t unknown_cap;
@@ -1535,6 +1536,10 @@ void rs_virtual_deactivate(void);
 void rs_virtual_provenance_reset(void);
 bool rs_module_crate_active(int module_id);
 bool rs_module_has_lower_crate(void);
+int rs_set_lower_crate_by_name(const char *name);
+bool rs_lower_crate_is_root(void);
+void rs_set_crate_batch_export(bool enabled);
+void rs_set_skip_consumer_check(bool enabled);
 bool rs_module_crate_consumes_lower(int module_id);
 bool rs_module_crate_in_lower_deps(int module_id);
 bool rs_module_crate_external(int module_id);

@@ -824,6 +824,11 @@ static int g_rust_part_count = 1;
 #define CF_RUST_BATCH_MAX 64
 static const char *g_rust_batch_outs[CF_RUST_BATCH_MAX];
 static int g_rust_batch_out_count = 0;
+#define CF_RUST_CRATE_BATCH_MAX 256
+static const char *g_rust_crate_batch_names[CF_RUST_CRATE_BATCH_MAX];
+static const char *g_rust_crate_batch_outs[CF_RUST_CRATE_BATCH_MAX];
+static int g_rust_crate_batch_count = 0;
+static int g_rust_crate_batch_jobs = 0;
 #endif
 static int g_rust_test_mode = 0;
 static int g_py_test_mode = 0;
@@ -3505,8 +3510,96 @@ static int capture_core_object(const char *input, const char *source_text,
  * second object: bound by the host linker rather than by cf_add_symbol(), which
  * is what --link and the JIT do. Returns 1 on failure and leaves `path` empty
  * when the program names no CORE capability. */
+#ifndef _WIN32
+static int copy_file_to_fd(const char *src, int fd) {
+    FILE *in = fopen(src, "rb");
+    if (!in) return -1;
+    FILE *out = fdopen(fd, "wb");
+    if (!out) { fclose(in); close(fd); return -1; }
+    char buf[16384];
+    size_t n;
+    int err = 0;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) { err = 1; break; }
+    }
+    if (ferror(in)) err = 1;
+    fclose(in);
+    if (fclose(out) != 0) err = 1;
+    return err ? -1 : 0;
+}
+
+static int copy_file_bytes(const char *src, const char *dst) {
+    int fd = open(dst, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return -1;
+    if (copy_file_to_fd(src, fd) != 0) {
+        unlink(dst);
+        return -1;
+    }
+    return 0;
+}
+
+static int resolve_user_cache_dir(char *out, size_t cap) {
+    uid_t uid = getuid();
+    const char *xdg = getenv("XDG_CACHE_HOME");
+    const char *home = getenv("HOME");
+    if (xdg && xdg[0] == '/') {
+        (void)mkdir(xdg, 0700);
+        if ((size_t)snprintf(out, cap, "%s/cfabric", xdg) >= cap) return -1;
+    } else if (home && home[0] == '/') {
+        char base[PATH_MAX];
+        if ((size_t)snprintf(base, sizeof(base), "%s/.cache", home) >= sizeof(base))
+            return -1;
+        (void)mkdir(base, 0700);
+        if ((size_t)snprintf(out, cap, "%s/cfabric", base) >= cap) return -1;
+    } else {
+        const char *tmpdir = getenv("TMPDIR");
+        if (!tmpdir || tmpdir[0] != '/') tmpdir = "/tmp";
+        if ((size_t)snprintf(out, cap, "%s/cfabric-cache-%lu",
+                             tmpdir, (unsigned long)uid) >= cap)
+            return -1;
+    }
+    (void)mkdir(out, 0700);
+    struct stat dst;
+    if (lstat(out, &dst) != 0 || !S_ISDIR(dst.st_mode) ||
+        dst.st_uid != uid || (dst.st_mode & 0022) != 0)
+        return -1;
+    return 0;
+}
+#endif
+
 static int write_core_object(const char *source, CfLanguage lang, const char *dir,
                              char *path, size_t capacity) {
+#ifndef _WIN32
+    char cache_path[PATH_MAX] = "";
+    if (lang == CF_LANG_RUST && !source && !cf_safe_enabled() &&
+        !getenv("CFABRIC_NO_CORE_CACHE")) {
+        struct stat exe_st;
+        char cache_dir[PATH_MAX];
+        if (stat("/proc/self/exe", &exe_st) == 0 &&
+            resolve_user_cache_dir(cache_dir, sizeof(cache_dir)) == 0) {
+            unsigned fmask = (unsigned)(g_cf.cli_flags &
+                (CLI_PIC | CLI_SHARED | CLI_BARE_METAL | CLI_DENSITY)) |
+                (g_cf.no_simd ? 0x80000000u : 0u);
+            int cn = snprintf(cache_path, sizeof(cache_path),
+                              "%s/rust-core-v1-%d-%d-%u-%llx-%llx.o",
+                              cache_dir, (int)g_cf.target_arch, (int)g_cf.target_os,
+                              fmask, (unsigned long long)exe_st.st_mtime,
+                              (unsigned long long)exe_st.st_size);
+            if (cn > 0 && (size_t)cn < sizeof(cache_path)) {
+                struct stat cst;
+                if (lstat(cache_path, &cst) == 0 && S_ISREG(cst.st_mode) &&
+                    cst.st_uid == getuid() && cst.st_size > 0) {
+                    snprintf(path, capacity, "%s/cf_rt_core.o", dir);
+                    if (link(cache_path, path) == 0 ||
+                        copy_file_bytes(cache_path, path) == 0)
+                        return 0;
+                }
+            } else {
+                cache_path[0] = '\0';
+            }
+        }
+    }
+#endif
     /* The object writer re-emits through the same bitstream, which needs the
      * fabric slab; a multi-input link never initialised it. */
     if (lang == CF_LANG_RUST) {
@@ -3551,6 +3644,19 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
     g_cf.par_unroll = saved_unr;
     g_cf.main_core_id = saved_main;   /* the program's entry, for anything later */
     g_cf.required_libraries = saved_libs;
+#ifndef _WIN32
+    if (rc == 0 && cache_path[0]) {
+        char tmp_cache[PATH_MAX + 32];
+        int tn = snprintf(tmp_cache, sizeof(tmp_cache), "%s.tmp.%ld",
+                          cache_path, (long)getpid());
+        if (tn > 0 && (size_t)tn < sizeof(tmp_cache)) {
+            if (copy_file_bytes(path, tmp_cache) == 0) {
+                if (rename(tmp_cache, cache_path) != 0)
+                    unlink(tmp_cache);
+            }
+        }
+    }
+#endif
     return rc;
 }
 
@@ -4133,6 +4239,10 @@ static int compile_link_input(const char *source, const char *object, bool paral
     rust_set_test_mode(g_rust_test_mode);
     rust_set_part(g_rust_part_index, g_rust_part_count);
     rust_set_batch_outputs(g_rust_batch_outs, g_rust_batch_out_count);
+    rust_set_crate_batch_outputs(g_rust_crate_batch_names,
+                                 g_rust_crate_batch_outs,
+                                 g_rust_crate_batch_count,
+                                 g_rust_crate_batch_jobs);
 #endif
 #if CF_FRONTEND_PYTHON
     python_set_pkg_graph_path(g_py_pkg_graph);
@@ -5322,6 +5432,31 @@ static int run_cli(int argc, char **argv) {
             if (g_rust_batch_out_count >= CF_RUST_BATCH_MAX)
                 cf_die(0, "too many --rust-part-out paths");
             g_rust_batch_outs[g_rust_batch_out_count++] = value;
+            continue;
+        }
+        if (!strcmp(a, "--rust-crate-out") ||
+            !strncmp(a, "--rust-crate-out=", 17)) {
+            const char *value = a[16] == '='
+                                    ? a + 17
+                                    : (i + 1 < argc ? argv[++i] : "");
+            const char *eq = strchr(value, '=');
+            if (!eq || eq == value || !eq[1])
+                cf_die(0, "--rust-crate-out requires CRATE=PATH");
+            if (g_rust_crate_batch_count >= CF_RUST_CRATE_BATCH_MAX)
+                cf_die(0, "too many --rust-crate-out entries");
+            size_t clen = (size_t)(eq - value);
+            char *cname = (char *)malloc(clen + 1);
+            if (!cname) cf_die(0, "out of memory");
+            memcpy(cname, value, clen);
+            cname[clen] = '\0';
+            g_rust_crate_batch_names[g_rust_crate_batch_count] = cname;
+            g_rust_crate_batch_outs[g_rust_crate_batch_count] = eq + 1;
+            g_rust_crate_batch_count++;
+            continue;
+        }
+        if (!strcmp(a, "--rust-jobs") || !strncmp(a, "--rust-jobs=", 12)) {
+            const char *value = a[11] == '=' ? a + 12 : (i + 1 < argc ? argv[++i] : "");
+            g_rust_crate_batch_jobs = atoi(value);
             continue;
         }
 #endif
@@ -6844,6 +6979,10 @@ static int run_cli(int argc, char **argv) {
                 rust_set_part(g_rust_part_index, g_rust_part_count);
                 rust_set_batch_outputs(g_rust_batch_outs,
                                        g_rust_batch_out_count);
+                rust_set_crate_batch_outputs(g_rust_crate_batch_names,
+                                             g_rust_crate_batch_outs,
+                                             g_rust_crate_batch_count,
+                                             g_rust_crate_batch_jobs);
             }
 #endif
 #if CF_FRONTEND_PYTHON
@@ -7020,6 +7159,10 @@ static int run_cli(int argc, char **argv) {
         rust_set_test_mode(g_rust_test_mode);
         rust_set_part(g_rust_part_index, g_rust_part_count);
     rust_set_batch_outputs(g_rust_batch_outs, g_rust_batch_out_count);
+    rust_set_crate_batch_outputs(g_rust_crate_batch_names,
+                                 g_rust_crate_batch_outs,
+                                 g_rust_crate_batch_count,
+                                 g_rust_crate_batch_jobs);
 #endif
 #if CF_FRONTEND_PYTHON
         python_set_jit_mode(py_jit);

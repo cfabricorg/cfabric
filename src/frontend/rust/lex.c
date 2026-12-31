@@ -170,19 +170,22 @@ static size_t lex_utf8_seq_len(const unsigned char *s) {
 
 static void lex_validate_utf8(const char *src) {
     const unsigned char *s = (const unsigned char *)src;
-    int line = 1, col = 1;
     size_t i = 0;
+    /* Fast ASCII scan: only compute line/col if an invalid byte is hit. */
     while (s[i]) {
+        if (s[i] < 0x80) {
+            i++;
+            continue;
+        }
         size_t len = lex_utf8_seq_len(s + i);
         if (len == 0) {
+            int line = 1, col = 1;
+            for (size_t k = 0; k < i; k++) {
+                if (s[k] == '\n') { line++; col = 1; }
+                else col++;
+            }
             cf_micro_diag_error_at(line, col, "invalid UTF-8 in source file");
             return;
-        }
-        if (s[i] == '\n') {
-            line++;
-            col = 1;
-        } else {
-            col++;
         }
         i += len;
     }

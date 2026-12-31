@@ -401,10 +401,20 @@ successful development checks store a keyed result entry so repeated
 `--stop-after=check|lower` invocations skip the frontend. Oversized crates are
 split into 2/4/8 objects only when cfabric reports a capacity failure such as
 the netlist node limit; ordinary parse/check/lower diagnostics stop immediately
-without retrying the crate. Independent ready crates compile in parallel worker
-processes (`-j`/`--jobs` or `CFPKG_JOBS`, capped at 8 by default); each crate
-still handles its own part retries and cache entries. Per-crate builds load only
-the target crate's dependency closure thanks to stable module symbol ids.
+without retrying the crate. Crates compile in parallel worker processes
+(`-j`/`--jobs` or `CFPKG_JOBS`, default auto up to 64); multi-crate builds
+(`>= 4` crates or `--no-cache`) launch all uncached crates concurrently
+largest-first (since each crate reads `.rs` sources directly rather than
+dependency `.o` files), while tiny cached graphs (`<= 3` crates) keep
+dependency order so a broken leaf fails before compiling the root. On low-core
+hosts (`<= 4` jobs with `>= 4` crates, or when `CFPKG_RUST_SINGLE_PASS=1`),
+cfpkg invokes `cfabric` once with `--rust-crate-out <crate>=<obj>` to parse the
+crate graph once and `fork()` parallel per-crate workers for
+mono/check/borrow/fold/lower/codegen. Per-crate builds load only the target
+crate's dependency closure, skip non-generic concrete dependency function
+bodies (`CF_RUST_NO_SKIP_DEP_BODIES=1` opts out), and reuse a user-private
+`0700` cached `cf_rt_core.o` across `--rust-core` links
+(`CFABRIC_NO_CORE_CACHE=1` opts out).
 
 Workflow tips:
 
@@ -425,7 +435,11 @@ Workflow tips:
 | `CFPKG_HOME` | Root for cfpkg's persistent caches, registry downloads, and related state (default `$HOME/.cache/cfpkg`) |
 | `CFPKG_OFFLINE=1` | Disable network crate-registry lookups/downloads (use `import requirements --offline` for PyPI imports) |
 | `CFPKG_NO_CACHE=1` | Disable persistent graph, check, object, and failed-result caches |
-| `CFPKG_JOBS=N` | Parallel Rust per-crate object workers (same as `-j N`; default auto, capped at 8) |
+| `CFPKG_JOBS=N` | Parallel Rust per-crate object workers (same as `-j N`; default auto, capped at 64) |
+| `CFPKG_RUST_SINGLE_PASS=0\|1` | Force off (`0`) or on (`1`) single-pass whole-graph parse + `fork()`-per-crate (`--rust-crate-out`; default auto for `<= 4` jobs and `>= 4` crates) |
+| `CF_RUST_NO_SKIP_DEP_BODIES=1` | Disable skipping non-generic concrete function bodies in dependency crates during per-crate Rust parsing |
+| `CF_RUST_PARSE_TIMING=1` | With `cfabric --timing`, print Rust parse sub-phase timings (`mg_build_graph`, `mg_resolve_imports`, `predeclare_all`, `parse_module_tree`) |
+| `CFABRIC_NO_CORE_CACHE=1` | Disable the user-private `0700` `cf_rt_core.o` link cache (`$XDG_CACHE_HOME/cfabric` or `$HOME/.cache/cfabric`) |
 | `CFPKG_ASSUME_DEPS_CHECKED=1` | Same development escape hatch as `check --assume-deps-checked` |
 | `CFPKG_USE_CARGO_CACHE=1` | Opt in to read-only Cargo registry source/archive caches |
 | `CFPKG_TRACE_INPUTS=1` | Print declared-input environment reuse counts during scans |

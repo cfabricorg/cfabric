@@ -6073,6 +6073,34 @@ static const RsFn *find_trait_impl_method(const RsModule *mod,
                                           const char *mname, size_t mlen,
                                           size_t argc) {
     if (!type_name || !trait_name || !mname || !type_len) return NULL;
+    /* O(1) fast path for plain `<type>__<method>` and `<type>__<trait>__<method>`. */
+    if (type_len + 2 + mlen < 1024) {
+        char buf[1024];
+        memcpy(buf, type_name, type_len);
+        buf[type_len] = '_';
+        buf[type_len + 1] = '_';
+        memcpy(buf + type_len + 2, mname, mlen);
+        int idx = rs_find_fn_index_ex(mod, buf, type_len + 2 + mlen, false, true);
+        if (idx >= 0) {
+            const RsFn *cf = &mod->fns[idx];
+            if (cf->param_count == argc && fn_impl_trait_matches(cf, trait_name, trait_len))
+                return cf;
+        }
+        size_t tb_len = 0;
+        const char *tb = rs_trait_base_seg(trait_name, trait_len, &tb_len);
+        if (tb && tb_len > 0 && type_len + 2 + tb_len + 2 + mlen < sizeof(buf)) {
+            memcpy(buf + type_len + 2, tb, tb_len);
+            buf[type_len + 2 + tb_len] = '_';
+            buf[type_len + 2 + tb_len + 1] = '_';
+            memcpy(buf + type_len + 2 + tb_len + 2, mname, mlen);
+            idx = rs_find_fn_index_ex(mod, buf, type_len + 2 + tb_len + 2 + mlen, false, true);
+            if (idx >= 0) {
+                const RsFn *cf = &mod->fns[idx];
+                if (cf->param_count == argc && fn_impl_trait_matches(cf, trait_name, trait_len))
+                    return cf;
+            }
+        }
+    }
     for (size_t fi = 0; fi < mod->fn_count; fi++) {
         const RsFn *cf = &mod->fns[fi];
         if (cf->type_param_count > 0) continue;
@@ -27643,6 +27671,9 @@ static void check_trait_impls(RsModule *mod) {
     for (size_t ti2 = 0; ti2 < mod->trait_count; ti2++) {
         const RsTraitDef *td2 = &mod->traits[ti2];
         if (td2->generic) continue;
+        if (rs_module_has_lower_crate() &&
+            !rs_module_crate_active(td2->module_id))
+            continue;
         if (cf_driver_filter_active() && td2->source_path) {
             char unit[128];
             unit[0] = '\0';
@@ -27666,6 +27697,9 @@ static void check_trait_impls(RsModule *mod) {
     for (size_t i = 0; i < mod->trait_impl_count; i++) {
         const RsTraitImpl *ti = &mod->trait_impls[i];
         if (ti->is_template)
+            continue;
+        if (rs_module_has_lower_crate() &&
+            !rs_module_crate_active(ti->module_id))
             continue;
         if (cf_driver_filter_active() && ti->source_path) {
             char unit[128];
@@ -27794,6 +27828,7 @@ static void check_fns_for_crate(RsModule *mod, int crate, int pass) {
         if (cf_recovery_budget_exhausted()) break;
         size_t i = pass == 1 ? mod->fn_count - 1 - step : step;
         RsFn *fn = &mod->fns[i];
+        if (fn->checked) continue;
         if (fn->is_test && !mod->test_mode) continue;
         if (fn->type_param_count > 0) continue;
         if (!rs_module_crate_active(fn->module_id)) continue;
@@ -27811,8 +27846,13 @@ static void check_fns_for_crate(RsModule *mod, int crate, int pass) {
     }
 }
 
+static bool s_skip_consumer_check = false;
+void rs_set_skip_consumer_check(bool enabled) {
+    s_skip_consumer_check = enabled;
+}
+
 static void check_consumer_fns(RsModule *mod, int crate) {
-    if (!rs_module_has_lower_crate()) return;
+    if (s_skip_consumer_check || !rs_module_has_lower_crate()) return;
     size_t fn_save = mod->fn_count;
     size_t ti_save = mod->trait_impl_count;
     RsFn *fns_before = mod->fns;

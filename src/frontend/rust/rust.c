@@ -33,6 +33,11 @@ void rust_set_part(int index, int count) {
 static const char *s_rust_batch_outs[64];
 static int s_rust_batch_count;
 static int s_rust_batch_rc;
+#define RS_CRATE_BATCH_MAX 256
+static const char *s_rust_crate_batch_names[RS_CRATE_BATCH_MAX];
+static const char *s_rust_crate_batch_outs[RS_CRATE_BATCH_MAX];
+static int s_rust_crate_batch_count;
+static int s_rust_crate_batch_jobs;
 void rust_set_batch_outputs(const char *const *paths, int count) {
     if (count < 0) count = 0;
     if (count > 64) count = 64;
@@ -40,7 +45,22 @@ void rust_set_batch_outputs(const char *const *paths, int count) {
     for (int i = 0; i < count; i++) s_rust_batch_outs[i] = paths[i];
     s_rust_batch_rc = 0;
 }
-int rust_batch_requested(void) { return s_rust_batch_count > 1; }
+void rust_set_crate_batch_outputs(const char *const *crates,
+                                  const char *const *paths,
+                                  int count, int jobs) {
+    if (count < 0) count = 0;
+    if (count > RS_CRATE_BATCH_MAX) count = RS_CRATE_BATCH_MAX;
+    s_rust_crate_batch_count = count;
+    s_rust_crate_batch_jobs = jobs;
+    for (int i = 0; i < count; i++) {
+        s_rust_crate_batch_names[i] = crates[i];
+        s_rust_crate_batch_outs[i] = paths[i];
+    }
+    s_rust_batch_rc = 0;
+}
+int rust_batch_requested(void) {
+    return s_rust_batch_count > 1 || s_rust_crate_batch_count > 0;
+}
 int rust_batch_result(void) { return s_rust_batch_rc; }
 
 static char **s_env_dep_names;
@@ -157,6 +177,109 @@ static int rust_compile_batch(RsModule *mod, const char *path,
 #endif
 }
 
+static int rust_compile_crate_batch(RsModule *mod, const char *path,
+                                    int64_t start) {
+#ifndef _WIN32
+    int count = s_rust_crate_batch_count;
+    if (count <= 0) return 0;
+    int max_jobs = s_rust_crate_batch_jobs;
+    if (max_jobs <= 0) {
+        const char *env = getenv("CFPKG_JOBS");
+        if (env && *env) max_jobs = atoi(env);
+    }
+    if (max_jobs <= 0) {
+        long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        max_jobs = cpus > 0 ? (int)cpus : 4;
+    }
+    if (max_jobs > count) max_jobs = count;
+    if (max_jobs < 1) max_jobs = 1;
+    fflush(NULL);
+    pid_t pids[RS_CRATE_BATCH_MAX];
+    for (int i = 0; i < count; i++) pids[i] = -1;
+    int running = 0;
+    int fail = 0;
+    /* Dispatch in reverse order so higher-layer / larger crates start first. */
+    for (int step = 0; step < count; step++) {
+        int i = count - 1 - step;
+        while (running >= max_jobs) {
+            int st = 0;
+            pid_t done = waitpid(-1, &st, 0);
+            if (done < 0) {
+                if (errno == EINTR) continue;
+                fail = 1;
+                break;
+            }
+            running--;
+            if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) fail = 1;
+        }
+        pid_t pid = fork();
+        if (pid < 0) { fail = 1; break; }
+        if (pid == 0) {
+            const char *cname = s_rust_crate_batch_names[i];
+            const char *outp = s_rust_crate_batch_outs[i];
+            if (rs_set_lower_crate_by_name(cname) < 0) {
+                fprintf(stderr, "cfabric: error: unknown crate '%s' for --rust-crate-out\n",
+                        cname ? cname : "");
+                _exit(1);
+            }
+            rs_set_crate_batch_export(true);
+            rs_set_skip_consumer_check(true);
+            cf_diag_set_phase("resolve");
+            rs_mono_module(mod);
+            cf_diag_set_context("check", path, NULL);
+            rs_check_module(mod);
+            rs_promote_consumed_helpers(mod);
+            rs_check_promoted_helpers(mod);
+            if (!cf_recovery_budget_exhausted()) {
+                rs_borrow_check_module(mod);
+                rs_fold_module(mod);
+            }
+            if (cf_diag_error_count() > 0) {
+                fflush(NULL);
+                _exit(1);
+            }
+            int64_t checked = cf_now_ns();
+            size_t mlen = strlen(outp) + 12;
+            char *mp = (char *)malloc(mlen);
+            if (!mp) _exit(1);
+            snprintf(mp, mlen, "%s.cfrmeta", outp);
+            rs_emit_crate_metadata(mod, mp);
+            free(mp);
+            cf_diag_set_context("lower", path, NULL);
+            rust_virtual_provenance_probes();
+            cf_reset_ir();
+            cf_native_batches_reset();
+            g_cf.str_used = 0;
+            g_cf.diagnostic_file = path;
+            rs_lower_module(mod, path);
+            cf_diag_set_context("codegen", path, NULL);
+            cf_native_batches_emit(start, checked);
+            int rc = cf_hosted_write_rust_object(outp);
+            cf_diag_clear_context();
+            fflush(NULL);
+            _exit(rc == 0 ? 0 : 1);
+        }
+        pids[i] = pid;
+        running++;
+    }
+    while (running > 0) {
+        int st = 0;
+        pid_t done = waitpid(-1, &st, 0);
+        if (done < 0) {
+            if (errno == EINTR) continue;
+            fail = 1;
+            break;
+        }
+        running--;
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) fail = 1;
+    }
+    return fail ? 1 : 0;
+#else
+    (void)mod; (void)path; (void)start;
+    return 1;
+#endif
+}
+
 static void rust_virtual_provenance_probes(void) {
     if (!cf_driver_virtual_check()) return;
     cf_diag_provenance_reset();
@@ -208,6 +331,11 @@ void rust_compile_pipeline(const char *source, const char *path) {
     int64_t phase_t0 = cf_now_ns();
     rust_timing_line("parse", start, path);
     if (cf_driver_should_stop(CF_STAGE_PARSE)) {
+        rust_check_cleanup(&mod);
+        return;
+    }
+    if (s_rust_crate_batch_count > 0) {
+        s_rust_batch_rc = rust_compile_crate_batch(&mod, path, start);
         rust_check_cleanup(&mod);
         return;
     }

@@ -4402,6 +4402,10 @@ void cf_x64_emit_batch(void) {
     bool split = x64_native_object() ||
                  (s_win64 && (g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_GC_FUNCTIONS)) ==
                              (CLI_HOSTED_OBJ | CLI_GC_FUNCTIONS));
+    if (g_cf.object_ir_batched && !g_cf.asmsec_chunk_count && g_cf.label_count > 0) {
+        uint32_t nlbl = g_cf.label_count < MAX_LABELS ? g_cf.label_count : MAX_LABELS;
+        memset(s_lbl_seen, 0, nlbl * sizeof(*s_lbl_seen));
+    }
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         if (!g_cf.cores[c].is_defined) continue;
         /* -mno-sse (kernel builds): XMM state is not saved in kernel
@@ -4423,21 +4427,33 @@ void cf_x64_emit_batch(void) {
         x64_align(fentry);
         uint32_t first_fixup = s_fix_cnt;
         emit_one_core_x64(&g_cf.cores[c]);
-        if (split && s_fp_pool_cnt) {
+        bool flush_fp = split && s_fp_pool_cnt > 0;
+        uint32_t fp_base = 0;
+        if (flush_fp) {
             while (s_off & 7u) eb(0x90);
-            uint32_t base = s_off, next = first_fixup;
+            fp_base = s_off;
             for (uint32_t k = 0; k < s_fp_pool_cnt; k++) e64(s_fp_pool[k]);
+        }
+        if (flush_fp || (g_cf.object_ir_batched && !g_cf.asmsec_chunk_count)) {
+            uint32_t next = first_fixup;
             for (uint32_t k = first_fixup; k < s_fix_cnt; k++) {
                 X64Fixup *fixup = &s_fixups[k];
-                if (fixup->kind == XFIX_FP_POOL32) {
-                    uint32_t disp = base + fixup->target_id * 8u - (fixup->patch_off + 4u);
+                if (flush_fp && fixup->kind == XFIX_FP_POOL32) {
+                    uint32_t disp = fp_base + fixup->target_id * 8u - (fixup->patch_off + 4u);
                     memcpy(g_cf.jit_buf + fixup->patch_off, &disp, 4);
+                } else if (g_cf.object_ir_batched && !g_cf.asmsec_chunk_count &&
+                           fixup->kind == XFIX_LBL_REL32 &&
+                           fixup->target_id < MAX_LABELS &&
+                           s_lbl_seen[fixup->target_id]) {
+                    int32_t rel = (int32_t)s_lbl_off[fixup->target_id] -
+                                  (int32_t)(fixup->patch_off + 4u) + fixup->addend;
+                    memcpy(g_cf.jit_buf + fixup->patch_off, &rel, 4);
                 } else {
                     s_fixups[next++] = *fixup;
                 }
             }
             s_fix_cnt = next;
-            s_fp_pool_cnt = 0;
+            if (flush_fp) s_fp_pool_cnt = 0;
         }
     }
 }

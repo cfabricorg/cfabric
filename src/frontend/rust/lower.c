@@ -3772,10 +3772,21 @@ static void compact_core(IPCore *core) {
     static uint32_t wr_head[MAX_LOCALS];
     static uint32_t wr_next[MAX_NODES];
     static uint32_t stack[MAX_NODES];
-    uint8_t flop_live[MAX_LOCALS];
+    static uint8_t flop_live[MAX_LOCALS];
     memset(live, 0, (end - start) * sizeof(uint8_t));
-    memset(flop_live, 0, sizeof(flop_live));
-    for (int k = 0; k < MAX_LOCALS; k++) wr_head[k] = WIRE_NONE;
+    uint32_t nloc = core->num_locals;
+    if (nloc > MAX_LOCALS) nloc = MAX_LOCALS;
+    for (uint32_t i = start; i < end; i++) {
+        Node *n = &g_cf.nodes[i];
+        if ((n->op == OP_FFLOP_WR || n->op == OP_FFLOP_RD) &&
+            n->imm >= 0 && (uint32_t)n->imm < MAX_LOCALS &&
+            (uint32_t)n->imm >= nloc)
+            nloc = (uint32_t)n->imm + 1;
+    }
+    if (nloc > 0) {
+        memset(flop_live, 0, nloc * sizeof(uint8_t));
+        for (uint32_t k = 0; k < nloc; k++) wr_head[k] = WIRE_NONE;
+    }
     uint32_t sp = 0;
     for (uint32_t i = start; i < end; i++) {
         Node *n = &g_cf.nodes[i];
@@ -4596,10 +4607,10 @@ static void lower_function(Lower *l, unsigned fn_idx) {
     /* Panic handler for this frame: on unwind, drop live locals in
      * reverse order, then re-panic to the next enclosing handler. */
     l->panic_jb = WIRE_NONE;
-    unsigned panic_cleanup = label();
     bool do_panic_handler = needs_unwind_frame &&
                             !(g_cf.cli_flags & CLI_VERILOG) &&
                             g_cf.target_arch != ARCH_WASM;
+    unsigned panic_cleanup = do_panic_handler ? label() : 0;
     if (do_panic_handler) {
         Wire jb = panic_jb_pre != WIRE_NONE ? panic_jb_pre
                                             : stack_bytes(l, 512, 8);
@@ -5166,80 +5177,6 @@ static bool fn_name_ends(const RsFn *fn, const char *suffix) {
            memcmp(fn->name + fn->name_len - sl, suffix, sl) == 0;
 }
 
-static bool reach_trait_impl_is_dyn_trait(RsModule *mod, const RsFn *fn) {
-    if (!fn || !fn->is_trait_impl) return false;
-    for (size_t i = 0; i < mod->trait_impl_count; i++) {
-        const RsTraitImpl *ti = &mod->trait_impls[i];
-        if (ti->type_len == 0) continue;
-        if (fn->name_len <= ti->type_len + 2) continue;
-        if (memcmp(fn->name, ti->type_name, ti->type_len) != 0 ||
-            fn->name[ti->type_len] != '_' ||
-            fn->name[ti->type_len + 1] != '_')
-            continue;
-        for (size_t d = 0; d < mod->dyn_count; d++) {
-            const RsDynDef *dd = &mod->dyns[d];
-            if (dd->trait_len == ti->trait_len &&
-                dd->trait_name &&
-                memcmp(dd->trait_name, ti->trait_name, ti->trait_len) == 0)
-                return true;
-        }
-        bool type_dyn_related = false;
-        for (size_t j = 0; j < mod->trait_impl_count && !type_dyn_related; j++) {
-            const RsTraitImpl *tj = &mod->trait_impls[j];
-            if (tj->type_len != ti->type_len ||
-                !tj->type_name || !ti->type_name ||
-                memcmp(tj->type_name, ti->type_name, ti->type_len) != 0)
-                continue;
-            for (size_t d = 0; d < mod->dyn_count; d++) {
-                const RsDynDef *dd = &mod->dyns[d];
-                if (dd->trait_len == tj->trait_len && dd->trait_name &&
-                    memcmp(dd->trait_name, tj->trait_name, tj->trait_len) == 0) {
-                    type_dyn_related = true;
-                    break;
-                }
-            }
-        }
-        if (type_dyn_related) return true;
-        bool primitive = ((RS_STR_EQ(ti->type_name, ti->type_len, "f32") ||
-                           RS_STR_EQ(ti->type_name, ti->type_len, "f64") ||
-                           RS_STR_EQ(ti->type_name, ti->type_len, "i32") ||
-                           RS_STR_EQ(ti->type_name, ti->type_len, "u32") ||
-                           RS_STR_EQ(ti->type_name, ti->type_len, "i64") ||
-                           RS_STR_EQ(ti->type_name, ti->type_len, "u64") ||
-                           RS_STR_EQ(ti->type_name, ti->type_len, "i16") ||
-                           RS_STR_EQ(ti->type_name, ti->type_len, "u16"))) ||
-                         ((RS_STR_EQ(ti->type_name, ti->type_len, "i8") ||
-                           RS_STR_EQ(ti->type_name, ti->type_len, "u8"))) ||
-                         ((RS_STR_EQ(ti->type_name, ti->type_len, "bool") ||
-                           RS_STR_EQ(ti->type_name, ti->type_len, "char")));
-        if (primitive) {
-            for (size_t t = 0; t < mod->trait_count; t++) {
-                const RsTraitDef *td = &mod->traits[t];
-                if (rs_slice_eq(td->name, td->name_len, ti->trait_name, ti->trait_len) &&
-                    td->is_public)
-                    return true;
-            }
-        }
-        const char *mname = fn->name + ti->type_len + 2;
-        size_t mlen = fn->name_len - ti->type_len - 2;
-        for (size_t d = 0; d < mod->dyn_count; d++) {
-            const RsDynDef *dd = &mod->dyns[d];
-            if (!dd->trait_name) continue;
-            for (size_t t = 0; t < mod->trait_count; t++) {
-                const RsTraitDef *td = &mod->traits[t];
-                if (!rs_slice_eq(td->name, td->name_len, dd->trait_name, dd->trait_len))
-                    continue;
-                for (size_t m = 0; m < td->method_count; m++) {
-                    const RsTraitMethodSig *ms = &td->methods[m];
-                    if (rs_slice_eq(ms->name, ms->name_len, mname, mlen))
-                        return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
 void rs_promote_consumed_helpers(RsModule *mod) {
     if (!mod) return;
     int active_module = -1;
@@ -5279,7 +5216,30 @@ void rs_promote_consumed_helpers(RsModule *mod) {
     }
 }
 
+static bool s_rust_crate_batch_export = false;
+void rs_set_crate_batch_export(bool enabled) {
+    s_rust_crate_batch_export = enabled;
+}
+
 static void mark_reachable_fns(RsModule *mod, bool *keep) {
+    /* Fast path: in single-part non-virtual mode, every active concrete
+     * function is rooted and exported (matching the post-worklist pass),
+     * so we can skip the cross-crate AST walk and BFS worklist completely. */
+    if (s_rust_part_count <= 1 && !rs_virtual_active()) {
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            RsFn *fn = &mod->fns[i];
+            if (!rs_module_crate_active(fn->module_id)) continue;
+            if (fn->type_param_count > 0) continue;
+            if (fn->is_test && !mod->test_mode) continue;
+            keep[i] = true;
+            if (!fn->promoted_helper &&
+                (s_rust_crate_batch_export || !fn->emitted_generic_copy) &&
+                !RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_") &&
+                !is_compiler_synthetic_fn(fn))
+                fn->export_symbol = true;
+        }
+        return;
+    }
     FnReach r;
     memset(&r, 0, sizeof(r));
     r.mod = mod;
@@ -5345,7 +5305,6 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
                 !is_closure && !is_compiler_synthetic_fn(fn))
                 ((RsFn *)fn)->export_symbol = true;
         } else {
-            bool local_trait = reach_trait_impl_is_dyn_trait(mod, fn);
             bool any_trait_impl = fn->is_trait_impl;
             bool vec_index_overload =
                 (fn_name_ends(fn, "__index") || fn_name_ends(fn, "__index_mut")) &&
@@ -5361,7 +5320,7 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
             root = (s_rust_part_count <= 1 && !rs_virtual_active()) ||
                     (fn->is_public && root_public_api) ||
                     part_owned_fn(fn, i) ||
-                    local_trait || any_trait_impl ||
+                    any_trait_impl ||
                     fn->is_test ||
                     (RS_STR_EQ(fn->name, fn->name_len, "main")) ||
                     fn_name_ends(fn, "__default") ||
@@ -5440,18 +5399,16 @@ reach_worklist: ;
         if (is_compiler_synthetic_fn(fn)) continue;
         fn->export_symbol = true;
     }
+    free(r.method_seen);
 }
 
-/* A closure template specialized per host (`_rs_closure_N` ->
- * `_rs_closure_N__sM`) keeps unresolved parameter types. Only the
- * specialized copies are callable, so the template must not be lowered. */
+/* Mark closure templates (`_rs_closure_N`) that have at least one specialized
+ * copy (`_rs_closure_N__sM`) in O(F) using a hash table of specialized base
+ * names instead of an O(N_closures * F) scan. */
 static bool skip_closure_template(const RsModule *mod, size_t i) {
     const RsFn *fn = &mod->fns[i];
     if (!RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
         return false;
-    /* A lifted closure with at least one specialized copy (`__sN`) is the
-     * generic template; lowering the template itself would duplicate the
-     * body with unresolved or contextually mis-inferred capture types. */
     for (size_t j = 0; j < mod->fn_count; j++) {
         const RsFn *g = &mod->fns[j];
         if (g != fn && g->name_len > fn->name_len + 3 &&
@@ -5460,6 +5417,53 @@ static bool skip_closure_template(const RsModule *mod, size_t i) {
             return true;
     }
     return false;
+}
+
+static void filter_closure_templates(const RsModule *mod, bool *reachable) {
+    size_t spec_count = 0;
+    for (size_t j = 0; j < mod->fn_count; j++) {
+        const RsFn *g = &mod->fns[j];
+        if (!RS_STR_PREFIX(g->name, g->name_len, "_rs_closure_")) continue;
+        const char *p = strstr(g->name, "__s");
+        if (p && (size_t)(p - g->name) < g->name_len) spec_count++;
+    }
+    if (!spec_count) return;
+    size_t cap = 16;
+    while (cap < spec_count * 2 + 8) cap <<= 1;
+    const char **keys = (const char **)calloc(cap, sizeof(*keys));
+    size_t *klens = (size_t *)calloc(cap, sizeof(*klens));
+    if (!keys || !klens) { free(keys); free(klens); return; }
+    for (size_t j = 0; j < mod->fn_count; j++) {
+        const RsFn *g = &mod->fns[j];
+        if (!RS_STR_PREFIX(g->name, g->name_len, "_rs_closure_")) continue;
+        const char *p = strstr(g->name, "__s");
+        if (!p || (size_t)(p - g->name) >= g->name_len) continue;
+        size_t blen = (size_t)(p - g->name);
+        size_t slot = (size_t)reach_hash(g->name, blen) & (cap - 1);
+        while (keys[slot]) {
+            if (klens[slot] == blen && memcmp(keys[slot], g->name, blen) == 0)
+                break;
+            slot = (slot + 1) & (cap - 1);
+        }
+        keys[slot] = g->name;
+        klens[slot] = blen;
+    }
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        if (!reachable[i]) continue;
+        const RsFn *fn = &mod->fns[i];
+        if (!RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_")) continue;
+        size_t slot = (size_t)reach_hash(fn->name, fn->name_len) & (cap - 1);
+        while (keys[slot]) {
+            if (klens[slot] == fn->name_len &&
+                memcmp(keys[slot], fn->name, fn->name_len) == 0) {
+                reachable[i] = false;
+                break;
+            }
+            slot = (slot + 1) & (cap - 1);
+        }
+    }
+    free(keys);
+    free(klens);
 }
 
 static bool lower_type_has_param_placeholder(const RsModule *mod,
@@ -5550,10 +5554,12 @@ void rs_lower_module(RsModule *mod, const char *path) {
     bool *reachable = (bool *)rs_alloc(&mod->arena, (mod->fn_count ? mod->fn_count : 1) * sizeof(bool));
     memset(reachable, 0, (mod->fn_count ? mod->fn_count : 1) * sizeof(bool));
     mark_reachable_fns(mod, reachable);
-    for (size_t i = 0; i < mod->fn_count; i++)
-        if (skip_closure_template(mod, i) ||
-            (rs_virtual_active() && lower_fn_has_param_placeholder(mod, &mod->fns[i])))
-            reachable[i] = false;
+    filter_closure_templates(mod, reachable);
+    if (rs_virtual_active()) {
+        for (size_t i = 0; i < mod->fn_count; i++)
+            if (reachable[i] && lower_fn_has_param_placeholder(mod, &mod->fns[i]))
+                reachable[i] = false;
+    }
     if (s_rust_part_count > 1 && !rs_virtual_active()) {
         for (size_t i = 0; i < mod->fn_count; i++) {
             const RsFn *fn = &mod->fns[i];
@@ -5842,7 +5848,8 @@ void rs_lower_module(RsModule *mod, const char *path) {
     /* In a partitioned build the harness (core `main`) is emitted only
      * in part 0; dispatch calls use call_resolved so test functions
      * owned by other partitions are reached as externals. */
-    if (mod->test_mode && (s_rust_part_count <= 1 || s_rust_part_index == 0)) {
+    if (mod->test_mode && (s_rust_part_count <= 1 || s_rust_part_index == 0) &&
+        rs_lower_crate_is_root()) {
         unsigned id = g_cf.core_count++;
         if (id >= MAX_CORES) cf_die(0, "rust: too many functions");
         IPCore *c = &g_cf.cores[id];

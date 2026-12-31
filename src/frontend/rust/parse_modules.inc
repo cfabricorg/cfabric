@@ -141,6 +141,63 @@ static size_t s_mg_variant_count;
 
 static RsMgGraph s_mg;
 static int s_parse_module_id;
+
+#define RS_MG_ITEM_BUCKETS 65536
+static int s_mg_item_buckets[RS_MG_ITEM_BUCKETS];
+static int s_mg_item_tails[RS_MG_ITEM_BUCKETS];
+static int s_mg_item_next[RS_MG_MAX_ITEMS];
+static int s_mg_item_indexed;
+static int s_mg_mod_use_head[RS_MG_MAX_MODULES];
+static int s_mg_mod_use_tail[RS_MG_MAX_MODULES];
+static int s_mg_use_next[RS_MG_MAX_USES];
+static int s_mg_use_indexed;
+
+static inline unsigned mg_item_bucket(int mod_id, const char *name, size_t len) {
+    unsigned long long h = 1469598103934665603ULL ^ (unsigned long long)(unsigned)mod_id;
+    h *= 1099511628211ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (unsigned char)name[i];
+        h *= 1099511628211ULL;
+    }
+    return (unsigned)(h & (RS_MG_ITEM_BUCKETS - 1));
+}
+
+static inline void mg_item_index_sync(void) {
+    if (s_mg_item_indexed == s_mg.item_count) return;
+    if (s_mg_item_indexed > s_mg.item_count) {
+        memset(s_mg_item_buckets, -1, sizeof(s_mg_item_buckets));
+        memset(s_mg_item_tails, -1, sizeof(s_mg_item_tails));
+        s_mg_item_indexed = 0;
+    }
+    for (int i = s_mg_item_indexed; i < s_mg.item_count; i++) {
+        const RsMgItem *item = &s_mg.items[i];
+        unsigned b = mg_item_bucket(item->home_module, item->name, item->len);
+        s_mg_item_next[i] = -1;
+        if (s_mg_item_tails[b] >= 0) s_mg_item_next[s_mg_item_tails[b]] = i;
+        else s_mg_item_buckets[b] = i;
+        s_mg_item_tails[b] = i;
+    }
+    s_mg_item_indexed = s_mg.item_count;
+}
+
+static inline void mg_use_index_sync(void) {
+    if (s_mg_use_indexed == s_mg.use_count) return;
+    if (s_mg_use_indexed > s_mg.use_count) {
+        memset(s_mg_mod_use_head, -1, sizeof(s_mg_mod_use_head));
+        memset(s_mg_mod_use_tail, -1, sizeof(s_mg_mod_use_tail));
+        s_mg_use_indexed = 0;
+    }
+    for (int i = s_mg_use_indexed; i < s_mg.use_count; i++) {
+        int m = s_mg.uses[i].module;
+        s_mg_use_next[i] = -1;
+        if (m >= 0 && m < RS_MG_MAX_MODULES) {
+            if (s_mg_mod_use_tail[m] >= 0) s_mg_use_next[s_mg_mod_use_tail[m]] = i;
+            else s_mg_mod_use_head[m] = i;
+            s_mg_mod_use_tail[m] = i;
+        }
+    }
+    s_mg_use_indexed = s_mg.use_count;
+}
 static int mg_hex_nibble(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -266,6 +323,12 @@ static void mg_reset(void) {
     s_mg_var_alias_count = 0;
     s_mg_mod_alias_count = 0;
     memset(&s_mg, 0, sizeof(s_mg));
+    memset(s_mg_item_buckets, -1, sizeof(s_mg_item_buckets));
+    memset(s_mg_item_tails, -1, sizeof(s_mg_item_tails));
+    s_mg_item_indexed = 0;
+    memset(s_mg_mod_use_head, -1, sizeof(s_mg_mod_use_head));
+    memset(s_mg_mod_use_tail, -1, sizeof(s_mg_mod_use_tail));
+    s_mg_use_indexed = 0;
     s_mg.root_crate = 0;
     s_mg.root_module = 0;
     s_mg.lower_crate = -1;
@@ -598,7 +661,9 @@ static void mg_add_decl(RsModule *mod, int module, const char *name, size_t len,
                                RS_MG_MAX_ITEMS);
     int new_ns = kind == RS_MG_ITEM_MACRO ? 2 :
                  (kind == RS_MG_ITEM_FN || kind == RS_MG_ITEM_CONST) ? 1 : 0;
-    for (int i = 0; i < s_mg.item_count; i++) {
+    mg_item_index_sync();
+    unsigned decl_b = mg_item_bucket(module, name, len);
+    for (int i = s_mg_item_buckets[decl_b]; i >= 0; i = s_mg_item_next[i]) {
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module == module && item->origin == 0 &&
             rs_slice_eq(item->name, item->len, name, len)) {
@@ -666,17 +731,20 @@ static void mg_record_use(RsModule *mod, int module, unsigned pub_vis,
                           const size_t *lens, size_t count, const char *alias,
                           size_t alias_len, int line, int col) {
 
-    for (int i = 0; i < s_mg.use_count; i++) {
-        const RsMgUse *old = &s_mg.uses[i];
-        if (old->module == module && old->is_glob == is_glob &&
-            old->seg_count == count && old->alias_len == alias_len &&
-            !memcmp(old->alias, alias ? alias : "", alias_len)) {
-            bool same = true;
-            for (size_t j = 0; j < count; j++)
-                if (old->lens[j] != lens[j] ||
-                    memcmp(old->segs[j], segs[j], lens[j]))
-                    same = false;
-            if (same) return;
+    mg_use_index_sync();
+    if (module >= 0 && module < RS_MG_MAX_MODULES) {
+        for (int i = s_mg_mod_use_head[module]; i >= 0; i = s_mg_use_next[i]) {
+            const RsMgUse *old = &s_mg.uses[i];
+            if (old->module == module && old->is_glob == is_glob &&
+                old->seg_count == count && old->alias_len == alias_len &&
+                !memcmp(old->alias, alias ? alias : "", alias_len)) {
+                bool same = true;
+                for (size_t j = 0; j < count; j++)
+                    if (old->lens[j] != lens[j] ||
+                        memcmp(old->segs[j], segs[j], lens[j]))
+                        same = false;
+                if (same) return;
+            }
         }
     }
     if (s_mg.use_count >= RS_MG_MAX_USES)
@@ -2158,7 +2226,9 @@ static int mg_lookup_scope_depth_ns(int from_module, int module, const char *nam
     if (depth < 32) s_mg_scope_path[depth] = module;
     int saw_private = 0;
     RsMgItem *macro_item = NULL;
-    for (int i = 0; i < s_mg.item_count; i++) {
+    mg_item_index_sync();
+    unsigned look_b = mg_item_bucket(module, name, len);
+    for (int i = s_mg_item_buckets[look_b]; i >= 0; i = s_mg_item_next[i]) {
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module != module) continue;
         if (!rs_slice_eq(item->name, item->len, name, len)) continue;
@@ -2196,7 +2266,9 @@ static int mg_lookup_scope_depth_ns(int from_module, int module, const char *nam
     int glob_private = 0;
     /* Glob imports: only visible inside the importing module tree unless the
      * use itself was public. */
-    for (int i = 0; i < s_mg.use_count; i++) {
+    mg_use_index_sync();
+    for (int i = (module >= 0 && module < RS_MG_MAX_MODULES) ? s_mg_mod_use_head[module] : -1;
+         i >= 0; i = s_mg_use_next[i]) {
         RsMgUse *use = &s_mg.uses[i];
         if (!use->is_glob || !use->resolved || use->module != module) continue;
         if (use->pub_vis == RS_MG_VIS_PRIVATE &&
@@ -2565,7 +2637,9 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
     int target_ns = target->kind == RS_MG_ITEM_MACRO ? 2 :
                     (target->kind == RS_MG_ITEM_FN ||
                      target->kind == RS_MG_ITEM_CONST) ? 1 : 0;
-    for (int i = 0; i < s_mg.item_count; i++) {
+    mg_item_index_sync();
+    unsigned imp_b = mg_item_bucket(use->module, alias, alias_len);
+    for (int i = s_mg_item_buckets[imp_b]; i >= 0; i = s_mg_item_next[i]) {
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module == use->module && rs_slice_eq(item->name, item->len, alias, alias_len)) {
             int same_target =
@@ -2766,7 +2840,9 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
             mlen = 12;
         }
     }
-    for (int i = 0; i < s_mg.item_count; i++) {
+    mg_item_index_sync();
+    unsigned bi_b = mg_item_bucket(use->module, alias, alias_len);
+    for (int i = s_mg_item_buckets[bi_b]; i >= 0; i = s_mg_item_next[i]) {
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module == use->module && rs_slice_eq(item->name, item->len, alias, alias_len) &&
             item->kind == kind && item->mlen == mlen &&
@@ -3141,9 +3217,13 @@ static void mg_finish_graph_scan(RsModule *mod) {
      * after the invoking module expand now. */
     for (int round = 0; round < 2; round++) {
         if (cf_safe_getenv("CF_RUST_TRACE")) { fprintf(stderr, "TRACE finish-round %d\n", round); fflush(stderr); }
+        unsigned char mod_changed[RS_MG_MAX_MODULES];
+        memset(mod_changed, 0, (size_t)(s_mg.module_count > 0 ? s_mg.module_count : 1));
+        bool any_changed = false;
         for (int i = 0; i < s_mg.module_count; i++) {
             RsMgModule *module = &s_mg.modules[i];
             if (!module->source || module->disabled) continue;
+            const char *before = module->source;
             cf_micro_diag_set_source("rust", module->path, module->source);
             int saved_parse_mod = s_parse_module_id;
             int saved_cfg_crate9 = s_cfg_active_crate;
@@ -3164,15 +3244,24 @@ static void mg_finish_graph_scan(RsModule *mod) {
                         crate_name, 0);
             }
             s_parse_module_id = saved_parse_mod;
+            if (module->source != before) {
+                mod_changed[i] = 1;
+                any_changed = true;
+            }
         }
-        s_mg_rescan = true;
-        for (int i = 0; i < s_mg.module_count; i++) {
-            RsMgModule *module = &s_mg.modules[i];
-            if (!module->source) continue;
-            cf_micro_diag_set_source("rust", module->path, module->source);
-            mg_scan_module(mod, i);
+        if (any_changed) {
+            s_mg_rescan = true;
+            for (int i = 0; i < s_mg.module_count; i++) {
+                if (!mod_changed[i]) continue;
+                RsMgModule *module = &s_mg.modules[i];
+                if (!module->source) continue;
+                cf_micro_diag_set_source("rust", module->path, module->source);
+                mg_scan_module(mod, i);
+            }
+            s_mg_rescan = false;
         }
-        s_mg_rescan = false;
+        if (!any_changed)
+            break;
     }
     if (cf_safe_getenv("CF_RUST_TRACE")) { fprintf(stderr, "TRACE finish-resolve1\n"); fflush(stderr); }
     mg_resolve_imports(mod);

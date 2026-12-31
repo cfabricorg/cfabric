@@ -652,7 +652,7 @@ static int rust_job_count(const CfPkgBuildRequest *request) {
     }
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     if (cpus < 1) cpus = 1;
-    if (cpus > 8) cpus = 8;
+    if (cpus > 64) cpus = 64;
     return (int)cpus;
 #endif
 }
@@ -1402,6 +1402,181 @@ static void rust_append_env_dep(const char *src, const char *dst) {
     free(data);
 }
 
+#ifndef _WIN32
+/* Compile all uncached single-part crates in one cfabric invocation:
+ * parse, mono, check, borrow-check, and fold the crate graph ONCE, then
+ * fork parallel workers for per-crate lowering + native codegen.
+ * Marks successfully produced crates in done_mask[i] = 1 and populates
+ * object_counts[i] / object_paths[i * RUST_MAX_PARTS]. Any crate that
+ * fails (e.g. needing partition retry) stays 0 and falls back cleanly. */
+static int rust_try_single_pass_crates(const CfPkgBuildRequest *request,
+                                       const RustSplitCtx *ctx,
+                                       int job_count,
+                                       unsigned char *done_mask,
+                                       char **object_paths,
+                                       size_t *object_counts) {
+    const CfPkgPackageGraph *graph = ctx->graph;
+    if (!graph || graph->node_count < 2 || graph->node_count > 256) return 0;
+    if (getenv("CFPKG_RUST_PARTS")) return 0;
+    const char *sp_env = getenv("CFPKG_RUST_SINGLE_PASS");
+    if (sp_env && !strcmp(sp_env, "0")) return 0;
+    /* On many-core hosts (>4 jobs) or tiny graphs (<4 crates), parallel
+     * per-crate builds beat single-pass fork-after-parse wall time; on
+     * low-core hosts (<=4 jobs) with >=4 crates, or when explicitly opted in,
+     * single-pass wins by parsing the crate graph only once. */
+    if ((!sp_env || !*sp_env) && (job_count > 4 || graph->node_count < 4))
+        return 0;
+    if (graph->root_index >= graph->node_count) return 0;
+
+    int hard_fail = 0;
+    size_t n = graph->node_count;
+    char **obj_paths = (char **)calloc(n, sizeof(*obj_paths));
+    char **fp_paths = (char **)calloc(n, sizeof(*fp_paths));
+    char **fail_paths = (char **)calloc(n, sizeof(*fail_paths));
+    char **crate_args = (char **)calloc(n, sizeof(*crate_args));
+    char (*keys)[65] = (char (*)[65])calloc(n, sizeof(*keys));
+    unsigned char *pending = (unsigned char *)calloc(n, 1);
+    if (!obj_paths || !fp_paths || !fail_paths || !crate_args || !keys || !pending)
+        goto cleanup;
+
+    size_t pending_count = 0;
+    for (size_t i = 0; i < n; i++) {
+        const CfPkgPackageNode *node = &graph->nodes[i];
+        char op[CFPKG_PATH_MAX], fp[CFPKG_PATH_MAX], fl[CFPKG_PATH_MAX];
+        char perr[128];
+        if (rust_part_paths(ctx->objects_dir, node->crate_name, 1, 0,
+                            op, sizeof(op), fp, sizeof(fp), fl, sizeof(fl),
+                            perr, sizeof(perr)) != 0)
+            continue;
+        /* Respect existing multi-part hint if present. */
+        char hint_path[CFPKG_PATH_MAX];
+        if (snprintf(hint_path, sizeof(hint_path), "%s/%s.parts",
+                     ctx->objects_dir, node->crate_name) < (int)sizeof(hint_path)) {
+            FILE *hf = fopen(hint_path, "r");
+            int hint = 0;
+            if (hf) {
+                if (fscanf(hf, "%d", &hint) == 1 && hint > 1) {
+                    fclose(hf);
+                    continue;
+                }
+                fclose(hf);
+            }
+        }
+        int have_key = ctx->cache_enabled &&
+            compute_object_cache_key(request, i, 0, 1, ctx->graph_hash, keys[i]) == 0;
+        if (have_key && cfpkg_is_regular_file(op) &&
+            fingerprint_matches(fp, keys[i])) {
+            char merr[256];
+            merr[0] = '\0';
+            if (validate_crate_metadata(op, node->crate_name, merr, sizeof(merr)) == 0) {
+                object_counts[i] = 1;
+                object_paths[i * RUST_MAX_PARTS] = dup_cstr(op);
+                if (object_paths[i * RUST_MAX_PARTS]) done_mask[i] = 1;
+                continue;
+            }
+        }
+        obj_paths[i] = dup_cstr(op);
+        fp_paths[i] = dup_cstr(fp);
+        fail_paths[i] = dup_cstr(fl);
+        size_t alen = strlen(node->crate_name) + 1 + strlen(op) + 1;
+        crate_args[i] = (char *)malloc(alen);
+        if (!obj_paths[i] || !fp_paths[i] || !fail_paths[i] || !crate_args[i])
+            goto cleanup;
+        snprintf(crate_args[i], alen, "%s=%s", node->crate_name, op);
+        pending[i] = 1;
+        pending_count++;
+    }
+    if (pending_count < 2) goto cleanup;
+
+    char whole_graph[CFPKG_PATH_MAX];
+    char gerr[256];
+    if ((size_t)snprintf(whole_graph, sizeof(whole_graph), "%s/.whole.graph",
+                         ctx->objects_dir) >= sizeof(whole_graph))
+        goto cleanup;
+    if (write_crate_graph(graph, request, NULL, whole_graph, gerr, sizeof(gerr)) != 0)
+        goto cleanup;
+
+    size_t argv_cap = 80 + ctx->profile->flag_count +
+                      (ctx->target ? ctx->target->flag_count : 0) +
+                      request->feature_count * 2 +
+                      request->extra_cfg_count * 2 +
+                      pending_count * 2;
+    char **argv = (char **)calloc(argv_cap, sizeof(*argv));
+    if (!argv) goto cleanup;
+    size_t argc = 0;
+    argv[argc++] = (char *)request->cfabric_path;
+    argc = append_compile_flags(argv, argc, request, ctx->profile,
+                                ctx->target, ctx->feature_args);
+    argv[argc++] = (char *)"--crate-graph";
+    argv[argc++] = whole_graph;
+    char jobs_arg[32];
+    snprintf(jobs_arg, sizeof(jobs_arg), "--rust-jobs=%d", job_count > 0 ? job_count : 1);
+    argv[argc++] = jobs_arg;
+    if (request->test_mode)
+        argv[argc++] = (char *)"--rust-test";
+    const char *first_obj = NULL;
+    for (size_t i = 0; i < n; i++) {
+        if (!pending[i]) continue;
+        if (!first_obj) first_obj = obj_paths[i];
+        remove(obj_paths[i]);
+        argv[argc++] = (char *)"--rust-crate-out";
+        argv[argc++] = crate_args[i];
+    }
+    argv[argc++] = (char *)"-c";
+    argv[argc++] = (char *)"-o";
+    argv[argc++] = (char *)first_obj;
+    argv[argc++] = (char *)graph->nodes[graph->root_index].source_path;
+    argv[argc] = NULL;
+
+    char *captured = NULL;
+    size_t captured_len = 0;
+    int status = run_with_request_env_capture(argv, request, &captured, &captured_len);
+    free(argv);
+    if (status == 0) {
+        for (size_t i = 0; i < n; i++) {
+            if (!pending[i]) continue;
+            const CfPkgPackageNode *node = &graph->nodes[i];
+            char merr[256];
+            merr[0] = '\0';
+            if (cfpkg_is_regular_file(obj_paths[i]) &&
+                validate_crate_metadata(obj_paths[i], node->crate_name,
+                                        merr, sizeof(merr)) == 0) {
+                object_counts[i] = 1;
+                object_paths[i * RUST_MAX_PARTS] = dup_cstr(obj_paths[i]);
+                if (object_paths[i * RUST_MAX_PARTS]) {
+                    done_mask[i] = 1;
+                    if (ctx->cache_enabled && keys[i][0]) {
+                        remove(fail_paths[i]);
+                        char fp_text[66];
+                        snprintf(fp_text, sizeof(fp_text), "%s\n", keys[i]);
+                        char ferr[128];
+                        (void)cfpkg_write_file_atomic(fp_paths[i], fp_text,
+                                                      strlen(fp_text), ferr,
+                                                      sizeof(ferr));
+                    }
+                }
+            }
+        }
+    } else if (!rust_failure_is_split_retryable(captured ? captured : "",
+                                                captured_len)) {
+        if (captured && captured_len)
+            fwrite(captured, 1, captured_len, stderr);
+        fflush(stderr);
+        hard_fail = 1;
+    }
+    free(captured);
+
+cleanup:
+    if (obj_paths) { for (size_t i = 0; i < n; i++) free(obj_paths[i]); free(obj_paths); }
+    if (fp_paths) { for (size_t i = 0; i < n; i++) free(fp_paths[i]); free(fp_paths); }
+    if (fail_paths) { for (size_t i = 0; i < n; i++) free(fail_paths[i]); free(fail_paths); }
+    if (crate_args) { for (size_t i = 0; i < n; i++) free(crate_args[i]); free(crate_args); }
+    free(keys);
+    free(pending);
+    return hard_fail;
+}
+#endif
+
 /* Compile each crate into its own object with every other crate treated as
  * external. Independent ready crates compile in parallel worker processes
  * (up to -j/--jobs or CFPKG_JOBS), while each crate still retries its own
@@ -1457,12 +1632,31 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
     if (job_count < 1) job_count = 1;
     if ((size_t)job_count > graph->node_count)
         job_count = graph->node_count ? (int)graph->node_count : 1;
+    unsigned char *done_mask = (unsigned char *)calloc(
+        graph->node_count ? graph->node_count : 1, 1);
+    if (!done_mask) {
+        free(link_argv);
+        free(object_paths);
+        free(object_counts);
+        snprintf(error, error_size, "out of memory");
+        return 1;
+    }
 #ifndef _WIN32
-    if (job_count <= 1) {
+    if (rust_try_single_pass_crates(request, &ctx, job_count, done_mask,
+                                    object_paths, object_counts) != 0) {
+        result = 1;
+    }
+    size_t remaining = 0;
+    for (size_t i = 0; i < graph->node_count; i++)
+        if (!done_mask[i]) remaining++;
+    if (result != 0 || remaining == 0) {
+        /* Either single-pass completed all crates or hit a deterministic error. */
+    } else if (job_count <= 1) {
 #endif
         /* Sequential fallback (also used for -j1 and non-POSIX hosts). */
         for (size_t oi = 0; oi < graph->node_count; oi++) {
             size_t i = oi;
+            if (done_mask[i]) continue;
             const CfPkgPackageNode *node = &graph->nodes[i];
             char graph_path[CFPKG_PATH_MAX];
             if ((size_t)snprintf(graph_path, sizeof(graph_path), "%s/%s.graph",
@@ -1520,26 +1714,37 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
             snprintf(error, error_size, "out of memory");
             result = 1;
         } else {
+            for (size_t i = 0; i < graph->node_count; i++)
+                if (done_mask[i]) state[i] = 2;
             int running = 0;
             int aborted = 0;
             pid_t parent_pid = getpid();
             for (;;) {
                 if (!aborted) {
                     while (running < job_count) {
+                        /* All crates compile directly from .rs sources without
+                         * consuming dependency .o files, so every unbuilt crate
+                         * is immediately ready; start higher-layer/larger crates
+                         * first to minimize tail latency. */
                         size_t pick = graph->node_count;
-                        for (size_t i = 0; i < graph->node_count; i++) {
+                        int respect_deps = ctx.cache_enabled && graph->node_count <= 3;
+                        for (size_t i = graph->node_count; i-- > 0;) {
                             if (state[i] != 0) continue;
-                            const CfPkgPackageNode *node = &graph->nodes[i];
-                            int ready = 1;
-                            for (size_t d = 0; d < node->dep_count; d++) {
-                                size_t dep = find_graph_node(graph, node->dep_names[d]);
-                                if (dep < graph->node_count && dep != i &&
-                                    state[dep] != 2) {
-                                    ready = 0;
-                                    break;
+                            if (respect_deps) {
+                                const CfPkgPackageNode *node = &graph->nodes[i];
+                                int ready = 1;
+                                for (size_t d = 0; d < node->dep_count; d++) {
+                                    size_t dep = find_graph_node(graph, node->dep_names[d]);
+                                    if (dep < graph->node_count && dep != i &&
+                                        state[dep] != 2) {
+                                        ready = 0;
+                                        break;
+                                    }
                                 }
+                                if (!ready) continue;
                             }
-                            if (ready) { pick = i; break; }
+                            pick = i;
+                            break;
                         }
                         if (pick == graph->node_count) break;
                         const CfPkgPackageNode *node = &graph->nodes[pick];
@@ -1727,6 +1932,7 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
             result = status;
         }
     }
+    free(done_mask);
     for (size_t i = 0; i < graph->node_count * RUST_MAX_PARTS; i++)
         free(object_paths[i]);
     free(object_paths);

@@ -41,9 +41,43 @@ static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
     }
     if (l->mod->test_mode && !strcmp(c->name, "main"))
         strcpy(c->name, "__cf_user_main");
-    for (unsigned i = 0; i < id; i++)
-        if (!strcmp(c->name, g_cf.cores[i].name))
-            cf_micro_diag_error_at(fn->span.line, fn->span.col, "duplicate function '%s'", c->name);
+    /* O(1) duplicate core-name check using a per-module hash table. */
+    {
+        static uint32_t s_decl_core_gen = 0;
+        static uint32_t s_decl_last_count = UINT32_MAX;
+        static uint32_t s_decl_gen_tbl[65536];
+        static uint32_t s_decl_id_tbl[65536];
+        if (id == 0 || id <= s_decl_last_count) {
+            s_decl_core_gen++;
+            if (s_decl_core_gen == 0) {
+                memset(s_decl_gen_tbl, 0, sizeof(s_decl_gen_tbl));
+                s_decl_core_gen = 1;
+            }
+            for (unsigned pi = 0; pi < id; pi++) {
+                uint64_t ph = 1469598103934665603ULL;
+                for (const unsigned char *p = (const unsigned char *)g_cf.cores[pi].name; *p; p++) {
+                    ph ^= *p; ph *= 1099511628211ULL;
+                }
+                uint32_t sl = (uint32_t)ph & 65535u;
+                while (s_decl_gen_tbl[sl] == s_decl_core_gen) sl = (sl + 1u) & 65535u;
+                s_decl_gen_tbl[sl] = s_decl_core_gen;
+                s_decl_id_tbl[sl] = pi;
+            }
+        }
+        s_decl_last_count = id;
+        uint64_t ch = 1469598103934665603ULL;
+        for (const unsigned char *p = (const unsigned char *)c->name; *p; p++) {
+            ch ^= *p; ch *= 1099511628211ULL;
+        }
+        uint32_t sl = (uint32_t)ch & 65535u;
+        while (s_decl_gen_tbl[sl] == s_decl_core_gen) {
+            if (!strcmp(c->name, g_cf.cores[s_decl_id_tbl[sl]].name))
+                cf_micro_diag_error_at(fn->span.line, fn->span.col, "duplicate function '%s'", c->name);
+            sl = (sl + 1u) & 65535u;
+        }
+        s_decl_gen_tbl[sl] = s_decl_core_gen;
+        s_decl_id_tbl[sl] = id;
+    }
     cf_core_origin(c, path, fn->span.line, "%s", c->name);
     bool is_main = !l->mod->test_mode && !strcmp(c->name, "main");
     if (is_main) g_cf.main_core_id = id;

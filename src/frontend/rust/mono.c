@@ -20034,86 +20034,41 @@ void rs_mono_module(RsModule *mod) {
 
 
 
-    bool changed = true;
-
-
-
-    while (changed) {
-
-
-
-        changed = false;
-
-
-
-        for (size_t i = 0; i < old_fn_count; i++) {
-
-
-
-            if (keep[i] || mod->fns[i].type_param_count != 0) continue;
-
-
-
-            bool referenced = false;
-
-
-
-            for (size_t j = 0; j < old_fn_count; j++) {
-
-
-
-                if (j == i || !keep[j]) continue;
-
-
-
-                if (block_uses_var(&mod->fns[j].body,
-
-
-
-                                   mod->fns[i].name, mod->fns[i].name_len)) {
-
-
-
-                    referenced = true;
-
-
-
-                    break;
-
-
-
-                }
-
-
-
-            }
-
-
-
-            if (referenced) {
-
-
-
-                keep[i] = true;
-
-
-
-                mod->fns[i].from_generic_template = false;
-
-
-
-                changed = true;
-
-
-
-            }
-
-
-
+    bool has_unkept_concrete = false;
+    for (size_t i = 0; i < old_fn_count; i++) {
+        if (!keep[i] && mod->fns[i].type_param_count == 0 &&
+            (!rs_module_has_lower_crate() ||
+             rs_module_crate_active(mod->fns[i].module_id))) {
+            has_unkept_concrete = true;
+            break;
         }
-
-
-
+    }
+    bool changed = has_unkept_concrete;
+    while (changed) {
+        changed = false;
+        for (size_t i = 0; i < old_fn_count; i++) {
+            if (keep[i] || mod->fns[i].type_param_count != 0) continue;
+            if (rs_module_has_lower_crate() &&
+                !rs_module_crate_active(mod->fns[i].module_id))
+                continue;
+            bool referenced = false;
+            for (size_t j = 0; j < old_fn_count; j++) {
+                if (j == i || !keep[j]) continue;
+                if (rs_module_has_lower_crate() &&
+                    !rs_module_crate_active(mod->fns[j].module_id))
+                    continue;
+                if (block_uses_var(&mod->fns[j].body,
+                                   mod->fns[i].name, mod->fns[i].name_len)) {
+                    referenced = true;
+                    break;
+                }
+            }
+            if (referenced) {
+                keep[i] = true;
+                mod->fns[i].from_generic_template = false;
+                changed = true;
+            }
+        }
     }
 
 
@@ -20203,49 +20158,22 @@ void rs_mono_module(RsModule *mod) {
 
 
             if (unresolved) {
-
-
-
+                if (rs_module_has_lower_crate() &&
+                    !rs_module_crate_active(fn->module_id))
+                    continue;
                 bool referenced = false;
-
-
-
                 for (size_t j = 0; j < mod->fn_count; j++) {
-
-
-
                     if (j == i) continue;
-
-
-
+                    if (rs_module_has_lower_crate() &&
+                        !rs_module_crate_active(mod->fns[j].module_id))
+                        continue;
                     if (block_uses_var(&mod->fns[j].body, fn->name,
-
-
-
                                        fn->name_len)) {
-
-
-
                         referenced = true;
-
-
-
                         break;
-
-
-
                     }
-
-
-
                 }
-
-
-
                 if (!referenced) continue;
-
-
-
             }
 
 
