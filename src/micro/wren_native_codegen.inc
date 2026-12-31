@@ -1232,10 +1232,14 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define WRN_SEQ_STR_CODEPOINTS 8\n"
         "#define WRN_MAX_ROOTS 65536\n\n"
         "");
+    /* Meta embeds the parser and VM in the same translation unit. Keep
+     * runtime helpers out of line so their callers fit the IR node pool. */
+    if (g->feat_vm) mb_puts(o, "#define inline __attribute__((noinline))\n");
     mb_puts(o, wrn_rt_core_src);
     mb_puts(o, wrn_rt_std_src);
     if (g->feat_vm) mb_puts(o, wrn_vm_runtime_src);
     if (g->feat_vm || g->feat_deopt) mb_puts(o, wrn_bc_runtime_src);
+    if (g->feat_vm) mb_puts(o, "\n#undef inline\n");
 }
 
 static const char *wrn_binop_fn(WBinOp op) {
