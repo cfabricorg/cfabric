@@ -1348,6 +1348,54 @@ static void emit_one_core_rv64(IPCore *core) {
         case OP_SDIV: case OP_SMOD: case OP_UDIV: case OP_UMOD:
         case OP_AND: case OP_OR: case OP_XOR:
         case OP_SHL: case OP_ASR: case OP_LSR: {
+            if (op == OP_OR && (g_cf.cli_flags & CLI_ZBB) &&
+                n->in0 != WIRE_NONE && n->in1 != WIRE_NONE) {
+                const Node *na = &g_cf.nodes[n->in0];
+                const Node *nb = &g_cf.nodes[n->in1];
+                while (na->op == OP_UXTW && na->in0 != WIRE_NONE) na = &g_cf.nodes[na->in0];
+                while (nb->op == OP_UXTW && nb->in0 != WIRE_NONE) nb = &g_cf.nodes[nb->in0];
+                const Node *shl_n = NULL, *lsr_n = NULL;
+                bool a_shl = (na->op == OP_SHL || na->op == OP_SHL_IMM);
+                bool b_shl = (nb->op == OP_SHL || nb->op == OP_SHL_IMM);
+                bool a_lsr = (na->op == OP_LSR || na->op == OP_LSR_IMM);
+                bool b_lsr = (nb->op == OP_LSR || nb->op == OP_LSR_IMM);
+                if (a_shl && b_lsr) { shl_n = na; lsr_n = nb; }
+                else if (b_shl && a_lsr) { shl_n = nb; lsr_n = na; }
+                if (shl_n && lsr_n && shl_n->in0 != WIRE_NONE && lsr_n->in0 != WIRE_NONE) {
+                    int s_src = shl_n->in0, l_src = lsr_n->in0;
+                    while (g_cf.nodes[s_src].op == OP_UXTW && g_cf.nodes[s_src].in0 != WIRE_NONE)
+                        s_src = g_cf.nodes[s_src].in0;
+                    while (g_cf.nodes[l_src].op == OP_UXTW && g_cf.nodes[l_src].in0 != WIRE_NONE)
+                        l_src = g_cf.nodes[l_src].in0;
+                    if (s_src == l_src) {
+                        int64_t shl_amt = -1, lsr_amt = -1;
+                        if (shl_n->op == OP_SHL_IMM) shl_amt = (int64_t)(shl_n->aux & 63u);
+                        else if (shl_n->in1 != WIRE_NONE && g_cf.nodes[shl_n->in1].op == OP_CONST)
+                            shl_amt = g_cf.nodes[shl_n->in1].imm;
+                        if (lsr_n->op == OP_LSR_IMM) lsr_amt = (int64_t)(lsr_n->aux & 63u);
+                        else if (lsr_n->in1 != WIRE_NONE && g_cf.nodes[lsr_n->in1].op == OP_CONST)
+                            lsr_amt = g_cf.nodes[lsr_n->in1].imm;
+                        if (shl_amt >= 1 && shl_amt <= 31 && lsr_amt >= 1 && lsr_amt <= 31 &&
+                            (shl_amt + lsr_amt) == 32) {
+                            uint32_t rs = load_int_op((uint16_t)s_src, RV_T0);
+                            uint32_t rd = dst_int_reg(n, RV_T0);
+                            /* roriw rd, rs, lsr_amt (Zbb) */
+                            emit32(enc_i(0x600 | (int32_t)lsr_amt, rs, 5, rd, 0x1B));
+                            store_int_dst(n, rd);
+                            break;
+                        }
+                        if (shl_amt >= 1 && shl_amt <= 63 && lsr_amt >= 1 && lsr_amt <= 63 &&
+                            (shl_amt + lsr_amt) == 64 && shl_n->in0 == lsr_n->in0) {
+                            uint32_t rs = load_int_op(shl_n->in0, RV_T0);
+                            uint32_t rd = dst_int_reg(n, RV_T0);
+                            /* rori rd, rs, lsr_amt (Zbb) */
+                            emit32(enc_i(0x600 | (int32_t)lsr_amt, rs, 5, rd, 0x13));
+                            store_int_dst(n, rd);
+                            break;
+                        }
+                    }
+                }
+            }
             uint32_t r1 = load_int_op(n->in0, RV_T0);
             uint32_t r2 = load_int_op(n->in1, RV_T1);
             uint32_t rd = dst_int_reg(n, RV_T0);

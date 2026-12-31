@@ -2496,6 +2496,46 @@ static void emit_one_core_arm64(IPCore *core) {
                     s_arm_skip_emit[kn->in0] = 1;
             }
         }
+        if (kn->op == OP_AND && !(kn->flags & FLAG_FLOAT) &&
+            kn->in0 != WIRE_NONE && kn->in1 != WIRE_NONE) {
+            for (int side = 0; side < 2; side++) {
+                uint16_t w = (side == 0) ? kn->in0 : kn->in1;
+                if (w < core->start_node || w >= k || s_core_wire_uses[w] != 1) continue;
+                uint16_t wu = WIRE_NONE;
+                if (g_cf.nodes[w].op == OP_UXTW && g_cf.nodes[w].in0 != WIRE_NONE &&
+                    g_cf.nodes[w].in0 >= core->start_node && g_cf.nodes[w].in0 < k &&
+                    s_core_wire_uses[g_cf.nodes[w].in0] == 1) {
+                    wu = w;
+                    w = g_cf.nodes[w].in0;
+                }
+                if (g_cf.nodes[w].op == OP_BITNOT && g_cf.nodes[w].in0 != WIRE_NONE) {
+                    uint16_t check = (wu != WIRE_NONE) ? wu : w;
+                    uint16_t src_w = g_cf.nodes[w].in0;
+                    uint8_t src_reg = g_cf.nodes[src_w].reg;
+                    bool safe = (arm64_next_live(core, check, s_arm_skip_emit, false) == k);
+                    if (!safe && src_reg != REG_SPILLED && !(g_cf.nodes[src_w].flags & FLAG_FLOAT)) {
+                        safe = true;
+                        for (uint32_t j = check + 1u; j < k; j++) {
+                            const Node *nj = &g_cf.nodes[j];
+                            if ((nj->flags & FLAG_DEAD) || s_arm_skip_emit[j] || nj->op == OP_NOP) continue;
+                            if ((nj->op != OP_COPY && nj->op != OP_FFLOP_RD &&
+                                 nj->op != OP_ADD && nj->op != OP_SUB && nj->op != OP_MUL &&
+                                 nj->op != OP_AND && nj->op != OP_OR && nj->op != OP_XOR &&
+                                 nj->op != OP_UXTW && nj->op != OP_SXTW) ||
+                                nj->reg == src_reg) {
+                                safe = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (safe) {
+                        s_arm_skip_emit[w] = 1;
+                        if (wu != WIRE_NONE) s_arm_skip_emit[wu] = 1;
+                        break;
+                    }
+                }
+            }
+        }
         if (kn->op == OP_OR && !(kn->flags & FLAG_FLOAT) &&
             kn->in0 != WIRE_NONE && kn->in1 != WIRE_NONE) {
             uint16_t wa = kn->in0, wb = kn->in1;
@@ -2984,6 +3024,29 @@ static void emit_one_core_arm64(IPCore *core) {
                     }
                 }
             }
+            if (op == OP_AND && n->in0 != WIRE_NONE && n->in1 != WIRE_NONE) {
+                for (int side = 0; side < 2; side++) {
+                    uint16_t wnot = (side == 0) ? n->in0 : n->in1;
+                    uint16_t wother = (side == 0) ? n->in1 : n->in0;
+                    if (!s_arm_skip_emit[wnot]) continue;
+                    bool is32 = false;
+                    uint16_t wb = wnot;
+                    if (g_cf.nodes[wb].op == OP_UXTW && g_cf.nodes[wb].in0 != WIRE_NONE &&
+                        s_arm_skip_emit[g_cf.nodes[wb].in0]) {
+                        is32 = true;
+                        wb = g_cf.nodes[wb].in0;
+                    }
+                    if (g_cf.nodes[wb].op == OP_BITNOT && g_cf.nodes[wb].in0 != WIRE_NONE) {
+                        uint32_t rm = load_int_op(g_cf.nodes[wb].in0, 16);
+                        uint32_t rn = load_int_op(wother, 8);
+                        uint32_t rd = dst_int_reg(n, 8);
+                        uint32_t opc = is32 ? 0x0A200000u : 0x8A200000u; /* bic wd/xd, wn/xn, wm/xm */
+                        emit32(opc | (rm << 16) | (rn << 5) | rd);
+                        store_int_dst(n, rd);
+                        goto alu_bin_done;
+                    }
+                }
+            }
             uint32_t rn = load_int_op(n->in0, 8);
             uint32_t rm = load_int_op(n->in1, 16);
             uint32_t rd = dst_int_reg(n, 8);
@@ -3003,6 +3066,7 @@ static void emit_one_core_arm64(IPCore *core) {
             }
             emit32(opc | (rm << 16) | (rn << 5) | rd);
             store_int_dst(n, rd);
+        alu_bin_done:
             break;
         }
 

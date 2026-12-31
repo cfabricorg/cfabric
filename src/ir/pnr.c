@@ -2332,6 +2332,39 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 }
             }
         }
+        /* 4d2: Non-cross-call int wire fallback to idle callee-saved GPRs before
+         * evicting/spilling (mirrors Pass 4c so leaf loops like SHA-256 keep
+         * live temporaries in x19..x28 / s1..s11 instead of spilling). */
+        if (!got && !is_fp && !cf_wire_is_vec(core, n) &&
+            (target_arch == ARCH_ARM64 || target_arch == ARCH_RV64)) {
+            const uint8_t *pool = (target_arch == ARCH_ARM64) ? ARM_INT_PIN : RV64_INT_PIN;
+            int pool_cnt = (target_arch == ARCH_ARM64) ? 10 : 11;
+            int cur_limit = (i >= main_end) ? (int)core->num_int_flops : pool_cnt;
+            if (cur_limit > pool_cnt) cur_limit = pool_cnt;
+            for (int k = 0; k < cur_limit; k++) {
+                uint8_t cand = pool[k];
+                if (cal_int_free_at[k] > (int32_t)i || live_until[cand] > i) continue;
+                if (!pnr_reg_free_for_slot(core, cand, i, end_use, slot_first, slot_last, slot_used))
+                    continue;
+                if (i >= main_end) {
+                    uint32_t orig = s_cold_origin[i];
+                    bool clash = false;
+                    for (uint32_t m = start; m < orig; m++) {
+                        const Node *mn = &g_cf.nodes[m];
+                        if (!(mn->flags & FLAG_DEAD) && mn->reg == cand && s_last_use[m] > orig) {
+                            clash = true; break;
+                        }
+                    }
+                    if (clash) continue;
+                }
+                cal_int_free_at[k] = (int32_t)end_use;
+                n->reg = cand;
+                core->used_callee_mask |= (1u << cand);
+                if (k + 1 > (int)core->num_int_flops) core->num_int_flops = (uint16_t)(k + 1);
+                got = true;
+                break;
+            }
+        }
         /* 4e: Belady farthest-use eviction in hot loops when all combinational regs are full */
         if (!got && !fp_pair_wire && i < main_end && g_cf_node_heat[i] >= 10u && !cf_wire_is_vec(core, n)) {
             bool fp_arrays = is_fp && !fp_shared_file;

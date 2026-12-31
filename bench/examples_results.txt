@@ -1,6 +1,7 @@
 Native + RV64 example matrix
-  process-startup overhead subtracted: ARM64 -O0 2.74 ms, ARM64 -O3 2.71 ms, x86-64 -O3 0.00 ms, FTLC 2.79 ms
+  process-startup overhead subtracted: ARM64 -O0 2.47 ms, ARM64 -O3 2.47 ms, x86-64 -O3 0.00 ms, FTLC 2.56 ms
 
+  bitcoin_sim
   raytracer
   sort_merge
   sort_quick
@@ -9,30 +10,42 @@ Native + RV64 example matrix
 
 ## ARM64 native (Apple M1): wall-to-wall compile + execution time
 
-| Example | CFabric compile (`-c`, wall) | CFabric exec | Clang -O0 compile (`-c`, wall) | Clang -O0 exec* | Clang -O3 compile (`-c`, wall) | Clang -O3 exec* | FTLC `-O2` compile (`-c`, wall) | FTLC exec* | CFabric exec vs -O3 | CFabric exec vs FTLC |
+| Example | CFabric compile (`-c`, wall) | CFabric exec | Clang -O0 compile (`-c`, wall) | Clang -O0 exec* | Clang -O3 compile (`-c`, wall) | Clang -O3 exec* | FTLC `-O2 -j 1` compile (`-o`, wall) | FTLC exec* | CFabric exec vs -O3 | CFabric exec vs FTLC |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| raytracer | **7.22 ms** | **2.432 ms** | 60 ms | 8.557 ms | 69 ms | 2.656 ms | 7.84 ms | 2.650 ms | 0.92x | 0.92x |
-| sort_merge | **7.01 ms** | **4.303 ms** | 57 ms | 12.837 ms | 89 ms | 5.079 ms | 7.94 ms | 6.771 ms | 0.85x | 0.64x |
-| sort_quick | **5.89 ms** | **7.785 ms** | 50 ms | 15.085 ms | 65 ms | 8.763 ms | 7.82 ms | 8.805 ms | 0.89x | 0.88x |
-| sudoku | **8.15 ms** | **2.006 ms** | 53 ms | 6.505 ms | 105 ms | 3.494 ms | 11.36 ms | 3.265 ms | 0.57x | 0.61x |
-| sudoku_dlx | **10.59 ms** | **4.321 ms** | 48 ms | 12.314 ms | 241 ms | 4.492 ms | 7.72 ms | 4.695 ms | 0.96x | 0.92x |
+| bitcoin_sim | **9.32 ms** | **9.675 ms** | 35 ms | 33.205 ms | 160 ms | 8.349 ms | 16.93 ms | 7.598 ms | 1.16x | 1.27x |
+| raytracer | **6.33 ms** | **2.571 ms** | 34 ms | 7.539 ms | 45 ms | 2.603 ms | 12.90 ms | 2.600 ms | 0.99x | 0.99x |
+| sort_merge | **6.30 ms** | **4.193 ms** | 31 ms | 11.696 ms | 61 ms | 4.448 ms | 12.98 ms | 6.139 ms | 0.94x | 0.68x |
+| sort_quick | **5.94 ms** | **7.664 ms** | 30 ms | 14.417 ms | 45 ms | 8.391 ms | 12.36 ms | 8.538 ms | 0.91x | 0.90x |
+| sudoku | **8.38 ms** | **1.889 ms** | 29 ms | 5.429 ms | 68 ms | 2.593 ms | 10.63 ms | 2.444 ms | 0.73x | 0.77x |
+| sudoku_dlx | **13.01 ms** | **4.266 ms** | 34 ms | 11.365 ms | 205 ms | 4.034 ms | 15.43 ms | 4.385 ms | 1.06x | 0.97x |
 
-FTLC (native ARM64 only; no x64-macOS/RV64 target): stdout matched Clang -O3 on 5/5 examples.
+FTLC (native ARM64 only; no x64-macOS/RV64 target): stdout matched Clang -O3 on 6/6 examples.
+
+### Bitcoin Sim throughput (derived from native ARM64 exec time)
+
+| Engine | exec (ms) | tokens minted/s | tokens moved/s | tx/s | hashes/s |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| CFabric | 9.675 ms | 120,103 | 279,690 | 48,475 | 228,424 |
+| Clang -O0 | 33.205 ms | 34,995 | 81,494 | 14,124 | 66,556 |
+| Clang -O3 | 8.349 ms | 139,186 | 324,128 | 56,177 | 264,717 |
+| FTLC -O2 | 7.598 ms | 152,932 | 356,140 | 61,726 | 290,861 |
 
 ## RV64 bare metal (QEMU virt): compile time & instructions retired
 
 | Example | CFabric compile | GCC -O2 compile | GCC -O3 compile | Clang -O2 compile | Clang -O3 compile | CFabric instr | GCC -O2 instr | GCC -O3 instr | Clang -O2 instr | Clang -O3 instr | CFabric vs best |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| raytracer | 6.7 ms | 129.2 ms | 168.0 ms | 350.7 ms | 334.9 ms | 40,622,300 | 29,774,000 | **25,009,700** | 28,418,200 | 28,418,200 | 1.624 |
-| sort_merge | 6.7 ms | 145.4 ms | 206.9 ms | 332.8 ms | 345.2 ms | 41,312,200 | 34,084,600 | **33,231,400** | 37,358,800 | 34,794,000 | 1.243 |
-| sort_quick | 6.5 ms | 118.9 ms | 134.1 ms | 334.3 ms | 345.6 ms | 51,122,800 | **42,265,200** | 42,350,000 | 42,673,800 | 42,685,400 | 1.210 |
-| sudoku | 8.8 ms | 145.7 ms | 271.0 ms | 350.5 ms | 347.5 ms | 26,847,800 | 16,824,000 | **16,129,100** | 18,939,600 | 18,185,200 | 1.665 |
-| sudoku_dlx | 9.9 ms | 335.5 ms | 982.1 ms | 466.1 ms | 511.2 ms | 53,362,900 | 46,863,500 | **37,116,300** | 70,662,200 | 66,803,600 | 1.438 |
+| bitcoin_sim | 9.1 ms | 178.7 ms | 292.9 ms | 254.6 ms | 288.1 ms | 340,493,800 | 150,081,200 | **131,511,600** | 147,373,200 | 142,033,000 | 2.589 |
+| raytracer | 6.4 ms | 106.4 ms | 141.6 ms | 219.0 ms | 223.0 ms | 40,573,900 | 29,774,000 | **25,009,700** | 28,418,200 | 28,418,200 | 1.622 |
+| sort_merge | 6.4 ms | 109.4 ms | 164.4 ms | 224.1 ms | 229.4 ms | 41,720,700 | 34,084,600 | **33,231,400** | 37,358,800 | 34,794,000 | 1.255 |
+| sort_quick | 6.4 ms | 93.9 ms | 110.5 ms | 230.2 ms | 220.9 ms | 51,773,300 | **42,265,200** | 42,350,000 | 42,673,800 | 42,685,400 | 1.225 |
+| sudoku | 8.7 ms | 111.0 ms | 223.7 ms | 233.1 ms | 245.2 ms | 26,790,000 | 16,824,000 | **16,129,100** | 18,939,600 | 18,185,200 | 1.661 |
+| sudoku_dlx | 12.2 ms | 232.3 ms | 575.3 ms | 275.3 ms | 306.1 ms | 56,218,100 | 46,863,500 | **37,116,300** | 70,662,200 | 66,803,600 | 1.515 |
 
 ### Output verification (RV64 vs native stdout, FNV-1a 64)
 
 | Example | native chars | native hash | RV64 hash | match |
 | :--- | :---: | :---: | :---: | :---: |
+| bitcoin_sim | 118 | 0x1726f61f9e9930ae | 0x1726f61f9e9930ae | yes |
 | raytracer | 36 | 0x0d3b7b2775c0e2c3 | 0x0d3b7b2775c0e2c3 | yes |
 | sort_merge | 154 | 0xad87b1b4dbd41ae8 | 0xad87b1b4dbd41ae8 | yes |
 | sort_quick | 224 | 0x830147d95db09489 | 0x830147d95db09489 | yes |

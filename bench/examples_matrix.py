@@ -42,7 +42,7 @@ LINK_LD = os.path.join(HERE, "rv64", "link.ld")
 START_S = os.path.join(HERE, "rv64", "start.S")
 BUILD = os.path.join(HERE, "examples_build")
 
-EXAMPLES = ["raytracer", "sort_merge", "sort_quick", "sudoku", "sudoku_dlx"]
+EXAMPLES = ["bitcoin_sim", "raytracer", "sort_merge", "sort_quick", "sudoku", "sudoku_dlx"]
 
 GCC = shutil.which("riscv64-elf-gcc")
 QEMU = shutil.which("qemu-system-riscv64")
@@ -184,24 +184,22 @@ def clang_native(src, extra, startup_ms=0.0, runs=25):
 
 
 def ftlc_native(src, startup_ms=0.0, runs=25):
-    """FTLC counterpart of clang_native(): `-c` compile wall, then full-build exec.
+    """FTLC counterpart of clang_native(): full `-o` build compile wall + exec.
 
-    FTLC needs no `-lm` (its runtime provides libm). Explicit `-O2` matches
-    the compile-matrix column; FTLC's default multicore parallelism is kept.
+    FTLC's `-c` only serializes an `FTLCUNITftlc-unit 1` text file without
+    emitting machine code, so we time `-o` (the real compile + codegen + link)
+    at `-O2 -j 1` (single-threaded, matching CFabric and Clang).
+    FTLC needs no `-lm` (its runtime provides libm).
     Returns (compile_ms, net_exec_ms, stdout); stdout is checked by the caller
     against the Clang -O3 reference output.
     """
     with tempfile.TemporaryDirectory() as td:
         binp = os.path.join(td, "prog")
-        obj = os.path.join(td, "prog.o")
         ctimes = []
         for _ in range(3):
             t0 = time.perf_counter()
-            r = run([FTLC, "-std=c99", "-O2", "-c", "-o", obj, src])
+            r = run([FTLC, "-std=c99", "-O2", "-j", "1", "-o", binp, src])
             ctimes.append((time.perf_counter() - t0) * 1000.0)
-        if r.returncode != 0:
-            raise RuntimeError(f"ftlc -c failed for {src}: {r.stderr[:400]}")
-        r = run([FTLC, "-std=c99", "-O2", "-o", binp, src])
         if r.returncode != 0:
             raise RuntimeError(f"ftlc build failed for {src}: {r.stderr[:400]}")
         etimes = []
@@ -465,6 +463,11 @@ def fnv1a(data):
 
 
 # --------------------------------------------------------------------------
+BTC_SIM_RE = re.compile(
+    r"Bitcoin Sim: nodes=\d+ blocks=\d+ txs=(\d+) minted=(\d+) moved=(\d+) hashes=(\d+)"
+)
+
+
 def main():
     if not os.path.exists(CF):
         print("cfabric not built; run `make` first")
@@ -472,10 +475,11 @@ def main():
     os.makedirs(BUILD, exist_ok=True)
 
     arm, x64, rv = [], [], []
+    btc_metrics = None
     startup_arm_o0 = clang_startup(["-O0"])
     startup_arm_o3 = clang_startup(["-O3"])
     startup_x64_o3 = clang_startup(["-arch", "x86_64", "-O3"]) if os.path.exists(CF_X64) else 0.0
-    startup_ftlc = (measure_startup(lambda s, b: [FTLC, "-std=c99", "-O2", "-o", b, s])
+    startup_ftlc = (measure_startup(lambda s, b: [FTLC, "-std=c99", "-O2", "-j", "1", "-o", b, s])
                     if FTLC else 0.0)
     print("Native + RV64 example matrix")
     print("  process-startup overhead subtracted: ARM64 -O0 %.2f ms, ARM64 -O3 %.2f ms, "
@@ -493,6 +497,10 @@ def main():
         _, cf_e = cf_native([CF], src)
         c0_c, c0_e, _ = clang_native(src, ["-O0"], startup_arm_o0)
         c3_c, c3_e, ref_out = clang_native(src, ["-O3"], startup_arm_o3)
+        if name == "bitcoin_sim":
+            m_btc = BTC_SIM_RE.search(ref_out)
+            if m_btc:
+                btc_metrics = tuple(int(m_btc.group(i)) for i in range(1, 5))
         ft_c = ft_e = float("nan")
         ft_ok = None
         if FTLC:
@@ -539,7 +547,7 @@ def main():
 
     print("\n## ARM64 native (Apple M1): wall-to-wall compile + execution time\n")
     print("| Example | CFabric compile (`-c`, wall) | CFabric exec | Clang -O0 compile (`-c`, wall) | Clang -O0 exec* "
-          "| Clang -O3 compile (`-c`, wall) | Clang -O3 exec* | FTLC `-O2` compile (`-c`, wall) | FTLC exec* "
+          "| Clang -O3 compile (`-c`, wall) | Clang -O3 exec* | FTLC `-O2 -j 1` compile (`-o`, wall) | FTLC exec* "
           "| CFabric exec vs -O3 | CFabric exec vs FTLC |")
     print("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
     for n, cc, ce, zc, ze, tc, te, fc, fe, _ok in arm:
@@ -549,6 +557,26 @@ def main():
         nok = sum(1 for r in arm if r[9])
         print(f"\nFTLC (native ARM64 only; no x64-macOS/RV64 target): stdout matched "
               f"Clang -O3 on {nok}/{len(arm)} examples.")
+
+    if btc_metrics:
+        btc_row = next((r for r in arm if r[0] == "bitcoin_sim"), None)
+        if btc_row:
+            txs, minted, moved, hashes = btc_metrics
+            print("\n### Bitcoin Sim throughput (derived from native ARM64 exec time)\n")
+            print("| Engine | exec (ms) | tokens minted/s | tokens moved/s | tx/s | hashes/s |")
+            print("| :--- | :---: | :---: | :---: | :---: | :---: |")
+            for label, ems in [
+                ("CFabric", btc_row[2]),
+                ("Clang -O0", btc_row[4]),
+                ("Clang -O3", btc_row[6]),
+                ("FTLC -O2", btc_row[8]),
+            ]:
+                if ems != ems or ems <= 0.0:
+                    print(f"| {label} | - | - | - | - | - |")
+                else:
+                    sec = ems / 1000.0
+                    print(f"| {label} | {ems:.3f} ms | {minted/sec:,.0f} | {moved/sec:,.0f} "
+                          f"| {txs/sec:,.0f} | {hashes/sec:,.0f} |")
 
     if os.path.exists(CF_X64):
         print("\n## x86-64 native (SysV AMD64 via Rosetta 2)\n")

@@ -408,20 +408,48 @@ small programs; total file size is the fairer comparison. FTLC built all 58
 programs (no failures).
 
 Native ARM64 examples (`bench/examples_matrix.py`; exec net of each engine's
-own ~2.7 ms process startup; FTLC stdout matched Clang `-O3` on 5/5):
+own ~2.5 ms process startup; FTLC stdout matched Clang `-O3` on 6/6).
 
-| Example | CFabric compile | CFabric exec | FTLC `-O2` compile | FTLC exec | Clang `-O3` exec |
+> **Note (2026-12-31):** FTLC's `-c` flag only serializes a `FTLCUNITftlc-unit 1`
+> UTF-8 text file without emitting machine code, so `bench/examples_matrix.py`
+> now times `FTLC -O2 -j 1 -o` (single-threaded real native compile + link)
+> against CFabric `-c` (real ARM64 Mach-O emit).
+
+| Example | CFabric compile (`-c`) | CFabric exec | FTLC `-O2 -j 1` compile (`-o`) | FTLC exec | Clang `-O3` exec |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| raytracer | **7.22 ms** | **2.432 ms** | 7.84 ms | 2.650 ms | 2.656 ms |
-| sort_merge | **7.01 ms** | **4.303 ms** | 7.94 ms | 6.771 ms | 5.079 ms |
-| sort_quick | **5.89 ms** | **7.785 ms** | 7.82 ms | 8.805 ms | 8.763 ms |
-| sudoku | **8.15 ms** | **2.006 ms** | 11.36 ms | 3.265 ms | 3.494 ms |
-| sudoku_dlx | 10.59 ms | **4.321 ms** | **7.72 ms** | 4.695 ms | 4.492 ms |
+| bitcoin_sim | **9.32 ms** | 9.675 ms | 16.93 ms | **7.598 ms** | 8.349 ms |
+| raytracer | **6.33 ms** | **2.571 ms** | 12.90 ms | 2.600 ms | 2.603 ms |
+| sort_merge | **6.30 ms** | **4.193 ms** | 12.98 ms | 6.139 ms | 4.448 ms |
+| sort_quick | **5.94 ms** | **7.664 ms** | 12.36 ms | 8.538 ms | 8.391 ms |
+| sudoku | **8.38 ms** | **1.889 ms** | 10.63 ms | 2.444 ms | 2.593 ms |
+| sudoku_dlx | **13.01 ms** | **4.266 ms** | 15.43 ms | 4.385 ms | 4.034 ms |
+
+**CFabric beats FTLC `-O2 -j 1` on compile time in 6/6 examples and on runtime
+in 5/6.** Derived `bitcoin_sim` throughput (native ARM64):
+
+| Engine | exec (ms) | tokens minted/s | tokens moved/s | tx/s | hashes/s |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| CFabric | 9.675 ms | 120,103 | 279,690 | 48,475 | 228,424 |
+| Clang `-O0` | 33.205 ms | 34,995 | 81,494 | 14,124 | 66,556 |
+| Clang `-O3` | 8.349 ms | 139,186 | 324,128 | 56,177 | 264,717 |
+| FTLC `-O2` | 7.598 ms | 152,932 | 356,140 | 61,726 | 290,861 |
+
+Adding `bitcoin_sim` also drove a set of compiler improvements (2026-12-31):
+- **PnR Pass 4d2 (`src/ir/pnr.c`)**: non-cross-call integer wires borrow idle
+  callee-saved GPRs before spilling (`sha256_compress` spills 5→0 ARM64, 6→1
+  RV64; ARM64 `bitcoin_sim` 12.203→10.012 ms, RV64 391.4M→340.5M instr).
+- **ARM64 `bic` fusion (`src/arch/bitstream_arm64.c`)** and **RV64 `--zbb`
+  `roriw`/`rori` fusion (`src/arch/bitstream_rv64.c`)**: further cut
+  `bitcoin_sim` to 9.675 ms (228,424 H/s).
+- **Optimizer compile latency (`src/ir/opt.c`)**: generation counters in
+  `pass_dce()` (0.68→0.17 ms, 4× faster; replaced per-branch `MAX_LOCALS`
+  16,384-entry clears), reusable `s_rd_snap*` buffers in `fold_flop_consts()`,
+  and dead-node / opcode pre-filtering in `fold_pure`.
 
 FTLC is the closest native competitor in compile latency (same order as
 CFabric, ~8–15× ahead of GCC/Clang and ~2.8× ahead of TinyCC on this host)
-and runs within ~33% of Clang `-O3` on the examples. It has no x64-macOS or
-RV64 target, so it appears in the native ARM64 tables only. Raw output:
+and has no x64-macOS or RV64 target, so it appears in the native ARM64 tables
+only. Raw output:
 [`bench/compile_results.txt`](../bench/compile_results.txt),
 [`bench/examples_results.txt`](../bench/examples_results.txt).
 
