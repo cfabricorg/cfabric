@@ -2553,6 +2553,15 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     i = spec_close;
                     continue;
                 }
+                /* The direct radix formatter writes only digits. Rust
+                 * includes the prefix even for zero and uses 0x for X. */
+                if (sp_alt && (spec_kind == 'x' || spec_kind == 'X' ||
+                               spec_kind == 'o' || spec_kind == 'b')) {
+                    const char *prefix = spec_kind == 'o' ? "0o" :
+                                         spec_kind == 'b' ? "0b" : "0x";
+                    fmt_append_range_grow(l, &buf, capw9, &pos,
+                                          literal(prefix, 2), num(2));
+                }
                 bool handled_debug = false;
                 if (spec_kind == '?' || spec_kind == 0) {
                     /* Plain {} goes through Display when the arg type

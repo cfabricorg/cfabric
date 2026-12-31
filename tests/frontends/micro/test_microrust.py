@@ -3365,13 +3365,15 @@ def test_const_impl():
     """)
     error = run_rs("type A = B; type B = A; fn main() {}", expect_fail=True)
     assert "cyclic type alias" in error, error
-    err = run_rs("""
+    run_rs("""
         #[macro_export]
         #[rustc_builtin_macro]
         macro_rules! format_args { ($($arg:tt)*) => {} }
-        fn main() { let args = crate::format_args!("{:#x}", 42); }
-    """, expect_fail=True)
-    assert "core::fmt::Arguments" in err, err
+        fn main() {
+            let args = crate::format_args!("{:#x}", 42);
+            println!("{} {}", args, format_args!("{:#X} {:#o} {:#b}", 42, 8, 0));
+        }
+    """, expect_out="0x2a 0x2A 0o10 0b0")
     run_rs("""
         struct Enumeration<T = u64> { value: T }
         fn read(x: Enumeration) -> u64 { x.value }
