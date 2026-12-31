@@ -21832,6 +21832,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
 
 static void lower_stmt(CppStmt *s) {
     if (!s) return;
+    if (CF_DEBUG && s->line > 0) CF_DEBUG->current.line = s->line;
     switch (s->kind) {
     case CS_EMPTY:
         return;

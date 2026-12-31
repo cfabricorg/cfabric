@@ -154,7 +154,7 @@ def main():
                    "#include <sys/time.h>", "#include <sys/mman.h>", "#include <sys/file.h>",
                    "#include <sys/utsname.h>", "#include <sys/resource.h>", "#include <sys/socket.h>",
                    "#include <arpa/inet.h>", "#include <sys/ioctl.h>", "#include <netdb.h>",
-                   "#include <net/if.h>", "#include <poll.h>", "#include <sys/uio.h>", "#include <sys/shm.h>",
+                   "#include <net/if.h>", "#include <ifaddrs.h>", "#include <poll.h>", "#include <sys/uio.h>", "#include <sys/shm.h>",
                    "#include <sys/xattr.h>",
                    "#include <dlfcn.h>", "#include <pthread.h>",
                    "#include <sys/wait.h>", "#include <setjmp.h>", "#include <signal.h>",

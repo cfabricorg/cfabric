@@ -435,9 +435,9 @@ static uint32_t load_int_op(uint16_t w, uint32_t scratch) {
         mov_rm((uint8_t)r, X_EBP, -1, 0, extra_disp(s_cur_slots[m->imm].spill_idx));
         return r;
     }
-    /* A constant that PnR homed in a GPR is already materialized there by
-     * its OP_CONST node: use that register instead of re-emitting mov $imm. */
-    if (is_gpr(m->reg) && !(m->flags & FLAG_FLOAT)) return m->reg;
+    /* Folded constants emit no OP_CONST instruction, even when PnR assigned
+     * a register. Materialize them for uses that still need a register. */
+    if (is_gpr(m->reg) && !(m->flags & FLAG_FLOAT) && !s_const_fold[w]) return m->reg;
     if (m->op == OP_CONST && !(m->flags & FLAG_FLOAT)) {
         uint32_t r = scratch_slot(scratch);
         mov_ri((uint8_t)r, (uint32_t)g_cf.consts[m->imm]);
@@ -474,7 +474,7 @@ static uint32_t load_int_ex(uint16_t w, uint32_t a, uint32_t b, uint32_t c) {
         mov_rm((uint8_t)r, X_EBP, -1, 0, extra_disp(s_cur_slots[m->imm].spill_idx));
         return r;
     }
-    if (is_gpr(m->reg) && !(m->flags & FLAG_FLOAT)) return m->reg;
+    if (is_gpr(m->reg) && !(m->flags & FLAG_FLOAT) && !s_const_fold[w]) return m->reg;
     if (m->op == OP_CONST && !(m->flags & FLAG_FLOAT)) {
         uint32_t r = pick_scratch(a, b, c);
         mov_ri((uint8_t)r, (uint32_t)g_cf.consts[m->imm]);
@@ -870,7 +870,7 @@ static bool fold_const_index(uint16_t index_w, uint8_t scale, int32_t *disp) {
     if (index_w == WIRE_NONE) return false;
     int32_t ci;
     if (!x86_const32(index_w, &ci)) return false;
-    *disp = (int32_t)((uint32_t)*disp + (uint32_t)ci * scale);
+    *disp = (int32_t)((uint32_t)*disp + ((uint32_t)ci << scale));
     return true;
 }
 

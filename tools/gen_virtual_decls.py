@@ -24,9 +24,11 @@ PUNCT = {
 }
 TOKENS = re.compile(rf'{IDENT}|[0-9][A-Za-z0-9_.]*|\.\.\.|[()\[\]{{}}*,;=-]|\s+|.', re.S)
 KEYWORDS = dict(re.findall(
-    r'memcmp\(s, "(\w+)", \d+\) == 0\) return (TOK_KW_\w+);',
+    r'CF_STR_INIT\("(\w+)"\),\s*(TOK_KW_\w+),',
     (ROOT / "src/frontend/c/c_lexer.c").read_text(),
 ))
+if KEYWORDS.get("typedef") != "TOK_KW_TYPEDEF":
+    raise ValueError("could not read the C lexer keyword table")
 SPECIAL_IDENTIFIERS = {"__FILE__", "__LINE__", "__cf_float_infinity", "__cf_float_nan"}
 BASE_TYPES = {
     "void": "TY_VOID", "char": "TY_I8", "signed char": "TY_I8", "unsigned char": "TY_U8",

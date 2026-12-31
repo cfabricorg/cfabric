@@ -871,7 +871,10 @@ static void synth_block_in_scope(ExprVal *value, bool same_scope) {
     flush_dirty_flops();
     if (s_cur_core) {
         s_cur_core->local_mem_cursor = saved_mem;
-        cf_local_object_restore(s_cur_core, saved_objs);
+        /* Only nested blocks and inlined bodies can reuse these slots.
+         * Keep the function's object extents available to SROA. */
+        if (!same_scope || s_inline_depth)
+            cf_local_object_restore(s_cur_core, saved_objs);
     }
     s_local_count = prev_locals;
     s_scope_current = prev_scope;

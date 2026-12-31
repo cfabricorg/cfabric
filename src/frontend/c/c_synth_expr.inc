@@ -4345,7 +4345,8 @@ static void param_const_index_insert(uint32_t idx) {
 static void record_param_consts(int32_t cid, const uint16_t *argwires,
                                 unsigned nargs, unsigned nparams) {
     if (cid < 0 || (uint32_t)cid >= g_cf.core_count) return;
-    if (!g_cf.cores[cid].is_static) return;
+    /* Lean definitions must remain valid for arbitrary theorem inputs. */
+    if (g_cf.lean_output || !g_cf.cores[cid].is_static) return;
     unsigned lim = nargs < nparams ? nargs : nparams;
     for (unsigned p = 0; p < lim; p++) {
         CfParamConst *e = param_const_find(cid, p);
