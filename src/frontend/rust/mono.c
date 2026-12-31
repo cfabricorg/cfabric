@@ -18920,7 +18920,7 @@ static bool vtp_parse_type(VTypeParser *v, RsTypeKind *out, int *out_sid,
     if (sid >= 0) {
         const RsStructDef *sd = &mod->structs[sid];
         if (has_generic) {
-            RsSpan sp = {v->line, v->col};
+            RsSpan sp = {.line = v->line, .col = v->col};
             int inst = rs_intern_generic_struct_n_arr(
                 mod, sid, gargs, gsids, gelems, gesids, glens, NULL,
                 gcount, sp);
@@ -18935,7 +18935,7 @@ static bool vtp_parse_type(VTypeParser *v, RsTypeKind *out, int *out_sid,
     if (eid >= 0) {
         const RsEnumDef *ed = &mod->enums[eid];
         if (has_generic) {
-            RsSpan sp = {v->line, v->col};
+            RsSpan sp = {.line = v->line, .col = v->col};
             int inst = rs_intern_generic_enum_n(mod, eid, gargs, gsids,
                                                 gcount, sp);
             if (inst < 0) return false;
@@ -18977,9 +18977,8 @@ static bool virtual_resolve_probe(RsModule *mod, const char *spec) {
     const char *raw = spec;
     bool method_kind = false;
     bool explicit_method = false;
-    bool explicit_fn = false;
     if (!strncmp(raw, "method:", 7)) { method_kind = true; explicit_method = true; raw += 7; }
-    else if (!strncmp(raw, "fn:", 3)) { explicit_fn = true; raw += 3; }
+    else if (!strncmp(raw, "fn:", 3)) raw += 3;
     else if (!strncmp(raw, "type:", 5)) { raw += 5; }
     char buf[768];
     size_t blen = strlen(raw);
@@ -19074,7 +19073,7 @@ static bool virtual_resolve_probe(RsModule *mod, const char *spec) {
     if (type_buf[0]) method_kind = true;
 
     const char *qualifier = NULL;
-    RsSpan sp = {1, 1};
+    RsSpan sp = {.line = 1, .col = 1};
     if (method_kind) {
         if (!type_buf[0]) {
             cf_micro_diag_error_at(1, 1,

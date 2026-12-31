@@ -2792,7 +2792,7 @@ static bool type_has_drops(Lower *l, Type t, int depth) {
                                       depth + 1);
         }
         Type pt;
-        if (lower_box_pointee(l, t, &pt)) return false;
+        if (lower_box_pointee(l, t, &pt)) return type_has_drops(l, pt, depth + 1);
         const RsStructDef *sd = &l->mod->structs[t.id];
         for (size_t i = 0; i < sd->field_count; i++)
             if (type_has_drops(l, field_type(&sd->fields[i]), depth + 1))
@@ -2815,8 +2815,7 @@ static int lower_type_drop_fn(Lower *l, Type t) {
                                        sdv->template_arg_sids[0]), 0))
                 return 0;
         }
-        Type pt;
-        if (lower_box_pointee(l, t, &pt)) return -1;
+
     }
     /* Sentinel 0: struct drop glue is drop_value_at field traversal
      * (no single user fn); callers only gate on >= 0. Tuples are
@@ -2973,11 +2972,13 @@ static void drop_value_at_rec(Lower *l, Type t, Wire addr,
             }
             return;
         }
-        /* Box pointee drops are not expanded inline: recursive data
-         * types would unroll the whole type graph into the caller.
-         * Heap allocations in this lowering are process-lifetime. */
+        /* Keep the same recursion stack across Box indirections. */
         Type pt;
-        if (lower_box_pointee(l, t, &pt)) return;
+        if (lower_box_pointee(l, t, &pt)) {
+            Wire mem = load(scalar(RS_TY_PTR), addr, 0);
+            drop_value_at_rec(l, pt, mem, stack, depth);
+            return;
+        }
         {
             Layout lay9 = layout(l, t);
             for (size_t fi9 = 0; fi9 < sd9->field_count; fi9++)

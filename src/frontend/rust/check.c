@@ -3364,43 +3364,6 @@ static int intern_generic_enum1(RsModule *mod, int tpl_eid, RsTypeKind arg,
     return idx;
 }
 
-static int intern_generic_enum_variant_payload(RsModule *mod, int tpl_eid,
-                                               const RsEnumVariant *ev,
-                                               const RsExprList *args,
-                                               RsSpan span) {
-    if (tpl_eid < 0 || (size_t)tpl_eid >= mod->enum_count) return tpl_eid;
-    const RsEnumDef *tpl = &mod->enums[tpl_eid];
-    if (tpl->is_instance || tpl->type_param_count == 0 ||
-        tpl->type_param_count > 8)
-        return tpl_eid;
-    if (!ev || !ev->payload_type_param || ev->payload_type_param_len == 0 ||
-        !args || args->count == 0)
-        return tpl_eid;
-    RsTypeKind targs[8];
-    int tsids[8];
-    size_t tcargs[8] = {0};
-    bool assigned = false;
-    for (size_t k = 0; k < tpl->type_param_count; k++) {
-        targs[k] = RS_TY_UNKNOWN;
-        tsids[k] = -1;
-        if (tpl->type_params[k].is_const) targs[k] = RS_TY_USIZE;
-        if (!tpl->type_params[k].is_const &&
-            rs_slice_eq(tpl->type_params[k].name, tpl->type_params[k].len, ev->payload_type_param, ev->payload_type_param_len)) {
-            const RsExpr *a0 = args->items[0];
-            if (a0 && !rs_type_is_unresolved(a0->type) &&
-                a0->type != RS_TY_VOID && a0->type != RS_TY_UNKNOWN) {
-                targs[k] = a0->type;
-                tsids[k] = a0->struct_id;
-                assigned = true;
-            }
-        }
-    }
-    if (!assigned) return tpl_eid;
-    int inst = rs_intern_generic_enum_n(mod, tpl_eid, targs, tsids,
-                                        tpl->type_param_count, span);
-    return inst >= 0 ? inst : tpl_eid;
-}
-
 static void infer_tpl_type_arg(RsModule *mod, RsTypeKind pt, int psid,
                                RsTypeKind pet, int pesid,
                                RsTypeKind at, int asid,
@@ -15731,14 +15694,10 @@ static bool receiver_write_method_fits_args(const RsModule *mod, const RsFn *fn,
     return true;
 }
 
-static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
-    if (!e) return;
-    if (e->span.line > 0) rs_lookup_line = e->span.line;
-    switch (e->kind) {
-    default:
-        check_value_expr(ctx, e);
-        break;
-    case RS_EXPR_METHOD_CALL: {
+/* Handle built-ins before general method lookup. Keep this phase separate
+ * so both functions fit in one self-hosted IR window apiece. */
+static bool check_builtin_method(RsCheckCtx *ctx, RsExpr *e) {
+    do {
         {
             RsExpr *rb0 = e->u.method_call.receiver;
             if (rb0 && rb0->kind == RS_EXPR_VAR &&
@@ -18443,6 +18402,20 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
         }
+        return false;
+    } while (false);
+    return true;
+}
+
+static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
+    if (!e) return;
+    if (e->span.line > 0) rs_lookup_line = e->span.line;
+    switch (e->kind) {
+    default:
+        check_value_expr(ctx, e);
+        break;
+    case RS_EXPR_METHOD_CALL: {
+        if (check_builtin_method(ctx, e)) break;
         const char *tname = NULL;
         size_t tlen = 0;
         RsExpr *recv = e->u.method_call.receiver;

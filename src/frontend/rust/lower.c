@@ -4431,7 +4431,7 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
     for (size_t i = 0; i < mod->const_count; i++) {
         if (mod->consts[i].value) reach_expr(&r, mod->consts[i].value);
     }
-reach_worklist:
+reach_worklist: ;
     bool closures_done = false;
     for (;;) {
         while (r.queue_count > 0) {
@@ -4506,6 +4506,12 @@ static bool skip_closure_template(const RsModule *mod, size_t i) {
     const RsFn *fn = &mod->fns[i];
     if (!RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
         return false;
+    if (!rs_virtual_active()) {
+        bool unresolved = false;
+        for (size_t pi = 0; pi < fn->param_count; pi++)
+            if (rs_type_is_unresolved(fn->params[pi].type)) unresolved = true;
+        if (!unresolved) return false;
+    }
     /* A lifted closure with at least one specialized copy (`__sN`) is the
      * generic template; lowering the template itself would duplicate the
      * body with unresolved or contextually mis-inferred capture types. */
@@ -4591,7 +4597,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
     mark_reachable_fns(mod, reachable);
     for (size_t i = 0; i < mod->fn_count; i++)
         if (skip_closure_template(mod, i) ||
-            lower_fn_has_param_placeholder(mod, &mod->fns[i]))
+            (rs_virtual_active() && lower_fn_has_param_placeholder(mod, &mod->fns[i])))
             reachable[i] = false;
     if (s_rust_part_count > 1 && !rs_virtual_active()) {
         for (size_t i = 0; i < mod->fn_count; i++) {

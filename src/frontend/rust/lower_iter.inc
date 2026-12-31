@@ -35,13 +35,16 @@ static Value iter_load_value(Lower *l, Wire base, unsigned off, Type t) {
 static Value iter_slice_from_value_ex(Lower *l, Value s, int want_ptr_item) {
     const RsSliceDef *sl = &l->mod->slices[s.type.id];
     int def_id = -1;
+    /* Borrowing an owning iterator mutably changes its state access,
+     * but into_iter still yields values, even for a mutable slice. */
+    bool base_mut = sl->is_mut && want_ptr_item >= 0;
     int fallback_id = -1;
     for (size_t i = 0; i < l->mod->iter_count; i++) {
         const RsIterDef *d = &l->mod->iters[i];
         if (d->kind == RS_ITER_SLICE &&
             d->base_elem_type == sl->elem_type &&
             d->base_elem_sid == sl->elem_struct_id &&
-            d->base_mut == sl->is_mut) {
+            d->base_mut == base_mut) {
             if (fallback_id < 0) fallback_id = (int)i;
             bool is_ptr_item = d->item_type == RS_TY_PTR;
             if ((want_ptr_item > 0 && is_ptr_item) ||

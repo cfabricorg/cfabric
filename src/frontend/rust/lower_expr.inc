@@ -1290,19 +1290,6 @@ static Value lower_result_ok_value(Lower *l, Type rt, Value payload) {
     return value(rt, dest);
 }
 
-static Value lower_result_err_value(Lower *l, Type rt) {
-    const RsEnumDef *red = (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
-                            (size_t)rt.id < l->mod->enum_count)
-                               ? &l->mod->enums[rt.id] : NULL;
-    Wire dest = frame(l, rt);
-    copy_bytes(dest, WIRE_NONE, layout(l, rt).size);
-    if (red) {
-        int errv = rs_find_enum_variant(red, "Err", 3);
-        if (errv >= 0) tag_store(l, dest, rt, num(errv));
-    }
-    return value(rt, dest);
-}
-
 /* Result<Struct{handle: ptr}, io::Error> from a non-null handle pointer. */
 static Value lower_handle_result(Lower *l, Type rt, Wire handle) {
     const RsEnumDef *red = (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
@@ -8470,6 +8457,8 @@ static const RsFn *lower_dynamic_type_method(Lower *l, Type rt,
     }
     return NULL;
 }
+static Value lower_receiver_method(Lower *l, const RsExpr *e, Value a, Value *args);
+
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
     if (list->count == 0 && expr_type(e).kind == RS_TY_ENUM &&
@@ -13229,6 +13218,11 @@ static Value method(Lower *l, const RsExpr *e) {
             }
         }
     }
+    return lower_receiver_method(l, e, a, args);
+}
+
+static Value lower_receiver_method(Lower *l, const RsExpr *e, Value a, Value *args) {
+    const RsExprList *list = &e->u.method_call.args;
     /* Method call on a thin pointer to a primitive (`&T` receiver):
      * autoderef to the pointee value so numeric/string intercepts
      * below see the scalar, instead of the pointer fallback
@@ -14609,12 +14603,10 @@ if (!list->count &&
             if (eed->name_len + 6 < sizeof(nm)) {
                 memcpy(nm, eed->name, eed->name_len);
                 memcpy(nm + eed->name_len, "__next", 6);
-                const RsFn *nf = NULL;
                 for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
                     const RsFn *cf = &l->mod->fns[fi];
                     if (rs_slice_eq(cf->name, cf->name_len, nm,
                                     eed->name_len + 6)) {
-                        nf = cf;
                         fid = (int)fi;
                         break;
                     }

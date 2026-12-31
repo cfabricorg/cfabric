@@ -2349,8 +2349,9 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
         }
     } else {
         RsMgResolved first;
-        int found = mg_lookup_scope_ns(from_module, from_module, segs[0], lens[0],
-                                       count == 1 ? (want == 2 ? 4 : want) : 2, &first, err, errsz);
+        int found = mg_lookup_scope_ns_ex(from_module, from_module, segs[0], lens[0],
+                                       count == 1 ? (want == 2 ? 4 : want) : 2,
+                                       &first, err, errsz, count > 1);
         /* A child module's parent-scope items are not unqualified in
          * Rust; if the only hit came from an ancestor module and the
          * name also refers to a dependency crate, resolve the crate. */
