@@ -127,11 +127,12 @@ static int rust_compile_batch(RsModule *mod, const char *path,
             cf_diag_set_context("lower", path, NULL);
             rust_virtual_provenance_probes();
             cf_reset_ir();
+            cf_native_batches_reset();
             g_cf.str_used = 0;
             g_cf.diagnostic_file = path;
             rs_lower_module(mod, path);
             cf_diag_set_context("codegen", path, NULL);
-            cf_codegen(start, checked, cf_now_ns());
+            cf_native_batches_emit(start, checked);
             int rc = cf_hosted_write_rust_object(s_rust_batch_outs[i]);
             cf_diag_clear_context();
             fflush(NULL);
@@ -330,6 +331,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
     cf_diag_set_context("lower", path, NULL);
     rust_virtual_provenance_probes();
     cf_reset_ir();
+    cf_native_batches_reset();
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
     const char *meta_out = getenv("CF_RUST_META_OUT");
@@ -352,6 +354,6 @@ void rust_compile_pipeline(const char *source, const char *path) {
         return;
     }
     cf_diag_set_context("codegen", path, NULL);
-    cf_codegen(start, checked, cf_now_ns());
+    cf_native_batches_emit(start, checked);
     cf_diag_clear_context();
 }

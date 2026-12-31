@@ -1,0 +1,6 @@
+name = "rust-arc-autoderef-method-reach"
+language = "rust"
+mode = "run"
+source = "arc_autoderef_method_reach.rs"
+expect_build_exit = 0
+expect_exit = 0

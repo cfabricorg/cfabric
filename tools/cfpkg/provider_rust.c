@@ -326,6 +326,7 @@ static int run_with_request_env_capture(char *const argv[],
 static int rust_failure_is_split_retryable(const char *text, size_t length) {
     if (!text || !length) return 0;
     return strstr(text, "netlist node limit exceeded") != NULL ||
+           strstr(text, "label table overflow") != NULL ||
            strstr(text, "too many function pointer signatures") != NULL;
 }
 
@@ -403,6 +404,10 @@ static size_t append_compile_flags(char **argv, size_t argc,
     const char *backend = target && target->backend ? target->backend : "native";
     if (profile->debug && !request->check_only && !strcmp(backend, "native"))
         argv[argc++] = (char *)"-g";
+    /* Rust crates are large single TUs: raised static caps (label table,
+     * source buffers) are required in practice; partitioning remains the
+     * fallback for the remaining hard limits. */
+    argv[argc++] = (char *)"--grow-buffers";
     for (size_t i = 0; i < profile->flag_count; i++)
         argv[argc++] = profile->flags[i];
     if (target) {

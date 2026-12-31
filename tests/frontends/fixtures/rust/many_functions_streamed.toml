@@ -1,0 +1,6 @@
+name = "rust-many-functions-streamed"
+language = "rust"
+mode = "run"
+source = "many_functions_streamed.rs"
+expect_build_exit = 0
+expect_exit = 0

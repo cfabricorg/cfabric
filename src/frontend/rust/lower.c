@@ -4681,6 +4681,8 @@ typedef struct {
     int promote_module;
     ReachDynSig dyns[64];
     size_t dyn_count;
+    uint64_t *method_seen; /* (receiver type, method) pairs already scanned */
+    size_t method_seen_count, method_seen_cap;
 } FnReach;
 
 static uint64_t reach_hash(const char *s, size_t n) {
@@ -4810,6 +4812,71 @@ static void reach_dyn_method(FnReach *r, const RsExpr *e) {
         memcpy(mangled + tlen + 2, mname, nlen);
         reach_mark_name(r, mangled, tlen + 2 + nlen);
     }
+}
+
+/* The checker does not always resolve method calls through autoderef
+ * (e.g. `arc_pool.get()` where the receiver is `Arc<Pool<..>>`): callee
+ * stays NULL, so the generic callee marking above misses the edge, while
+ * lowering later resolves the call through the deref and emits a call to
+ * a function that was never marked reachable (undefined symbol in
+ * single-object builds; partitioned builds masked this by rooting every
+ * owned function). Mark `<candidate>__<method>` functions for the
+ * receiver type and, recursively, its first struct template argument
+ * (Arc/Rc/Box pointees and similar wrappers). Over-marking is safe here:
+ * keeping an extra function only costs nodes, which are now batched. */
+static void reach_method_autoderef_scan(FnReach *r, const RsStructDef *sd,
+                                        const char *method, size_t mlen,
+                                        int depth) {
+    if (!sd || !sd->name || depth > 3) return;
+    uint64_t h = reach_hash(sd->name, sd->name_len) * 1099511628211ULL ^
+                 reach_hash(method, mlen);
+    for (size_t i = 0; i < r->method_seen_count; i++)
+        if (r->method_seen[i] == h) return;
+    if (r->method_seen_count == r->method_seen_cap) {
+        size_t cap = r->method_seen_cap ? r->method_seen_cap * 2 : 64;
+        uint64_t *grown = (uint64_t *)realloc(r->method_seen, cap * sizeof(*grown));
+        if (!grown) return;
+        r->method_seen = grown;
+        r->method_seen_cap = cap;
+    }
+    r->method_seen[r->method_seen_count++] = h;
+    size_t nlen = sd->name_len + 2 + mlen;
+    if (nlen < 1400) {
+        char needle[1400];
+        memcpy(needle, sd->name, sd->name_len);
+        needle[sd->name_len] = '_';
+        needle[sd->name_len + 1] = '_';
+        memcpy(needle + sd->name_len + 2, method, mlen);
+        for (size_t i = 0; i < r->mod->fn_count; i++) {
+            const RsFn *fn = &r->mod->fns[i];
+            if (fn->name_len < nlen) continue;
+            if (memcmp(fn->name + fn->name_len - nlen, needle, nlen) == 0)
+                reach_mark(r, (int)i);
+        }
+    }
+    if (sd->is_instance && sd->template_arg_count > 0 &&
+        sd->template_args[0] == RS_TY_STRUCT && sd->template_arg_sids[0] >= 0 &&
+        (size_t)sd->template_arg_sids[0] < r->mod->struct_count)
+        reach_method_autoderef_scan(
+            r, &r->mod->structs[sd->template_arg_sids[0]], method, mlen, depth + 1);
+}
+
+static void reach_method_autoderef(FnReach *r, const RsExpr *e) {
+    const RsExpr *recv = e->u.method_call.receiver;
+    const char *mname = e->u.method_call.name;
+    size_t mlen = e->u.method_call.name_len;
+    if (!recv || !mname || !mlen) return;
+    RsTypeKind rt = recv->type;
+    int sid = recv->struct_id;
+    for (int depth = 0; depth < 4 && rt == RS_TY_PTR && sid >= 0 &&
+                        (size_t)sid < r->mod->ptr_count; depth++) {
+        rt = r->mod->ptrs[sid].elem_type;
+        sid = r->mod->ptrs[sid].elem_struct_id;
+    }
+    if (rt != RS_TY_STRUCT || sid < 0 ||
+        (size_t)sid >= r->mod->struct_count)
+        return;
+    reach_method_autoderef_scan(r, &r->mod->structs[sid], mname, mlen, 0);
 }
 
 static void reach_expr_list(FnReach *r, const RsExprList *l) {
@@ -4967,6 +5034,7 @@ static void reach_expr(FnReach *r, const RsExpr *e) {
         reach_expr(r, e->u.method_call.receiver);
         reach_expr_list(r, &e->u.method_call.args);
         reach_dyn_method(r, e);
+        if (!e->callee) reach_method_autoderef(r, e);
         break;
     case RS_EXPR_TUPLE_LIT:
         reach_expr_list(r, &e->u.tuple_lit.elems);
@@ -5278,7 +5346,15 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
                 (fn_name_ends(fn, "__index") || fn_name_ends(fn, "__index_mut")) &&
                 (RS_STR_PREFIX(fn->name, fn->name_len, "Vec__") ||
                  RS_STR_PREFIX(fn->name, fn->name_len, "VecDeque__"));
-            root = (fn->is_public && root_public_api) ||
+            /* Single-object builds used to rely on the narrow root set
+             * below plus callee edges, but callee resolution misses some
+             * edges (autoderef receivers, enum-associated calls), which
+             * partitioned builds masked by rooting every owned function
+             * in its part. With batched emission the node budget that
+             * motivated pruning is gone, so root every active function
+             * in single-part mode (virtual probing keeps pruning). */
+            root = (s_rust_part_count <= 1 && !rs_virtual_active()) ||
+                    (fn->is_public && root_public_api) ||
                     part_owned_fn(fn, i) ||
                     local_trait || any_trait_impl ||
                     fn->is_test ||
@@ -5433,6 +5509,22 @@ static bool lower_fn_has_param_placeholder(const RsModule *mod,
     }
     return lower_type_has_param_placeholder(mod, fn->ret_type,
                                             fn->ret_struct_id, 0);
+}
+
+/* Function-local wire namespaces: once the resident batch approaches the
+ * 16-bit wire limit, save its nodes (cf_native_batches) and restart
+ * node_count at 0 for the next functions. Externs, constants, labels, and
+ * literals stay global, and emission replays the batches through the
+ * normal per-core PnR/emitters, so a crate of any size lowers in one pass
+ * without --rust-part partitioning. Opt out with
+ * CF_RUST_NO_FUNCTION_BATCH=1 (e.g. to reproduce a partition failure). */
+static bool rust_function_batch_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *env = getenv("CF_RUST_NO_FUNCTION_BATCH");
+        enabled = !(env && *env && strcmp(env, "0") != 0);
+    }
+    return enabled != 0;
 }
 
 void rs_lower_module(RsModule *mod, const char *path) {
@@ -5725,6 +5817,8 @@ void rs_lower_module(RsModule *mod, const char *path) {
              * structural checks complete so large probes cannot hit the global
              * wire/node limit. */
             g_cf.node_count = vnode_base;
+        } else if (rust_function_batch_enabled()) {
+            cf_native_batch_save(MAX_NODES / 3);
         }
     }
     if (getenv("CF_RUST_PART_STATS") && s_rust_part_count > 1) {
