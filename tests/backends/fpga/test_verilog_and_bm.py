@@ -428,7 +428,10 @@ def test_firmware_function_collection():
                 int main(void) { return inc(2); }
             """)
         for arch in ("arm64", "x64", "rv64", "xtensa", "z80", "gb", "6502", "m68k"):
-            out = os.path.join(td, "gc.gb" if arch == "gb" else "gc.bin")
+            # Exercise the Z80 firmware emitter. CP/M can replace this
+            # constant program with a four-byte exit stub before codegen.
+            filename = {"gb": "gc.gb", "z80": "gc.rom"}.get(arch, "gc.bin")
+            out = os.path.join(td, filename)
             args = [CF, "--bare-metal", f"--arch={arch}", "--stats", "-o", out]
             sizes = []
             for flags in ([], ["--gc-functions"]):

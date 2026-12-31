@@ -1248,6 +1248,8 @@ static void compute_const_fold(IPCore *core) {
                 uint8_t mop = n->op;
                 bool ok = pos == 0 && n->in1 == WIRE_NONE &&
                           (mop == OP_MEM_LD || mop == OP_MEM_ST) &&
+                          MEM_AUX_KIND(n->aux) != MEM_F32 &&
+                          MEM_AUX_KIND(n->aux) != MEM_F64 &&
                           (mop != OP_MEM_ST ||
                            cf_mem_width(MEM_AUX_KIND(n->aux)) >= 2);
                 if (!ok) s_abs_fold[w] = 0;
@@ -2261,13 +2263,14 @@ static void emit_core_code(IPCore *core) {
             uint8_t kind = MEM_AUX_KIND(n->aux);
             if (kind == MEM_F32 || kind == MEM_F64) {
                 bool f32 = kind == MEM_F32;
-                uint32_t base = load_int_ex(n->in0, 8, 8, 8);
-                int idx = -1;
-                if (n->in1 != WIRE_NONE)
-                    idx = (int)load_int_ex(n->in1, base, 8, 8);
+                uint32_t base;
+                int idx;
+                int32_t disp;
+                uint8_t scale;
+                mem_ld_address(n, 8, 8, &base, &idx, &disp, &scale);
                 p_addr((int)base, idx);
                 eb(f32 ? 0xD9 : 0xDD);
-                modrm_mem(0, (int)base, idx, MEM_AUX_SCALE(n->aux), n->imm); /* fld */
+                modrm_mem(0, (int)base, idx, scale, disp); /* fld */
                 int32_t dd = dst_fp_disp(n);
                 if (dd != INT32_MIN) fp_store(dd, f32);
                 else { eb(0xDD); eb(0xD8); }
@@ -2283,10 +2286,11 @@ static void emit_core_code(IPCore *core) {
             uint8_t kind = MEM_AUX_KIND(n->aux);
             if (kind == MEM_F32 || kind == MEM_F64) {
                 bool f32 = kind == MEM_F32;
-                uint32_t base = load_int_ex(n->in0, 8, 8, 8);
-                int idx = -1;
-                if (n->in1 != WIRE_NONE)
-                    idx = (int)load_int_ex(n->in1, base, 8, 8);
+                uint32_t base;
+                int idx;
+                int32_t disp;
+                uint8_t scale;
+                mem_ld_address(n, 8, 8, &base, &idx, &disp, &scale);
                 fp_load(fp_disp(&g_cf.nodes[n->in2]), f32);
                 /* fstp [base + idx*scale + disp].  fp_store only encodes an
                  * ebp base, so the store is emitted by hand - and it must be
@@ -2294,7 +2298,7 @@ static void emit_core_code(IPCore *core) {
                  * the wrong length leaves a stray opcode byte in the stream. */
                 p_addr((int)base, idx);
                 eb(f32 ? 0xD9 : 0xDD);
-                modrm_mem(3, (int)base, idx, MEM_AUX_SCALE(n->aux), n->imm);
+                modrm_mem(3, (int)base, idx, scale, disp);
                 break;
             }
             emit_store_mem(kind, n->in2, n->in0, n->in1,
@@ -2683,9 +2687,13 @@ static void emit_core_code(IPCore *core) {
             }
             uint32_t t = pick_scratch(rd, 8, 8);
             pop_r((uint8_t)t);
-            if (op == OP_DSP_MADD) alu_rr(0, (uint8_t)rd, (uint8_t)t);
-            else alu_rr(5, (uint8_t)rd, (uint8_t)t); /* rd -= product */
-            store_int_dst(n, rd);
+            if (op == OP_DSP_MADD) {
+                alu_rr(0, (uint8_t)rd, (uint8_t)t);
+                store_int_dst(n, rd);
+            } else {
+                alu_rr(5, (uint8_t)t, (uint8_t)rd); /* c - a*b */
+                store_int_dst(n, t);
+            }
             break;
         }
         case OP_MULHI32: {
