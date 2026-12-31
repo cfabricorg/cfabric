@@ -193,14 +193,23 @@ def main():
                 return 1
             print("  [PASS] x64 matches clang byte for byte")
 
-        # RV64 has no varargs ABI: reject loudly, never miscompile.
-        r = run([CF, "--arch=rv64", "--emit-only", src])
-        msg = (r.stderr or "") + (r.stdout or "")
-        if r.returncode == 0 or "variadic" not in msg:
-            print("  [FAIL] rv64 did not reject varargs clearly: rc=%d %s"
-                  % (r.returncode, msg.strip()[:160]))
+        # RV64 supports variadic definitions. The QEMU differential suite
+        # exercises register and stack arguments in t_variadic.
+        obj = os.path.join(td, "va-rv64.o")
+        r = run([CF, "--target=riscv64-linux", "-c", src, "-o", obj])
+        if r.returncode != 0:
+            print(f"  [FAIL] RV64 varargs object build: {r.stderr.strip()[:300]}")
             return 1
-        print("  [PASS] rv64 rejects variadic definitions with a clear message")
+        with open(obj, "rb") as f:
+            header = f.read(64)
+        # ELF64 little-endian, ET_REL, EM_RISCV, double-float ABI.
+        if (len(header) != 64 or header[:6] != b"\x7fELF\x02\x01" or
+                int.from_bytes(header[16:18], "little") != 1 or
+                int.from_bytes(header[18:20], "little") != 243 or
+                header[48] & 6 != 4):
+            print("  [FAIL] expected a relocatable RV64 LP64D object")
+            return 1
+        print("  [PASS] RV64 emits a variadic LP64D object")
     return 0
 
 
