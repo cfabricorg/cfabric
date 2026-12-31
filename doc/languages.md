@@ -34,6 +34,10 @@ The README links here instead of inlining the whole table.
 | **19 Legacy Micro-Languages** | **Experimental** | `.go`, `.js`, `.java`, `.php`, `.bas`, `.fs`/`.fth`, `.jl`, `--lang=microlua`, `.r`, `.f90`, `.pas`, `.cpp`, `.cs`, `.nim`, `.chpl`, `.odin`, `.d`, `--lang=microada`, `.mojo` | Best-effort numeric/HLS translators (`src/micro/`), verified by `tests/frontends/micro/test_micro_samples.py` and `tests/frontends/micro/test_micro_conformance.py` (55/55). [Matrix](../docs/M10_RELEASE_READINESS.md) |
 | **DYNAMO** | **Experimental** | `.dyn`, `.dynamo` / `--lang=dynamo` | DYNAMO II/III system-dynamics decks: level/rate/aux/constant/table cards, `SPEC`, `PRINT`/`PLOT`, multi-run `RUN`/`EDIT` models, `SMOOTH`/`DELAY3`/`DLINF3`/table functions. Runs World2 and World3; `--dynamo-run`, `SELECT` and `INCLUDE` split large decks for cfpkg. [Guide](../docs/dynamo.md) |
 
+For a less formal, animal-based view of the same frontends — chosen from
+their code shape and file layout — see
+[`docs/frontend-zoo.md`](../docs/frontend-zoo.md).
+
 ## Building a single frontend
 
 ```sh
