@@ -4404,6 +4404,7 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
             }
         }
     }
+    rs_cfg_set_root_crate(s_mg.root_crate);
     for (int i = 0; i < dep_count; i++) {
         int from = -1, to = -1;
         for (int c = 0; c < crate_lines; c++) {

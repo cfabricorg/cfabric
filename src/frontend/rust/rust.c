@@ -3,6 +3,12 @@
 #include "driver.h"
 #include "cfabric_ir.h"
 #include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#ifndef _WIN32
+#include <unistd.h>
+#include <sys/wait.h>
+#endif
 
 /* First-class Rust frontend entry point (CF_FRONTEND_RUST).
  * Lowers the typed, borrow-checked, folded AST directly to netlist IR
@@ -23,6 +29,19 @@ void rust_set_test_mode(int enabled) {
 void rust_set_part(int index, int count) {
     rs_set_part(index, count);
 }
+
+static const char *s_rust_batch_outs[64];
+static int s_rust_batch_count;
+static int s_rust_batch_rc;
+void rust_set_batch_outputs(const char *const *paths, int count) {
+    if (count < 0) count = 0;
+    if (count > 64) count = 64;
+    s_rust_batch_count = count;
+    for (int i = 0; i < count; i++) s_rust_batch_outs[i] = paths[i];
+    s_rust_batch_rc = 0;
+}
+int rust_batch_requested(void) { return s_rust_batch_count > 1; }
+int rust_batch_result(void) { return s_rust_batch_rc; }
 
 static char **s_env_dep_names;
 static size_t s_env_dep_count;
@@ -78,6 +97,63 @@ static void rust_timing_line(const char *phase, int64_t t0, const char *path) {
     fprintf(stderr, "cfabric: timing phase=%s ms=%.1f path=%s\n",
             phase ? phase : "?", ms, path ? path : "");
     fflush(stderr);
+}
+
+static void rust_virtual_provenance_probes(void);
+static int rust_compile_batch(RsModule *mod, const char *path,
+                              int64_t start, int64_t checked) {
+#ifndef _WIN32
+    int count = s_rust_batch_count;
+    if (count <= 1) return 0;
+    /* Metadata is independent of partitioning; write it for every object
+     * once from the parent's checked module. */
+    for (int i = 0; i < count; i++) {
+        size_t n = strlen(s_rust_batch_outs[i]) + 12;
+        char *mp = (char *)malloc(n);
+        if (!mp) return 1;
+        snprintf(mp, n, "%s.cfrmeta", s_rust_batch_outs[i]);
+        rs_emit_crate_metadata(mod, mp);
+        free(mp);
+    }
+    fflush(NULL);
+    pid_t pids[64];
+    for (int i = 0; i < count; i++) pids[i] = -1;
+    int fail = 0;
+    for (int i = 0; i < count; i++) {
+        pid_t pid = fork();
+        if (pid < 0) { fail = 1; break; }
+        if (pid == 0) {
+            rs_set_part(i, count);
+            cf_diag_set_context("lower", path, NULL);
+            rust_virtual_provenance_probes();
+            cf_reset_ir();
+            g_cf.str_used = 0;
+            g_cf.diagnostic_file = path;
+            rs_lower_module(mod, path);
+            cf_diag_set_context("codegen", path, NULL);
+            cf_codegen(start, checked, cf_now_ns());
+            int rc = cf_hosted_write_rust_object(s_rust_batch_outs[i]);
+            cf_diag_clear_context();
+            fflush(NULL);
+            _exit(rc == 0 ? 0 : 1);
+        }
+        pids[i] = pid;
+    }
+    for (int i = 0; i < count; i++) {
+        if (pids[i] <= 0) continue;
+        int st = 0;
+        while (waitpid(pids[i], &st, 0) < 0) {
+            if (errno == EINTR) continue;
+            fail = 1;
+            break;
+        }
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) fail = 1;
+    }
+    return fail ? 1 : 0;
+#else
+    (void)mod; (void)path; (void)start; (void)checked;
+    return 1;
+#endif
 }
 
 static void rust_virtual_provenance_probes(void) {
@@ -212,6 +288,8 @@ void rust_compile_pipeline(const char *source, const char *path) {
     const char *trace_unit = root_unit[0] ? root_unit : path;
     cf_driver_trace_event("check-start", trace_unit, path, NULL);
     rs_check_module(&mod);
+    rs_promote_consumed_helpers(&mod);
+    rs_check_promoted_helpers(&mod);
     if (virtual_check) {
         for (int vs_it = 0; vs_it < 4; vs_it++) {
             int sym_found = rs_virtual_resolve_deferred_probes(&mod, false);
@@ -243,6 +321,11 @@ void rust_compile_pipeline(const char *source, const char *path) {
         return;
     }
     int64_t checked = cf_now_ns();
+    if (rust_batch_requested()) {
+        s_rust_batch_rc = rust_compile_batch(&mod, path, start, checked);
+        rust_check_cleanup(&mod);
+        return;
+    }
 
     cf_diag_set_context("lower", path, NULL);
     rust_virtual_provenance_probes();

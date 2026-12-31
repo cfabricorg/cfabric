@@ -57,6 +57,13 @@ void rs_set_test_mode(int enabled) {
     s_cfg_test_mode = enabled ? 1 : 0;
 }
 
+/* In a crate-graph build, `cfg(test)` applies only to the crate under
+ * test (the graph root), matching cargo: dependency crates are compiled
+ * without test cfg and without their dev-dependencies. -1 = unknown
+ * (single-crate builds), where test mode applies everywhere. */
+static int s_cfg_root_crate = -1;
+void rs_cfg_set_root_crate(int crate) { s_cfg_root_crate = crate; }
+
 void rs_add_cfg_spec(const char *spec) {
     if (!spec || s_cfg_count == RS_CFG_MAX_SPECS) return;
     while (*spec == ' ' || *spec == '\t') spec++;
@@ -190,9 +197,15 @@ static int rs_cfg_builtin_match(const char *key, size_t klen,
 
 static int rs_cfg_match(const char *key, size_t klen, const char *value,
                         size_t vlen, int has_value) {
-    /* `test` is enabled by the test harness build. */
+    /* `test` is enabled by the test harness build, for the root crate
+     * only (see s_cfg_root_crate). An unset active crate must not match
+     * in a graph build: modules parsed on demand (active crate not yet
+     * installed) would otherwise keep cfg(test) items that the same
+     * crate's normally-parsed definitions dropped. */
     if (!has_value && rs_cfg_value_eq(key, klen, "test") &&
-        s_cfg_test_mode)
+        s_cfg_test_mode &&
+        (s_cfg_root_crate < 0 ||
+         s_cfg_active_crate == s_cfg_root_crate))
         return 1;
     for (int i = 0; i < s_cfg_count; i++) {
         const RsCfgSpec *spec = &s_cfg_specs[i];

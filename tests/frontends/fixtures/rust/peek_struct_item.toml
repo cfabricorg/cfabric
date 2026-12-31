@@ -1,0 +1,6 @@
+name = "rust-peek-struct-item"
+language = "rust"
+mode = "run"
+source = "peek_struct_item.rs"
+expect_build_exit = 0
+expect_exit = 0

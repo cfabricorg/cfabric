@@ -1,0 +1,6 @@
+name = "rust-nested-option-unwrap-or-none"
+language = "rust"
+mode = "run"
+source = "nested_option_unwrap_or_none.rs"
+expect_build_exit = 0
+expect_exit = 0

@@ -5239,6 +5239,21 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph, char root_c
                 free(build_root);
                 return -1;
             }
+            if (node->manifest && node->manifest->version &&
+                script_env_add(env_out, "CARGO_PKG_VERSION", 17,
+                               node->manifest->version,
+                               node->crate_name, error, error_size) != 0) {
+                build_state_free(&state);
+                free(cache_dir);
+                free(bin_path);
+                free(out_dir);
+                free(state_path);
+                free(script_abs);
+                script_cfg_list_free(out);
+                script_env_list_free(env_out);
+                free(build_root);
+                return -1;
+            }
             for (size_t r = 0; r < state.rustc_env_count; r++) {
                 if (script_env_add(env_out, state.rustc_env_names[r],
                                    strlen(state.rustc_env_names[r]),
@@ -5579,6 +5594,22 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph, char root_c
             free(build_root);
             return -1;
         }
+        if (node->manifest && node->manifest->version &&
+            script_env_add(env_out, "CARGO_PKG_VERSION", 17,
+                           node->manifest->version,
+                           node->crate_name, error, error_size) != 0) {
+            script_cfg_list_free(&produced);
+            script_env_list_free(&produced_envs);
+            free(cache_dir);
+            free(bin_path);
+            free(out_dir);
+            free(state_path);
+            free(script_abs);
+            script_cfg_list_free(out);
+            script_env_list_free(env_out);
+            free(build_root);
+            return -1;
+        }
         for (size_t r = 0; r < produced_envs.count; r++) {
             if (script_env_add(env_out, produced_envs.names[r],
                                strlen(produced_envs.names[r]),
@@ -5674,7 +5705,13 @@ static int compute_build_fingerprint(const LoadedPackage *pkg,
     fp_kv(&ctx, "mode.check", check_only ? "1" : "0");
     fp_kv(&ctx, "mode.test", test_mode ? "1" : "0");
     fp_kv(&ctx, "cfabric.path", cfabric_path);
-    fp_kv(&ctx, "cfabric", cfabric_id);
+    {
+        const char *dev_reuse = getenv("CFPKG_DEV_REUSE");
+        if (!dev_reuse || !*dev_reuse || !strcmp(dev_reuse, "0"))
+            fp_kv(&ctx, "cfabric", cfabric_id);
+        else
+            fp_kv(&ctx, "cfabric", "dev-reuse");
+    }
 #ifdef __APPLE__
     /* CFabric embeds the deployment target in Mach-O objects. */
     fp_kv(&ctx, "MACOSX_DEPLOYMENT_TARGET", getenv("MACOSX_DEPLOYMENT_TARGET"));
@@ -6376,7 +6413,7 @@ static int do_build(LoadedPackage *pkg,
     const char **object_node_hash_ptrs = NULL;
     char check_cfg_sig[65];
     memset(check_cfg_sig, 0, sizeof(check_cfg_sig));
-    if (!check_only && !test_mode && *cfabric_id && !strcmp(manifest->language, "rust") &&
+    if (!check_only && *cfabric_id && !strcmp(manifest->language, "rust") &&
         !cfpkg_cache_disabled() && graph->node_count > 0) {
         char cache_error[256];
         cache_error[0] = '\0';

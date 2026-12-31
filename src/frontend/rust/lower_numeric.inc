@@ -151,6 +151,9 @@ static bool lower_types_compatible(const RsModule *mod, RsTypeKind a, int asid,
 }
 
 static Value convert(Lower *l, Type t, Value v);
+/* Defined in lower_expr.inc; declared here so convert() can build
+ * owned string-like values (String/OsString/PathBuf) from byte views. */
+static Value lower_string_from_bytes(Lower *l, Type rt, Wire d, Wire n);
 
 /* DST unsizing between instances of one generic struct: the
 
@@ -1281,6 +1284,22 @@ static Value convert(Lower *l, Type t, Value v) {
                 return vec_from_value(l, t, vet, sv);
             }
         }
+        /* String-like owned containers (`String`/`OsString`/`PathBuf`)
+         * from a byte slice view (`&str`/`&[u8]` via `.into()`/`From`):
+         * copy the bytes into the (data, len) layout. */
+        if (lower_struct_is_string_like(&l->mod->structs[t.id]) &&
+            from.kind == RS_TY_SLICE && from.id >= 0 &&
+            (size_t)from.id < l->mod->slice_count) {
+            const RsSliceDef *sd9 = &l->mod->slices[from.id];
+            if (sd9->elem_type == RS_TY_U8 || sd9->elem_type == RS_TY_INFER) {
+                Type st;
+                Wire data = WIRE_NONE, len = num(0);
+                Type et = scalar(RS_TY_INFER);
+                if (lower_slice_view(l, v, &st, &data, &len, &et) &&
+                    data != WIRE_NONE)
+                    return lower_string_from_bytes(l, t, data, len);
+            }
+        }
     }
     if (t.kind == RS_TY_SLICE && from.kind >= RS_TY_I8 && from.kind <= RS_TY_USIZE) {
         return (Value){t, v.w, num(0)};
@@ -1624,6 +1643,27 @@ static Value convert(Lower *l, Type t, Value v) {
                 return (Value){t, mv.w, mv.hi};
             }
         }
+    }
+    /* Single-field newtype wrappers (StateID(SmallIndex(u32))) convert
+     * to a scalar target by unwrapping to the inner field; without
+     * this the frame address wire leaks out as the scalar value. */
+    if (from.kind == RS_TY_STRUCT && from.id >= 0 &&
+        (size_t)from.id < l->mod->struct_count &&
+        l->mod->structs[from.id].field_count == 1 &&
+        (l->mod->structs[from.id].fields[0].type >= RS_TY_BOOL &&
+         l->mod->structs[from.id].fields[0].type <= RS_TY_F64 ||
+         (l->mod->structs[from.id].fields[0].type == RS_TY_STRUCT &&
+          l->mod->structs[from.id].fields[0].struct_id >= 0 &&
+          (size_t)l->mod->structs[from.id].fields[0].struct_id <
+              l->mod->struct_count &&
+          l->mod->structs[l->mod->structs[from.id].fields[0].struct_id]
+              .field_count == 1)) &&
+        t.kind >= RS_TY_BOOL && t.kind <= RS_TY_F64) {
+        const RsStructDef *sd9 = &l->mod->structs[from.id];
+        Type ft9 = field_type(&sd9->fields[0]);
+        Layout r9 = layout(l, from);
+        Value fv9 = fetch(l, ft9, v.w, (int)r9.offsets[0]);
+        return convert(l, t, fv9);
     }
     if (record(l, t) || record(l, from) || t.kind == RS_TY_SLICE || from.kind == RS_TY_SLICE) {
         if (t.kind != from.kind || (t.kind != RS_TY_ARRAY && t.id != from.id) ||

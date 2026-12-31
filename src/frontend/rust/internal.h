@@ -286,7 +286,8 @@ typedef enum {
     RS_ATTR_WITH_LAYOUT_STYLE_PROPS,
     RS_ATTR_DEFAULT,
     RS_ATTR_REPR,
-    RS_ATTR_LANG
+    RS_ATTR_LANG,
+    RS_ATTR_LINK_NAME
 } RsAttrKind;
 
 /* Bits stored in RsAttr::repr_flags for #[repr(...)]. */
@@ -301,6 +302,7 @@ enum {
 typedef struct RsAttr {
     RsAttrKind kind;
     const char *lang_name;
+    const char *link_name;
     bool has_arg;
     int arg;
     unsigned repr_flags;
@@ -707,6 +709,9 @@ typedef struct {
     bool is_mut;
     bool is_ref;
     bool is_closure_capture; /* synthetic trailing capture arg from specialization */
+    const char *bound_closure; /* concrete closure passed to a generic callable param */
+    size_t bound_closure_len;
+    bool iter_item; /* iterator item param: borrow checker treats it as non-owning */
     bool env_capture; /* lowering: move capture persisted in a per-host env block (param turned by-ref) */
     RsTypeKind type;
     int struct_id;
@@ -817,6 +822,7 @@ typedef struct RsFn {
     bool virtual_reachable; /* reachable from a virtual probe root */
     bool virtual_processed; /* mono worklist already processed this fn */
     bool export_symbol; /* referenced from another crate; must have external linkage */
+    bool promoted_helper; /* dependency helper emitted locally in this crate */
     bool is_async;
     bool is_variadic;
     RsAttr *attrs;
@@ -1347,6 +1353,11 @@ int rs_find_enum(const RsModule *mod, const char *name, size_t len);
 extern int rs_lookup_line;
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len);
 int rs_find_const(const RsModule *mod, const char *name, size_t len);
+bool rs_type_has_trait_impl(const RsModule *mod, const char *trait_name,
+                            size_t trait_len, const char *type_name,
+                            size_t type_len);
+void rs_promote_consumed_helpers(RsModule *mod);
+void rs_check_promoted_helpers(RsModule *mod);
 int rs_find_trait(const RsModule *mod, const char *name, size_t len);
 int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count);
 int rs_intern_tuple_ex(RsModule *mod, const RsTypeKind *types, const int *struct_ids,
@@ -1446,6 +1457,10 @@ bool rs_subst_generic_type_ex(RsModule *mod, RsTypeKind *ty, int *sid,
                               const size_t *arg_arr_lens);
 
 /* Instantiate a generic function from outside mono.c (late specialization). */
+void rs_mono_specialize_host_closures(RsModule *mod, RsFn *inst,
+                                      const RsTypeKind *tp_types,
+                                      const int *tp_sids, size_t tp_count,
+                                      RsSpan span);
 const char *rs_mono_instantiate_fn(RsModule *mod, int owner_module_id,
                                    int tpl_idx, const RsTypeKind *tp_types,
                                    const int *tp_sids,
@@ -1580,6 +1595,7 @@ void rs_fold_crate(RsModule *mod, int crate);
 
 /* Direct netlist lowering (lower.c) */
 void rs_lower_module(RsModule *mod, const char *path);
+int cf_hosted_write_rust_object(const char *path);
 
 int rs_core_simd_type_bytes(const char *name, size_t len);
 int rs_intern_core_simd_type(RsModule *mod, const char *name, size_t len);

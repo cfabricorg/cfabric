@@ -1,0 +1,6 @@
+name = "rust-small-index-newtype"
+language = "rust"
+mode = "run"
+source = "small_index_newtype.rs"
+expect_build_exit = 0
+expect_exit = 0

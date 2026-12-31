@@ -1,0 +1,6 @@
+name = "rust-hashmap-insert-none-tag"
+language = "rust"
+mode = "run"
+source = "hashmap_insert_none_tag.rs"
+expect_build_exit = 0
+expect_exit = 0

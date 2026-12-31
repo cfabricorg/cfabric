@@ -1032,6 +1032,7 @@ static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
         const RsParam *p = &fn->params[j];
         push_slot_full(&ctx, p->is_mut, p->is_ref ? RS_TY_PTR : p->type,
                        p->struct_id, RS_STATE_INIT);
+        if (p->iter_item) ctx.slots[ctx.count - 1].is_copy = true;
     }
     if (fn->body.tail && fn->body.tail->kind == RS_EXPR_BORROW) {
         const RsExpr *base = NULL;
@@ -1089,6 +1090,7 @@ void rs_borrow_check_module(RsModule *mod) {
             if (mod->fns[i].is_test && !mod->test_mode) continue;
             if (mod->fns[i].type_param_count > 0) continue;
             if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
+            if (mod->fns[i].promoted_helper) continue;
             if (rs_virtual_active() && !mod->fns[i].checked) continue;
             if (cf_driver_filter_active() &&
                 !mod->fns[i].checked &&

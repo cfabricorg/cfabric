@@ -265,6 +265,27 @@ tools/rust_virtual_check.py \
 Virtual check is a diagnostic aid, not a replacement for the final real build:
 always confirm with the normal frontend/`cfpkg build` gate.
 
+
+
+## Partition node diagnostics
+
+For parallel Rust builds, `tools/rust_partition_stats.py` runs a `--rust-part`
+sweep with `CF_RUST_PART_STATS=1` and reports planned versus actual per-object
+node counts and the largest functions in each partition. This is useful when a
+focused probe/lowering failure only appears in one partition or when a partition
+hits the 64K netlist node cap.
+
+```sh
+tools/rust_partition_stats.py \
+  --crate-graph target/cfg/objects/host/dev/rg.graph \
+  --source crates/core/main.rs --parts 16 --jobs 8
+```
+
+Partition assignment is deterministic and accounts for AST node/call weight,
+module-wide thread-replay dispatch, and drop-cleanup cost; the stats output
+shows both the estimated weight and the actual lowered node count per function
+so the cost model can be tuned without instrumentation in normal builds.
+
 ## Current limitations
 
 - Probe execution stops at the first fatal diagnostic; per-probe recovery for

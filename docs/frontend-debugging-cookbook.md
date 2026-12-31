@@ -507,6 +507,61 @@ numbers in `frontend-development.md` as absolute.
    - Confirm the trace/dev options are off by default and normal compilation
      behavior is unchanged.
 
+
+### Partition netlist diagnostics
+
+Rust partitions are balanced deterministically using a per-function AST/cost
+model that includes call-heavy constructs, module-wide `JoinHandle::join()`
+replay dispatch, and structural drop-cleanup obligations (including repeated
+cleanup paths from explicit returns). The model is used only when
+`--rust-part=k/N` is active and does not affect single-object compilation.
+
+To inspect a sweep or diagnose a per-object node-limit failure, use:
+
+```sh
+tools/rust_partition_stats.py \
+  --crate-graph target/cfg/objects/host/dev/rg.graph \
+  --source crates/core/main.rs --parts 16 --jobs 8 --top 8
+```
+
+The wrapper sets `CF_RUST_PART_STATS=1` and summarizes each partition's:
+- planned estimated load
+- actual IR node total
+- largest functions (`actual nodes/estimated weight`)
+
+The compiler emits opt-in stderr records when `CF_RUST_PART_STATS=1` is set:
+`rust-part-plan`, `rust-part-plan-total`, `rust-part-lower`, and
+`rust-part-total`. These files can be parsed by other scripts; normal builds
+emit nothing and skip all formatting overhead.
+
+### The 64K netlist node limit
+
+Netlist wires are `uint16_t` with `WIRE_NONE = 0xFFFF`, so one global node
+table holds at most 65534 nodes (`MAX_NODES` in `src/ir/cfabric_ir.h`). Rust
+lowering compacts each function right after lowering it
+(`compact_core` in `src/frontend/rust/lower.c`), but every function's nodes
+stay resident until whole-program codegen, so the limit that bites on large
+crates is *cumulative*, not per-function. Two mechanisms deal with it:
+
+- **Partitions** (`--rust-part=k/N`, driven by cfpkg): each object lowers only
+  its function subset. Cross-partition calls become externals
+  (`extern_fn_id`), and the test harness `main` is emitted only in part 0.
+  This repeats parse/check per part unless the fork-after-check batch mode
+  (`--rust-part-out`) is used, so prefer it as a fallback.
+- **Native batches** (`cf_native_batch_save` / `cf_native_batches_emit` in
+  `src/ir/native_batches.inc`, already used by the TypeScript and Swift
+  frontends): after lowering a batch of functions, the node table is copied
+  out and `node_count` resets to 0, giving the next batch a fresh 0-based
+  wire namespace while externs, constants, labels, and literals stay global.
+  Emission replays the batches through the normal per-core PnR/emitters and
+  patches cross-batch fixups at the end. This makes wire usage O(batch), not
+  O(crate), in a single parse/check/lower pass.
+
+When a build dies with `netlist node limit exceeded in '<fn>'`, check whether
+the named function alone is huge (`CF_RUST_PART_STATS=1` prints per-function
+node counts) or whether the crate simply accumulates too many functions —
+the fix differs (split/outline one function vs. batching/partitioning).
+
 ## For frontend/tool authors
 
 Use the shared layers instead of adding frontend-specific plumbing:

@@ -1,0 +1,6 @@
+name = "rust-generic-enum-inherent-impl"
+language = "rust"
+mode = "run"
+source = "generic_enum_inherent_impl.rs"
+expect_build_exit = 0
+expect_exit = 0

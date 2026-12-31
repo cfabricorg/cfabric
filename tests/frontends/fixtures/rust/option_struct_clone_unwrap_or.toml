@@ -1,0 +1,6 @@
+name = "rust-option-struct-clone-unwrap-or"
+language = "rust"
+mode = "run"
+source = "option_struct_clone_unwrap_or.rs"
+expect_build_exit = 0
+expect_exit = 0

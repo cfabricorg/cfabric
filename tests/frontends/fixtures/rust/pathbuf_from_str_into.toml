@@ -1,0 +1,6 @@
+name = "rust-pathbuf-from-str-into"
+language = "rust"
+mode = "run"
+source = "pathbuf_from_str_into.rs"
+expect_build_exit = 0
+expect_exit = 0

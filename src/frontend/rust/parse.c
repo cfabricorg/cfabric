@@ -3791,7 +3791,17 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                     while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
                         if (cur(p)->kind == RS_TOK_LT) depth++;
                         else if (cur(p)->kind == RS_TOK_GT) depth--;
-                        else if (cur(p)->kind == RS_TOK_SHR) depth -= 2;
+                        else if (cur(p)->kind == RS_TOK_SHR) {
+                            if (depth == 1) {
+                                /* `>>` closes this level and the outer
+                                 * generic list: leave a synthetic `>`
+                                 * for the outer loop to consume. */
+                                p->lex.cur.kind = RS_TOK_GT;
+                                p->lex.cur.text_len = 1;
+                                break;
+                            }
+                            depth -= 2;
+                        }
                         advance(p);
                     }
                     continue;
@@ -3819,7 +3829,17 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                 while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
                     if (cur(p)->kind == RS_TOK_LT) depth++;
                     else if (cur(p)->kind == RS_TOK_GT) depth--;
-                    else if (cur(p)->kind == RS_TOK_SHR) depth -= 2;
+                    else if (cur(p)->kind == RS_TOK_SHR) {
+                        if (depth == 1) {
+                            /* `>>` closes this level and the enclosing
+                             * generic list: leave a synthetic `>` for
+                             * the enclosing loop to consume. */
+                            p->lex.cur.kind = RS_TOK_GT;
+                            p->lex.cur.text_len = 1;
+                            break;
+                        }
+                        depth -= 2;
+                    }
                     advance(p);
                 }
                 continue;
@@ -6061,6 +6081,25 @@ static RsClosureAlias *s_closures = NULL;
 static size_t s_closure_count = 0;
 static size_t s_closure_cap = 0;
 static size_t s_closure_seq = 0;
+/* Nested function names cross crate boundaries (a generic template in a
+ * dependency calls a nested helper by name), so derive the numeric suffix
+ * from stable source identity instead of parse-order sequence numbers. */
+static size_t stable_nested_fn_id(const RsParser *p, RsSpan span,
+                                  const char *name, size_t name_len) {
+    uint64_t h = 1469598103934665603ULL;
+    const char *path = NULL;
+    if (s_parse_module_id >= 0 && s_parse_module_id < s_mg.module_count)
+        path = s_mg.modules[s_parse_module_id].path;
+    const unsigned char *ps = (const unsigned char *)(path ? path : "");
+    for (; *ps; ps++) { h ^= *ps; h *= 1099511628211ULL; }
+    h ^= (uint64_t)span.line; h *= 1099511628211ULL;
+    h ^= (uint64_t)span.col;  h *= 1099511628211ULL;
+    for (size_t i = 0; i < name_len; i++) {
+        h ^= (unsigned char)name[i]; h *= 1099511628211ULL;
+    }
+    (void)p;
+    return (size_t)((h & 0x3fffffffULL) + 1ULL);
+}
 static unsigned s_macro_hyg_seq = 0;
 static RsClosureAlias *push_closure_alias(void) {
     if (s_closure_count == s_closure_cap) {
@@ -7043,6 +7082,7 @@ static bool parse_local_shadowed(const char *name, size_t len) {
     }
     return false;
 }
+static bool parse_io_trait_method_call(const RsParser *p, const MgPath *path);
 static void parse_call_args_list(RsParser *p, RsExprList *args) {
     if (cur(p)->kind != RS_TOK_RPAREN) {
         for (;;) {
@@ -8484,6 +8524,21 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                     ce9->u.call.args = dummy->u.call.args;
                     ce9->struct_id = -1;
                     return ce9;
+                }
+                if (parse_io_trait_method_call(p, path) &&
+                    dummy->u.call.args.count >= 1) {
+                    RsExpr *mc = rs_new_expr(&p->mod->arena,
+                                             RS_EXPR_METHOD_CALL, span);
+                    mc->struct_id = -1;
+                    mc->u.method_call.receiver = dummy->u.call.args.items[0];
+                    mc->u.method_call.name = path->segs[path->count - 1];
+                    mc->u.method_call.name_len = path->lens[path->count - 1];
+                    mc->u.method_call.recv_struct_id = -1;
+                    for (size_t ai = 1; ai < dummy->u.call.args.count; ai++)
+                        rs_expr_list_push(&p->mod->arena,
+                                          &mc->u.method_call.args,
+                                          dummy->u.call.args.items[ai]);
+                    return mc;
                 }
                 RS_SHIM(RS_SHIM_PARSER_ASSOC_PATH_PLACEHOLDER, span);
                 RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
@@ -10057,6 +10112,14 @@ static void parse_vec_list_elems(RsParser *p, RsExpr *ve, RsTokKind close) {
         if (!match(p, RS_TOK_COMMA)) break;
     }
 }
+static bool parse_io_trait_method_call(const RsParser *p, const MgPath *path) {
+    if (!path || path->count < 2) return false;
+    const char *tn = path->segs[path->count - 2];
+    size_t tl = path->lens[path->count - 2];
+    return RS_STR_EQ(tn, tl, "Read") || RS_STR_EQ(tn, tl, "Write") ||
+           RS_STR_EQ(tn, tl, "BufRead") || RS_STR_EQ(tn, tl, "Seek");
+}
+
 static RsExpr *parse_primary(RsParser *p) {
     if (cur(p)) rs_lookup_line = cur(p)->span.line;
     if (cur(p)->kind == RS_TOK_SHL) split_shl_to_lt(p);
@@ -13922,7 +13985,10 @@ static void predeclare_nested_fns(RsParser *p) {
                 RsTok name = lx.cur;
                 char pbuf[40];
                 size_t plen = (size_t)snprintf(pbuf, sizeof(pbuf),
-                                               "_rs_nf_%zu", ++s_closure_seq);
+                                               "_rs_nf_%zu",
+                                               stable_nested_fn_id(p, name.span,
+                                                                   name.text,
+                                                                   name.text_len));
                 char *prefix = (char *)rs_alloc(&p->mod->arena, plen + 1);
                 memcpy(prefix, pbuf, plen + 1);
                 size_t flen = plen + 2 + name.text_len;
@@ -14217,7 +14283,10 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 } else {
                     char pbuf[40];
                     nested_prefix_len = (size_t)snprintf(pbuf, sizeof(pbuf),
-                                                         "_rs_nf_%zu", ++s_closure_seq);
+                                                         "_rs_nf_%zu",
+                                                         stable_nested_fn_id(p, tok.span,
+                                                                             lfn_name,
+                                                                             lfn_len));
                     nested_prefix = (const char *)rs_alloc(&p->mod->arena, nested_prefix_len + 1);
                     memcpy((void *)nested_prefix, pbuf, nested_prefix_len + 1);
                     pre_len = nested_prefix_len + 2 + lfn_len;
@@ -14857,8 +14926,11 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 RsBlock then_blk;
                 parse_block(p, &then_blk);
                 s_parse_local_count = saved_pat_locals;
-                rs_block_push(&p->mod->arena, &then_blk,
-                              rs_new_stmt(&p->mod->arena, RS_STMT_CONTINUE, tok.span));
+                /* No appended `continue`: the desugared loop body is
+                 * just this match, so falling out of the arm already
+                 * reaches the loop back-edge. An appended continue
+                 * jump was emitted ahead of the arm body blocks and
+                 * made them unreachable in laid-out code. */
                 RsBlock else_blk;
                 memset(&else_blk, 0, sizeof(else_blk));
                 rs_block_push(&p->mod->arena, &else_blk,
@@ -15749,6 +15821,18 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             expect(p, RS_TOK_RBRACKET);
             continue;
         }
+        if (RS_STR_EQ(id.text, id.text_len, "link_name")) {
+            expect(p, RS_TOK_EQ);
+            RsTok sym = expect(p, RS_TOK_STR);
+            RsAttr *attr = (RsAttr *)rs_alloc(&p->mod->arena, sizeof(RsAttr));
+            memset(attr, 0, sizeof(*attr));
+            attr->kind = RS_ATTR_LINK_NAME;
+            attr->link_name = mg_arena_copy(&p->mod->arena, sym.text, sym.text_len);
+            expect(p, RS_TOK_RBRACKET);
+            *tail = attr;
+            tail = &attr->next;
+            continue;
+        }
         int skip_attr = (out_enabled && !*out_enabled) ||
             cur(p)->kind == RS_TOK_COLONCOLON ||
             mg_text_eq(id.text, id.text_len, "prelude_import") ||
@@ -15782,7 +15866,6 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             (RS_STR_EQ(id.text, id.text_len, "macro_export")) ||
             (RS_STR_EQ(id.text, id.text_len, "macro_use")) ||
             (RS_STR_EQ(id.text, id.text_len, "link")) ||
-            (RS_STR_EQ(id.text, id.text_len, "link_name")) ||
             (RS_STR_EQ(id.text, id.text_len, "link_ordinal")) ||
             (RS_STR_EQ(id.text, id.text_len, "used")) ||
             (RS_STR_EQ(id.text, id.text_len, "naked")) ||
@@ -18042,12 +18125,24 @@ static bool builtin_trait_allows_generic_impl(const char *name, size_t len) {
            mg_text_eq(name, len, "Display") ||
            mg_text_eq(name, len, "Write");
 }
+static int default_method_emit_module_id(void) {
+    if (s_mg.lower_crate >= 0 && s_mg.lower_crate < s_mg.crate_count) {
+        int root = s_mg.crates[s_mg.lower_crate].root_module;
+        if (root >= 0) return root;
+    }
+    if (s_mg.root_crate >= 0 && s_mg.root_crate < s_mg.crate_count) {
+        int root = s_mg.crates[s_mg.root_crate].root_module;
+        if (root >= 0) return root;
+    }
+    return s_parse_module_id;
+}
 static void instantiate_trait_default_methods(RsModule *mod,
                                                const char *trait_name,
                                                size_t trait_len,
                                                const char *inst_name,
                                                size_t inst_len,
-                                               size_t fn_before) {
+                                               size_t fn_before,
+                                               int target_module_id) {
     if (!trait_name || !inst_name || trait_len == 0 || inst_len == 0) return;
     if (cf_safe_getenv("CF_TRACE_SELF") &&
         ((trait_name && memmem(trait_name, trait_len, "Flags", 5)) ||
@@ -18184,7 +18279,14 @@ static void instantiate_trait_default_methods(RsModule *mod,
         size_t saved_npl = s_fn_name_prefix_len;
         if (prefix_len != inst_len)
             s_fn_name_prefix = prefix, s_fn_name_prefix_len = prefix_len;
+        size_t gen_fn_before = mod->fn_count;
         parse_fn_with_prefix(&ip, NULL, false, inst_name, inst_len);
+        /* The generated method belongs to the module owning the impl/call
+         * site, not the trait declaration's module. Otherwise it is treated
+         * as an inactive dependency function and never lowered. */
+        int gen_target = target_module_id >= 0 ? target_module_id : saved_module;
+        for (size_t gfi = gen_fn_before; gfi < mod->fn_count; gfi++)
+            mod->fns[gfi].module_id = gen_target;
         s_fn_name_prefix = saved_np;
         s_fn_name_prefix_len = saved_npl;
         memcpy(s_active_subst_types, saved_stypes, sizeof(saved_stypes));
@@ -18277,7 +18379,8 @@ int rs_instantiate_any_trait_default(RsModule *mod,
         size_t before = mod->fn_count;
         instantiate_trait_default_methods(mod, tpl->trait_name,
                                           tpl->trait_len, type_name,
-                                          type_len, 0);
+                                          type_len, 0,
+                                          default_method_emit_module_id());
         if (mod->fn_count > before) instantiated = 1;
     }
     return instantiated;
@@ -18351,7 +18454,8 @@ int rs_instantiate_blanket_trait_default(RsModule *mod,
         }
         if (!has_default) continue;
         instantiate_trait_default_methods(mod, b->trait_name, b->trait_len,
-                                          type_name, type_len, 0);
+                                          type_name, type_len, 0,
+                                          default_method_emit_module_id());
         instantiated = 1;
     }
     return instantiated;
@@ -19593,7 +19697,8 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     }
     if (is_trait_impl && !external_trait_impl) {
         instantiate_trait_default_methods(p->mod, trait_name, trait_len,
-                                          tname_ptr, tname_len, fn_before);
+                                          tname_ptr, tname_len, fn_before,
+                                          s_parse_module_id);
     }
     memcpy(s_active_subst_elem_sids, saved_sesids, sizeof(saved_sesids));
     memcpy(s_active_subst_elem_types, saved_setypes, sizeof(saved_setypes));
@@ -21096,7 +21201,10 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
         if (tpl->trait_name && tpl->trait_len > 0)
             instantiate_trait_default_methods(mod, tpl->trait_name,
                                               tpl->trait_len,
-                                              use_inst_name, use_inst_len, fn_before);
+                                              use_inst_name, use_inst_len,
+                                              fn_before,
+                                              emit_module >= 0 ? emit_module
+                                                               : tpl->module_id);
         s_impl_trait_name = saved_impl_trait;
         s_impl_trait_len = saved_impl_trait_len;
         /* Two different trait impls for the same generic type can produce the
@@ -21249,6 +21357,34 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
             if (rs_type_is_unresolved(fargs[k])) ok = false;
         }
         if (!ok) continue;
+        /* Do not eagerly instantiate a reference-target impl template when
+         * the concrete target type cannot satisfy the template's trait
+         * bound (for example the blanket `SeqAccess for &mut A` template
+         * must not be synthesized for `&mut u8`). */
+        for (size_t k = 0; k < tpl->tp_count && ok; k++) {
+            const RsTypeParam *tp = &tpl->tps[k];
+            if (tp->is_const || !tp->trait_bound || tp->trait_bound_len == 0)
+                continue;
+            const char *tn = NULL;
+            size_t tnl = 0;
+            if (fargs[k] >= RS_TY_BOOL && fargs[k] <= RS_TY_F64) {
+                tn = rs_type_name(fargs[k]);
+                tnl = tn ? strlen(tn) : 0;
+            } else if (fargs[k] == RS_TY_STRUCT && fsids[k] >= 0 &&
+                       (size_t)fsids[k] < mod->struct_count) {
+                tn = mod->structs[fsids[k]].name;
+                tnl = mod->structs[fsids[k]].name_len;
+            } else if (fargs[k] == RS_TY_ENUM && fsids[k] >= 0 &&
+                       (size_t)fsids[k] < mod->enum_count) {
+                tn = mod->enums[fsids[k]].name;
+                tnl = mod->enums[fsids[k]].name_len;
+            }
+            if (tn && tnl > 0 &&
+                !rs_type_has_trait_impl(mod, tp->trait_bound,
+                                        tp->trait_bound_len, tn, tnl))
+                ok = false;
+        }
+        if (!ok) continue;
         char buf[1024];
         int n = -1;
         if (tpl->ref_prefix_depth > 0) {
@@ -21376,6 +21512,19 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
                 s_active_subst_elem_types[k] = RS_TY_INFER;
                 s_active_subst_elem_sids[k] = -1;
             }
+            int caller_emit = s_active_emit_module;
+            if (caller_emit < 0 && s_parse_module_id >= 0 &&
+                rs_module_crate_active(s_parse_module_id))
+                caller_emit = s_parse_module_id;
+            if (caller_emit < 0 && s_mg.lower_crate >= 0 &&
+                s_mg.lower_crate < s_mg.crate_count) {
+                int lroot = s_mg.crates[s_mg.lower_crate].root_module;
+                if (lroot >= 0) caller_emit = lroot;
+            }
+            bool tpl_active = tpl->module_id < 0 ||
+                              rs_module_crate_active(tpl->module_id);
+            int emit_module = (!tpl_active && caller_emit >= 0)
+                                  ? caller_emit : -1;
             s_parse_module_id = tpl->module_id;
             if (tpl->module_id >= 0 && tpl->module_id < s_mg.module_count) {
                 RsMgModule *m = &s_mg.modules[tpl->module_id];
@@ -21412,6 +21561,7 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
             size_t fn_before = mod->fn_count;
             parse_impl_body(&ip, iname, (size_t)n);
             for (size_t fi = fn_before; fi < mod->fn_count; fi++) {
+                if (emit_module >= 0) mod->fns[fi].module_id = emit_module;
                 mod->fns[fi].mono_instantiated = true;
                 mod->fns[fi].type_param_count = 0;
                 mod->fns[fi].emitted_generic_copy = true;
@@ -21553,16 +21703,6 @@ static void instantiate_generic_impls_for_existing_enums(RsModule *mod, int geid
         if (!mod->enums[i].is_instance || mod->enums[i].template_eid != geid)
             continue;
         if (!force && mod->enums[i].impls_activated) continue;
-        bool any_active_tpl = false;
-        for (int gi = rs_gimpl_chain_head(geid, true); gi >= 0;
-             gi = s_gimpl_next[gi]) {
-            const RsGenericImplTpl *gt = &s_generic_impls[gi];
-            if (gt->module_id < 0 || rs_module_crate_active(gt->module_id)) {
-                any_active_tpl = true;
-                break;
-            }
-        }
-        if (!any_active_tpl) continue;
         mod->enums[i].impls_activated = true;
         RsTypeKind a[8];
         int as[8];
@@ -22234,20 +22374,29 @@ static void activate_type_tree(RsModule *mod, RsTypeKind ty, int sid,
         return;
     }
 }
-static unsigned long long overload_name_code(const RsFn *f) {
+static unsigned long long overload_name_code(const RsModule *mod,
+                                             const RsFn *f) {
     unsigned long long h = 1469598103934665603ULL;
     #define OV_MIX(v) do { h ^= (unsigned long long)(v); h *= 1099511628211ULL; } while (0)
+    #define OV_MIX_TYPE(ty, sid, ety, esid, alen, ailen) do { \
+        char ovbuf[512]; \
+        int ovn = rs_stable_type_suffix(mod, ovbuf, sizeof(ovbuf), (ty), (sid), \
+                                        (ety), (esid), (alen), (ailen)); \
+        OV_MIX(ovn); \
+        for (int ovi = 0; ovi < ovn; ovi++) OV_MIX((unsigned char)ovbuf[ovi]); \
+    } while (0)
     OV_MIX(f->span.line);
     OV_MIX(f->span.col);
     OV_MIX(f->param_count);
-    OV_MIX(f->ret_type);
-    OV_MIX(f->ret_struct_id);
+    OV_MIX_TYPE(f->ret_type, f->ret_struct_id, f->ret_elem_type,
+                f->ret_elem_struct_id, f->ret_array_len,
+                f->ret_array_inner_len);
     for (size_t pi = 0; pi < f->param_count; pi++) {
-        OV_MIX(f->params[pi].type);
-        OV_MIX(f->params[pi].struct_id);
-        OV_MIX(f->params[pi].elem_type);
-        OV_MIX(f->params[pi].elem_struct_id);
+        OV_MIX_TYPE(f->params[pi].type, f->params[pi].struct_id,
+                    f->params[pi].elem_type, f->params[pi].elem_struct_id,
+                    f->params[pi].array_len, f->params[pi].array_inner_len);
     }
+    #undef OV_MIX_TYPE
     #undef OV_MIX
     return h & 0x7fffffffffffffffULL;
 }
@@ -22381,7 +22530,7 @@ static void push_fn(RsModule *mod, RsFn fn) {
             if (pos >= 2 && pos < srclen) {
                 char suffix[64];
                 int sl = snprintf(suffix, sizeof(suffix), "__ov%llu",
-                                  overload_name_code(&fn));
+                                  overload_name_code(mod, &fn));
                 if (sl > 0) {
                     size_t nlen = srclen + (size_t)sl;
                     char *nn = (char *)rs_alloc(&mod->arena, nlen + 1);
@@ -23733,7 +23882,14 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         if (tp_count)
             cf_micro_diag_error_at(name.span.line, name.span.col,
                                    "generic foreign function");
-        fn.extern_name = mg_arena_copy(&p->mod->arena, name.text, name.text_len);
+        const char *ext_sym = name.text;
+        size_t ext_len = name.text_len;
+        for (const RsAttr *ea = attrs; ea; ea = ea->next)
+            if (ea->kind == RS_ATTR_LINK_NAME && ea->link_name) {
+                ext_sym = ea->link_name;
+                ext_len = strlen(ea->link_name);
+            }
+        fn.extern_name = mg_arena_copy(&p->mod->arena, ext_sym, ext_len);
         push_fn(p->mod, fn);
         s_active_fn_tps = saved_fn_tps;
         s_active_fn_tp_count = saved_fn_tp_count;
@@ -24809,6 +24965,29 @@ static void register_prelude_duration(RsModule *mod) {
     sd.derive_copy = true;
     push_struct(mod, sd);
 }
+static void register_prelude_instant(RsModule *mod) {
+    if (rs_find_struct(mod, "Instant", 7) >= 0) return;
+    RsStructDef sd;
+    memset(&sd, 0, sizeof(sd));
+    sd.name = "Instant";
+    sd.name_len = 7;
+    sd.field_count = 2;
+    sd.fields = (RsStructField *)rs_alloc(&mod->arena,
+                                          2 * sizeof(RsStructField));
+    memset(sd.fields, 0, 2 * sizeof(RsStructField));
+    sd.fields[0].name = "secs";
+    sd.fields[0].name_len = 4;
+    sd.fields[0].type = RS_TY_U64;
+    sd.fields[0].struct_id = -1;
+    sd.fields[1].name = "nanos";
+    sd.fields[1].name_len = 5;
+    sd.fields[1].type = RS_TY_U32;
+    sd.fields[1].struct_id = -1;
+    sd.derive_default = true;
+    sd.derive_clone = true;
+    sd.derive_copy = true;
+    push_struct(mod, sd);
+}
 static void register_prelude_process(RsModule *mod) {
     /* ExitStatus { code: i32 } */
     if (rs_find_struct(mod, "ExitStatus", 10) < 0) {
@@ -24985,6 +25164,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "RawWaker", 0);
         register_prelude_struct(mod, "RawWakerVTable", 0);
         register_prelude_duration(mod);
+        register_prelude_instant(mod);
         register_prelude_process(mod);
         register_prelude_synthetic_fns(mod);
         register_prelude_struct(mod, "Backtrace", 0);
@@ -30300,7 +30480,8 @@ static void parse_program_common(const char *source, const char *path,
                     impl->trait_len, (int)impl->type_len, impl->type_name);
         instantiate_trait_default_methods(mod, impl->trait_name,
                                           impl->trait_len, impl->type_name,
-                                          impl->type_len, 0);
+                                          impl->type_len, 0,
+                                          impl->module_id);
     }
     if (s_cfg_test_mode) prepare_test_mode(mod);
 }

@@ -21,9 +21,24 @@ static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
     unsigned id = g_cf.core_count++;
     IPCore *c = &g_cf.cores[id];
     cf_reset_core(c);
-    if (fn->name_len >= sizeof(c->name))
-        cf_micro_diag_error_at(fn->span.line, fn->span.col, "function name too long");
-    memcpy(c->name, fn->name, fn->name_len);
+    char sym_prefix[40];
+    bool prefixed_sym = part_symbol_needs_prefix(l->mod, fn);
+    if (prefixed_sym)
+        function_symbol_prefix(l->mod, fn, sym_prefix);
+    if (prefixed_sym && sym_prefix[0]) {
+        int pn = snprintf(c->name, sizeof(c->name), "%s%.*s",
+                          sym_prefix, (int)fn->name_len, fn->name);
+        if (pn <= 0 || (size_t)pn >= sizeof(c->name))
+            cf_micro_diag_error_at(fn->span.line, fn->span.col,
+                                   "function name too long");
+    } else {
+        prefixed_sym = false;
+        if (fn->name_len >= sizeof(c->name))
+            cf_micro_diag_error_at(fn->span.line, fn->span.col,
+                                   "function name too long");
+        memcpy(c->name, fn->name, fn->name_len);
+        c->name[fn->name_len] = '\0';
+    }
     if (l->mod->test_mode && !strcmp(c->name, "main"))
         strcpy(c->name, "__cf_user_main");
     for (unsigned i = 0; i < id; i++)
@@ -58,7 +73,7 @@ static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
         if (a->kind == RS_ATTR_PIPELINE) c->hls_pipeline_ii = a->arg > 0 ? a->arg : 1;
     }
     c->is_static = !is_main && !fn->is_public && !fn->export_symbol &&
-                   !c->hls_kernel && !c->hls_stream;
+                   !prefixed_sym && !c->hls_kernel && !c->hls_stream;
     c->inline_hint = !is_main && !c->hls_kernel && fn->body.count <= 16;
     Type params[1 + 2 * 64];
     unsigned n = 0;
@@ -190,11 +205,23 @@ static int extern_fn_id(Lower *l, const RsFn *fn) {
     int id = (int)g_cf.extern_count++;
     ExternFn *e = &g_cf.externs[id];
     memset(e, 0, sizeof(*e));
-    if (fn->name_len >= sizeof(e->name))
-        cf_micro_diag_error_at(fn->span.line, fn->span.col,
-                               "function name too long");
-    memcpy(e->name, fn->name, fn->name_len);
-    e->name[fn->name_len] = '\0';
+    char sym_prefix[40];
+    bool prefixed_sym = part_symbol_needs_prefix(l->mod, fn);
+    if (prefixed_sym)
+        function_symbol_prefix(l->mod, fn, sym_prefix);
+    if (prefixed_sym && sym_prefix[0]) {
+        int pn = snprintf(e->name, sizeof(e->name), "%s%.*s",
+                          sym_prefix, (int)fn->name_len, fn->name);
+        if (pn <= 0 || (size_t)pn >= sizeof(e->name))
+            cf_micro_diag_error_at(fn->span.line, fn->span.col,
+                                   "function name too long");
+    } else {
+        if (fn->name_len >= sizeof(e->name))
+            cf_micro_diag_error_at(fn->span.line, fn->span.col,
+                                   "function name too long");
+        memcpy(e->name, fn->name, fn->name_len);
+        e->name[fn->name_len] = '\0';
+    }
     Type ret = type(fn->ret_type, fn->ret_struct_id);
     bool hidden = indirect_result(l, ret);
     if (hidden) ret = scalar(RS_TY_VOID);
@@ -545,7 +572,9 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             e->struct_id >= 0 && (size_t)e->struct_id < l->mod->ptr_count) {
             direct_ref = ref_pointee_matches(l, t, type(e->type, e->struct_id));
         }
-        if (!direct_ref && p->is_ref && !record(l, t) &&
+        bool var_mem_ref = false;
+        Wire var_mem_addr = WIRE_NONE;
+        if (!direct_ref && p->is_ref && !record(l, t) && !pair(t) &&
             e && e->kind == RS_EXPR_VAR) {
             /* `ref` pattern bindings hold the pointee address directly;
              * the checker type on the expr may not (symbolic copies).
@@ -563,6 +592,17 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                 }
             if (bp9 && ref_pointee_matches(l, t, bp9->value.type))
                 direct_ref = true;
+            /* A by-ref parameter forwarded as a plain variable (generic
+             * copies strip the borrow): the binding is memory-backed and
+             * its address is the referent. Passing the loaded value
+             * would copy the pointee and lose writes. */
+            else if (bp9 && bp9->memory &&
+                     bp9->value.type.kind == t.kind &&
+                     bp9->value.type.id == t.id) {
+                direct_ref = true;
+                var_mem_ref = true;
+                var_mem_addr = bp9->value.w;
+            }
         }
         bool rec_ref_direct = p->is_ref && record(l, t) && e->type == RS_TY_PTR;
         bool array_ref_direct = p->is_ref && t.kind == RS_TY_ARRAY &&
@@ -603,6 +643,8 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                                             : fetch(l, t, handle9, 0);
         } else if (recv_autoderef) {
             v = fetch(l, t, expression(l, e).w, 0);
+        } else if (var_mem_ref) {
+            v = value(t, var_mem_addr);
         } else if (direct_ref || rec_ref_direct || borrow_ref || array_ref_direct) {
             v = expression(l, e);
         } else {
@@ -2262,6 +2304,8 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             char spec_kind = 0;
             bool is_placeholder = false;
             size_t spec_beg = 0, spec_len = 0;
+            char capname9[128];
+            size_t caplen9 = 0;
             if (s[i] == '{') {
                 size_t sj = i + 1;
                 long ix = -1;
@@ -2285,6 +2329,10 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                             memcmp(e->u.println.named_names[ni], s + ns, sj - ns) == 0)
                             named_idx = e->u.println.named_index[ni];
                     }
+                    caplen9 = sj - ns < sizeof(capname9) - 1
+                                  ? sj - ns : sizeof(capname9) - 1;
+                    memcpy(capname9, s + ns, caplen9);
+                    capname9[caplen9] = '\0';
                 }
                 if (sj < n && s[sj] == ':') {
                     sj++;
@@ -2315,6 +2363,19 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             }
             bool ph_ok = false;
             size_t use_argi = 0;
+            Value cap_val9;
+            bool have_cap9 = false;
+            if (is_placeholder && named_idx < 0 && caplen9 > 0) {
+                /* Implicit capture `{ident}` (writeln!/write! paths do
+                 * not inject captured args at parse time): resolve the
+                 * in-scope local by name when no argument matches. */
+                int bi9 = find_local_binding(l, capname9, caplen9);
+                if (bi9 >= 0 && (unsigned)bi9 < l->count) {
+                    cap_val9 = get(l, l->locals[bi9]);
+                    have_cap9 = true;
+                    ph_ok = true;
+                }
+            }
             if (is_placeholder && named_idx >= 0 &&
                 (size_t)named_idx < args->count) {
                 ph_ok = true;
@@ -2332,6 +2393,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                         seen++;
                     }
                     ph_ok = true;
+                    have_cap9 = false;
                     if (explicit_idx < 0) argi++;
                 }
             }
@@ -2340,8 +2402,9 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     fmt_append_range_grow(l, &buf, capw9, &pos, literal(run, run_len), num((int64_t)run_len));
                     run_len = 0;
                 }
-                Value v = argvals[use_argi];
-                Type at = expr_type(args->items[use_argi]);
+                Value v = have_cap9 ? cap_val9 : argvals[use_argi];
+                Type at = have_cap9 ? cap_val9.type
+                                     : expr_type(args->items[use_argi]);
                 char sp_align = 0;
                 char sp_fill = 0;
                 bool sp_zero = false;

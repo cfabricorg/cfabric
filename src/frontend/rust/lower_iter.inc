@@ -300,7 +300,11 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
                 RS_TY_PTR) {
             const RsTupleDef *td = &l->mod->tuples[idf->item_sid];
             Type pt = tuple_elem_type(td, 1);
-            ev = value(pt, indexed(l, bp, elem, actual));
+            /* Fat-pointer items (&&str, &dyn) are pairs: load the pair
+             * from the element slot instead of taking its address. */
+            ev = is_fat_ptr(pt)
+                     ? fetch(l, pt, indexed(l, bp, elem, actual), 0)
+                     : value(pt, indexed(l, bp, elem, actual));
         } else {
             ev = fetch(l, elem, indexed(l, bp, elem, actual), 0);
         }

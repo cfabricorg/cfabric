@@ -1,0 +1,5 @@
+name = "rust-block-static-local-const"
+language = "rust"
+mode = "lower"
+source = "block_static_local_const.rs"
+expect_exit = 0

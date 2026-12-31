@@ -120,6 +120,9 @@ void rust_set_crate_graph_path(const char *path);
 void rust_set_cfg(const char *const *specs, size_t count);
 void rust_set_test_mode(int enabled);
 void rust_set_part(int index, int count);
+void rust_set_batch_outputs(const char *const *paths, int count);
+int rust_batch_requested(void);
+int rust_batch_result(void);
 #endif
 #if CF_FRONTEND_PYTHON
 void python_compile_pipeline(const char *source, const char *path);

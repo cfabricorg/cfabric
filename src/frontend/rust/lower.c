@@ -154,9 +154,765 @@ static bool is_compiler_synthetic_fn(const RsFn *fn) {
     return fn && fn->name && fn->name_len == 22 &&
            memcmp(fn->name, "__cf_path_is_separator", 22) == 0;
 }
+static int *s_part_owner = NULL;
+static uint64_t *s_part_est = NULL;
+static size_t s_part_owner_count = 0;
+static const RsModule *s_part_mod = NULL;
+static unsigned char *s_part_struct_drop = NULL;
+static unsigned char *s_part_enum_drop = NULL;
+static size_t s_part_struct_drop_n = 0;
+static size_t s_part_enum_drop_n = 0;
+static uint64_t *s_part_struct_cost = NULL;
+static uint64_t *s_part_enum_cost = NULL;
+static size_t s_part_cost_struct_n = 0;
+static size_t s_part_cost_enum_n = 0;
+static size_t s_part_dispatch_cands = 0;
+static char s_part_sym_prefix[40];
+static bool s_part_sym_prefix_ok = false;
+
+static void crate_symbol_prefix(int crate_index, char out[40]) {
+    out[0] = '\0';
+    if (crate_index < 0) return;
+    size_t nl = 0;
+    const char *cn = rs_module_crate_name(crate_index, &nl);
+    if (!cn || nl == 0) return;
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t k = 0; k < nl; k++) {
+        h ^= (unsigned char)cn[k];
+        h *= 1099511628211ULL;
+    }
+    snprintf(out, 40, "__cfc%016llx__", (unsigned long long)h);
+}
+/* Non-public Rust definitions are given a crate-qualified global symbol.
+ * This keeps separate crates' copies of generated/primitive impls distinct
+ * while still allowing cross-crate references to resolve to the defining
+ * crate's object. Public items and user-facing main keep their source name. */
+static bool part_symbol_needs_prefix(const RsModule *mod, const RsFn *fn) {
+    (void)mod;
+    if (!fn || fn->extern_name) return false;
+    if (fn->is_public) return false;
+    if (fn->name_len == 4 && memcmp(fn->name, "main", 4) == 0) return false;
+    return true;
+}
+static void function_symbol_prefix(const RsModule *mod, const RsFn *fn,
+                                   char out[40]) {
+    out[0] = '\0';
+    int ci = (fn && fn->module_id >= 0)
+                 ? rs_module_crate_index(fn->module_id) : -1;
+    if (ci >= 0) crate_symbol_prefix(ci, out);
+    if (!out[0]) {
+        for (size_t i = 0; mod && i < mod->fn_count; i++) {
+            if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
+            int aci = rs_module_crate_index(mod->fns[i].module_id);
+            if (aci >= 0) { crate_symbol_prefix(aci, out); break; }
+        }
+    }
+    if (!out[0]) memcpy(out, s_part_sym_prefix, 40);
+}
+static void prepare_part_symbol_prefix(const RsModule *mod) {
+    s_part_sym_prefix_ok = false;
+    s_part_sym_prefix[0] = '\0';
+    if (!mod) return;
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (!rs_module_crate_active(fn->module_id)) continue;
+        int ci = rs_module_crate_index(fn->module_id);
+        crate_symbol_prefix(ci, s_part_sym_prefix);
+        if (s_part_sym_prefix[0]) { s_part_sym_prefix_ok = true; return; }
+    }
+}
+
+static uint64_t part_est_sat_add(uint64_t a, uint64_t b) {
+    if (a >= UINT64_MAX - b) return UINT64_MAX;
+    return a + b;
+}
+static uint64_t part_est_sat_mul(uint64_t a, uint64_t b) {
+    if (!a || !b) return 0;
+    if (a > UINT64_MAX / b) return UINT64_MAX;
+    return a * b;
+}
+static bool part_name_starts(const char *name, size_t len,
+                             const char *prefix) {
+    if (!name) return false;
+    size_t start = 0;
+    if (len > 5 && !memcmp(name, "_rs_m", 5)) {
+        for (size_t i = 5; i + 1 < len; i++)
+            if (name[i] == '_' && name[i + 1] == '_') {
+                start = i + 2;
+                break;
+            }
+    }
+    size_t end = len;
+    for (size_t i = start; i + 1 < len; i++)
+        if (name[i] == '_' && name[i + 1] == '_') {
+            end = i;
+            break;
+        }
+    size_t pl = strlen(prefix);
+    return pl > 0 && end > start && end - start == pl &&
+           memcmp(name + start, prefix, pl) == 0;
+}
+
+static uint64_t part_est_expr(const RsExpr *e, int depth);
+static uint64_t part_est_block(const RsBlock *b, int depth);
+
+static uint64_t part_est_type(const RsModule *mod, RsTypeKind ty, int sid,
+                              RsTypeKind elem, int elem_id, size_t len,
+                              int depth);
+static uint64_t part_est_type_id(const RsModule *mod, RsTypeKind ty, int sid,
+                                 int depth) {
+    return part_est_type(mod, ty, sid, RS_TY_INFER, -1, 0, depth);
+}
+static uint64_t part_est_struct_cost(const RsModule *mod, int sid, int depth) {
+    if (!mod || sid < 0 || (size_t)sid >= mod->struct_count) return 12;
+    if ((size_t)sid >= s_part_cost_struct_n) return 48;
+    uint64_t cached = s_part_struct_cost[sid];
+    if (cached != UINT64_MAX) {
+        if (cached == UINT64_MAX - 1) return 256;
+        return cached;
+    }
+    if (depth > 7) return 64;
+    s_part_struct_cost[sid] = UINT64_MAX - 1;
+    const RsStructDef *sd = &mod->structs[sid];
+    uint64_t c = 10;
+    bool is_vec = part_name_starts(sd->name, sd->name_len, "Vec") ||
+                  part_name_starts(sd->name, sd->name_len, "VecDeque");
+    bool is_box = part_name_starts(sd->name, sd->name_len, "Box");
+    bool is_wrap = is_box ||
+                   part_name_starts(sd->name, sd->name_len, "Arc") ||
+                   part_name_starts(sd->name, sd->name_len, "Rc") ||
+                   part_name_starts(sd->name, sd->name_len, "RefCell") ||
+                   part_name_starts(sd->name, sd->name_len, "Mutex") ||
+                   part_name_starts(sd->name, sd->name_len, "Lazy") ||
+                   part_name_starts(sd->name, sd->name_len, "OnceLock");
+    if (is_vec || is_wrap) {
+        if (sd->template_arg_count >= 1) {
+            uint64_t inner = part_est_type_id(mod, sd->template_args[0],
+                                              sd->template_arg_sids[0],
+                                              depth + 1);
+            c = part_est_sat_add(c, is_vec ? part_est_sat_mul(inner, 2) : inner);
+        }
+    }
+    for (size_t i = 0; i < sd->field_count; i++) {
+        const RsStructField *f = &sd->fields[i];
+        uint64_t fc = part_est_type(mod, f->type, f->struct_id,
+                                    f->elem_type, f->elem_struct_id,
+                                    f->array_len, depth + 1);
+        c = part_est_sat_add(c, fc);
+    }
+    bool has_drop = (size_t)sid < s_part_struct_drop_n &&
+                    s_part_struct_drop[sid];
+    if (has_drop)
+        c = part_est_sat_add(220, part_est_sat_mul(c, 3));
+    if (c > 12000) c = 12000;
+    s_part_struct_cost[sid] = c;
+    return c;
+}
+static uint64_t part_est_enum_cost(const RsModule *mod, int sid, int depth) {
+    if (!mod || sid < 0 || (size_t)sid >= mod->enum_count) return 12;
+    if ((size_t)sid >= s_part_cost_enum_n) return 48;
+    uint64_t cached = s_part_enum_cost[sid];
+    if (cached != UINT64_MAX) {
+        if (cached == UINT64_MAX - 1) return 256;
+        return cached;
+    }
+    if (depth > 7) return 64;
+    s_part_enum_cost[sid] = UINT64_MAX - 1;
+    const RsEnumDef *ed = &mod->enums[sid];
+    uint64_t c = 14;
+    for (size_t i = 0; i < ed->variant_count; i++) {
+        const RsEnumVariant *ev = &ed->variants[i];
+        if (!ev->has_payload) continue;
+        uint64_t vc = part_est_type(mod, ev->payload_type,
+                                    ev->payload_struct_id,
+                                    ev->payload_elem_type,
+                                    ev->payload_elem_struct_id,
+                                    ev->payload_array_len, depth + 1);
+        c = part_est_sat_add(c, 6);
+        c = part_est_sat_add(c, vc);
+        for (size_t fi = 0; fi < ev->field_count; fi++) {
+            uint64_t fc = part_est_type(mod, ev->fields[fi].type,
+                                        ev->fields[fi].struct_id,
+                                        ev->fields[fi].elem_type,
+                                        ev->fields[fi].elem_struct_id,
+                                        ev->fields[fi].array_len, depth + 1);
+            c = part_est_sat_add(c, fc);
+        }
+    }
+    bool has_drop = (size_t)sid < s_part_enum_drop_n &&
+                    s_part_enum_drop[sid];
+    if (has_drop) c = part_est_sat_add(180, part_est_sat_mul(c, 2));
+    if (c > 12000) c = 12000;
+    s_part_enum_cost[sid] = c;
+    return c;
+}
+static uint64_t part_est_type(const RsModule *mod, RsTypeKind ty, int sid,
+                              RsTypeKind elem, int elem_id, size_t len,
+                              int depth) {
+    if (!mod || depth > 8) return 16;
+    switch (ty) {
+    case RS_TY_ARRAY: {
+        uint64_t ec = part_est_type_id(mod, elem, elem_id, depth + 1);
+        uint64_t n = len ? (len > 8 ? 8 : len) : 1;
+        return part_est_sat_add(24, part_est_sat_mul(ec, n));
+    }
+    case RS_TY_TUPLE:
+        if (sid >= 0 && (size_t)sid < mod->tuple_count) {
+            const RsTupleDef *td = &mod->tuples[sid];
+            uint64_t c = 8;
+            for (size_t i = 0; i < td->count && i < 8; i++) {
+                uint64_t ec = part_est_type(mod, td->types[i],
+                                            td->struct_ids[i],
+                                            td->elem_types[i],
+                                            td->elem_struct_ids[i],
+                                            td->array_lens[i], depth + 1);
+                c = part_est_sat_add(c, ec);
+            }
+            return c;
+        }
+        return 12;
+    case RS_TY_STRUCT:
+        return part_est_struct_cost(mod, sid, depth);
+    case RS_TY_ENUM:
+        return part_est_enum_cost(mod, sid, depth);
+    case RS_TY_SLICE:
+    case RS_TY_DYN:
+    case RS_TY_PTR:
+        return 4;
+    default:
+        return 2;
+    }
+}
+
+static void part_collect_drop_types(const RsModule *mod, const RsBlock *b,
+                                    uint64_t *sum, int depth);
+static void part_collect_drop_expr_types(const RsModule *mod, const RsExpr *e,
+                                         uint64_t *sum, int depth) {
+    if (!e || !mod || depth > 64) return;
+    switch (e->kind) {
+    case RS_EXPR_CALL:
+        part_collect_drop_expr_types(mod, e->u.call.callee_expr, sum, depth + 1);
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            part_collect_drop_expr_types(mod, e->u.call.args.items[i], sum, depth + 1);
+        break;
+    case RS_EXPR_METHOD_CALL:
+        part_collect_drop_expr_types(mod, e->u.method_call.receiver, sum, depth + 1);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            part_collect_drop_expr_types(mod, e->u.method_call.args.items[i], sum, depth + 1);
+        break;
+    case RS_EXPR_BINARY:
+        part_collect_drop_expr_types(mod, e->u.binary.lhs, sum, depth + 1);
+        part_collect_drop_expr_types(mod, e->u.binary.rhs, sum, depth + 1);
+        break;
+    case RS_EXPR_IF:
+        part_collect_drop_expr_types(mod, e->u.if_expr.cond, sum, depth + 1);
+        part_collect_drop_types(mod, &e->u.if_expr.then_blk, sum, depth + 1);
+        if (e->u.if_expr.has_else)
+            part_collect_drop_types(mod, &e->u.if_expr.else_blk, sum, depth + 1);
+        break;
+    case RS_EXPR_MATCH:
+        part_collect_drop_expr_types(mod, e->u.match_expr.subject, sum, depth + 1);
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            part_collect_drop_expr_types(mod, e->u.match_expr.arms[i].guard,
+                                         sum, depth + 1);
+            part_collect_drop_expr_types(mod, e->u.match_expr.arms[i].body,
+                                         sum, depth + 1);
+        }
+        break;
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            part_collect_drop_expr_types(mod, e->u.struct_lit.fields[i].value,
+                                         sum, depth + 1);
+        break;
+    default:
+        break;
+    }
+}
+static void part_collect_drop_stmt_types(const RsModule *mod, const RsStmt *s,
+                                         uint64_t *sum, int depth) {
+    if (!s || !mod || depth > 64) return;
+    switch (s->kind) {
+    case RS_STMT_LET: {
+        uint64_t tc = part_est_type(mod, s->u.let_s.type,
+                                    s->u.let_s.struct_id,
+                                    s->u.let_s.elem_type,
+                                    s->u.let_s.elem_struct_id,
+                                    s->u.let_s.array_len, 0);
+        if (tc > 24) *sum = part_est_sat_add(*sum, tc);
+        part_collect_drop_expr_types(mod, s->u.let_s.init, sum, depth + 1);
+        break;
+    }
+    case RS_STMT_EXPR:
+        part_collect_drop_expr_types(mod, s->u.expr, sum, depth + 1);
+        break;
+    case RS_STMT_IF:
+        part_collect_drop_expr_types(mod, s->u.if_s.cond, sum, depth + 1);
+        part_collect_drop_types(mod, &s->u.if_s.then_blk, sum, depth + 1);
+        if (s->u.if_s.has_else)
+            part_collect_drop_types(mod, &s->u.if_s.else_blk, sum, depth + 1);
+        break;
+    case RS_STMT_WHILE:
+        part_collect_drop_expr_types(mod, s->u.while_s.cond, sum, depth + 1);
+        part_collect_drop_types(mod, &s->u.while_s.body, sum, depth + 1);
+        break;
+    case RS_STMT_FOR:
+        part_collect_drop_types(mod, &s->u.for_s.body, sum, depth + 1);
+        break;
+    case RS_STMT_LOOP:
+        part_collect_drop_types(mod, &s->u.loop_s.body, sum, depth + 1);
+        break;
+    case RS_STMT_BLOCK:
+        part_collect_drop_types(mod, &s->u.block_s, sum, depth + 1);
+        break;
+    default:
+        break;
+    }
+}
+static void part_collect_drop_types(const RsModule *mod, const RsBlock *b,
+                                    uint64_t *sum, int depth) {
+    if (!b || !mod || depth > 64) return;
+    for (size_t i = 0; i < b->count; i++)
+        part_collect_drop_stmt_types(mod, b->items[i], sum, depth + 1);
+    part_collect_drop_expr_types(mod, b->tail, sum, depth + 1);
+}
+
+static uint64_t part_est_expr_list(const RsExprList *list, int depth) {
+    if (!list) return 0;
+    uint64_t w = 0;
+    for (size_t i = 0; i < list->count; i++)
+        w = part_est_sat_add(w, part_est_expr(list->items[i], depth + 1));
+    return w;
+}
+static bool part_is_joinhandle_join(const RsExpr *e) {
+    if (!e || e->kind != RS_EXPR_METHOD_CALL) return false;
+    if (!e->u.method_call.name ||
+        !RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len, "join"))
+        return false;
+    const RsExpr *r = e->u.method_call.receiver;
+    if (!r) return false;
+    RsTypeKind rk = r->type;
+    int rside = r->struct_id;
+    if (!s_part_mod) return false;
+    for (int i = 0; i < 4 && rk == RS_TY_PTR && rside >= 0 &&
+                    (size_t)rside < s_part_mod->ptr_count; i++) {
+        rk = s_part_mod->ptrs[rside].elem_type;
+        rside = s_part_mod->ptrs[rside].elem_struct_id;
+    }
+    return rk == RS_TY_STRUCT && rside >= 0 &&
+           (size_t)rside < s_part_mod->struct_count &&
+           part_name_starts(s_part_mod->structs[rside].name,
+                                       s_part_mod->structs[rside].name_len,
+                                       "JoinHandle");
+}
+static uint64_t part_est_block(const RsBlock *b, int depth) {
+    if (!b || depth > 64) return 1;
+    uint64_t w = 2;
+    for (size_t i = 0; i < b->count; i++) {
+        const RsStmt *s = b->items[i];
+        if (!s) continue;
+        uint64_t sw = 4;
+        switch (s->kind) {
+        case RS_STMT_LET:
+            sw = part_est_sat_add(sw, part_est_expr(s->u.let_s.init, depth + 1));
+            break;
+        case RS_STMT_ASSIGN:
+            sw = part_est_sat_add(sw, part_est_expr(s->u.assign_s.target, depth + 1));
+            sw = part_est_sat_add(sw, part_est_expr(s->u.assign_s.index, depth + 1));
+            sw = part_est_sat_add(sw, part_est_expr(s->u.assign_s.deref_target, depth + 1));
+            sw = part_est_sat_add(sw, part_est_expr(s->u.assign_s.value, depth + 1));
+            break;
+        case RS_STMT_EXPR:
+            sw = part_est_sat_add(sw, part_est_expr(s->u.expr, depth + 1));
+            break;
+        case RS_STMT_RETURN:
+        case RS_STMT_BREAK:
+        case RS_STMT_CONTINUE:
+            sw = part_est_sat_add(sw, part_est_expr(s->u.ret_expr, depth + 1));
+            break;
+        case RS_STMT_IF:
+            sw = part_est_sat_add(sw + 4, part_est_expr(s->u.if_s.cond, depth + 1));
+            sw = part_est_sat_add(sw, part_est_block(&s->u.if_s.then_blk, depth + 1));
+            if (s->u.if_s.has_else)
+                sw = part_est_sat_add(sw, part_est_block(&s->u.if_s.else_blk, depth + 1));
+            break;
+        case RS_STMT_WHILE:
+            sw = part_est_sat_add(sw + 3, part_est_expr(s->u.while_s.cond, depth + 1));
+            sw = part_est_sat_add(sw, part_est_block(&s->u.while_s.body, depth + 1));
+            break;
+        case RS_STMT_FOR:
+            sw = part_est_sat_add(sw + 4, part_est_expr(s->u.for_s.start, depth + 1));
+            sw = part_est_sat_add(sw, part_est_expr(s->u.for_s.end, depth + 1));
+            sw = part_est_sat_add(sw, part_est_block(&s->u.for_s.body, depth + 1));
+            break;
+        case RS_STMT_LOOP:
+            sw = part_est_sat_add(sw + 3, part_est_block(&s->u.loop_s.body, depth + 1));
+            break;
+        case RS_STMT_BLOCK:
+            sw = part_est_sat_add(sw, part_est_block(&s->u.block_s, depth + 1));
+            break;
+        }
+        w = part_est_sat_add(w, sw);
+    }
+    w = part_est_sat_add(w, part_est_expr(b->tail, depth + 1));
+    return w;
+}
+static uint64_t part_est_expr(const RsExpr *e, int depth) {
+    if (!e || depth > 64) return 0;
+    uint64_t w = 3;
+    switch (e->kind) {
+    case RS_EXPR_CALL:
+        w = part_est_sat_add(w + 40, part_est_expr(e->u.call.callee_expr, depth + 1));
+        w = part_est_sat_add(w, part_est_expr_list(&e->u.call.args, depth + 1));
+        break;
+    case RS_EXPR_METHOD_CALL:
+        w = part_est_sat_add(w + 60, part_est_expr(e->u.method_call.receiver, depth + 1));
+        w = part_est_sat_add(w, part_est_expr_list(&e->u.method_call.args, depth + 1));
+        if (part_is_joinhandle_join(e) && s_part_dispatch_cands)
+            w = part_est_sat_add(w, part_est_sat_mul(s_part_dispatch_cands, 12));
+        break;
+    case RS_EXPR_PRINTLN:
+        w = part_est_sat_add(w + 60, part_est_expr_list(&e->u.println.args, depth + 1));
+        break;
+    case RS_EXPR_BINARY:
+        w = part_est_sat_add(w + 2, part_est_expr(e->u.binary.lhs, depth + 1));
+        w = part_est_sat_add(w, part_est_expr(e->u.binary.rhs, depth + 1));
+        break;
+    case RS_EXPR_UNARY:
+        w = part_est_sat_add(w + 1, part_est_expr(e->u.unary.operand, depth + 1));
+        break;
+    case RS_EXPR_CAST:
+        w = part_est_sat_add(w + 2, part_est_expr(e->u.cast.expr, depth + 1));
+        break;
+    case RS_EXPR_IF:
+        w = part_est_sat_add(w + 12, part_est_expr(e->u.if_expr.cond, depth + 1));
+        w = part_est_sat_add(w, part_est_block(&e->u.if_expr.then_blk, depth + 1));
+        if (e->u.if_expr.has_else)
+            w = part_est_sat_add(w, part_est_block(&e->u.if_expr.else_blk, depth + 1));
+        break;
+    case RS_EXPR_MATCH:
+        w = part_est_sat_add(w + 10, part_est_expr(e->u.match_expr.subject, depth + 1));
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            const RsMatchArm *a = &e->u.match_expr.arms[i];
+            w = part_est_sat_add(w + 8, part_est_expr(a->guard, depth + 1));
+            w = part_est_sat_add(w, part_est_expr(a->body, depth + 1));
+        }
+        break;
+    case RS_EXPR_BORROW:
+        w = part_est_sat_add(w + 1, part_est_expr(e->u.borrow.expr, depth + 1));
+        break;
+    case RS_EXPR_TRY:
+        w = part_est_sat_add(w + 4, part_est_expr(e->u.try_expr.expr, depth + 1));
+        break;
+    case RS_EXPR_AWAIT:
+        w = part_est_sat_add(w + 4, part_est_expr(e->u.await_expr.expr, depth + 1));
+        break;
+    case RS_EXPR_ASSERT:
+        w = part_est_sat_add(w + 2, part_est_expr(e->u.assert_expr.cond, depth + 1));
+        break;
+    case RS_EXPR_SIZEOF_VAL:
+    case RS_EXPR_ALIGN_VAL:
+        w = part_est_sat_add(w, part_est_expr(e->u.sizeof_val.expr, depth + 1));
+        break;
+    case RS_EXPR_INDEX:
+        w = part_est_sat_add(w + 3, part_est_expr(e->u.index.base, depth + 1));
+        w = part_est_sat_add(w, part_est_expr(e->u.index.index, depth + 1));
+        w = part_est_sat_add(w, part_est_expr(e->u.index.hi, depth + 1));
+        break;
+    case RS_EXPR_FIELD:
+        w = part_est_sat_add(w + 1, part_est_expr(e->u.field.base, depth + 1));
+        break;
+    case RS_EXPR_TUPLE_INDEX:
+        w = part_est_sat_add(w + 1, part_est_expr(e->u.tuple_index.base, depth + 1));
+        break;
+    case RS_EXPR_ARRAY_LIT:
+        w = part_est_sat_add(w + 2, part_est_expr_list(&e->u.array_lit.elems, depth + 1));
+        break;
+    case RS_EXPR_ARRAY_REPEAT:
+        w = part_est_sat_add(w + 2, part_est_expr(e->u.array_repeat.val, depth + 1));
+        w = part_est_sat_add(w, part_est_expr(e->u.array_repeat.count_expr, depth + 1));
+        break;
+    case RS_EXPR_VEC_LIT:
+        w = part_est_sat_add(w + 3, part_est_expr_list(&e->u.vec_lit.elems, depth + 1));
+        w = part_est_sat_add(w, part_est_expr(e->u.vec_lit.repeat_val, depth + 1));
+        w = part_est_sat_add(w, part_est_expr(e->u.vec_lit.repeat_count, depth + 1));
+        break;
+    case RS_EXPR_TUPLE_LIT:
+        w = part_est_sat_add(w + 1, part_est_expr_list(&e->u.tuple_lit.elems, depth + 1));
+        break;
+    case RS_EXPR_STRUCT_LIT:
+        w = part_est_sat_add(w + 4, 0);
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            w = part_est_sat_add(w + 1,
+                                 part_est_expr(e->u.struct_lit.fields[i].value, depth + 1));
+        break;
+    case RS_EXPR_PATH:
+        w = part_est_sat_add(w + 16, part_est_expr_list(&e->u.path.args, depth + 1));
+        for (size_t i = 0; i < e->u.path.field_count; i++)
+            w = part_est_sat_add(w + 1,
+                                 part_est_expr(e->u.path.fields[i].value, depth + 1));
+        break;
+    case RS_EXPR_RANGE:
+        w = part_est_sat_add(w + 1, part_est_expr(e->u.range_expr.lo, depth + 1));
+        w = part_est_sat_add(w, part_est_expr(e->u.range_expr.hi, depth + 1));
+        break;
+    case RS_EXPR_AT_PATTERN:
+        w = part_est_sat_add(w, part_est_expr(e->u.at_pattern.subpat, depth + 1));
+        break;
+    case RS_EXPR_STR:
+    case RS_EXPR_BSTR:
+        w = part_est_sat_add(w + 3, 0);
+        break;
+    default:
+        break;
+    }
+    return w;
+}
+
+static size_t part_count_exits_expr(const RsExpr *e, int depth);
+static size_t part_count_exits_block(const RsBlock *b, int depth) {
+    if (!b || depth > 64) return 0;
+    size_t n = 0;
+    for (size_t i = 0; i < b->count; i++) {
+        const RsStmt *st = b->items[i];
+        if (!st) continue;
+        switch (st->kind) {
+        case RS_STMT_RETURN:
+            n++;
+            break;
+        case RS_STMT_EXPR:
+            n += part_count_exits_expr(st->u.expr, depth + 1);
+            break;
+        case RS_STMT_IF:
+            n += part_count_exits_expr(st->u.if_s.cond, depth + 1);
+            n += part_count_exits_block(&st->u.if_s.then_blk, depth + 1);
+            if (st->u.if_s.has_else)
+                n += part_count_exits_block(&st->u.if_s.else_blk, depth + 1);
+            break;
+        case RS_STMT_WHILE:
+            n += part_count_exits_block(&st->u.while_s.body, depth + 1);
+            break;
+        case RS_STMT_FOR:
+            n += part_count_exits_block(&st->u.for_s.body, depth + 1);
+            break;
+        case RS_STMT_LOOP:
+            n += part_count_exits_block(&st->u.loop_s.body, depth + 1);
+            break;
+        case RS_STMT_BLOCK:
+            n += part_count_exits_block(&st->u.block_s, depth + 1);
+            break;
+        case RS_STMT_LET:
+            n += part_count_exits_expr(st->u.let_s.init, depth + 1);
+            break;
+        default:
+            break;
+        }
+    }
+    n += part_count_exits_expr(b->tail, depth + 1);
+    return n;
+}
+static size_t part_count_exits_expr(const RsExpr *e, int depth) {
+    if (!e || depth > 64) return 0;
+    size_t n = 0;
+    switch (e->kind) {
+    case RS_EXPR_IF:
+        n += part_count_exits_expr(e->u.if_expr.cond, depth + 1);
+        n += part_count_exits_block(&e->u.if_expr.then_blk, depth + 1);
+        if (e->u.if_expr.has_else)
+            n += part_count_exits_block(&e->u.if_expr.else_blk, depth + 1);
+        break;
+    case RS_EXPR_MATCH:
+        n += part_count_exits_expr(e->u.match_expr.subject, depth + 1);
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            n += part_count_exits_expr(e->u.match_expr.arms[i].guard, depth + 1);
+            n += part_count_exits_expr(e->u.match_expr.arms[i].body, depth + 1);
+        }
+        break;
+    case RS_EXPR_BINARY:
+        n += part_count_exits_expr(e->u.binary.lhs, depth + 1);
+        n += part_count_exits_expr(e->u.binary.rhs, depth + 1);
+        break;
+    case RS_EXPR_CALL:
+        n += part_count_exits_expr(e->u.call.callee_expr, depth + 1);
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            n += part_count_exits_expr(e->u.call.args.items[i], depth + 1);
+        break;
+    case RS_EXPR_METHOD_CALL:
+        n += part_count_exits_expr(e->u.method_call.receiver, depth + 1);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            n += part_count_exits_expr(e->u.method_call.args.items[i], depth + 1);
+        break;
+    case RS_EXPR_TRY:
+        n += part_count_exits_expr(e->u.try_expr.expr, depth + 1);
+        break;
+    case RS_EXPR_BORROW:
+        n += part_count_exits_expr(e->u.borrow.expr, depth + 1);
+        break;
+    case RS_EXPR_UNARY:
+        n += part_count_exits_expr(e->u.unary.operand, depth + 1);
+        break;
+    case RS_EXPR_CAST:
+        n += part_count_exits_expr(e->u.cast.expr, depth + 1);
+        break;
+    default:
+        break;
+    }
+    return n;
+}
+
+/* Deterministic per-function partition cost. This models the checked AST plus
+ * lowering amplifiers that are visible in the module (module-wide thread
+ * replay dispatch and structural drop-cleanup obligations). */
+static uint64_t part_est_fn(const RsFn *fn) {
+    uint64_t ast = part_est_block(&fn->body, 0);
+    uint64_t cleanup = 0;
+    for (size_t i = 0; i < fn->param_count; i++) {
+        const RsParam *p = &fn->params[i];
+        uint64_t tc = part_est_type(s_part_mod, p->type, p->struct_id,
+                                    p->elem_type, p->elem_struct_id,
+                                    p->array_len, 0);
+        if (tc > 24) cleanup = part_est_sat_add(cleanup, tc);
+    }
+    if (s_part_mod)
+        part_collect_drop_types(s_part_mod, &fn->body, &cleanup, 0);
+    cleanup >>= 3;
+    size_t exits = part_count_exits_block(&fn->body, 0);
+    if (exits > 12) exits = 12;
+    cleanup = part_est_sat_mul(cleanup, 1 + (uint64_t)exits);
+    uint64_t w = 16;
+    w = part_est_sat_add(w, part_est_sat_mul(ast, 3));
+    w = part_est_sat_add(w, cleanup);
+    return w > 1 ? w : 1;
+}
+
+typedef struct {
+    size_t idx;
+    uint64_t weight;
+} PartCand;
+
+static int part_cand_cmp(const void *a, const void *b) {
+    const PartCand *x = (const PartCand *)a;
+    const PartCand *y = (const PartCand *)b;
+    if (x->weight != y->weight) return x->weight > y->weight ? -1 : 1;
+    if (x->idx != y->idx) return x->idx < y->idx ? -1 : 1;
+    return 0;
+}
+static void assign_partition_owners(const RsModule *mod) {
+    if (s_rust_part_count <= 1) return;
+    s_part_mod = mod;
+    if (s_part_owner_count < mod->fn_count) {
+        int *n = (int *)realloc(s_part_owner, mod->fn_count * sizeof(int));
+        uint64_t *e = (uint64_t *)realloc(s_part_est,
+                                           mod->fn_count * sizeof(uint64_t));
+        if (!n || !e) cf_die(0, "rust: out of memory for partition map");
+        s_part_owner = n;
+        s_part_est = e;
+        s_part_owner_count = mod->fn_count;
+    }
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        s_part_owner[i] = -1;
+        s_part_est[i] = 0;
+    }
+    if (s_part_struct_drop_n < mod->struct_count) {
+        unsigned char *p = (unsigned char *)realloc(
+            s_part_struct_drop, mod->struct_count * sizeof(unsigned char));
+        uint64_t *cp = (uint64_t *)realloc(
+            s_part_struct_cost, mod->struct_count * sizeof(uint64_t));
+        if (!p || !cp) cf_die(0, "rust: out of memory for partition map");
+        s_part_struct_drop = p;
+        s_part_struct_cost = cp;
+        s_part_struct_drop_n = mod->struct_count;
+        s_part_cost_struct_n = mod->struct_count;
+    }
+    if (s_part_enum_drop_n < mod->enum_count) {
+        unsigned char *p = (unsigned char *)realloc(
+            s_part_enum_drop, mod->enum_count * sizeof(unsigned char));
+        uint64_t *cp = (uint64_t *)realloc(
+            s_part_enum_cost, mod->enum_count * sizeof(uint64_t));
+        if (!p || !cp) cf_die(0, "rust: out of memory for partition map");
+        s_part_enum_drop = p;
+        s_part_enum_cost = cp;
+        s_part_enum_drop_n = mod->enum_count;
+        s_part_cost_enum_n = mod->enum_count;
+    }
+    if (s_part_struct_drop)
+        memset(s_part_struct_drop, 0, s_part_struct_drop_n);
+    if (s_part_enum_drop)
+        memset(s_part_enum_drop, 0, s_part_enum_drop_n);
+    if (s_part_struct_cost)
+        for (size_t i = 0; i < s_part_cost_struct_n; i++)
+            s_part_struct_cost[i] = UINT64_MAX;
+    if (s_part_enum_cost)
+        for (size_t i = 0; i < s_part_cost_enum_n; i++)
+            s_part_enum_cost[i] = UINT64_MAX;
+    s_part_dispatch_cands = 0;
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_") ||
+            fn->param_count == 0) {
+            if (!(fn->type_param_count > 0 && !fn->mono_instantiated))
+                s_part_dispatch_cands++;
+        }
+        if (fn->name_len > 6 &&
+            memcmp(fn->name + fn->name_len - 6, "__drop", 6) == 0 &&
+            fn->param_count == 1 && fn->params[0].is_ref) {
+            if (fn->params[0].type == RS_TY_STRUCT &&
+                fn->params[0].struct_id >= 0 &&
+                (size_t)fn->params[0].struct_id < s_part_struct_drop_n)
+                s_part_struct_drop[fn->params[0].struct_id] = 1;
+            else if (fn->params[0].type == RS_TY_ENUM &&
+                     fn->params[0].struct_id >= 0 &&
+                     (size_t)fn->params[0].struct_id < s_part_enum_drop_n)
+                s_part_enum_drop[fn->params[0].struct_id] = 1;
+        }
+    }
+    PartCand *cands = (PartCand *)malloc(
+        (mod->fn_count ? mod->fn_count : 1) * sizeof(PartCand));
+    if (!cands) cf_die(0, "rust: out of memory for partition map");
+    size_t ncand = 0;
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (!rs_module_crate_active(fn->module_id)) continue;
+        if (fn->type_param_count > 0) continue;
+        if (fn->is_test && !mod->test_mode) continue;
+        uint64_t w = part_est_fn(fn);
+        s_part_est[i] = w;
+        cands[ncand++] = (PartCand){.idx = i, .weight = w};
+    }
+    qsort(cands, ncand, sizeof(PartCand), part_cand_cmp);
+    size_t np = (size_t)s_rust_part_count;
+    uint64_t *loads = (uint64_t *)calloc(np, sizeof(uint64_t));
+    if (!loads) cf_die(0, "rust: out of memory for partition map");
+    for (size_t i = 0; i < ncand; i++) {
+        size_t best = 0;
+        for (size_t k = 1; k < np; k++)
+            if (loads[k] < loads[best]) best = k;
+        s_part_owner[cands[i].idx] = (int)best;
+        loads[best] = part_est_sat_add(loads[best], cands[i].weight);
+    }
+    if (getenv("CF_RUST_PART_STATS")) {
+        for (size_t i = 0; i < ncand; i++) {
+            size_t idx = cands[i].idx;
+            if (s_part_owner[idx] != s_rust_part_index) continue;
+            const RsFn *fn = &mod->fns[idx];
+            fprintf(stderr,
+                    "rust-part-plan part=%d idx=%zu est=%llu fn=%.*s\n",
+                    s_rust_part_index, idx,
+                    (unsigned long long)s_part_est[idx],
+                    (int)(fn->name_len < 160 ? fn->name_len : 160),
+                    fn->name);
+        }
+        fprintf(stderr, "rust-part-plan-total part=%d est=%llu funcs=%zu\n",
+                s_rust_part_index,
+                (unsigned long long)loads[s_rust_part_index], ncand);
+    }
+    free(loads);
+    free(cands);
+}
 static bool part_owned_fn(const RsFn *fn, size_t index) {
     if (s_rust_part_count <= 1) return false;
     if (fn->type_param_count > 0) return false;
+    if (s_part_owner && index < s_part_owner_count)
+        return s_part_owner[index] == s_rust_part_index;
     return (int)(index % (size_t)s_rust_part_count) == s_rust_part_index;
 }
 static int s_cur_line = 0;
@@ -931,10 +1687,42 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
         return;
     }
     if (e->kind == RS_EXPR_VAR) {
-        Binding b = l->locals[e->binding];
-        *out_addr = b.value.w;
+        bool bound = e->binding < l->count &&
+                     rs_slice_eq(l->local_names[e->binding],
+                                 l->local_name_lens[e->binding],
+                                 e->u.var.name, e->u.var.len);
+        if (bound) {
+            Binding b = l->locals[e->binding];
+            *out_addr = b.value.w;
+            *out_off = 0;
+            *out_type = b.value.type;
+            return;
+        }
+        /* Unbound const/static/function variable: materialize its value
+         * (or storage address) instead of indexing l->locals[-1]. */
+        Value v = expression(l, e);
+        if (v.type.kind == RS_TY_PTR && v.w != WIRE_NONE) {
+            *out_addr = v.w;
+            *out_off = 0;
+            *out_type = expr_type(e);
+            if (v.type.id >= 0 && (size_t)v.type.id < l->mod->ptr_count) {
+                const RsPtrDef *pd = &l->mod->ptrs[v.type.id];
+                *out_type = (Type){pd->elem_type, pd->elem_struct_id,
+                                   RS_TY_INFER, -1, pd->arr_len};
+            }
+            return;
+        }
+        if (record(l, v.type) || pair(v.type)) {
+            *out_addr = v.w;
+            *out_off = 0;
+            *out_type = v.type;
+            return;
+        }
+        Wire tmp = frame(l, v.type);
+        put(l, tmp, 0, v);
+        *out_addr = tmp;
         *out_off = 0;
-        *out_type = b.value.type;
+        *out_type = v.type;
         return;
     }
     if (e->kind == RS_EXPR_CALL && e->callee) {
@@ -1077,10 +1865,11 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
     }
     if (e->kind == RS_EXPR_INDEX) {
         const RsExpr *ibase0 = e->u.index.base;
-        if (!e->u.index.is_range && ibase0 && ibase0->kind == RS_EXPR_VAR) {
+        if (!e->u.index.is_range && ibase0 && ibase0->kind == RS_EXPR_VAR &&
+            ibase0->binding < l->count) {
             Binding sb0 = l->locals[ibase0->binding];
             if (sb0.value.type.kind == RS_TY_SLICE) {
-                Wire idx0 = expression(l, e->u.index.index).w;
+                Wire idx0 = lower_index_wire(l, expression(l, e->u.index.index));
                 Type el0 = element(l, sb0.value.type);
                 Wire data0;
                 if (sb0.memory)
@@ -1096,7 +1885,7 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
             }
         }
         lvalue_addr(l, e->u.index.base, out_addr, out_off, out_type);
-        Wire idx = expression(l, e->u.index.index).w;
+        Wire idx = lower_index_wire(l, expression(l, e->u.index.index));
         if (out_type->kind == RS_TY_SLICE) {
             /* A slice variable/parameter holds a (data, len) descriptor;
              * index its data pointer, not the descriptor itself. */
@@ -1418,7 +2207,7 @@ static void assignment(Lower *l, const RsStmt *s) {
                 }
             }
             if (lt.kind != RS_TY_INFER) {
-                Wire idx3 = expression(l, s->u.assign_s.index).w;
+                Wire idx3 = lower_index_wire(l, expression(l, s->u.assign_s.index));
                 addr = indexed(l, addr, lt, idx3);
             }
         }
@@ -1768,7 +2557,7 @@ static void assignment(Lower *l, const RsStmt *s) {
                     Wire base_ptr = vec_data_of(l, vh8);
                     t = type(csd->template_args[0], csd->template_arg_sids[0]);
                     addr = indexed(l, base_ptr, t,
-                                   expression(l, s->u.assign_s.index).w);
+                                   lower_index_wire(l, expression(l, s->u.assign_s.index)));
                     off = 0;
                     container_index = true;
                 } else if (wrapper && csd->template_arg_count >= 1) {
@@ -1780,7 +2569,7 @@ static void assignment(Lower *l, const RsStmt *s) {
                         t = type(csd->template_arg_elem_types[0],
                                  csd->template_arg_elem_sids[0]);
                         addr = indexed(l, base_ptr, t,
-                                       expression(l, s->u.assign_s.index).w);
+                                       lower_index_wire(l, expression(l, s->u.assign_s.index)));
                         off = 0;
                         container_index = true;
                     } else if (ity == RS_TY_SLICE) {
@@ -1792,7 +2581,7 @@ static void assignment(Lower *l, const RsStmt *s) {
                                 base_ptr = load(scalar(RS_TY_PTR), offset(addr, off), 0);
                             t = type(sl->elem_type, sl->elem_struct_id);
                             addr = indexed(l, base_ptr, t,
-                                           expression(l, s->u.assign_s.index).w);                            off = 0;
+                                           lower_index_wire(l, expression(l, s->u.assign_s.index)));                            off = 0;
                             container_index = true;
                         }
                     }
@@ -1889,7 +2678,7 @@ static void assignment(Lower *l, const RsStmt *s) {
                     if (!rs_type_is_unresolved(el2.kind)) {
                         Wire base2 = load(scalar(RS_TY_PTR), offset(addr, off), 0);
                         addr = indexed(l, base2, el2,
-                                       expression(l, s->u.assign_s.index).w);
+                                       lower_index_wire(l, expression(l, s->u.assign_s.index)));
                         off = 0;
                         t = el2;
                         slice_elem_ok = true;
@@ -1898,7 +2687,7 @@ static void assignment(Lower *l, const RsStmt *s) {
                 if (!slice_elem_ok) {
                     t = element(l, t);
                     addr = indexed(l, offset(addr, off), t,
-                                   expression(l, s->u.assign_s.index).w);
+                                   lower_index_wire(l, expression(l, s->u.assign_s.index)));
                     off = 0;
                 }
             }
@@ -2498,7 +3287,11 @@ static void let_statement(Lower *l, const RsStmt *s) {
             b = temporary(l, t);
             set(l, b, init);
         } else b = direct(init);
-        if (!record(l, t) && s->u.let_s.addr_taken && t.kind != RS_TY_VOID) {
+        /* Mutable locals live in a memory frame: flop-slot values do
+         * not reliably survive loop back-edges across calls in the
+         * current codegen liveness model. */
+        if (!record(l, t) && (s->u.let_s.addr_taken || s->u.let_s.is_mut) &&
+            t.kind != RS_TY_VOID) {
             Wire mem = frame(l, t);
             put(l, mem, 0, init);
             b = (Binding){.value = value(t, mem), .memory = true,
@@ -3760,6 +4553,13 @@ static void lower_function(Lower *l, unsigned fn_idx) {
             b.value.hi = slot++;
             b.slots = true;
             if (!p->is_mut) b = direct(get(l, b));
+            else {
+                /* Mutable params live in a memory frame (see let spill). */
+                Wire mem = frame(l, t);
+                put(l, mem, 0, get(l, b));
+                b = (Binding){.value = value(t, mem), .memory = true,
+                              .live = WIRE_NONE, .drop = -1};
+            }
         } else if (p->is_ref) {
             Wire addr = read_slot(scalar(RS_TY_PTR), slot++);
             b = (Binding){.value = value(t, addr), .memory = true,
@@ -3778,6 +4578,13 @@ static void lower_function(Lower *l, unsigned fn_idx) {
             if (pair(t)) b.value.hi = slot++;
             b.slots = true;
             if (!p->is_mut) b = direct(get(l, b));
+            else {
+                /* Mutable params live in a memory frame (see let spill). */
+                Wire mem = frame(l, t);
+                put(l, mem, 0, get(l, b));
+                b = (Binding){.value = value(t, mem), .memory = true,
+                              .live = WIRE_NONE, .drop = -1};
+            }
         }
         if (t.kind == RS_TY_SLICE &&
             block_uses_iter_method_on(&fn->body, p->name, p->name_len, 0)) {
@@ -3870,6 +4677,8 @@ typedef struct {
     int *queue;
     size_t queue_count;
     bool cross; /* scanning references from another crate */
+    bool promote_helpers;
+    int promote_module;
     ReachDynSig dyns[64];
     size_t dyn_count;
 } FnReach;
@@ -3912,12 +4721,28 @@ static int reach_find_name(const FnReach *r, const char *name, size_t len) {
     return -1;
 }
 
+static bool promotable_dep_helper(const RsFn *fn) {
+    /* These helpers get per-parse-instance names (sequence numbers) or are
+     * synthesized wrappers, so a consumer crate cannot link to the owning
+     * dependency object's copy by name. Emit a local copy instead. */
+    return RS_STR_PREFIX(fn->name, fn->name_len, "T__") ||
+           RS_STR_PREFIX(fn->name, fn->name_len, "__cf_ctor_");
+}
 static void reach_mark(FnReach *r, int idx) {
     if (idx < 0 || (size_t)idx >= r->mod->fn_count) return;
     const RsFn *fn = &r->mod->fns[idx];
-    if (!rs_module_crate_active(fn->module_id)) return;
+    if (!rs_module_crate_active(fn->module_id)) {
+        if (!r->promote_helpers) return;
+        if (fn->extern_name || fn->is_public || fn->export_symbol ||
+            fn->type_param_count != 0 ||
+            (fn->is_test && !r->mod->test_mode))
+            return;
+        if (!promotable_dep_helper(fn)) return;
+        ((RsFn *)fn)->module_id = r->promote_module;
+        ((RsFn *)fn)->promoted_helper = true;
+    }
     if (rs_virtual_active() && fn->type_param_count == 0 && !fn->checked) return;
-    if (r->cross && !fn->emitted_generic_copy &&
+    if (r->cross && !fn->emitted_generic_copy && !fn->promoted_helper &&
         !(RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_")) &&
         !is_compiler_synthetic_fn(fn))
         ((RsFn *)fn)->export_symbol = true;
@@ -4342,6 +5167,45 @@ static bool reach_trait_impl_is_dyn_trait(RsModule *mod, const RsFn *fn) {
     return false;
 }
 
+void rs_promote_consumed_helpers(RsModule *mod) {
+    if (!mod) return;
+    int active_module = -1;
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        if (rs_module_crate_active(mod->fns[i].module_id)) {
+            active_module = mod->fns[i].module_id;
+            break;
+        }
+    }
+    if (active_module < 0) return;
+    FnReach r;
+    memset(&r, 0, sizeof(r));
+    r.mod = mod;
+    r.keep = (bool *)rs_alloc(&mod->arena,
+                              (mod->fn_count ? mod->fn_count : 1) *
+                                  sizeof(bool));
+    memset(r.keep, 0, (mod->fn_count ? mod->fn_count : 1) * sizeof(bool));
+    r.queue = (int *)rs_alloc(&mod->arena,
+                              (mod->fn_count ? mod->fn_count : 1) *
+                                  sizeof(int));
+    r.promote_helpers = true;
+    r.promote_module = active_module;
+    reach_build_map(&r);
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (!rs_module_crate_active(fn->module_id)) continue;
+        if (fn->is_test && !mod->test_mode) continue;
+        reach_mark(&r, (int)i);
+    }
+    for (size_t i = 0; i < mod->const_count; i++) {
+        if (!rs_module_crate_active(mod->consts[i].module_id)) continue;
+        reach_expr(&r, mod->consts[i].value);
+    }
+    while (r.queue_count > 0) {
+        int qi = r.queue[--r.queue_count];
+        reach_block(&r, &mod->fns[qi].body);
+    }
+}
+
 static void mark_reachable_fns(RsModule *mod, bool *keep) {
     FnReach r;
     memset(&r, 0, sizeof(r));
@@ -4402,9 +5266,10 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
         bool root;
         if (small_crate) {
             root = !active_has_main || !fn->emitted_generic_copy ||
-                   fn_name_ends(fn, "__from") || fn->is_trait_impl;
-            if (!fn->emitted_generic_copy && !is_closure &&
-                !is_compiler_synthetic_fn(fn))
+                   fn_name_ends(fn, "__from") || fn->is_trait_impl ||
+                   part_owned_fn(fn, i);
+            if (!fn->emitted_generic_copy && !fn->promoted_helper &&
+                !is_closure && !is_compiler_synthetic_fn(fn))
                 ((RsFn *)fn)->export_symbol = true;
         } else {
             bool local_trait = reach_trait_impl_is_dyn_trait(mod, fn);
@@ -4487,10 +5352,7 @@ reach_worklist: ;
         RsFn *fn = &mod->fns[i];
         if (!rs_module_crate_active(fn->module_id)) continue;
         if (!keep[i] || fn->type_param_count > 0) continue;
-        if (s_rust_part_count > 1) {
-            fn->export_symbol = true;
-            continue;
-        }
+        if (fn->promoted_helper) continue;
         if (fn->emitted_generic_copy) continue;
         if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
             continue;
@@ -4506,12 +5368,6 @@ static bool skip_closure_template(const RsModule *mod, size_t i) {
     const RsFn *fn = &mod->fns[i];
     if (!RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
         return false;
-    if (!rs_virtual_active()) {
-        bool unresolved = false;
-        for (size_t pi = 0; pi < fn->param_count; pi++)
-            if (rs_type_is_unresolved(fn->params[pi].type)) unresolved = true;
-        if (!unresolved) return false;
-    }
     /* A lifted closure with at least one specialized copy (`__sN`) is the
      * generic template; lowering the template itself would duplicate the
      * body with unresolved or contextually mis-inferred capture types. */
@@ -4580,6 +5436,8 @@ static bool lower_fn_has_param_placeholder(const RsModule *mod,
 }
 
 void rs_lower_module(RsModule *mod, const char *path) {
+    prepare_part_symbol_prefix(mod);
+    assign_partition_owners(mod);
     s_rs_unknown_converts = 0;
     s_rs_unknown_span_count = 0;
     s_pair_mod = mod;
@@ -4854,6 +5712,13 @@ void rs_lower_module(RsModule *mod, const char *path) {
         lower_fn_diag_scope_enter(&dscope, &mod->fns[i], path);
         uint32_t vnode_base = g_cf.node_count;
         lower_function(&l, (unsigned)i);
+        if (getenv("CF_RUST_PART_STATS"))
+            fprintf(stderr,
+                    "rust-part-lower part=%d idx=%zu nodes=%u est=%llu fn=%.*s\n",
+                    s_rust_part_index, i, g_cf.node_count - vnode_base,
+                    (unsigned long long)(i < s_part_owner_count ? s_part_est[i] : 0),
+                    (int)(mod->fns[i].name_len < 160 ? mod->fns[i].name_len : 160),
+                    mod->fns[i].name);
         cf_diag_scope_leave(&dscope);
         if (rs_virtual_active()) {
             /* Validation-only lowering: discard the per-function netlist once
@@ -4862,7 +5727,23 @@ void rs_lower_module(RsModule *mod, const char *path) {
             g_cf.node_count = vnode_base;
         }
     }
-    if (mod->test_mode) {
+    if (getenv("CF_RUST_PART_STATS") && s_rust_part_count > 1) {
+        size_t nf = 0;
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            const RsFn *fn = &mod->fns[i];
+            if (!rs_module_crate_active(fn->module_id)) continue;
+            if (fn->is_test && !mod->test_mode) continue;
+            if (fn->type_param_count > 0) continue;
+            if (!reachable[i]) continue;
+            nf++;
+        }
+        fprintf(stderr, "rust-part-total part=%d nodes=%u funcs=%zu\n",
+                s_rust_part_index, g_cf.node_count, nf);
+    }
+    /* In a partitioned build the harness (core `main`) is emitted only
+     * in part 0; dispatch calls use call_resolved so test functions
+     * owned by other partitions are reached as externals. */
+    if (mod->test_mode && (s_rust_part_count <= 1 || s_rust_part_index == 0)) {
         unsigned id = g_cf.core_count++;
         if (id >= MAX_CORES) cf_die(0, "rust: too many functions");
         IPCore *c = &g_cf.cores[id];
@@ -4943,7 +5824,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
             Wire eq = call(&l, true, strcmp_id, scalar(RS_TY_I32), dargs, 2);
             unsigned next_lbl = label();
             branch(OP_BRNZ, eq, next_lbl);
-            call(&l, false, l.fn_core[i], scalar(RS_TY_VOID), NULL, 0);
+            call_resolved(&l, (int)i, scalar(RS_TY_VOID), NULL, 0);
             return_value(&l, value(scalar(RS_TY_I32), num(0)));
             mark(next_lbl);
         }

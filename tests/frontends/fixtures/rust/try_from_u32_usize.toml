@@ -1,0 +1,6 @@
+name = "rust-try-from-u32-usize"
+language = "rust"
+mode = "run"
+source = "try_from_u32_usize.rs"
+expect_build_exit = 0
+expect_exit = 0

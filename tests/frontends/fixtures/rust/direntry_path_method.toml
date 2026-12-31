@@ -1,0 +1,6 @@
+name = "rust-direntry-path-method"
+language = "rust"
+mode = "run"
+source = "direntry_path_method.rs"
+expect_build_exit = 0
+expect_exit = 0

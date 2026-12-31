@@ -1,0 +1,6 @@
+name = "rust-vec-u8-starts-ends-with"
+language = "rust"
+mode = "run"
+source = "vec_u8_starts_ends_with.rs"
+expect_build_exit = 0
+expect_exit = 0

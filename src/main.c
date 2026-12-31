@@ -821,6 +821,9 @@ static size_t g_rust_cfg_count = 0;
 static int g_rust_core_link = 0;
 static int g_rust_part_index = 0;
 static int g_rust_part_count = 1;
+#define CF_RUST_BATCH_MAX 64
+static const char *g_rust_batch_outs[CF_RUST_BATCH_MAX];
+static int g_rust_batch_out_count = 0;
 #endif
 static int g_rust_test_mode = 0;
 static int g_py_test_mode = 0;
@@ -2151,6 +2154,10 @@ static int write_hosted_object(const char *path) {
     return result;
 }
 
+int cf_hosted_write_rust_object(const char *path) {
+    return write_hosted_object(path);
+}
+
 static int write_standalone_object(const char *path) {
     /* Standalone asm already wrote its ELF directly: deliver those bytes
      * to whatever (possibly staged) path the caller asked for. */
@@ -2452,6 +2459,7 @@ static char *rust_core_runtime_text(const char *source) {
         "#include <dirent.h>\n"
         "#include <sys/stat.h>\n"
         "#include <sys/wait.h>\n"
+        "#include <time.h>\n"
         "#if defined(__APPLE__)\n"
         "#include <sys/sysctl.h>\n"
         "#endif\n"
@@ -2462,6 +2470,7 @@ static char *rust_core_runtime_text(const char *source) {
         "void cf_panic_unregister(void *jb) { while (cf_panic_sp > 0 && cf_panic_jbs[cf_panic_sp - 1] != jb) cf_panic_sp--; if (cf_panic_sp > 0) cf_panic_sp--; }\n"
         "void cf_rust_panic(int line) { fprintf(stderr, \"panicked at 'explicit panic'\\n\"); fflush(stderr); if (cf_panic_sp > 0) { void *jb = cf_panic_jbs[--cf_panic_sp]; longjmp(*(jmp_buf *)jb, 1); } printf(\"assertion failed at line %d\\n\", line); fflush(stdout); exit(1); }\n"
         "void cf_rust_barrier(void *p) { (void)p; }\n"
+        "long long cf_rust_now_ns(void) { struct timespec ts; if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0; return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec; }\n"
         "extern char **environ;\n"
         "void cf_vec_push(void *field, size_t elem_size, const void *elem);\n"
         "char *cf_rust_env_strdup(const char *s) { if (!s) return 0; size_t n = strlen(s) + 1; char *p = (char *)malloc(n); if (p) memcpy(p, s, n); return p; }\n"
@@ -4123,6 +4132,7 @@ static int compile_link_input(const char *source, const char *object, bool paral
     rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
     rust_set_test_mode(g_rust_test_mode);
     rust_set_part(g_rust_part_index, g_rust_part_count);
+    rust_set_batch_outputs(g_rust_batch_outs, g_rust_batch_out_count);
 #endif
 #if CF_FRONTEND_PYTHON
     python_set_pkg_graph_path(g_py_pkg_graph);
@@ -5300,6 +5310,18 @@ static int run_cli(int argc, char **argv) {
                 cf_die(0, "--rust-part requires INDEX/COUNT with 0 <= INDEX < COUNT");
             g_rust_part_index = index;
             g_rust_part_count = count;
+            continue;
+        }
+        if (!strcmp(a, "--rust-part-out") ||
+            !strncmp(a, "--rust-part-out=", 16)) {
+            const char *value = a[15] == '='
+                                    ? a + 16
+                                    : (i + 1 < argc ? argv[++i] : "");
+            if (!*value)
+                cf_die(0, "--rust-part-out requires a path");
+            if (g_rust_batch_out_count >= CF_RUST_BATCH_MAX)
+                cf_die(0, "too many --rust-part-out paths");
+            g_rust_batch_outs[g_rust_batch_out_count++] = value;
             continue;
         }
 #endif
@@ -6820,6 +6842,8 @@ static int run_cli(int argc, char **argv) {
                 rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
                 rust_set_test_mode(g_rust_test_mode);
                 rust_set_part(g_rust_part_index, g_rust_part_count);
+                rust_set_batch_outputs(g_rust_batch_outs,
+                                       g_rust_batch_out_count);
             }
 #endif
 #if CF_FRONTEND_PYTHON
@@ -6995,6 +7019,7 @@ static int run_cli(int argc, char **argv) {
         rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
         rust_set_test_mode(g_rust_test_mode);
         rust_set_part(g_rust_part_index, g_rust_part_count);
+    rust_set_batch_outputs(g_rust_batch_outs, g_rust_batch_out_count);
 #endif
 #if CF_FRONTEND_PYTHON
         python_set_jit_mode(py_jit);
@@ -7029,6 +7054,10 @@ static int run_cli(int argc, char **argv) {
         else
 #endif
         cf_frontend_compile(lang, source, source_path);
+#if CF_FRONTEND_RUST
+        if (lang == CF_LANG_RUST && rust_batch_requested())
+            return rust_batch_result();
+#endif
     }
     /* A typed TS unit can lower entirely to native operations. Only the
      * runtime helpers registered during lowering require a second object. */

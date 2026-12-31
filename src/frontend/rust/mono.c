@@ -1,4 +1,13 @@
 #include "internal.h"
+static bool has_trait_impl(const RsModule *mod, const char *trait_name,
+                           size_t trait_len, const char *type_name,
+                           size_t type_len, size_t depth);
+bool rs_type_has_trait_impl(const RsModule *mod, const char *trait_name,
+                            size_t trait_len, const char *type_name,
+                            size_t type_len) {
+    return has_trait_impl(mod, trait_name, trait_len, type_name, type_len, 0);
+}
+
 
 
 
@@ -8788,6 +8797,19 @@ static void rename_closure_block(RsBlock *blk, const char *oldn, size_t oldl,
 
 
 
+static const char *const *s_host_skip_closure_names = NULL;
+static const size_t *s_host_skip_closure_lens = NULL;
+static size_t s_host_skip_closure_count = 0;
+static bool mono_skip_host_closure(const char *name, size_t len) {
+    for (size_t i = 0; i < s_host_skip_closure_count; i++) {
+        if (s_host_skip_closure_names && s_host_skip_closure_names[i] &&
+            s_host_skip_closure_lens &&
+            rs_slice_eq(s_host_skip_closure_names[i],
+                        s_host_skip_closure_lens[i], name, len))
+            return true;
+    }
+    return false;
+}
 static void specialize_host_closures_impl(RsModule *mod, RsFn *inst,
                                      const RsTypeKind *tp_types,
                                      const int *tp_sids, size_t tp_count,
@@ -8812,6 +8834,7 @@ static void specialize_host_closures_impl(RsModule *mod, RsFn *inst,
 
 
     for (size_t ci = 0; ci < count; ci++) {
+        if (mono_skip_host_closure(names[ci], lens[ci])) continue;
 
 
 
@@ -9080,6 +9103,31 @@ static void specialize_host_closures(RsModule *mod, RsFn *inst,
                                      RsSpan span) {
     specialize_host_closures_impl(mod, inst, tp_types, tp_sids, tp_count,
                                   span, false);
+}
+void rs_mono_specialize_host_closures(RsModule *mod, RsFn *inst,
+                                      const RsTypeKind *tp_types,
+                                      const int *tp_sids, size_t tp_count,
+                                      RsSpan span) {
+    specialize_host_closures(mod, inst, tp_types, tp_sids, tp_count, span);
+}
+static void specialize_host_closures_skip(RsModule *mod, RsFn *inst,
+                                          const RsTypeKind *tp_types,
+                                          const int *tp_sids, size_t tp_count,
+                                          RsSpan span,
+                                          const char *const *skip_names,
+                                          const size_t *skip_lens,
+                                          size_t skip_count) {
+    const char *const *sv_n = s_host_skip_closure_names;
+    const size_t *sv_l = s_host_skip_closure_lens;
+    size_t sv_c = s_host_skip_closure_count;
+    s_host_skip_closure_names = skip_names;
+    s_host_skip_closure_lens = skip_lens;
+    s_host_skip_closure_count = skip_count;
+    specialize_host_closures_impl(mod, inst, tp_types, tp_sids, tp_count,
+                                  span, false);
+    s_host_skip_closure_names = sv_n;
+    s_host_skip_closure_lens = sv_l;
+    s_host_skip_closure_count = sv_c;
 }
 
 static void mono_infer_enclosing_struct_args(const RsModule *mod,
@@ -15344,11 +15392,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    specialize_host_closures(ctx->mod, &inst, tp_types, tp_sids,
-
-
-
-                                             tpl->type_param_count, tpl->span);
+                    specialize_host_closures_skip(ctx->mod, &inst, tp_types, tp_sids,
+                                             tpl->type_param_count, tpl->span,
+                                             fn_targets, fn_lens,
+                                             tpl->param_count < 16 ? tpl->param_count : 16);
 
 
 
@@ -16524,9 +16571,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                             s_rw_cap_count = 0;
 
-                            specialize_host_closures(ctx->mod, copy9, ext9, exts9, extc9,
-
-                                                     e->span);
+                            specialize_host_closures_skip(ctx->mod, copy9, ext9, exts9, extc9,
+                                                     e->span,
+                                                     fn_targets9, fn_lens9,
+                                                     ptpl->param_count < 16 ? ptpl->param_count : 16);
 
                         }
 
@@ -17984,11 +18032,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    specialize_host_closures(ctx->mod, &inst, tp_types, tp_sids,
-
-
-
-                                             tpl->type_param_count, tpl->span);
+                    specialize_host_closures_skip(ctx->mod, &inst, tp_types, tp_sids,
+                                             tpl->type_param_count, tpl->span,
+                                             fn_targets, fn_lens,
+                                             tpl->param_count < 16 ? tpl->param_count : 16);
 
                     /* Record template linkage (this manual copy path
                      * left template_fidx zeroed) so the checker can
@@ -20071,6 +20118,8 @@ void rs_mono_module(RsModule *mod) {
 
 
 
+    int *remap = (int *)malloc((old_fn_count ? old_fn_count : 1) * sizeof(int));
+    for (size_t i = 0; i < old_fn_count; i++) remap[i] = -1;
     size_t w = 0;
 
 
@@ -20079,8 +20128,7 @@ void rs_mono_module(RsModule *mod) {
 
 
 
-        if (keep[i]) mod->fns[w++] = mod->fns[i];
-
+        if (keep[i]) { remap[i] = (int)w; mod->fns[w++] = mod->fns[i]; }
 
 
     }
@@ -20088,6 +20136,14 @@ void rs_mono_module(RsModule *mod) {
 
 
     free(keep);
+    if (remap) {
+        for (size_t i = 0; i < w; i++) {
+            int tf = mod->fns[i].template_fidx;
+            if (tf >= 0 && (size_t)tf < old_fn_count)
+                mod->fns[i].template_fidx = remap[tf];
+        }
+        free(remap);
+    }
 
 
 
@@ -20099,6 +20155,9 @@ void rs_mono_module(RsModule *mod) {
 
 
 
+    size_t pre_orphan_count = mod->fn_count;
+    int *remap2 = (int *)malloc((pre_orphan_count ? pre_orphan_count : 1) * sizeof(int));
+    for (size_t i = 0; i < pre_orphan_count; i++) remap2[i] = -1;
     w = 0;
 
 
@@ -20195,6 +20254,7 @@ void rs_mono_module(RsModule *mod) {
 
 
 
+        if (remap2) remap2[i] = (int)w;
         mod->fns[w++] = mod->fns[i];
 
 
@@ -20203,6 +20263,14 @@ void rs_mono_module(RsModule *mod) {
 
 
 
+    if (remap2) {
+        for (size_t i = 0; i < w; i++) {
+            int tf = mod->fns[i].template_fidx;
+            if (tf >= 0 && (size_t)tf < pre_orphan_count)
+                mod->fns[i].template_fidx = remap2[tf];
+        }
+        free(remap2);
+    }
     mod->fn_count = w;
 
 

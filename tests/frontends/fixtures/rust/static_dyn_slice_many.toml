@@ -1,0 +1,6 @@
+name = "rust-static-dyn-slice-many"
+language = "rust"
+mode = "run"
+source = "static_dyn_slice_many.rs"
+expect_build_exit = 0
+expect_exit = 0

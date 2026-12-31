@@ -1,0 +1,6 @@
+name = "rust-deref-struct-slice-arg"
+language = "rust"
+mode = "run"
+source = "deref_struct_slice_arg.rs"
+expect_build_exit = 0
+expect_exit = 0

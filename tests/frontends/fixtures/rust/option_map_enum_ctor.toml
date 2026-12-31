@@ -1,0 +1,6 @@
+name = "rust-option-map-enum-ctor"
+language = "rust"
+mode = "run"
+source = "option_map_enum_ctor.rs"
+expect_build_exit = 0
+expect_exit = 0

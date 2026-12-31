@@ -1,0 +1,6 @@
+name = "rust-instant-duration"
+language = "rust"
+mode = "run"
+source = "instant_duration.rs"
+expect_build_exit = 0
+expect_exit = 0

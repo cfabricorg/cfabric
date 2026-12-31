@@ -1,0 +1,6 @@
+name = "rust-nested-impl-trait-arg"
+language = "rust"
+mode = "run"
+source = "nested_impl_trait_arg.rs"
+expect_build_exit = 0
+expect_exit = 0
