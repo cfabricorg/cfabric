@@ -417,34 +417,48 @@ own ~2.5 ms process startup; FTLC stdout matched Clang `-O3` on 6/6).
 
 | Example | CFabric compile (`-c`) | CFabric exec | FTLC `-O2 -j 1` compile (`-o`) | FTLC exec | Clang `-O3` exec |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| bitcoin_sim | **9.32 ms** | 9.675 ms | 16.93 ms | **7.598 ms** | 8.349 ms |
-| raytracer | **6.33 ms** | **2.571 ms** | 12.90 ms | 2.600 ms | 2.603 ms |
-| sort_merge | **6.30 ms** | **4.193 ms** | 12.98 ms | 6.139 ms | 4.448 ms |
-| sort_quick | **5.94 ms** | **7.664 ms** | 12.36 ms | 8.538 ms | 8.391 ms |
-| sudoku | **8.38 ms** | **1.889 ms** | 10.63 ms | 2.444 ms | 2.593 ms |
-| sudoku_dlx | **13.01 ms** | **4.266 ms** | 15.43 ms | 4.385 ms | 4.034 ms |
+| bitcoin_sim | **8.70 ms** | 8.781 ms | 17.32 ms | **7.580 ms** | 8.514 ms |
+| chess_sim | 15.52 ms | **10.474 ms** | **12.25 ms** | 10.632 ms | 7.675 ms |
+| raytracer | **6.93 ms** | **2.572 ms** | 13.67 ms | 2.813 ms | 3.697 ms |
+| sort_merge | **6.16 ms** | **4.201 ms** | 12.80 ms | 6.207 ms | 4.591 ms |
+| sort_quick | **5.64 ms** | **7.666 ms** | 12.19 ms | 8.466 ms | 8.524 ms |
+| sudoku | **8.50 ms** | **1.890 ms** | 9.57 ms | 2.578 ms | 2.792 ms |
+| sudoku_dlx | **12.09 ms** | **4.227 ms** | 15.39 ms | 4.377 ms | 3.942 ms |
 
-**CFabric beats FTLC `-O2 -j 1` on compile time in 6/6 examples and on runtime
-in 5/6.** Derived `bitcoin_sim` throughput (native ARM64):
+**CFabric beats FTLC `-O2 -j 1` on compile time in 6/7 examples and on runtime
+in 6/7 (and Clang `-O3` in 4/7).** Derived throughput (native ARM64):
 
-| Engine | exec (ms) | tokens minted/s | tokens moved/s | tx/s | hashes/s |
+| Engine | `bitcoin_sim` exec | tokens minted/s | tokens moved/s | tx/s | hashes/s |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| CFabric | 9.675 ms | 120,103 | 279,690 | 48,475 | 228,424 |
-| Clang `-O0` | 33.205 ms | 34,995 | 81,494 | 14,124 | 66,556 |
-| Clang `-O3` | 8.349 ms | 139,186 | 324,128 | 56,177 | 264,717 |
-| FTLC `-O2` | 7.598 ms | 152,932 | 356,140 | 61,726 | 290,861 |
+| CFabric | 8.781 ms | 132,331 | 308,165 | 53,411 | 251,680 |
+| Clang `-O0` | 33.112 ms | 35,093 | 81,723 | 14,164 | 66,743 |
+| Clang `-O3` | 8.514 ms | 136,474 | 317,812 | 55,083 | 259,559 |
+| FTLC `-O2` | 7.580 ms | 153,301 | 356,998 | 61,874 | 291,562 |
 
-Adding `bitcoin_sim` also drove a set of compiler improvements (2026-12-31):
+| Engine | `chess_sim` exec | nodes/s (NPS) | plies/s |
+| :--- | ---: | ---: | ---: |
+| CFabric | 10.474 ms | 5,153,046 | 2,864.2 |
+| Clang `-O0` | 27.257 ms | 1,980,134 | 1,100.6 |
+| Clang `-O3` | 7.675 ms | 7,032,007 | 3,908.6 |
+| FTLC `-O2` | 10.632 ms | 5,076,547 | 2,821.7 |
+
+Adding `bitcoin_sim` and `chess_sim` also drove a set of compiler improvements (2026-12-31):
 - **PnR Pass 4d2 (`src/ir/pnr.c`)**: non-cross-call integer wires borrow idle
   callee-saved GPRs before spilling (`sha256_compress` spills 5→0 ARM64, 6→1
   RV64; ARM64 `bitcoin_sim` 12.203→10.012 ms, RV64 391.4M→340.5M instr).
-- **ARM64 `bic` fusion (`src/arch/bitstream_arm64.c`)** and **RV64 `--zbb`
-  `roriw`/`rori` fusion (`src/arch/bitstream_rv64.c`)**: further cut
-  `bitcoin_sim` to 9.675 ms (228,424 H/s).
+- **ARM64 `bic`, `already_s32`, and `ror`+`UXTW` fusion
+  (`src/arch/bitstream_arm64.c`)** and **RV64 `--zbb` `roriw`/`rori` fusion
+  (`src/arch/bitstream_rv64.c`)**: eliminated 10 redundant `mov w, w` after
+  `ror` in `sha256_compress`, pushing `bitcoin_sim` from 9.762→**8.781 ms**
+  (`1.03x` vs Clang `-O3`, 251,680 H/s).
+- **`opt_eval_width()` (`src/ir/opt.c`)**: added `OP_NEG`, `OP_ABS`,
+  `OP_ASR_IMM`, and narrow `OP_ADD`/`OP_SUB` rules, cutting `chess_sim` ARM64
+  `sxtw` 194→168 (−26), RV64 −164,300 instr, and WASM −197 B.
 - **Optimizer compile latency (`src/ir/opt.c`)**: generation counters in
-  `pass_dce()` (0.68→0.17 ms, 4× faster; replaced per-branch `MAX_LOCALS`
-  16,384-entry clears), reusable `s_rd_snap*` buffers in `fold_flop_consts()`,
-  and dead-node / opcode pre-filtering in `fold_pure`.
+  `pass_dce()` (0.68→0.17 ms, 4× faster), reusable `s_rd_snap*` buffers in
+  `fold_flop_consts()`, dead-node/opcode pre-filtering in `fold_pure`, tighter
+  `cond_on` threshold (`8000000→100000`), and `br_folded` guard on round 2
+  (`chess_sim` compile 20.80→15.52 ms).
 
 FTLC is the closest native competitor in compile latency (same order as
 CFabric, ~8–15× ahead of GCC/Clang and ~2.8× ahead of TinyCC on this host)

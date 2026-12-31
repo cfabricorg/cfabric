@@ -1,7 +1,8 @@
 Native + RV64 example matrix
-  process-startup overhead subtracted: ARM64 -O0 2.47 ms, ARM64 -O3 2.47 ms, x86-64 -O3 0.00 ms, FTLC 2.56 ms
+  process-startup overhead subtracted: ARM64 -O0 2.43 ms, ARM64 -O3 2.32 ms, x86-64 -O3 0.00 ms, FTLC 2.47 ms
 
   bitcoin_sim
+  chess_sim
   raytracer
   sort_merge
   sort_quick
@@ -12,40 +13,52 @@ Native + RV64 example matrix
 
 | Example | CFabric compile (`-c`, wall) | CFabric exec | Clang -O0 compile (`-c`, wall) | Clang -O0 exec* | Clang -O3 compile (`-c`, wall) | Clang -O3 exec* | FTLC `-O2 -j 1` compile (`-o`, wall) | FTLC exec* | CFabric exec vs -O3 | CFabric exec vs FTLC |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| bitcoin_sim | **9.32 ms** | **9.675 ms** | 35 ms | 33.205 ms | 160 ms | 8.349 ms | 16.93 ms | 7.598 ms | 1.16x | 1.27x |
-| raytracer | **6.33 ms** | **2.571 ms** | 34 ms | 7.539 ms | 45 ms | 2.603 ms | 12.90 ms | 2.600 ms | 0.99x | 0.99x |
-| sort_merge | **6.30 ms** | **4.193 ms** | 31 ms | 11.696 ms | 61 ms | 4.448 ms | 12.98 ms | 6.139 ms | 0.94x | 0.68x |
-| sort_quick | **5.94 ms** | **7.664 ms** | 30 ms | 14.417 ms | 45 ms | 8.391 ms | 12.36 ms | 8.538 ms | 0.91x | 0.90x |
-| sudoku | **8.38 ms** | **1.889 ms** | 29 ms | 5.429 ms | 68 ms | 2.593 ms | 10.63 ms | 2.444 ms | 0.73x | 0.77x |
-| sudoku_dlx | **13.01 ms** | **4.266 ms** | 34 ms | 11.365 ms | 205 ms | 4.034 ms | 15.43 ms | 4.385 ms | 1.06x | 0.97x |
+| bitcoin_sim | **8.70 ms** | **8.781 ms** | 35 ms | 33.112 ms | 164 ms | 8.514 ms | 17.32 ms | 7.580 ms | 1.03x | 1.16x |
+| chess_sim | **15.52 ms** | **10.474 ms** | 36 ms | 27.257 ms | 160 ms | 7.675 ms | 12.25 ms | 10.632 ms | 1.36x | 0.99x |
+| raytracer | **6.93 ms** | **2.572 ms** | 36 ms | 7.562 ms | 45 ms | 3.697 ms | 13.67 ms | 2.813 ms | 0.70x | 0.91x |
+| sort_merge | **6.16 ms** | **4.201 ms** | 31 ms | 11.391 ms | 65 ms | 4.591 ms | 12.80 ms | 6.207 ms | 0.92x | 0.68x |
+| sort_quick | **5.64 ms** | **7.666 ms** | 41 ms | 14.509 ms | 48 ms | 8.524 ms | 12.19 ms | 8.466 ms | 0.90x | 0.91x |
+| sudoku | **8.50 ms** | **1.890 ms** | 28 ms | 5.362 ms | 66 ms | 2.792 ms | 9.57 ms | 2.578 ms | 0.68x | 0.73x |
+| sudoku_dlx | **12.09 ms** | **4.227 ms** | 32 ms | 11.164 ms | 200 ms | 3.942 ms | 15.39 ms | 4.377 ms | 1.07x | 0.97x |
 
-FTLC (native ARM64 only; no x64-macOS/RV64 target): stdout matched Clang -O3 on 6/6 examples.
+FTLC (native ARM64 only; no x64-macOS/RV64 target): stdout matched Clang -O3 on 7/7 examples.
 
 ### Bitcoin Sim throughput (derived from native ARM64 exec time)
 
 | Engine | exec (ms) | tokens minted/s | tokens moved/s | tx/s | hashes/s |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| CFabric | 9.675 ms | 120,103 | 279,690 | 48,475 | 228,424 |
-| Clang -O0 | 33.205 ms | 34,995 | 81,494 | 14,124 | 66,556 |
-| Clang -O3 | 8.349 ms | 139,186 | 324,128 | 56,177 | 264,717 |
-| FTLC -O2 | 7.598 ms | 152,932 | 356,140 | 61,726 | 290,861 |
+| CFabric | 8.781 ms | 132,331 | 308,165 | 53,411 | 251,680 |
+| Clang -O0 | 33.112 ms | 35,093 | 81,723 | 14,164 | 66,743 |
+| Clang -O3 | 8.514 ms | 136,474 | 317,812 | 55,083 | 259,559 |
+| FTLC -O2 | 7.580 ms | 153,301 | 356,998 | 61,874 | 291,562 |
+
+### Chess Sim throughput (derived from native ARM64 exec time)
+
+| Engine | exec (ms) | nodes/s (NPS) | plies/s |
+| :--- | :---: | :---: | :---: |
+| CFabric | 10.474 ms | 5,153,046 | 2,864.2 |
+| Clang -O0 | 27.257 ms | 1,980,134 | 1,100.6 |
+| Clang -O3 | 7.675 ms | 7,032,007 | 3,908.6 |
+| FTLC -O2 | 10.632 ms | 5,076,547 | 2,821.7 |
 
 ## RV64 bare metal (QEMU virt): compile time & instructions retired
 
 | Example | CFabric compile | GCC -O2 compile | GCC -O3 compile | Clang -O2 compile | Clang -O3 compile | CFabric instr | GCC -O2 instr | GCC -O3 instr | Clang -O2 instr | Clang -O3 instr | CFabric vs best |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| bitcoin_sim | 9.1 ms | 178.7 ms | 292.9 ms | 254.6 ms | 288.1 ms | 340,493,800 | 150,081,200 | **131,511,600** | 147,373,200 | 142,033,000 | 2.589 |
-| raytracer | 6.4 ms | 106.4 ms | 141.6 ms | 219.0 ms | 223.0 ms | 40,573,900 | 29,774,000 | **25,009,700** | 28,418,200 | 28,418,200 | 1.622 |
-| sort_merge | 6.4 ms | 109.4 ms | 164.4 ms | 224.1 ms | 229.4 ms | 41,720,700 | 34,084,600 | **33,231,400** | 37,358,800 | 34,794,000 | 1.255 |
-| sort_quick | 6.4 ms | 93.9 ms | 110.5 ms | 230.2 ms | 220.9 ms | 51,773,300 | **42,265,200** | 42,350,000 | 42,673,800 | 42,685,400 | 1.225 |
-| sudoku | 8.7 ms | 111.0 ms | 223.7 ms | 233.1 ms | 245.2 ms | 26,790,000 | 16,824,000 | **16,129,100** | 18,939,600 | 18,185,200 | 1.661 |
-| sudoku_dlx | 12.2 ms | 232.3 ms | 575.3 ms | 275.3 ms | 306.1 ms | 56,218,100 | 46,863,500 | **37,116,300** | 70,662,200 | 66,803,600 | 1.515 |
+| bitcoin_sim | 8.6 ms | 182.2 ms | 294.3 ms | 250.7 ms | 284.3 ms | 340,493,800 | 150,081,200 | **131,511,600** | 147,373,200 | 142,033,000 | 2.589 |
+| chess_sim | 17.8 ms | 210.9 ms | 307.2 ms | 267.1 ms | 299.5 ms | 155,029,300 | 106,589,900 | **98,405,300** | 106,177,000 | 102,750,000 | 1.575 |
+| raytracer | 6.7 ms | 103.3 ms | 142.3 ms | 224.5 ms | 224.0 ms | 40,573,900 | 29,774,000 | **25,009,700** | 28,418,200 | 28,418,200 | 1.622 |
+| sort_merge | 6.3 ms | 110.5 ms | 171.0 ms | 224.2 ms | 230.3 ms | 41,720,700 | 34,084,600 | **33,231,400** | 37,358,800 | 34,794,000 | 1.255 |
+| sort_quick | 5.9 ms | 93.3 ms | 109.7 ms | 227.4 ms | 221.8 ms | 51,773,300 | **42,265,200** | 42,350,000 | 42,673,800 | 42,685,400 | 1.225 |
+| sudoku | 8.4 ms | 109.6 ms | 221.8 ms | 232.8 ms | 238.2 ms | 26,790,000 | 16,824,000 | **16,129,100** | 18,939,600 | 18,185,200 | 1.661 |
+| sudoku_dlx | 11.5 ms | 226.4 ms | 574.4 ms | 273.1 ms | 308.0 ms | 56,218,100 | 46,863,500 | **37,116,300** | 70,662,200 | 66,803,600 | 1.515 |
 
 ### Output verification (RV64 vs native stdout, FNV-1a 64)
 
 | Example | native chars | native hash | RV64 hash | match |
 | :--- | :---: | :---: | :---: | :---: |
 | bitcoin_sim | 118 | 0x1726f61f9e9930ae | 0x1726f61f9e9930ae | yes |
+| chess_sim | 92 | 0x1f23708b02513e8b | 0x1f23708b02513e8b | yes |
 | raytracer | 36 | 0x0d3b7b2775c0e2c3 | 0x0d3b7b2775c0e2c3 | yes |
 | sort_merge | 154 | 0xad87b1b4dbd41ae8 | 0xad87b1b4dbd41ae8 | yes |
 | sort_quick | 224 | 0x830147d95db09489 | 0x830147d95db09489 | yes |

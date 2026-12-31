@@ -536,6 +536,31 @@ static uint8_t opt_eval_width(uint32_t idx, const uint8_t *slot_width) {
         uint8_t w1 = (n->in1 != WIRE_NONE) ? s_val_width[n->in1] : 0;
         return w0 & w1;
     }
+    case OP_NEG: {
+        uint8_t w = (n->in0 != WIRE_NONE) ? s_val_width[n->in0] : 0;
+        if (w & (VW_I8 | VW_U8))   return VW_I16 | VW_I32;
+        if (w & (VW_I16 | VW_U16)) return VW_I32;
+        return 0;
+    }
+    case OP_ABS: {
+        uint8_t w = (n->in0 != WIRE_NONE) ? s_val_width[n->in0] : 0;
+        if (w & (VW_I8 | VW_U8 | VW_I16 | VW_U16)) return VW_I32;
+        return 0;
+    }
+    case OP_ADD: case OP_SUB: {
+        uint8_t w0 = (n->in0 != WIRE_NONE) ? s_val_width[n->in0] : 0;
+        uint8_t w1 = (n->in1 != WIRE_NONE) ? s_val_width[n->in1] : 0;
+        uint8_t narrow = VW_I8 | VW_U8 | VW_I16 | VW_U16;
+        if ((w0 & narrow) && (w1 & narrow)) return VW_I32;
+        return 0;
+    }
+    case OP_ASR_IMM: {
+        uint8_t w = (n->in0 != WIRE_NONE) ? s_val_width[n->in0] : 0;
+        if (w & VW_I8)  return VW_I8 | VW_I16 | VW_I32;
+        if (w & VW_I16) return VW_I16 | VW_I32;
+        if (w & VW_I32) return VW_I32;
+        return 0;
+    }
     case OP_LSR_IMM: {
         uint8_t k = n->aux & 63u;
         if (k >= 56) return vw_from_mask(0xFFULL);
@@ -3082,7 +3107,7 @@ static void fold_flop_consts(IPCore *core) {
             for (uint32_t pk = 0; pk < n_pure_call_keys; pk++)
                 is_pure_key[pure_call_keys[pk]] = 1;
         }
-        if (ncond > nslots && (uint64_t)nbb * ncond <= UINT64_C(8000000)) {
+        if (ncond > nslots && (uint64_t)nbb * ncond <= UINT64_C(100000)) {
             cond_on = true;
             cond_in = malloc((size_t)nbb * ncond);
             cond_out = malloc((size_t)nbb * ncond);
@@ -3477,7 +3502,7 @@ static void pass_fold_pure_consts(IPCore *core) {
      * changes flop meets on the next round (and vice versa).  Skip the
      * second when the first changed nothing (common case). */
     for (int round = 0; round < 2; round++) {
-    int64_t folds_before = g_cf.stat_const_fold;
+    bool br_folded = false;
     fold_flop_consts(core);
     for (int iter = 0; iter < 2; iter++) {
         bool changed = false;
@@ -3524,6 +3549,7 @@ static void pass_fold_pure_consts(IPCore *core) {
                     n->in0 = n->in1 = n->in2 = WIRE_NONE;
                     n->flags |= FLAG_DEAD;
                 }
+                br_folded = true;
                 changed = true;
                 continue;
             }
@@ -3645,7 +3671,7 @@ static void pass_fold_pure_consts(IPCore *core) {
         }
         if (!changed) break;
     }
-    if (g_cf.stat_const_fold == folds_before) break;
+    if (!br_folded) break;
     }
 }
 

@@ -3004,8 +3004,28 @@ static void emit_one_core_arm64(IPCore *core) {
                             uint32_t rn = load_int_op(s_src, 8);
                             uint32_t rd = dst_int_reg(n, 8);
                             uint32_t ror_imm = (uint32_t)lsr_amt;
-                            /* EXTR wd, wn, wn, #ror_imm == ror wd, wn, #ror_imm */
-                            emit32(0x13800000u | (rn << 16) | (ror_imm << 10) | (rn << 5) | rd);
+                            uint32_t src_reg = rn;
+                            bool fused_mov = false;
+                            if ((s_core_wire_uses[s_src] == 1 ||
+                                 (s_core_wire_uses[s_src] == 2 &&
+                                  g_cf.nodes[s_src].op == OP_COPY)) &&
+                                s_off >= 4u) {
+                                uint32_t prev = 0;
+                                memcpy(&prev, g_cf.jit_buf + s_off - 4u, 4);
+                                /* mov x_rn, x_m (ORR x_rn, xzr, x_m) */
+                                if ((prev & 0xFFE0FFE0u) == 0xAA0003E0u &&
+                                    (prev & 0x1Fu) == rn) {
+                                    src_reg = (prev >> 16) & 0x1Fu;
+                                    fused_mov = true;
+                                }
+                            }
+                            /* EXTR wd, w_src, w_src, #ror_imm == ror wd, w_src, #ror_imm */
+                            uint32_t insn = 0x13800000u | (src_reg << 16) | (ror_imm << 10) | (src_reg << 5) | rd;
+                            if (fused_mov) {
+                                memcpy(g_cf.jit_buf + s_off - 4u, &insn, 4);
+                            } else {
+                                emit32(insn);
+                            }
                             store_int_dst(n, rd);
                             break;
                         }
@@ -3152,6 +3172,34 @@ static void emit_one_core_arm64(IPCore *core) {
         }
 
         case OP_SXTB: case OP_SXTH: case OP_SXTW: {
+            if (op == OP_SXTW && n->in0 != WIRE_NONE) {
+                const Node *uz = &g_cf.nodes[n->in0];
+                while (uz->op == OP_COPY && uz->in0 != WIRE_NONE) uz = &g_cf.nodes[uz->in0];
+                bool already_s32 =
+                    (uz->op == OP_SXTW || uz->op == OP_SXTB || uz->op == OP_SXTH ||
+                     uz->op == OP_UXTB || uz->op == OP_UXTH ||
+                     uz->op == OP_CMP  || uz->op == OP_CMP_IMM ||
+                     uz->op == OP_FCMP || uz->op == OP_LNOT);
+                if (!already_s32 && uz->op == OP_MEM_LD) {
+                    uint8_t sz = (uint8_t)MEM_AUX_KIND(uz->aux);
+                    if (sz == MEM_I8 || sz == MEM_I16 || sz == MEM_I32 ||
+                        sz == MEM_U8 || sz == MEM_U16) {
+                        already_s32 = true;
+                    }
+                }
+                if (!already_s32 && uz->op == OP_CONST && !(uz->flags & FLAG_FLOAT) &&
+                    uz->imm >= 0 && (uint32_t)uz->imm < g_cf.const_count) {
+                    int64_t cv = g_cf.consts[uz->imm];
+                    if (cv >= INT32_MIN && cv <= INT32_MAX) already_s32 = true;
+                }
+                if (already_s32 && !s_arm_skip_emit[n->in0]) {
+                    uint32_t rn = load_int_op(n->in0, 8);
+                    uint32_t rd = dst_int_reg(n, 8);
+                    if (rd != rn) emit32(0xAA0003E0u | (rn << 16) | rd); /* mov xd, xn */
+                    store_int_dst(n, rd);
+                    break;
+                }
+            }
             uint32_t rn = load_int_op(n->in0, 8);
             uint32_t rd = dst_int_reg(n, 8);
             uint32_t imms = (op == OP_SXTB) ? 7u : (op == OP_SXTH ? 15u : 31u);
@@ -3220,7 +3268,23 @@ static void emit_one_core_arm64(IPCore *core) {
             uint32_t rd = dst_int_reg(n, 8);
             if (op == OP_UXTB)      emit32(0x53001C00u | (rn << 5) | rd);
             else if (op == OP_UXTH) emit32(0x53003C00u | (rn << 5) | rd);
-            else                    emit32(0x2A0003E0u | (rn << 16) | rd); /* mov wd, wn */
+            else {
+                bool fused_ror = false;
+                if (op == OP_UXTW && s_core_wire_uses[n->in0] == 1 && s_off >= 4u) {
+                    uint32_t prev = 0;
+                    memcpy(&prev, g_cf.jit_buf + s_off - 4u, 4);
+                    /* ror w_rn, w_src, #k (EXTR w_rn, w_src, w_src, #k) */
+                    if ((prev & 0xFFE08000u) == 0x13800000u &&
+                        (prev & 0x1Fu) == rn &&
+                        ((prev >> 16) & 0x1Fu) == ((prev >> 5) & 0x1Fu)) {
+                        prev = (prev & ~0x1Fu) | rd;
+                        memcpy(g_cf.jit_buf + s_off - 4u, &prev, 4);
+                        fused_ror = true;
+                    }
+                }
+                if (!fused_ror)
+                    emit32(0x2A0003E0u | (rn << 16) | rd); /* mov wd, wn */
+            }
             store_int_dst(n, rd);
             break;
         }

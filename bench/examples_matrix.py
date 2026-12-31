@@ -42,7 +42,7 @@ LINK_LD = os.path.join(HERE, "rv64", "link.ld")
 START_S = os.path.join(HERE, "rv64", "start.S")
 BUILD = os.path.join(HERE, "examples_build")
 
-EXAMPLES = ["bitcoin_sim", "raytracer", "sort_merge", "sort_quick", "sudoku", "sudoku_dlx"]
+EXAMPLES = ["bitcoin_sim", "chess_sim", "raytracer", "sort_merge", "sort_quick", "sudoku", "sudoku_dlx"]
 
 GCC = shutil.which("riscv64-elf-gcc")
 QEMU = shutil.which("qemu-system-riscv64")
@@ -466,6 +466,9 @@ def fnv1a(data):
 BTC_SIM_RE = re.compile(
     r"Bitcoin Sim: nodes=\d+ blocks=\d+ txs=(\d+) minted=(\d+) moved=(\d+) hashes=(\d+)"
 )
+CHESS_SIM_RE = re.compile(
+    r"Chess Sim: plies=(\d+) result=\d+ nodes=(\d+)"
+)
 
 
 def main():
@@ -476,6 +479,7 @@ def main():
 
     arm, x64, rv = [], [], []
     btc_metrics = None
+    chess_metrics = None
     startup_arm_o0 = clang_startup(["-O0"])
     startup_arm_o3 = clang_startup(["-O3"])
     startup_x64_o3 = clang_startup(["-arch", "x86_64", "-O3"]) if os.path.exists(CF_X64) else 0.0
@@ -501,6 +505,10 @@ def main():
             m_btc = BTC_SIM_RE.search(ref_out)
             if m_btc:
                 btc_metrics = tuple(int(m_btc.group(i)) for i in range(1, 5))
+        elif name == "chess_sim":
+            m_ch = CHESS_SIM_RE.search(ref_out)
+            if m_ch:
+                chess_metrics = tuple(int(m_ch.group(i)) for i in range(1, 3))
         ft_c = ft_e = float("nan")
         ft_ok = None
         if FTLC:
@@ -577,6 +585,25 @@ def main():
                     sec = ems / 1000.0
                     print(f"| {label} | {ems:.3f} ms | {minted/sec:,.0f} | {moved/sec:,.0f} "
                           f"| {txs/sec:,.0f} | {hashes/sec:,.0f} |")
+
+    if chess_metrics:
+        ch_row = next((r for r in arm if r[0] == "chess_sim"), None)
+        if ch_row:
+            plies, nodes = chess_metrics
+            print("\n### Chess Sim throughput (derived from native ARM64 exec time)\n")
+            print("| Engine | exec (ms) | nodes/s (NPS) | plies/s |")
+            print("| :--- | :---: | :---: | :---: |")
+            for label, ems in [
+                ("CFabric", ch_row[2]),
+                ("Clang -O0", ch_row[4]),
+                ("Clang -O3", ch_row[6]),
+                ("FTLC -O2", ch_row[8]),
+            ]:
+                if ems != ems or ems <= 0.0:
+                    print(f"| {label} | - | - | - |")
+                else:
+                    sec = ems / 1000.0
+                    print(f"| {label} | {ems:.3f} ms | {nodes/sec:,.0f} | {plies/sec:,.1f} |")
 
     if os.path.exists(CF_X64):
         print("\n## x86-64 native (SysV AMD64 via Rosetta 2)\n")
