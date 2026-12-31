@@ -8719,7 +8719,9 @@ static int meta_load_package(MetaPkgList *list, const char *dir,
         }
     }
     CfPkgManifest *manifest = NULL;
-    char *mdir_path = package_manifest_path(root);
+    /* package_manifest_path also falls back to Cargo.toml, which needs
+     * the Cargo loader instead of the native manifest parser. */
+    char *mdir_path = join_path(root, cfpkg_manifest_name(root));
     if (!mdir_path) {
         free(root);
         snprintf(error, error_size, "out of memory");

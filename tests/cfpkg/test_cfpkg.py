@@ -5114,11 +5114,14 @@ def test_import_cargo_target_specific_deps_and_default_members():
             'name = "app"\n'
             'version = "0.1.0"\n'
             "\n"
-            "[target.'cfg(unix)'.dependencies]\n"
+            "[target.'cfg(any(unix, windows))'.dependencies]\n"
             'base = { path = "../base" }\n'
             "\n"
-            "[target.x86_64-unknown-linux-gnu.dependencies]\n"
+            "[target.'cfg(all())'.dependencies]\n"
             'base = { path = "../base" }\n'
+            "\n"
+            "[target.'cfg(any())'.dependencies]\n"
+            'inactive = { path = "../inactive" }\n'
             "\n"
             "[features]\n"
             'default = ["boost"]\n'
@@ -5130,11 +5133,12 @@ def test_import_cargo_target_specific_deps_and_default_members():
         )
         res = run(["import", "cargo", "--workspace"], cwd=tmp)
         assert res.returncode == 0, res.stderr
-        assert "target-specific [dependencies] under [target.cfg(unix)] applied unconditionally" in res.stderr
+        assert "applied unconditionally" not in res.stderr
         assert "ignoring duplicate target-specific dependency 'base'" in res.stderr
         root = (tmp / "cfpkg.toml").read_text()
         assert 'default-members = ["crates/app"]' in root
         app_manifest = (app / "cfpkg.toml").read_text()
+        assert "inactive" not in app_manifest
         assert 'base = { path = "../base" }' in app_manifest
         assert app_manifest.count("base = {") == 1
         assert 'boost = ["base?/magic"]' in app_manifest
