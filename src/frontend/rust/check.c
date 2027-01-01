@@ -17085,6 +17085,38 @@ static bool check_builtin_method(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
         }
+        /* Specialized generic copies lose trait-bound info on params:
+         * `input` patched to a concrete slice type no longer carries
+         * its template bound `I: Into<Input>`, so `.into()` resolved
+         * with the receiver type as its result. Recover the target
+         * from the template param's Into<X> bound via template_fidx. */
+        if (!e->callee && mrecv && e->u.method_call.args.count == 0 &&
+            RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len, "into") &&
+            ctx->fn && ctx->fn->template_fidx >= 0 &&
+            (size_t)ctx->fn->template_fidx < ctx->mod->fn_count &&
+            mrecv->kind == RS_EXPR_VAR && mrecv->binding >= 0 &&
+            (size_t)mrecv->binding < ctx->fn->param_count &&
+            (size_t)mrecv->binding < ctx->mod->fns[ctx->fn->template_fidx].param_count) {
+            const RsFn *tpl9 = &ctx->mod->fns[ctx->fn->template_fidx];
+            const RsParam *tp9 = &tpl9->params[mrecv->binding];
+            if (tp9->type_param && tp9->type_param_len > 0) {
+                for (size_t tpi9 = 0; tpi9 < tpl9->type_param_count; tpi9++) {
+                    const RsTypeParam *gtp9 = &tpl9->type_params[tpi9];
+                    if (!rs_slice_eq(gtp9->name, gtp9->len,
+                                     tp9->type_param, tp9->type_param_len))
+                        continue;
+                    if (gtp9->trait_bound &&
+                        RS_STR_EQ(gtp9->trait_bound, gtp9->trait_bound_len, "Into") &&
+                        gtp9->bound_arg_count >= 1 &&
+                        !rs_type_is_unresolved(gtp9->bound_arg_types[0]) &&
+                        rs_type_param_sid_index(gtp9->bound_arg_sids[0]) < 0) {
+                        e->type = gtp9->bound_arg_types[0];
+                        e->struct_id = gtp9->bound_arg_sids[0];
+                    }
+                    break;
+                }
+            }
+        }
         if (mrecv && mrecv->type == RS_TY_STRUCT && mrecv->struct_id >= 0 &&
             (size_t)mrecv->struct_id < ctx->mod->struct_count &&
             ctx->mod->structs[mrecv->struct_id].is_instance &&

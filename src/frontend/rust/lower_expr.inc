@@ -569,9 +569,13 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
         Value a = expression(l, e->u.method_call.receiver);
         if (rs_type_is_unresolved(t.kind)) return a;
         if (t.kind == a.type.kind && t.id == a.type.id) return a;
-        if (t.kind == RS_TY_STRUCT && a.type.kind == RS_TY_STRUCT &&
+        if (t.kind == RS_TY_STRUCT &&
+            (a.type.kind == RS_TY_STRUCT || a.type.kind == RS_TY_PTR) &&
             t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
-            a.type.id >= 0 && (size_t)a.type.id < l->mod->struct_count) {
+            a.type.id >= 0 &&
+            (a.type.kind == RS_TY_STRUCT
+                 ? (size_t)a.type.id < l->mod->struct_count
+                 : (size_t)a.type.id < l->mod->ptr_count)) {
             int fid = lower_find_matching_from_fn(l, t, a.type);
             if (fid >= 0) {
                 Wire argv[2];
@@ -580,11 +584,13 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                 if (pair(a.type)) argv[n++] = a.hi;
                 return call_fn_value(l, fid, t, argv, n);
             }
-            Layout tl = layout(l, t), al = layout(l, a.type);
-            if (tl.size == al.size) {
-                Wire dest = frame(l, t);
-                copy_bytes(dest, a.w, tl.size);
-                return value(t, dest);
+            if (a.type.kind == RS_TY_STRUCT) {
+                Layout tl = layout(l, t), al = layout(l, a.type);
+                if (tl.size == al.size) {
+                    Wire dest = frame(l, t);
+                    copy_bytes(dest, a.w, tl.size);
+                    return value(t, dest);
+                }
             }
         }
         if (t.kind == RS_TY_ENUM && t.id >= 0 &&
@@ -748,21 +754,9 @@ static bool lower_fn_is_type_method(const char *fname, size_t flen,
     return false;
 }
 
-static int lower_find_matching_from_fn(Lower *l, Type target, Type src) {
-    const char *tname = NULL;
-    size_t tlen = 0;
-    if (target.kind == RS_TY_STRUCT && target.id >= 0 &&
-        (size_t)target.id < l->mod->struct_count) {
-        tname = l->mod->structs[target.id].name;
-        tlen = l->mod->structs[target.id].name_len;
-    } else if (target.kind == RS_TY_ENUM && target.id >= 0 &&
-               (size_t)target.id < l->mod->enum_count) {
-        tname = l->mod->enums[target.id].name;
-        tlen = l->mod->enums[target.id].name_len;
-    } else {
-        return -1;
-    }
-    if (tlen + 8 >= 1024) return -1;
+static int lower_find_matching_from_fn_named(Lower *l, Type target, Type src,
+                                             const char *tname, size_t tlen) {
+    if (!tname || tlen == 0 || tlen + 8 >= 1024) return -1;
     for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
         const RsFn *fn = &l->mod->fns[fi];
         if (fn->param_count != 1) continue;
@@ -803,6 +797,40 @@ static int lower_find_matching_from_fn(Lower *l, Type target, Type src) {
             if (param_type(&fn->params[0]).kind == RS_TY_F32) return (int)fi;
         }
     }
+    return -1;
+}
+
+static int lower_find_matching_from_fn(Lower *l, Type target, Type src) {
+    const char *tname = NULL;
+    size_t tlen = 0;
+    int tpl_id = -1;
+    if (target.kind == RS_TY_STRUCT && target.id >= 0 &&
+        (size_t)target.id < l->mod->struct_count) {
+        const RsStructDef *sd = &l->mod->structs[target.id];
+        tname = sd->name;
+        tlen = sd->name_len;
+        tpl_id = sd->is_instance ? sd->template_sid : -1;
+    } else if (target.kind == RS_TY_ENUM && target.id >= 0 &&
+               (size_t)target.id < l->mod->enum_count) {
+        const RsEnumDef *ed = &l->mod->enums[target.id];
+        tname = ed->name;
+        tlen = ed->name_len;
+        tpl_id = ed->is_instance ? ed->template_eid : -1;
+    } else {
+        return -1;
+    }
+    int fid = lower_find_matching_from_fn_named(l, target, src, tname, tlen);
+    if (fid >= 0 || tpl_id < 0) return fid;
+    /* Instance names never match `<Template>__from` fn names; retry
+     * with the template's own name. */
+    if (target.kind == RS_TY_STRUCT && (size_t)tpl_id < l->mod->struct_count)
+        return lower_find_matching_from_fn_named(
+            l, target, src, l->mod->structs[tpl_id].name,
+            l->mod->structs[tpl_id].name_len);
+    if (target.kind == RS_TY_ENUM && (size_t)tpl_id < l->mod->enum_count)
+        return lower_find_matching_from_fn_named(
+            l, target, src, l->mod->enums[tpl_id].name,
+            l->mod->enums[tpl_id].name_len);
     return -1;
 }
 

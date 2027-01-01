@@ -5214,6 +5214,30 @@ void rs_promote_consumed_helpers(RsModule *mod) {
         int qi = r.queue[--r.queue_count];
         reach_block(&r, &mod->fns[qi].body);
     }
+    /* Synthetic iterator copies (__cf_iter_* receivers) are created
+     * per-compile with sequence-numbered type names, so the dependency
+     * object that nominally owns the trait impl can never contain the
+     * copy this crate instantiated. Promote them unconditionally for
+     * local emission (the scan above only promotes copies it can
+     * reach by name/callee, which misses autoderef receivers). */
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        RsFn *fn = &mod->fns[i];
+        if (rs_module_crate_active(fn->module_id)) continue;
+        if (fn->name_len > 10 &&
+            memmem(fn->name, fn->name_len, "__cf_iter_", 10) != NULL) {
+            /* Synthetic copies get trait-default visibility flags from
+             * their templates; they still cannot exist in the dep
+             * object, so promote regardless of public/export marks. */
+            if (!fn->extern_name && fn->type_param_count == 0) {
+                fn->module_id = active_module;
+                fn->promoted_helper = true;
+            }
+            continue;
+        }
+        if (fn->extern_name || fn->is_public || fn->export_symbol ||
+            fn->type_param_count != 0)
+            continue;
+    }
 }
 
 static bool s_rust_crate_batch_export = false;

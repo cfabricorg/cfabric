@@ -1858,6 +1858,21 @@ static Value convert(Lower *l, Type t, Value v) {
                     convert(l, field_type(fe), hi));
                 return value(t, dest);
             }
+            if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_PTR &&
+                t.id >= 0 && (size_t)t.id < l->mod->struct_count) {
+                const RsStructDef *isd = &l->mod->structs[t.id];
+                if (isd->name_len >= 5 &&
+                    (memmem(isd->name, isd->name_len, "Input", 5) != NULL)) {
+                    Type st9;
+                    Wire data9 = WIRE_NONE, len9 = num(0);
+                    Type et9 = scalar(RS_TY_INFER);
+                    if (lower_slice_view(l, v, &st9, &data9, &len9, &et9) &&
+                        data9 != WIRE_NONE) {
+                        v = (Value){st9, data9, len9};
+                        from = st9;
+                    }
+                }
+            }
             if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_SLICE &&
                 t.id >= 0 && (size_t)t.id < l->mod->struct_count) {
                 const RsStructDef *isd = &l->mod->structs[t.id];
@@ -1892,6 +1907,20 @@ static Value convert(Lower *l, Type t, Value v) {
                                     }
                                 }
                                 put(l, dest, (int)il.offsets[fi], value(st, sf));
+                            }
+                        } else if (RS_STR_EQ(fld->name, fld->name_len, "anchored")) {
+                            /* From<&H> for Input sets Anchored::No via
+                             * Input::new; the zeroed frame would read
+                             * variant 0 (Yes). */
+                            Type ft = field_type(fld);
+                            if (ft.kind == RS_TY_ENUM && ft.id >= 0 &&
+                                (size_t)ft.id < l->mod->enum_count) {
+                                const RsEnumDef *aed = &l->mod->enums[ft.id];
+                                int nv = rs_find_enum_variant(aed, "No", 2);
+                                if (nv >= 0)
+                                    put(l, dest, (int)il.offsets[fi],
+                                        convert(l, ft, value(scalar(RS_TY_USIZE),
+                                                            num(nv))));
                             }
                         }
                     }
