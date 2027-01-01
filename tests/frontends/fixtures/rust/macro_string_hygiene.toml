@@ -1,0 +1,8 @@
+name = "rust-macro-string-hygiene"
+language = "rust"
+mode = "run"
+source = "macro_string_hygiene.rs"
+expect_build_exit = 0
+expect_exit = 1
+contains = "panicked at line 27: failed to build packed searcher"
+not_contains = "__h"

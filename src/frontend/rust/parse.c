@@ -28654,6 +28654,7 @@ static bool mb_try_nested(const char *is, size_t il, const char *after,
 }
 static int mb_render_depth = 0;
 static int mb_render_iters[16];
+static const char *mb_string_literal_end(const char *p, const char *end);
 static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygState *hyg,
                            int iter, size_t *rep_pos,
                            char **out, size_t *olen, size_t *ocap) {
@@ -28939,16 +28940,15 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygStat
             }
             continue;
         }
-        if (hyg && bp[0] == '"') {
-            const char *ss = bp++;
-            while (bp < be && *bp != '"') {
-                if (*bp == '\\' && bp + 1 < be) bp++;
-                if (bp < be) bp++;
+        {
+            const char *lit_end = mb_string_literal_end(bp, be);
+            if (lit_end) {
+                const char *ss = bp;
+                bp = lit_end;
+                mb_grow_copy(out, olen, ocap, ss, (size_t)(bp - ss));
+                if (hyg) hyg->last_char = 'x';
+                continue;
             }
-            if (bp < be) bp++;
-            mb_grow_copy(out, olen, ocap, ss, (size_t)(bp - ss));
-            if (hyg) hyg->last_char = 'x';
-            continue;
         }
         if (hyg && (isalpha((unsigned char)*bp) || *bp == '_')) {
             const char *is9 = bp;
@@ -29415,6 +29415,41 @@ static void mb_strip_path_prefix(char **out, size_t *olen) {
             (*out)[*olen - 1] == '_' || (*out)[*olen - 1] == ':'))
         (*olen)--;
     (*out)[*olen] = '\0';
+}
+
+/* Return the end of a Rust string literal starting at p (normal, byte, C,
+ * raw or byte-raw), or NULL when p does not start one. */
+static const char *mb_string_literal_end(const char *p, const char *end) {
+    if (!p || p >= end) return NULL;
+    const char *q = p;
+    if (*q == 'b' || *q == 'c') {
+        if (q + 1 >= end) return NULL;
+        q++;
+    }
+    if (*q == 'r') {
+        q++;
+        int hashes = 0;
+        while (q < end && *q == '#') { hashes++; q++; }
+        if (q >= end || *q != '"') return NULL;
+        q++;
+        while (q < end) {
+            if (*q == '"') {
+                int h = 0;
+                while (q + 1 + h < end && q[1 + h] == '#') h++;
+                if (h >= hashes) return q + 1 + h;
+            }
+            q++;
+        }
+        return end;
+    }
+    if (*q != '"') return NULL;
+    q++;
+    while (q < end) {
+        if (*q == '\\' && q + 1 < end) { q += 2; continue; }
+        if (*q == '"') return q + 1;
+        q++;
+    }
+    return end;
 }
 
 static const char *expand_macro_rules(const char *src, RsArena *arena) {
@@ -30710,6 +30745,17 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     const char *bp = r->body;
                     const char *be = r->body + r->body_len;
                     while (bp < be) {
+                        {
+                            const char *lit_end = mb_string_literal_end(bp, be);
+                            if (lit_end) {
+                                const char *ss = bp;
+                                bp = lit_end;
+                                mb_grow_copy(&out, &olen, &ocap, ss,
+                                              (size_t)(bp - ss));
+                                hyg.last_char = 'x';
+                                continue;
+                            }
+                        }
                         if (*bp == '$' && bp + 1 < be && bp[1] == '(') {
                             if (r->rep_only) {
                                 const char *inner = bp + 2;
