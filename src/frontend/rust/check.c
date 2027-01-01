@@ -509,7 +509,9 @@ static bool primitive_intrinsic_method(const char *mn, size_t ml) {
                          RS_STR_EQ(mn, ml, "checked_rem") ||
                          RS_STR_EQ(mn, ml, "checked_shl") ||
                          RS_STR_EQ(mn, ml, "checked_shr") ||
-                         RS_STR_EQ(mn, ml, "checked_next_power_of_two"))) ||
+                         RS_STR_EQ(mn, ml, "checked_neg") ||
+                          RS_STR_EQ(mn, ml, "checked_abs") ||
+                          RS_STR_EQ(mn, ml, "checked_next_power_of_two"))) ||
         ((RS_STR_EQ(mn, ml, "wrapping_add") ||
                       RS_STR_EQ(mn, ml, "wrapping_sub") ||
                       RS_STR_EQ(mn, ml, "wrapping_mul") ||
@@ -22333,7 +22335,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         if (((recv->type >= RS_TY_I8 && recv->type <= RS_TY_U128) ||
              recv->type == RS_TY_F32 || recv->type == RS_TY_F64) &&
-            e->u.method_call.args.count == 1) {
+            (e->u.method_call.args.count == 1 ||
+             (e->u.method_call.args.count == 0 &&
+              ((RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len, "checked_neg")) ||
+               (RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len, "checked_abs")))))) {
             const char *mn = e->u.method_call.name;
             size_t ml = e->u.method_call.name_len;
             bool is_int_only =
@@ -22366,6 +22371,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                RS_STR_EQ(mn, ml, "checked_rem") ||
                                RS_STR_EQ(mn, ml, "checked_shl") ||
                                RS_STR_EQ(mn, ml, "checked_shr") ||
+                               RS_STR_EQ(mn, ml, "checked_neg") ||
+                               RS_STR_EQ(mn, ml, "checked_abs") ||
                                RS_STR_EQ(mn, ml, "checked_next_power_of_two"))));
             if (is_checked) {
                 RsModule *mod = ctx->mod;

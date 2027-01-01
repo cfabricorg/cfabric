@@ -3357,6 +3357,22 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
         return value(at, addr);
     } else if (!e->u.method_call.args.count) {
         if (bits < 64) x = op2(OP_AND, x, num(UINT64_MAX >> (64 - bits)));
+        if (named(name, len, "checked_neg") || named(name, len, "checked_abs")) {
+            Type ot = expr_type(e);
+            if (wide(t) || ot.kind != RS_TY_ENUM)
+                return default_value(l, ot);
+            Wire dest = frame(l, ot);
+            int64_t minv = bits >= 64 ? (int64_t)INT64_MIN
+                                      : -(int64_t)(UINT64_C(1) << (bits - 1));
+            Wire ok = cmp(CC_NE, x, num(minv));
+            Wire r = named(name, len, "checked_neg")
+                ? op1(OP_NEG, x)
+                : mux(cmp(CC_LT, x, num(0)), op1(OP_NEG, x), x);
+            r = narrow(t, r);
+            tag_store(l, dest, ot, mux(ok, num(1), num(0)));
+            store(t, dest, layout(l, ot).offsets[0], r);
+            return value(ot, dest);
+        }
         if (named(name, len, "count_ones")) w = op1(OP_POPCNT, x);
         else if (named(name, len, "leading_zeros")) w = op2(OP_SUB, op1(OP_CLZ, x), num(64 - bits));
         else w = op1(OP_CTZ, bits == 64 ? x : op2(OP_OR, x, num(UINT64_C(1) << bits)));
