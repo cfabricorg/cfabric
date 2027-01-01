@@ -326,7 +326,7 @@ static CF_NOINLINE bool synth_self_tail_call(void) {
         CType pty = (i < s_cur_core->num_params)
                     ? g_cf.param_types[s_cur_core->param_offset + i] : variadic_arg_type(args[i].type);
         ptypes[i] = pty;
-        coerced[i] = convert_value(args[i].wire, args[i].type, pty);
+        coerced[i] = call_arg_value(args[i], pty);
     }
     record_param_consts(s_cur_core_id, coerced, nargs, s_cur_core->num_params);
     /* Does any argument miss the register file?  A self-tail-call
@@ -644,7 +644,7 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
              * the caller's stack address instead of the field value.  Copy
              * the object contents, as the standalone prologue does.  Complex
              * arguments already take the object-copy path in emit_mem_store. */
-            if (ty_is_struct(pty) && !cf_type_is_complex(pty))
+            if (ty_is_struct(pty) && !cf_type_is_complex(pty) && !type_is_transparent_union(pty))
                 emit_object_copy(sa, args[p], cf_type_size(pty),
                                  volatile_mem_aux(pty), 0);
             else

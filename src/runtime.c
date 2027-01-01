@@ -10,6 +10,11 @@
 #include "frontend/ts/ts_runtime.h"
 #endif
 
+#if (defined(__x86_64__) || defined(__i386__)) && defined(__GNUC__) && !defined(__CFABRIC__)
+#include <cpuid.h>
+#define CF_X86_CPU_BUILTINS 1
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -662,7 +667,7 @@ char *cf_rust_env_strdup(const char *s) {
  * string literal; unknown or unsupported features report false. */
 int cf_rust_cpu_feature(const char *name) {
     if (!name) return 0;
-#if (defined(__x86_64__) || defined(__i386__)) && defined(__GNUC__)
+#ifdef CF_X86_CPU_BUILTINS
     __builtin_cpu_init();
     if (!strcmp(name, "sse")) return __builtin_cpu_supports("sse") ? 1 : 0;
     if (!strcmp(name, "sse2")) return __builtin_cpu_supports("sse2") ? 1 : 0;
@@ -691,7 +696,11 @@ int cf_rust_cpu_feature(const char *name) {
     if (!strcmp(name, "sha")) return __builtin_cpu_supports("sha") ? 1 : 0;
     if (!strcmp(name, "f16c")) return __builtin_cpu_supports("f16c") ? 1 : 0;
     if (!strcmp(name, "adx")) return __builtin_cpu_supports("adx") ? 1 : 0;
-    if (!strcmp(name, "cmpxchg16b")) return __builtin_cpu_supports("cmpxchg16b") ? 1 : 0;
+    /* Clang does not accept cmpxchg16b as a cpu_supports feature. */
+    if (!strcmp(name, "cmpxchg16b")) {
+        unsigned eax, ebx, ecx, edx;
+        return __get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & bit_CMPXCHG16B);
+    }
     if (!strcmp(name, "xsave")) return __builtin_cpu_supports("xsave") ? 1 : 0;
     return 0;
 #elif defined(__aarch64__)

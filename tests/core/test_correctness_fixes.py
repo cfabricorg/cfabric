@@ -2244,7 +2244,8 @@ suffix %s %c\n", TEXT, symbol);
         int main(void) {
             int x = 10, y = 20, z = 30;
             int *arr[3] = {&x, &y, &z};
-            printf("%d", total(arr, 3));
+            iarg u = { .pages = arr };
+            printf("%d %d", total(arr, 3), total(u, 2));
             return 0;
         }
     """

@@ -3091,6 +3091,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern int execvp(const char *, char *const *);\n"
                 "extern void _exit(int);\n"
                 "extern pid_t getppid(void);\n"
+                "extern int link(const char *, const char *);\n"
             );
 #ifdef __linux__
             EMIT_DECLS(vdecl_unistd_2, "extern long syscall(long, ...);\n");
@@ -3730,9 +3731,9 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             /* sizeof(jmp_buf) is 192 on Darwin/ARM64; oversized is safe on other
              * hosts because setjmp writes and longjmp reads the same bytes. */
 #ifdef __APPLE__
-            EMIT_DECLS(vdecl_setjmp_types, "typedef struct { long long __d[24]; } jmp_buf;\n");
+            EMIT_DECLS(vdecl_setjmp_types, "typedef struct { long long __d[24]; } jmp_buf[1];\n");
 #else
-            EMIT_DECLS(vdecl_setjmp_types_2, "typedef struct { long long __d[32]; } jmp_buf;\n");
+            EMIT_DECLS(vdecl_setjmp_types_2, "typedef struct { long long __d[32]; } jmp_buf[1];\n");
 #endif
             EMIT_DECLS(vdecl_setjmp_types_3,
                 "extern int setjmp(jmp_buf);\n"

@@ -1792,6 +1792,11 @@ static const VirtualDeclToken vdecl_unistd_tokens[] = {
     {1823, TOK_KW_EXTERN, 6, 53, 0}, {1830, TOK_IDENT, 5, 53, 0}, {1836, TOK_IDENT, 7, 53, 0},
     {0, TOK_LPAREN, 1, 53, 0}, {1844, TOK_KW_VOID, 4, 53, 0}, {0, TOK_RPAREN, 1, 53, 0},
     {0, TOK_SEMI, 1, 53, 0},
+    {1851, TOK_VIRTUAL_EXTERN, 6, 54, 36}, {1858, TOK_KW_INT, 3, 54, 0}, {1862, TOK_IDENT, 4, 54, 0},
+    {0, TOK_LPAREN, 1, 54, 0}, {1867, TOK_KW_CONST, 5, 54, 0}, {1873, TOK_KW_CHAR, 4, 54, 0},
+    {0, TOK_STAR, 1, 54, 0}, {0, TOK_COMMA, 1, 54, 0}, {1881, TOK_KW_CONST, 5, 54, 0},
+    {1887, TOK_KW_CHAR, 4, 54, 0}, {0, TOK_STAR, 1, 54, 0}, {0, TOK_RPAREN, 1, 54, 0},
+    {0, TOK_SEMI, 1, 54, 0},
 };
 static const VirtualPrototype vdecl_unistd_prototypes[] = {
     {{VTYPE_SSIZE, 0}, {{TY_I32, 0}, {TY_VOID, 1}, {VTYPE_SIZE, 0}}, 2, 12, 3, 0},
@@ -1829,10 +1834,11 @@ static const VirtualPrototype vdecl_unistd_prototypes[] = {
     {{TY_I32, 0}, {{TY_I8, 1}, {TY_I8, 2}, {TY_I8, 2}}, 2, 19, 3, 0},
     {{TY_I32, 0}, {{TY_I8, 1}, {TY_I8, 2}}, 2, 14, 2, 0},
     {{TY_VOID, 0}, {{TY_I32, 0}}, 2, 7, 1, 0},
+    {{TY_I32, 0}, {{TY_I8, 1}, {TY_I8, 1}}, 2, 13, 2, 0},
 };
 static const VirtualDeclBlock vdecl_unistd = {
     vdecl_unistd_tokens, vdecl_unistd_prototypes,
-    sizeof(vdecl_unistd_tokens) / sizeof(*vdecl_unistd_tokens), 54,
+    sizeof(vdecl_unistd_tokens) / sizeof(*vdecl_unistd_tokens), 55,
 };
 
 static const VirtualDeclToken vdecl_unistd_2_tokens[] = {
@@ -2638,6 +2644,7 @@ static const VirtualDeclToken vdecl_setjmp_types_tokens[] = {
     {17, TOK_KW_LONG, 4, 0, 0}, {22, TOK_KW_LONG, 4, 0, 0}, {27, TOK_IDENT, 3, 0, 0},
     {0, TOK_LBRACK, 1, 0, 0}, {24, TOK_INT, 0, 0, 0}, {0, TOK_RBRACK, 1, 0, 0},
     {0, TOK_SEMI, 1, 0, 0}, {0, TOK_RBRACE, 1, 0, 0}, {38, TOK_IDENT, 7, 0, 0},
+    {0, TOK_LBRACK, 1, 0, 0}, {1, TOK_INT, 0, 0, 0}, {0, TOK_RBRACK, 1, 0, 0},
     {0, TOK_SEMI, 1, 0, 0},
 };
 static const VirtualDeclBlock vdecl_setjmp_types = {
@@ -2650,6 +2657,7 @@ static const VirtualDeclToken vdecl_setjmp_types_2_tokens[] = {
     {17, TOK_KW_LONG, 4, 0, 0}, {22, TOK_KW_LONG, 4, 0, 0}, {27, TOK_IDENT, 3, 0, 0},
     {0, TOK_LBRACK, 1, 0, 0}, {32, TOK_INT, 0, 0, 0}, {0, TOK_RBRACK, 1, 0, 0},
     {0, TOK_SEMI, 1, 0, 0}, {0, TOK_RBRACE, 1, 0, 0}, {38, TOK_IDENT, 7, 0, 0},
+    {0, TOK_LBRACK, 1, 0, 0}, {1, TOK_INT, 0, 0, 0}, {0, TOK_RBRACK, 1, 0, 0},
     {0, TOK_SEMI, 1, 0, 0},
 };
 static const VirtualDeclBlock vdecl_setjmp_types_2 = {

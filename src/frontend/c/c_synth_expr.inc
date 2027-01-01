@@ -377,8 +377,24 @@ static CType variadic_arg_type(CType type) {
     return promote_vararg(type);
 }
 
+/* Transparent unions accept a member at a call boundary. An actual union
+ * expression carries its address, so load the first member for the ABI. */
+static uint16_t call_arg_value(ExprVal arg, CType type) {
+    if (type_is_transparent_union(type)) {
+        const StructDef *sd = type_record(type);
+        if (sd->num_fields && cf_type_compatible(arg.type, type)) {
+            LVal first = { LV_MEM, 0, arg.wire, WIRE_NONE, 0, 0, sd->fields[0].type };
+            return lval_to_rval(first).wire;
+        }
+        for (uint16_t i = 0; i < sd->num_fields; i++)
+            if (cf_type_compatible(arg.type, sd->fields[i].type))
+                return arg.wire;
+    }
+    return convert_value(arg.wire, arg.type, type);
+}
+
 static uint16_t external_arg(ExprVal arg, CType type) {
-    uint16_t wire = convert_value(arg.wire, arg.type, type);
+    uint16_t wire = call_arg_value(arg, type);
     if (uses_arm_va_record() && is_va_list(type)) {
         uint16_t copy = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                                   (int32_t)reserve_local_storage(type, 0));
@@ -4432,7 +4448,7 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
         CType    ptys[MAX_CALL_ARGS];
         for (uint8_t i = 0; i < nargs; i++) {
             ptys[i] = i < cal->num_params ? g_cf.param_types[cal->param_offset + i] : variadic_arg_type(args[i].type);
-            coerced[i] = convert_value(args[i].wire, args[i].type, ptys[i]);
+            coerced[i] = call_arg_value(args[i], ptys[i]);
             if (cal->is_variadic && variadic_core_arg_wanted(i, cal->num_params))
                 arm32_variadic_core_arg(&ptys[i], &coerced[i]);
         }

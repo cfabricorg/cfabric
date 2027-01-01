@@ -12340,6 +12340,14 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         index_done9:
         break;
+    default:
+        break;
+    }
+}
+
+/* Keep each checker within the per-function IR limit when self-hosting. */
+static void check_path_or_match_expr(RsCheckCtx *ctx, RsExpr *e) {
+    switch (e->kind) {
     case RS_EXPR_PATH: {
         if (e->u.path.is_call && RS_STR_EQ(e->u.path.member, e->u.path.member_len, "exit") &&
             e->u.path.type_name &&
@@ -19563,6 +19571,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     switch (e->kind) {
     default:
         check_value_expr(ctx, e);
+        break;
+    case RS_EXPR_PATH:
+    case RS_EXPR_MATCH:
+        check_path_or_match_expr(ctx, e);
         break;
     case RS_EXPR_METHOD_CALL: {
         if (check_builtin_method(ctx, e)) break;

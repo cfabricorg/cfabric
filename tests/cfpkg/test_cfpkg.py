@@ -2682,6 +2682,12 @@ def test_split_failure_retry_policy_and_failed_object_cache():
         assert res.returncode == 0, res.stderr
         assert res.stdout == "7\n", res.stdout
 
+    check_capacity_retries(batch=False)
+    if os.name != "nt":
+        check_capacity_retries(batch=True)
+
+
+def check_capacity_retries(batch):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         dep = tmp / "dep"
@@ -2697,14 +2703,20 @@ def test_split_failure_retry_policy_and_failed_object_cache():
         fake.write_text(
             "#!/bin/sh\n"
             "part=whole\n"
-            "for arg do case $arg in --rust-part=*) part=${arg#*=} ;; esac; done\n"
+            "outputs=0\n"
+            "for arg do case $arg in\n"
+            "  --rust-part=*) part=${arg#*=} ;;\n"
+            "  --rust-part-out) outputs=$((outputs + 1)) ;;\n"
+            "esac; done\n"
+            "if [ $outputs -gt 0 ]; then part=batch/$outputs; fi\n"
             f"echo $part >> '{log}'\n"
             "echo 'rust: netlist node limit exceeded' >&2\n"
             "exit 1\n"
         )
         fake.chmod(fake.stat().st_mode | 0o111)
         env = dict(os.environ, CFPKG_HOME=str(tmp / "cfpkg-home"),
-                   CFPKG_OFFLINE="1", CFABRIC=str(fake))
+                   CFPKG_OFFLINE="1", CFABRIC=str(fake), CFPKG_RUST_BATCH="1" if batch else "0")
+        env.pop("CFPKG_NO_CACHE", None)
         res = run(["build"], cwd=app, env=env)
         assert res.returncode != 0, res.stdout + res.stderr
         # Capacity retries double the split up to 32. Parallel workers
@@ -2713,6 +2725,9 @@ def test_split_failure_retry_policy_and_failed_object_cache():
         expected = ["whole"]
         for parts in (2, 4, 8, 16, 32):
             assert res.stderr.count(f"retrying crate 'dep' in {parts} objects") == 1, res.stderr
+            if batch:
+                expected.append(f"batch/{parts}")
+                continue
             count = 1 if os.name == "nt" else parts
             expected.extend(f"{part}/{parts}" for part in range(count))
         assert sorted(calls) == sorted(expected), calls
@@ -3098,10 +3113,15 @@ def test_python_test_discovery():
         write_project(root, simple_manifest().replace('"rust"', '"python"'), None)
         source = root / "src/main.py"
         source.write_text('def test_a():\n    print("A")\ndef test_b():\n    print("B")\n')
-        result = run(["test"], cwd=root)
+        # Serial execution streams output. Parallel workers capture it on success.
+        result = run(["test", "-j", "1"], cwd=root)
         assert result.returncode == 0 and "2 passed; 0 failed" in result.stdout, result
         lines = result.stdout.splitlines()
         assert lines.count("A") == lines.count("B") == 1, result
+        if os.name != "nt":
+            parallel = run(["test", "-j", "2"], cwd=root)
+            assert parallel.returncode == 0 and "2 passed; 0 failed" in parallel.stdout, parallel
+            assert not {"A", "B"}.intersection(parallel.stdout.splitlines()), parallel
         runner = root / "target/host/dev/tests/demo-test"
         assert subprocess.check_output([runner, "--list"], text=True) == "test_a\ntest_b\n"
         assert subprocess.check_output([runner], text=True) == "A\ntest_a\nB\ntest_b\n"
@@ -3262,7 +3282,8 @@ fn main() -> i32 {
         assert res.returncode == 0, res.stderr
         verilog = tmp / "target" / "fpga" / "dev" / "rtl" / "wasm-demo.v"
         assert verilog.is_file()
-        assert "module add" in verilog.read_text()
+        # Rust crate-local symbols carry a 64-bit crate hash.
+        assert re.search(r"^module __cfc[0-9a-f]{16}__add\s*\(", verilog.read_text(), re.M)
         res = run(["run", "--target", "fpga"], cwd=tmp)
         assert res.returncode != 0
         assert "cannot be run directly" in res.stderr
@@ -6939,6 +6960,11 @@ def test_examples_cargo_import_demo():
         assert res.stdout == "crc32: 3421780262\nbuild-tag: import-demo\n"
 
         res = run(["test"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "adjusted_crc32" in res.stdout
+        assert "crc32_vector" not in res.stdout  # checksum is not a default member
+
+        res = run(["test", "--workspace"], cwd=demo)
         assert res.returncode == 0, res.stderr
         assert "crc32_vector" in res.stdout
         assert "adjusted_crc32" in res.stdout
