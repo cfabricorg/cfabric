@@ -38,16 +38,16 @@ static const char *s_rust_crate_batch_names[RS_CRATE_BATCH_MAX];
 static const char *s_rust_crate_batch_outs[RS_CRATE_BATCH_MAX];
 static int s_rust_crate_batch_count;
 static int s_rust_crate_batch_jobs;
-void rust_set_batch_outputs(const char *const *paths, int count) {
-    if (count < 0) count = 0;
-    if (count > 64) count = 64;
-    s_rust_batch_count = count;
-    for (int i = 0; i < count; i++) s_rust_batch_outs[i] = paths[i];
-    s_rust_batch_rc = 0;
-}
-void rust_set_crate_batch_outputs(const char *const *crates,
-                                  const char *const *paths,
-                                  int count, int jobs) {
+static int (*s_rust_write_object)(const char *);
+
+void rust_set_batch_outputs(const char *const *parts, int part_count,
+                            const char *const *crates, const char *const *paths,
+                            int count, int jobs, int (*write_object)(const char *)) {
+    if (part_count < 0) part_count = 0;
+    if (part_count > 64) part_count = 64;
+    s_rust_write_object = write_object;
+    s_rust_batch_count = part_count;
+    for (int i = 0; i < part_count; i++) s_rust_batch_outs[i] = parts[i];
     if (count < 0) count = 0;
     if (count > RS_CRATE_BATCH_MAX) count = RS_CRATE_BATCH_MAX;
     s_rust_crate_batch_count = count;
@@ -153,7 +153,7 @@ static int rust_compile_batch(RsModule *mod, const char *path,
             rs_lower_module(mod, path);
             cf_diag_set_context("codegen", path, NULL);
             cf_native_batches_emit(start, checked);
-            int rc = cf_hosted_write_rust_object(s_rust_batch_outs[i]);
+            int rc = s_rust_write_object(s_rust_batch_outs[i]);
             cf_diag_clear_context();
             fflush(NULL);
             _exit(rc == 0 ? 0 : 1);
@@ -254,7 +254,7 @@ static int rust_compile_crate_batch(RsModule *mod, const char *path,
             rs_lower_module(mod, path);
             cf_diag_set_context("codegen", path, NULL);
             cf_native_batches_emit(start, checked);
-            int rc = cf_hosted_write_rust_object(outp);
+            int rc = s_rust_write_object(outp);
             cf_diag_clear_context();
             fflush(NULL);
             _exit(rc == 0 ? 0 : 1);
@@ -308,6 +308,8 @@ void rust_compile_pipeline(const char *source, const char *path) {
             cf_die(0, "--filter-* options only restrict semantic checking; "
                       "use --check-only or --stop-after=check");
     }
+    if (rust_batch_requested() && !s_rust_write_object)
+        cf_die(0, "Rust batch output requires an object writer");
     rs_env_dep_reset();
     cf_diag_source_maps_reset();
     cf_micro_diag_set_source("rust", path, source);

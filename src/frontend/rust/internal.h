@@ -1616,7 +1616,6 @@ void rs_fold_crate(RsModule *mod, int crate);
 
 /* Direct netlist lowering (lower.c) */
 void rs_lower_module(RsModule *mod, const char *path);
-int cf_hosted_write_rust_object(const char *path);
 
 int rs_core_simd_type_bytes(const char *name, size_t len);
 int rs_intern_core_simd_type(RsModule *mod, const char *name, size_t len);

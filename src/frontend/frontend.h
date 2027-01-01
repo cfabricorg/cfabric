@@ -120,8 +120,9 @@ void rust_set_crate_graph_path(const char *path);
 void rust_set_cfg(const char *const *specs, size_t count);
 void rust_set_test_mode(int enabled);
 void rust_set_part(int index, int count);
-void rust_set_batch_outputs(const char *const *paths, int count);
-void rust_set_crate_batch_outputs(const char *const *crates, const char *const *paths, int count, int jobs);
+void rust_set_batch_outputs(const char *const *parts, int part_count,
+                            const char *const *crates, const char *const *paths,
+                            int count, int jobs, int (*write_object)(const char *));
 int rust_batch_requested(void);
 int rust_batch_result(void);
 #endif

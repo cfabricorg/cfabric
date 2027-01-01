@@ -2159,9 +2159,18 @@ static int write_hosted_object(const char *path) {
     return result;
 }
 
-int cf_hosted_write_rust_object(const char *path) {
-    return write_hosted_object(path);
+#if CF_FRONTEND_RUST
+static void configure_rust_frontend(void) {
+    rust_set_crate_graph_path(g_rust_crate_graph);
+    rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
+    rust_set_test_mode(g_rust_test_mode);
+    rust_set_part(g_rust_part_index, g_rust_part_count);
+    rust_set_batch_outputs(g_rust_batch_outs, g_rust_batch_out_count,
+                           g_rust_crate_batch_names, g_rust_crate_batch_outs,
+                           g_rust_crate_batch_count, g_rust_crate_batch_jobs,
+                           write_hosted_object);
 }
+#endif
 
 static int write_standalone_object(const char *path) {
     /* Standalone asm already wrote its ELF directly: deliver those bytes
@@ -4234,15 +4243,7 @@ static int compile_link_input(const char *source, const char *object, bool paral
         return 1;
     }
 #if CF_FRONTEND_RUST
-    rust_set_crate_graph_path(g_rust_crate_graph);
-    rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
-    rust_set_test_mode(g_rust_test_mode);
-    rust_set_part(g_rust_part_index, g_rust_part_count);
-    rust_set_batch_outputs(g_rust_batch_outs, g_rust_batch_out_count);
-    rust_set_crate_batch_outputs(g_rust_crate_batch_names,
-                                 g_rust_crate_batch_outs,
-                                 g_rust_crate_batch_count,
-                                 g_rust_crate_batch_jobs);
+    configure_rust_frontend();
 #endif
 #if CF_FRONTEND_PYTHON
     python_set_pkg_graph_path(g_py_pkg_graph);
@@ -6973,16 +6974,7 @@ static int run_cli(int argc, char **argv) {
                        cf_driver_stage_name(stop_stage));
 #if CF_FRONTEND_RUST
             if (lang == CF_LANG_RUST) {
-                rust_set_crate_graph_path(g_rust_crate_graph);
-                rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
-                rust_set_test_mode(g_rust_test_mode);
-                rust_set_part(g_rust_part_index, g_rust_part_count);
-                rust_set_batch_outputs(g_rust_batch_outs,
-                                       g_rust_batch_out_count);
-                rust_set_crate_batch_outputs(g_rust_crate_batch_names,
-                                             g_rust_crate_batch_outs,
-                                             g_rust_crate_batch_count,
-                                             g_rust_crate_batch_jobs);
+                configure_rust_frontend();
             }
 #endif
 #if CF_FRONTEND_PYTHON
@@ -7154,15 +7146,7 @@ static int run_cli(int argc, char **argv) {
         }
 #endif
 #if CF_FRONTEND_RUST
-        rust_set_crate_graph_path(g_rust_crate_graph);
-        rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
-        rust_set_test_mode(g_rust_test_mode);
-        rust_set_part(g_rust_part_index, g_rust_part_count);
-    rust_set_batch_outputs(g_rust_batch_outs, g_rust_batch_out_count);
-    rust_set_crate_batch_outputs(g_rust_crate_batch_names,
-                                 g_rust_crate_batch_outs,
-                                 g_rust_crate_batch_count,
-                                 g_rust_crate_batch_jobs);
+        configure_rust_frontend();
 #endif
 #if CF_FRONTEND_PYTHON
         python_set_jit_mode(py_jit);
