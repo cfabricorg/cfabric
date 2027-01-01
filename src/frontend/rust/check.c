@@ -10907,22 +10907,40 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (sid >= 0 && (size_t)sid < ctx->mod->struct_count) {
             const RsStructDef *tpl = &ctx->mod->structs[sid];
             int tpl_sid = sid;
-            /* Mono may have pre-created an instance with unresolved
-             * template arguments; re-infer from the template then. */
+            bool re_infer_instance = false;
+            RsTypeKind inst_args[8];
+            int inst_sids[8];
+            bool inst_has[8] = {0};
+            for (size_t k = 0; k < 8; k++) {
+                inst_args[k] = RS_TY_INFER;
+                inst_sids[k] = -1;
+            }
+            /* Mono or a contextualized let annotation may have pre-created
+             * an instance with some unresolved template arguments; merge
+             * those expected args with inference from the literal fields. */
             if (tpl->is_instance && tpl->template_sid >= 0 &&
                 (size_t)tpl->template_sid < ctx->mod->struct_count) {
                 const RsStructDef *tsd = &ctx->mod->structs[tpl->template_sid];
-                bool all_unresolved = tsd->type_param_count > 0;
-                for (size_t k = 0; all_unresolved && k < tpl->template_arg_count; k++)
-                    if (!tpl->type_params[k].is_const &&
-                        !rs_type_is_unresolved(tpl->template_args[k]))
-                        all_unresolved = false;
-                if (all_unresolved && tpl->template_arg_count == tsd->type_param_count) {
-                    tpl_sid = tpl->template_sid;
-                    tpl = tsd;
+                bool any_unresolved = false;
+                if (tpl->template_arg_count == tsd->type_param_count) {
+                    for (size_t k = 0; k < tpl->template_arg_count && k < 8; k++) {
+                        inst_args[k] = tpl->template_args[k];
+                        inst_sids[k] = tpl->template_arg_sids[k];
+                        if (!tsd->type_params[k].is_const &&
+                            rs_type_is_unresolved(tpl->template_args[k]))
+                            any_unresolved = true;
+                        else
+                            inst_has[k] = true;
+                    }
+                    if (any_unresolved) {
+                        tpl_sid = tpl->template_sid;
+                        tpl = tsd;
+                        re_infer_instance = true;
+                    }
                 }
             }
-            if (tpl->type_param_count > 0 && !tpl->is_instance &&
+            if (tpl->type_param_count > 0 &&
+                (!tpl->is_instance || re_infer_instance) &&
                 tpl->type_param_count <= 8) {
                 RsTypeKind targs[8];
                 int tsids[8];
@@ -10934,6 +10952,10 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                     tsids[k] = -1;
                     if (tpl->type_params[k].is_const) {
                         targs[k] = RS_TY_USIZE;
+                        assigned[k] = true;
+                    } else if (re_infer_instance && inst_has[k]) {
+                        targs[k] = inst_args[k];
+                        tsids[k] = inst_sids[k];
                         assigned[k] = true;
                     }
                 }
@@ -25929,7 +25951,9 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                                 placeholder_ann9 = true;
                     }
                 }
-                if (ty != RS_TY_INFER && !placeholder_ann9)
+                if (ty != RS_TY_INFER &&
+                    (!placeholder_ann9 ||
+                     s->u.let_s.init->kind == RS_EXPR_STRUCT_LIT))
                     contextualize_expr_full(ctx->mod, s->u.let_s.init, ty, sid,
                                             ety, esid, alen, ainner);
             }
