@@ -1,0 +1,7 @@
+name = "rust-macro-inner-later-assert-eq"
+language = "rust"
+mode = "run"
+source = "macro_inner_later_assert_eq.rs"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = "04"

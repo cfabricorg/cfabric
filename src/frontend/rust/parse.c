@@ -26572,6 +26572,7 @@ typedef struct {
     const char *def_crate;
     size_t def_crate_len;
     int def_module;
+    int def_line;
 } RsMacroRule;
 const char *s_mb_cur_crate = NULL;
 size_t s_mb_cur_crate_len = 0;
@@ -29367,11 +29368,17 @@ static bool mb_rule_from_ancestor(const RsMacroRule *r) {
     return r->def_module >= 0 && curm >= 0 &&
            mg_is_descendant(curm, r->def_module);
 }
+static bool mb_rule_defined_later(const RsMacroRule *r, int inv_line) {
+    return !r->from_global && r->def_line > 0 && inv_line > 0 &&
+           r->def_line > inv_line;
+}
 static bool mb_rule_usable(const RsMacroRule *r, const int *scopes, int nscopes,
                          const char *src, const char *is, size_t il,
-                         bool alias_resolved) {
+                         bool alias_resolved, int inv_line) {
     if (r->from_global)
         return r->exported || alias_resolved || mb_rule_from_ancestor(r);
+    /* macro_rules! items are in scope only after their definition. */
+    if (mb_rule_defined_later(r, inv_line)) return false;
     return mb_scope_visible(r->def_depth, scopes, nscopes) ||
            mb_name_imported(src, is, il);
 }
@@ -29703,6 +29710,13 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     if (*p == close_c) p++;
                 }
                 r.def_depth = 0;
+                r.def_line = 0;
+                if (cur_src && def_start >= cur_src) {
+                    int def_line9 = 1;
+                    for (const char *lp9 = cur_src; lp9 < def_start; lp9++)
+                        if (*lp9 == '\n') def_line9++;
+                    r.def_line = def_line9;
+                }
                 r.def_crate = mb_def_crate(&r.def_crate_len);
                 r.def_module = s_mb_expand_module >= 0 ? s_mb_expand_module
                                                        : s_parse_module_id;
@@ -30386,6 +30400,20 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     }
                     mb_bucket = h & 255u;
                 }
+                if (is < inv_line_pos) {
+                    inv_line_pos = cur_src;
+                    inv_line_cur = 1;
+                    inv_col_cur = 0;
+                }
+                while (inv_line_pos < is) {
+                    if (*inv_line_pos == '\n') {
+                        inv_line_cur++;
+                        inv_col_cur = 0;
+                    } else {
+                        inv_col_cur++;
+                    }
+                    inv_line_pos++;
+                }
                 if (!mb_unresolved_path_qualifier(out, olen)) {
                     if (mb_rule_indexed == rule_count) {
                         for (int rii = mb_rule_head[mb_bucket]; rii >= 0; rii = mb_rule_next[rii]) {
@@ -30397,9 +30425,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                                 continue;
                             if (rs_slice_eq(rules[ri].name, rules[ri].name_len, mb_name, mb_name_len)) {
                                 if (mb_rule_usable(&rules[ri], mb_scopes, mb_nscopes,
-                                                   cur_src, is, il, mb_alias))
+                                                   cur_src, is, il, mb_alias,
+                                                   inv_line_cur))
                                     name_known = true;
-                                else if (!rules[ri].from_global)
+                                else if (!rules[ri].from_global &&
+                                         !mb_rule_defined_later(&rules[ri],
+                                                                inv_line_cur))
                                     name_invisible = true;
                             }
                         }
@@ -30412,9 +30443,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                                 continue;
                             if (rs_slice_eq(rules[ri].name, rules[ri].name_len, mb_name, mb_name_len)) {
                                 if (mb_rule_usable(&rules[ri], mb_scopes, mb_nscopes,
-                                                   cur_src, is, il, mb_alias))
+                                                   cur_src, is, il, mb_alias,
+                                                   inv_line_cur))
                                     name_known = true;
-                                else if (!rules[ri].from_global)
+                                else if (!rules[ri].from_global &&
+                                         !mb_rule_defined_later(&rules[ri],
+                                                                inv_line_cur))
                                     name_invisible = true;
                             }
                         }
@@ -30594,20 +30628,6 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     }
                     s_mb_rules = rules;
                     s_mb_rule_count = rule_count;
-                    if (is < inv_line_pos) {
-                        inv_line_pos = cur_src;
-                        inv_line_cur = 1;
-                        inv_col_cur = 0;
-                    }
-                    while (inv_line_pos < is) {
-                        if (*inv_line_pos == '\n') {
-                            inv_line_cur++;
-                            inv_col_cur = 0;
-                        } else {
-                            inv_col_cur++;
-                        }
-                        inv_line_pos++;
-                    }
                     s_mb_inv_line = inv_line_cur;
                     s_mb_inv_col = inv_col_cur;
                     int matched = -1;
@@ -30622,7 +30642,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                               !memcmp(rules[ri].def_crate, qual_crate, qual_crate_len)))
                             continue;
                         if (!mb_rule_usable(&rules[ri], mb_scopes, mb_nscopes,
-                                            cur_src, is, il, mb_alias) ||
+                                            cur_src, is, il, mb_alias,
+                                            inv_line_cur) ||
                             !rs_slice_eq(rules[ri].name, rules[ri].name_len,
                                          mb_name, mb_name_len))
                             continue;
