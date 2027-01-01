@@ -1652,6 +1652,7 @@ static void mscan_extern_block(RsModule *mod, RsLexer *lex, int module_id,
     if (mcur(lex)->kind == RS_TOK_RBRACE) madv(lex);
 }
 
+static int mg_macro_only_crate_name(const char *name, size_t len);
 static void mg_scan_module(RsModule *mod, int module_id) {
     int saved_scan_module = s_mg_scan_current_module;
     s_mg_scan_current_module = module_id;
@@ -2072,7 +2073,10 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                         "extern crate %.*s is not supported with --verilog",
                         (int)cname.text_len, cname.text);
                 }
+                bool is_macro_only =
+                    mg_macro_only_crate_name(cname.text, cname.text_len);
                 if (!is_core && !is_alloc && !is_std && !is_self &&
+                    !is_macro_only &&
                     mg_find_crate(cname.text, cname.text_len) < 0) {
                     cf_micro_diag_error_at(cname.span.line, cname.span.col,
                                            "unknown extern crate '%.*s'",
@@ -2808,7 +2812,8 @@ static int mg_builtin_trait_name(const char *name, size_t len) {
     return 0;
 }
 
-static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
+static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use,
+                                 bool macro_only) {
 
     if (use->seg_count == 0) return;
     if (use->is_glob) {
@@ -2865,7 +2870,12 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
     int kind = RS_MG_ITEM_BUILTIN;
     const char *mangled = alias;
     size_t mlen = alias_len;
-    if (mg_builtin_trait_name(orig, orig_len)) {
+    if (macro_only) {
+        /* Items imported from a proc-macro crate live in the macro
+         * namespace; do not register them as traits/types, or names like
+         * Deserialize collide with real trait re-exports. */
+        kind = RS_MG_ITEM_MACRO;
+    } else if (mg_builtin_trait_name(orig, orig_len)) {
         kind = RS_MG_ITEM_TRAIT;
         mangled = orig;
         mlen = orig_len;
@@ -2971,7 +2981,7 @@ static void mg_resolve_imports_pass(RsModule *mod, bool allow_unresolved) {
                     mg_text_eq(use->segs[0], use->lens[0], "core") ||
                     mg_text_eq(use->segs[0], use->lens[0], "std") ||
                     mg_text_eq(use->segs[0], use->lens[0], "alloc");
-                if (is_builtin_crate) mg_add_builtin_alias(mod, use);
+                if (is_builtin_crate) mg_add_builtin_alias(mod, use, false);
                 use->target_module = -1;
                 use->resolved = 1;
                 progress++;
@@ -3065,12 +3075,14 @@ static void mg_resolve_imports_pass(RsModule *mod, bool allow_unresolved) {
                     progress++;
                     remaining--;
                 }
-                if (!use->is_glob && use->seg_count > 0 &&
+                if (use->seg_count > 0 &&
                     mg_macro_only_crate_name(use->segs[0], use->lens[0])) {
-                    if (use->alias_len == 0 && use->seg_count == 1)
-                        ; /* importing the proc-macro crate name itself */
-                    else
-                        mg_add_builtin_alias(mod, use);
+                    if (!use->is_glob &&
+                        !(use->alias_len == 0 && use->seg_count == 1))
+                        mg_add_builtin_alias(mod, use, true);
+                    /* Glob/name imports from proc-macro crates only bring
+                     * macros into the macro namespace; mark them resolved
+                     * without creating type items. */
                     use->resolved = 1;
                     progress++;
                     remaining--;

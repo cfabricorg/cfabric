@@ -1,0 +1,3 @@
+root app
+crate app proc_macro_namespace/app.rs
+proc-macro mymacros

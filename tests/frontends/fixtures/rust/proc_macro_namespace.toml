@@ -1,0 +1,8 @@
+name = "rust-proc-macro-namespace"
+language = "rust"
+mode = "run"
+source = "proc_macro_namespace/app.rs"
+crate_graph = "proc_macro_namespace/graph.txt"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = "7"
