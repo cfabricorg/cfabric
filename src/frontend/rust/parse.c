@@ -15095,11 +15095,17 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     continue;
                 }
                 if (match(p, RS_TOK_LOOP)) {
+                    /* Break values assign to a synthetic mutable temp
+                     * (not the let's name: an inner shadow of the same
+                     * name would hijack checker resolution, e.g.
+                     * `let res = loop { let res = poll(...); break ... }`). */
+                    char *tmp = (char *)rs_alloc(&p->mod->arena, 32);
+                    size_t tmplen = (size_t)snprintf(tmp, 32, "_rs_le_%zu", ++s_closure_seq);
                     RsStmt *ls = rs_new_stmt(&p->mod->arena, RS_STMT_LOOP, tok.span);
                     parse_block(p, &ls->u.loop_s.body);
                     expect(p, RS_TOK_SEMI);
                     rewrite_loop_breaks(&p->mod->arena, &ls->u.loop_s.body,
-                                        name.text, name.text_len);
+                                        tmp, tmplen);
                     RsExpr *zero = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, tok.span);
                     if (s->u.let_s.type == RS_TY_INFER) {
                         zero->type = RS_TY_UNKNOWN;
@@ -15111,10 +15117,26 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                         zero->elem_struct_id = s->u.let_s.elem_struct_id;
                         zero->array_len = s->u.let_s.array_len;
                     }
-                    s->u.let_s.is_mut = true;
-                    s->u.let_s.init = zero;
-                    rs_block_push(&p->mod->arena, blk, s);
+                    RsStmt *tmp_let = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+                    tmp_let->u.let_s.name = tmp;
+                    tmp_let->u.let_s.name_len = tmplen;
+                    tmp_let->u.let_s.is_mut = true;
+                    tmp_let->u.let_s.type = s->u.let_s.type;
+                    tmp_let->u.let_s.struct_id = s->u.let_s.struct_id;
+                    tmp_let->u.let_s.elem_type = s->u.let_s.elem_type;
+                    tmp_let->u.let_s.elem_struct_id = s->u.let_s.elem_struct_id;
+                    tmp_let->u.let_s.array_len = s->u.let_s.array_len;
+                    tmp_let->u.let_s.init = zero;
+                    s->u.let_s.init = cp_var_expr(&p->mod->arena, tmp, tok.span);
+                    rs_block_push(&p->mod->arena, blk, tmp_let);
                     rs_block_push(&p->mod->arena, blk, ls);
+                    rs_block_push(&p->mod->arena, blk, s);
+                    if (s_parse_local_count < 128) {
+                        s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+                            tmp, tmplen,
+                            s->u.let_s.type, s->u.let_s.struct_id, RS_TY_INFER, -1, true, false
+                        };
+                    }
                     if (s_parse_local_count < 128) {
                         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                             s->u.let_s.name, s->u.let_s.name_len,
