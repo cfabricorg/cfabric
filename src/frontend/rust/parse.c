@@ -1955,7 +1955,8 @@ static bool resolve_blanket_assoc_type(RsModule *mod,
     const char *trait_name, size_t trait_len,
     const char *assoc_name, size_t assoc_len,
     RsTypeKind *out_ty, int *out_sid,
-    RsTypeKind *out_elem, int *out_esid, size_t *out_len);
+    RsTypeKind *out_elem, int *out_esid, size_t *out_len,
+    int depth);
 static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                                RsTypeKind *elem_ty, int *elem_sid,
                                size_t *arr_len,
@@ -2120,7 +2121,7 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                             mod, selfn, selfnl, aty, asid,
                             aph->trait_name, aph->trait_len,
                             aph->assoc_name, aph->assoc_len,
-                            &bty, &bsid, &bey, &bes, &blen)) {
+                            &bty, &bsid, &bey, &bes, &blen, depth + 1)) {
                         rty = bty;
                         rsid = bsid;
                         rey = bey;
@@ -2533,8 +2534,9 @@ static bool resolve_blanket_assoc_type(RsModule *mod,
     const char *trait_name, size_t trait_len,
     const char *assoc_name, size_t assoc_len,
     RsTypeKind *out_ty, int *out_sid,
-    RsTypeKind *out_elem, int *out_esid, size_t *out_len) {
-    if (!mod || !assoc_name) return false;
+    RsTypeKind *out_elem, int *out_esid, size_t *out_len,
+    int depth) {
+    if (!mod || !assoc_name || depth > 16) return false;
     const RsImplAssocType *match = NULL;
     for (size_t i = s_impl_assoc_count; i-- > 0;) {
         const RsImplAssocType *at = &s_impl_assoc_types[i];
@@ -2567,7 +2569,7 @@ static bool resolve_blanket_assoc_type(RsModule *mod,
     (void)subst_generic_type(mod, &ty, &sid, &ety, &esid, &alen,
                              args, sids, NULL, NULL, NULL,
                              (size_t)match->self_param_idx + 1,
-                             (RsSpan){0}, 0);
+                             (RsSpan){0}, depth);
     if (out_ty) *out_ty = ty;
     if (out_sid) *out_sid = sid;
     if (out_elem) *out_elem = ety;
@@ -4598,7 +4600,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                                     s_active_tps[i].trait_bound,
                                     s_active_tps[i].trait_bound_len,
                                     aname.text, aname.text_len,
-                                    &bty, &bsid, &bey, &bes, &blen)) {
+                                    &bty, &bsid, &bey, &bes, &blen, 0)) {
                                 while (match(p, RS_TOK_COLONCOLON)) {
                                     if (cur(p)->kind != RS_TOK_ID) break;
                                     advance(p);
