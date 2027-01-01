@@ -19293,6 +19293,26 @@ static Value expression(Lower *l, const RsExpr *e) {
                 eq = op1(OP_LNOT, eq);
             return value(scalar(RS_TY_BOOL), eq);
         }
+        if (!e->u.call.callee_expr &&
+            (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_memcpy") ||
+             RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_memmove") ||
+             RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_memset")) &&
+            e->u.call.args.count == 3) {
+            Wire a0 = expression(l, e->u.call.args.items[0]).w;
+            Wire a1 = expression(l, e->u.call.args.items[1]).w;
+            Wire a2 = convert(l, scalar(RS_TY_USIZE),
+                             expression(l, e->u.call.args.items[2])).w;
+            Wire argv3[3] = { a0, a1, a2 };
+            const char *rtname = RS_STR_EQ(e->u.call.name, e->u.call.name_len,
+                                           "__cf_memset")
+                                      ? "memset"
+                                      : RS_STR_EQ(e->u.call.name, e->u.call.name_len,
+                                                   "__cf_memmove")
+                                            ? "memmove" : "memcpy";
+            (void)call(l, true, runtime_alloc_fn(rtname, 3, true),
+                       scalar(RS_TY_PTR), argv3, 3);
+            return unit();
+        }
         if (!e->u.call.callee_expr && !e->callee && find_fn_idx(l->mod, e) < 0 &&
             RS_STR_SUFFIX(e->u.call.name, e->u.call.name_len, "exit") &&
             e->u.call.args.count == 1) {

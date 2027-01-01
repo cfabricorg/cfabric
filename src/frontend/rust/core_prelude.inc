@@ -785,13 +785,16 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
 
     /* Call-form core intrinsics */
     expect(p, RS_TOK_LPAREN);
-    RsExpr *a = NULL, *b = NULL;
+    RsExpr *a = NULL, *b = NULL, *c3 = NULL;
     if (cur(p)->kind != RS_TOK_RPAREN) {
         a = parse_expr(p);
         if (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN) {
             b = parse_expr(p);
-            while (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN)
-                (void)parse_expr(p);
+            if (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN) {
+                c3 = parse_expr(p);
+                while (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN)
+                    (void)parse_expr(p);
+            }
         }
     }
     expect(p, RS_TOK_RPAREN);
@@ -912,9 +915,31 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         (RS_STR_EQ(fn_tok.text, fn_tok.text_len, "copy") ||
          RS_STR_EQ(fn_tok.text, fn_tok.text_len, "copy_nonoverlapping") ||
          RS_STR_EQ(fn_tok.text, fn_tok.text_len, "write_bytes"))) {
-        RsExpr *blk = cp_unit(arena, core_tok.span);
-        blk->type = RS_TY_VOID;
-        return blk;
+        if (!a || !b || !c3) {
+            RsExpr *blk = cp_unit(arena, core_tok.span);
+            blk->type = RS_TY_VOID;
+            return blk;
+        }
+        bool is_copy = RS_STR_EQ(fn_tok.text, fn_tok.text_len, "copy");
+        bool is_write = RS_STR_EQ(fn_tok.text, fn_tok.text_len, "write_bytes");
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->struct_id = -1;
+        call->u.call.name = is_write ? "__cf_memset" : is_copy ? "__cf_memmove" : "__cf_memcpy";
+        call->u.call.name_len = is_write ? sizeof("__cf_memset") - 1
+                                          : is_copy ? sizeof("__cf_memmove") - 1
+                                                    : sizeof("__cf_memcpy") - 1;
+        if (is_write) {
+            /* write_bytes(dst, val, count) -> memset(dst, val, count) */
+            rs_expr_list_push(arena, &call->u.call.args, a);
+            rs_expr_list_push(arena, &call->u.call.args, b);
+            rs_expr_list_push(arena, &call->u.call.args, c3);
+        } else {
+            /* copy(src, dst, count) -> memcpy/memmove(dst, src, count) */
+            rs_expr_list_push(arena, &call->u.call.args, b);
+            rs_expr_list_push(arena, &call->u.call.args, a);
+            rs_expr_list_push(arena, &call->u.call.args, c3);
+        }
+        return call;
     }
     if (is_ptr && RS_STR_EQ(fn_tok.text, fn_tok.text_len, "write") && a && b) {
         RsStmt *st = rs_new_stmt(arena, RS_STMT_ASSIGN, core_tok.span);

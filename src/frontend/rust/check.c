@@ -8571,6 +8571,17 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = -1;
             break;
         }
+        if (!e->u.call.callee_expr &&
+            (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_memcpy") ||
+             RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_memmove") ||
+             RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_memset")) &&
+            e->u.call.args.count == 3) {
+            for (size_t ai = 0; ai < 3; ai++)
+                check_expr(ctx, e->u.call.args.items[ai]);
+            e->type = RS_TY_VOID;
+            e->struct_id = -1;
+            break;
+        }
         if (!e->u.call.callee_expr && check_simd_intrinsic(ctx, e)) break;
         if (!e->u.call.callee_expr && e->explicit_type_count > 0 &&
             ((RS_STR_SUFFIX(e->u.call.name, e->u.call.name_len, "channel")) ||

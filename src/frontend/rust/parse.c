@@ -11975,13 +11975,16 @@ bool saved_nobb = s_no_binary_after_block;
             cur(p)->kind == RS_TOK_COLONCOLON) {
             return try_parse_core_prelude(p, tok);
         }
-        if ((((RS_STR_EQ(tok.text, tok.text_len, "mem") ||
-                                    RS_STR_EQ(tok.text, tok.text_len, "ptr") ||
-                                    RS_STR_EQ(tok.text, tok.text_len, "str") ||
-                                    RS_STR_EQ(tok.text, tok.text_len, "cmp"))) ||
+        /* Value bindings live in a separate namespace from module/type
+         * names, so a local variable named `ptr` or `str` must not hide
+         * `ptr::...` / `str::...` paths (e.g. bstr uses `fn f(ptr: *const u8)
+         * { use core::ptr; ptr::copy_nonoverlapping(...) }`). */
+        if (((RS_STR_EQ(tok.text, tok.text_len, "mem") ||
+              RS_STR_EQ(tok.text, tok.text_len, "ptr") ||
+              RS_STR_EQ(tok.text, tok.text_len, "str") ||
+              RS_STR_EQ(tok.text, tok.text_len, "cmp")) ||
              (RS_STR_EQ(tok.text, tok.text_len, "marker"))) &&
-            cur(p)->kind == RS_TOK_COLONCOLON &&
-            !parse_local_shadowed(tok.text, tok.text_len)) {
+            cur(p)->kind == RS_TOK_COLONCOLON) {
             return try_parse_core_prelude(p, tok);
         }
         if (RS_STR_EQ(tok.text, tok.text_len, "alloc") &&

@@ -1,0 +1,7 @@
+name = "rust-ptr-copy-nonoverlapping"
+language = "rust"
+mode = "run"
+source = "ptr_copy_nonoverlapping.rs"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = ["578437695752307201", "10 20 30 40", "7 7 7 0"]
