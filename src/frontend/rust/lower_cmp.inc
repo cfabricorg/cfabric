@@ -48,7 +48,7 @@ static bool try_ord_method(Lower *l, Type t, Value a, Value b, Wire *out) {
             fn->param_count != 2)
             continue;
         Wire argv[2] = { a.w, b.w };
-        Type ret = type(fn->ret_type, fn->ret_struct_id);
+        Type ret = fn_ret_type(fn);
         *out = call_resolved(l, (int)i, ret, argv, 2);
         return true;
     }

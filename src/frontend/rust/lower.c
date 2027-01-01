@@ -967,6 +967,19 @@ static bool lower_is_synthetic_ref_guard(const char *name, size_t len) {
 }
 
 static Type type(RsTypeKind kind, int id) { return (Type){.kind = kind, .id = id}; }
+
+/* Return type of a function with array length/element restored from
+ * the fn record (type() alone drops them, which made frame() size
+ * array results as 0 bytes). */
+static Type fn_ret_type(const RsFn *fn) {
+    Type t = type(fn->ret_type, fn->ret_struct_id);
+    if (t.kind == RS_TY_ARRAY) {
+        t.len = fn->ret_array_len;
+        t.elem = fn->ret_elem_type;
+        t.elem_id = fn->ret_elem_struct_id;
+    }
+    return t;
+}
 static Type tuple_elem_type(const RsTupleDef *td, size_t i) {
     return (Type){td->types[i], td->struct_ids[i], td->elem_types[i],
                   td->elem_struct_ids[i], td->array_lens[i]};
@@ -1411,6 +1424,10 @@ static void write_slot(Wire slot, Wire w) {
 static Wire stack_bytes(Lower *l, uint32_t size, uint32_t align) {
     if (!align) align = 1;
     uint32_t off = aligned(l, l->core->local_mem_bytes, align);
+    if (getenv("CF_RUST_DEBUG_LET") && l->fn &&
+        memmem(l->fn->name, l->fn->name_len, "make", 4) == l->fn->name)
+        fprintf(stderr, "DBGALLOC fn=%.*s off=%u size=%u align=%u\n",
+                (int)l->fn->name_len, l->fn->name, off, size, align);
     uint32_t n = size ? size : 1;
     l->core->local_mem_bytes = aligned(l, off + (uint64_t)n, 1);
     cf_record_local_object(l->core, off, n);
@@ -4540,7 +4557,7 @@ static void lower_function(Lower *l, unsigned fn_idx) {
             store(scalar(RS_TY_PTR), addr9, 0, a9);
         }
     }
-    Type ret = type(fn->ret_type, fn->ret_struct_id);
+    Type ret = fn_ret_type(fn);
     /* Closures whose return type was never inferred (ret stays
      * UNKNOWN) would convert the tail value to a default zero;
      * fall back to the checked tail expression's type. */
@@ -4658,6 +4675,9 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         l->panic_jb = WIRE_NONE;
     }
     c->end_node = g_cf.node_count;
+    if (getenv("CF_RUST_DEBUG_LET"))
+        fprintf(stderr, "DBGLMEM fn=%.*s localmem=%u nodes=%u\n",
+                (int)fn->name_len, fn->name, c->local_mem_bytes, c->end_node - c->start_node);
     uint32_t opt_old_start = c->start_node;
     cf_opt_rust_core(c);
     reclaim_core(c, opt_old_start);

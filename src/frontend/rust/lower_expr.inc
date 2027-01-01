@@ -410,6 +410,16 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
         }
         if (t.kind != e->type)
             cf_micro_diag_error_at(e->span.line, e->span.col, "incompatible literal type");
+        /* Repair array length/elem from the literal before allocating
+         * the frame: the binding type may carry len=0 (checker infers
+         * it from this initializer), and frame size drives layout. */
+        if (t.kind == RS_TY_ARRAY && t.len == 0 && e->array_len > 0)
+            t.len = e->array_len;
+        if (t.kind == RS_TY_ARRAY && t.elem == RS_TY_INFER &&
+            e->elem_type != RS_TY_INFER) {
+            t.elem = e->elem_type;
+            t.elem_id = e->elem_struct_id;
+        }
         Wire dest = frame(l, t);
         if (t.kind == RS_TY_TUPLE) {
             const RsTupleDef *td = &l->mod->tuples[t.id];
@@ -4063,7 +4073,7 @@ static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n) 
     const RsFn *fn = &l->mod->fns[fid];
     if (rs_type_is_unresolved(ret.kind) &&
         !rs_type_is_unresolved(fn->ret_type))
-        ret = type(fn->ret_type, fn->ret_struct_id);
+        ret = fn_ret_type(fn);
 
     Wire full[MAX_CALL_ARGS];
     unsigned fnargs = 0;
@@ -4114,7 +4124,7 @@ static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n) 
     if (hidden) return fetch(l, ret, dest, 0);
     if (ret.kind == RS_TY_VOID) return unit();
     {
-        Type frt = type(fn->ret_type, fn->ret_struct_id);
+        Type frt = fn_ret_type(fn);
         if (frt.kind != ret.kind || frt.id != ret.id) {
             /* Transmuted signatures (e.g. extern fn returning a
              * payload-free enum called as returning u32): convert
@@ -4168,7 +4178,7 @@ static Value poll_fn_eager(Lower *l, const RsExpr *e, Type out) {
             if (pair(at)) argv[n++] = av.hi;
         }
     }
-    Type pret = type(fn->ret_type, fn->ret_struct_id);
+    Type pret = fn_ret_type(fn);
     Value pv = call_fn_value(l, fid, pret, argv, n);
     if (out.kind == RS_TY_VOID) return unit();
     if (pret.kind == RS_TY_ENUM && pret.id >= 0 &&
@@ -5252,7 +5262,7 @@ static Value iter_call_stateful(Lower *l, const RsIterDef *def, Wire iter_base,
         argv[n++] = cv.w;
         if (pair(ct)) argv[n++] = cv.hi;
     }
-    return iter_invoke(l, def->fn_idx, type(fn->ret_type, fn->ret_struct_id), argv, n);
+    return iter_invoke(l, def->fn_idx, fn_ret_type(fn), argv, n);
 }
 
 static Value lower_utf8_chunks_from(Lower *l, const RsExpr *e,
@@ -7592,7 +7602,7 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
         Type rt = expr_type(e);
         Type it = type(rdef->item_type, rdef->item_sid);
         Type kt = (fn && !rs_type_is_unresolved(fn->ret_type))
-                      ? type(fn->ret_type, fn->ret_struct_id) : scalar(RS_TY_I64);
+                      ? fn_ret_type(fn) : scalar(RS_TY_I64);
         Binding result = temporary(l, rt);
         set(l, result, iter_option(l, rdef->option_enum, false, unit()));
         Binding best = temporary(l, it);
@@ -7652,7 +7662,7 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
         Type rt = expr_type(e);
         Type it = type(rdef->item_type, rdef->item_sid);
         Type kt = (fn && !rs_type_is_unresolved(fn->ret_type))
-                      ? type(fn->ret_type, fn->ret_struct_id) : scalar(RS_TY_I64);
+                      ? fn_ret_type(fn) : scalar(RS_TY_I64);
         Binding result = temporary(l, rt);
         set(l, result, iter_option(l, rdef->option_enum, false, unit()));
         Binding best = temporary(l, it);
@@ -8605,7 +8615,7 @@ static void lower_map_mark_order(Lower *l, const RsStructDef *csd,
 static Value enum_method(Lower *l, const RsExpr *e, Value a, Value *args);
 static Value lower_invoke_on_value(Lower *l, const RsFn *fn, Value recv,
                                     const RsExprList *args) {
-    if (l->count >= 250) return default_value(l, type(fn->ret_type, fn->ret_struct_id));
+    if (l->count >= 250) return default_value(l, fn_ret_type(fn));
     static const char tmpname[] = "__cf_delegate_recv";
     size_t tmpn = sizeof(tmpname) - 1;
     unsigned li = l->count;

@@ -477,6 +477,16 @@ static bool core_is_inlinable_impl(uint32_t cid, uint32_t caller_id, uint32_t si
         cf_preemptible_function(cal)) return false;
     if (strcmp(cal->name, "__cf_init_globals") == 0 || strcmp(cal->name, "main") == 0) return false;
     if (g_cf_pgo_gen_path[0] && cal->no_profile && !g_cf.cores[caller_id].no_profile) return false;
+    /* Callee stack locals are rebased into the caller frame by adding
+     * stack_rebase to OP_STACK_ADDR immediates, but the caller's final
+     * frame size is later recomputed from its own local-object list
+     * (which excludes inlined objects), so large callee frames end up
+     * placed past the caller's allocated frame (observed: inlined
+     * [u8; 256] local landing at rbp-0x40 and overwriting saved
+     * registers). Keep callees with large stack frames out of line
+     * until the rebase/frame-size accounting is fixed. */
+    if (cal->local_mem_bytes > 256)
+        return false;
     if (g_cf.cores[caller_id].checked_scalar_inline) return checked_scalar_leaf(cal);
     if (cal->no_inline) return false;
     uint32_t live = 0, warm = 0;

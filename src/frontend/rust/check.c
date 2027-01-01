@@ -812,6 +812,27 @@ static void contextualize_expr_full(RsModule *mod, RsExpr *e, RsTypeKind ty,
         else e->u.float_lit.suffix = ty;
         return;
     }
+    if (e->kind == RS_EXPR_BINARY && !rs_type_is_unresolved(ty) &&
+        ty != RS_TY_VOID) {
+        /* Arithmetic/bitwise/shift results take the lhs type in Rust;
+         * propagate the expected type to the lhs so bare literals
+         * (e.g. `1 << bit` assigned to u128) infer correctly instead
+         * of defaulting to i32 and shifting at the wrong width. */
+        switch (e->u.binary.op) {
+        case RS_BIN_ADD: case RS_BIN_SUB: case RS_BIN_MUL: case RS_BIN_DIV:
+        case RS_BIN_MOD: case RS_BIN_BITAND: case RS_BIN_BITOR:
+        case RS_BIN_BITXOR: case RS_BIN_SHL: case RS_BIN_SHR:
+            contextualize_expr(mod, e->u.binary.lhs, ty, sid);
+            if (rs_type_is_unresolved(e->type)) {
+                e->type = ty;
+                e->struct_id = sid;
+            }
+            return;
+        default:
+            break;
+        }
+        return;
+    }
     if (e->kind == RS_EXPR_IF && e->u.if_expr.cond &&
         e->u.if_expr.cond->kind == RS_EXPR_BOOL &&
         e->u.if_expr.cond->u.bool_val && !e->u.if_expr.has_else) {
@@ -8104,7 +8125,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                    rs_type_is_unresolved(br->type) && bl->kind == RS_EXPR_VAR) {
             check_expr(ctx, bl);
             if (!rs_type_is_unresolved(bl->type) && bl->type != RS_TY_VOID)
-                contextualize_expr(ctx->mod, br, bl->type, br->struct_id);
+                contextualize_expr(ctx->mod, br, bl->type, bl->struct_id);
             check_expr(ctx, br);
             pre_checked9 = true;
         }
@@ -8116,7 +8137,13 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             /* operands already checked above */
         } else         if (bl_lit && !br_lit) {
             check_expr(ctx, br);
-            if (!rs_type_is_unresolved(br->type) && br->type != RS_TY_VOID)
+            if ((e->u.binary.op == RS_BIN_SHL || e->u.binary.op == RS_BIN_SHR) &&
+                !rs_type_is_unresolved(e->type) && e->type != RS_TY_VOID) {
+                /* Shift result/lhs type comes from context, not from
+                 * the shift amount's type. */
+                contextualize_expr(ctx->mod, bl, e->type, e->struct_id);
+            } else if (!rs_type_is_unresolved(br->type) && br->type != RS_TY_VOID &&
+                       e->u.binary.op != RS_BIN_SHL && e->u.binary.op != RS_BIN_SHR)
                 contextualize_expr(ctx->mod, bl, br->type, br->struct_id);
             check_expr(ctx, bl);
         } else if (br_lit && !bl_lit) {
@@ -8126,6 +8153,13 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             check_expr(ctx, br);
         } else {
             check_expr(ctx, bl);
+            /* Propagate the lhs primitive type into a nested binary
+             * rhs (e.g. `x & (1 << bit)`) before checking it, so bare
+             * literals inside infer at the right width. */
+            if (br->kind == RS_EXPR_BINARY &&
+                !rs_type_is_unresolved(bl->type) && bl->type != RS_TY_VOID &&
+                bl->type >= RS_TY_BOOL && bl->type <= RS_TY_F128)
+                contextualize_expr(ctx->mod, br, bl->type, bl->struct_id);
             check_expr(ctx, br);
         }
         bool lhs_opt_tpl = e->u.binary.lhs->type == RS_TY_ENUM &&
@@ -25846,7 +25880,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                         vsid = pd->elem_struct_id;
                     }
                 }
-                if (vty == RS_TY_ENUM || vty == RS_TY_STRUCT)
+                if (!rs_type_is_unresolved(vty))
                     contextualize_expr(ctx->mod, s->u.assign_s.value, vty, vsid);
             }
             check_expr(ctx, s->u.assign_s.value);
@@ -26213,8 +26247,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                     }
                 }
             }
-            if ((ety == RS_TY_ENUM || ety == RS_TY_STRUCT) &&
-                !rs_type_is_unresolved(ety)) {
+            if (!rs_type_is_unresolved(ety)) {
                 contextualize_expr(ctx->mod, s->u.assign_s.value, ety, esid);
             }
         }
@@ -26420,6 +26453,9 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                     contextualize_expr(ctx->mod, s->u.assign_s.value, vty, vsid);
             }
         }
+        if (!rs_type_is_unresolved(sym->type))
+            contextualize_expr(ctx->mod, s->u.assign_s.value,
+                               sym->type, sym->struct_id);
         check_expr(ctx, s->u.assign_s.value);
         if (s->u.assign_s.op == RS_ASSIGN_EQ &&
             !s->u.assign_s.field && !s->u.assign_s.index &&

@@ -81,7 +81,7 @@ static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
     cf_core_origin(c, path, fn->span.line, "%s", c->name);
     bool is_main = !l->mod->test_mode && !strcmp(c->name, "main");
     if (is_main) g_cf.main_core_id = id;
-    Type ret = type(fn->ret_type, fn->ret_struct_id);
+    Type ret = fn_ret_type(fn);
     bool main_result = false;
     if (is_main && ret.kind == RS_TY_ENUM && ret.id >= 0 &&
         (size_t)ret.id < l->mod->enum_count) {
@@ -141,7 +141,7 @@ static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
 
 static int extern_fn_id(Lower *l, const RsFn *fn);
 static unsigned declare_foreign(Lower *l, const RsFn *fn) {
-    Type ret = type(fn->ret_type, fn->ret_struct_id);
+    Type ret = fn_ret_type(fn);
     if (fn->param_count > MAX_CALL_ARGS)
         cf_micro_diag_error_at(fn->span.line, fn->span.col, "unsupported C function signature");
     if (g_cf.cli_flags & CLI_VERILOG) {
@@ -256,7 +256,7 @@ static int extern_fn_id(Lower *l, const RsFn *fn) {
         memcpy(e->name, fn->name, fn->name_len);
         e->name[fn->name_len] = '\0';
     }
-    Type ret = type(fn->ret_type, fn->ret_struct_id);
+    Type ret = fn_ret_type(fn);
     bool hidden = indirect_result(l, ret);
     if (hidden) ret = scalar(RS_TY_VOID);
     e->ret_type = abi_type(ret);
@@ -359,7 +359,7 @@ static bool expr_is_rvalue_temp(const RsExpr *e) {
 }
 
 static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprList *args) {
-    Type ret = type(fn->ret_type, fn->ret_struct_id);
+    Type ret = fn_ret_type(fn);
     Wire argv[MAX_CALL_ARGS], dest = WIRE_NONE;
     unsigned n = 0;
     Wire consumed9[MAX_CALL_ARGS];
@@ -1711,7 +1711,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
             }
             Wire argv[2] = { recvaddr, tmpf };
             const RsFn *fn = &l->mod->fns[fid];
-            (void)call_fn_value(l, fid, type(fn->ret_type, fn->ret_struct_id),
+            (void)call_fn_value(l, fid, fn_ret_type(fn),
                                 argv, 2);
             set(l, *pos, value(scalar(RS_TY_USIZE),
                                load(scalar(RS_TY_USIZE), tmpf, 8)));
@@ -2118,7 +2118,7 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
     }
     Wire argv[2] = { recvaddr, fmtframe };
     const RsFn *fn = &l->mod->fns[fid];
-    Type rt = type(fn->ret_type, fn->ret_struct_id);
+    Type rt = fn_ret_type(fn);
     (void)call_fn_value(l, fid, rt, argv, 2);
     return true;
 }
