@@ -7640,6 +7640,19 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         parse_call_args_list(p, &ce->u.call.args);
         return ce;
     }
+    if (path->count >= 2 && cur(p)->kind == RS_TOK_LPAREN &&
+        RS_STR_EQ(path->segs[path->count - 1], path->lens[path->count - 1], "panicking") &&
+        RS_STR_EQ(path->segs[path->count - 2], path->lens[path->count - 2], "thread")) {
+        /* std::thread::panicking() -> false (no Rust unwinding through
+         * host code in this runtime; cf_panic longjmps skip drops). */
+        advance(p);
+        RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+        ce->struct_id = -1;
+        ce->u.call.name = "__cf_thread_panicking";
+        ce->u.call.name_len = sizeof("__cf_thread_panicking") - 1;
+        parse_call_args_list(p, &ce->u.call.args);
+        return ce;
+    }
     if (path->count >= 2 && cur(p)->kind == RS_TOK_LPAREN) {
         const char *mem = path->segs[path->count - 1];
         size_t meml = path->lens[path->count - 1];

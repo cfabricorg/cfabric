@@ -10213,6 +10213,9 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = find_or_intern_option_enum(ctx->mod, RS_TY_STRUCT,
                                                       os_sid);
             e->type = RS_TY_ENUM;
+        } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_thread_panicking")) {
+            e->type = RS_TY_BOOL;
+            e->struct_id = -1;
         } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_path_is_separator") &&
                    e->u.call.args.count == 1) {
             check_expr(ctx, e->u.call.args.items[0]);

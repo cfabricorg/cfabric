@@ -1424,10 +1424,6 @@ static void write_slot(Wire slot, Wire w) {
 static Wire stack_bytes(Lower *l, uint32_t size, uint32_t align) {
     if (!align) align = 1;
     uint32_t off = aligned(l, l->core->local_mem_bytes, align);
-    if (getenv("CF_RUST_DEBUG_LET") && l->fn &&
-        memmem(l->fn->name, l->fn->name_len, "make", 4) == l->fn->name)
-        fprintf(stderr, "DBGALLOC fn=%.*s off=%u size=%u align=%u\n",
-                (int)l->fn->name_len, l->fn->name, off, size, align);
     uint32_t n = size ? size : 1;
     l->core->local_mem_bytes = aligned(l, off + (uint64_t)n, 1);
     cf_record_local_object(l->core, off, n);
@@ -4675,9 +4671,6 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         l->panic_jb = WIRE_NONE;
     }
     c->end_node = g_cf.node_count;
-    if (getenv("CF_RUST_DEBUG_LET"))
-        fprintf(stderr, "DBGLMEM fn=%.*s localmem=%u nodes=%u\n",
-                (int)fn->name_len, fn->name, c->local_mem_bytes, c->end_node - c->start_node);
     uint32_t opt_old_start = c->start_node;
     cf_opt_rust_core(c);
     reclaim_core(c, opt_old_start);

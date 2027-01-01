@@ -1147,6 +1147,12 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
             (void)expression(l, e->u.call.args.items[ai]);
         return default_value(l, expr_type(e));
     }
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_thread_panicking")) {
+        /* The cfabric runtime has no Rust unwinding through host code:
+         * panicking() is always false outside cf_panic longjmp paths,
+         * which skip destructors entirely. */
+        return value(scalar(RS_TY_BOOL), num(0));
+    }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_path_is_separator") &&
         e->u.call.args.count == 1) {
         Value cv = expression(l, e->u.call.args.items[0]);

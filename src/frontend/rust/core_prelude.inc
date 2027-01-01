@@ -1076,6 +1076,17 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         rs_expr_list_push(arena, &call->u.call.args, a);
         return call;
     }
+    if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "thread") &&
+        RS_STR_EQ(fn_tok.text, fn_tok.text_len, "panicking")) {
+        /* std::thread::panicking() -> false (see __cf_thread_panicking
+         * in check.c/lower_calls.inc). Arguments, if any, are parsed
+         * and discarded above. */
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "__cf_thread_panicking";
+        call->u.call.name_len = sizeof("__cf_thread_panicking") - 1;
+        call->struct_id = -1;
+        return call;
+    }
     if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "process") &&
         RS_STR_EQ(fn_tok.text, fn_tok.text_len, "exit") && a) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
