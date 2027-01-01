@@ -17098,6 +17098,26 @@ static void layout_style_add_fields(RsParser *p, RsStructField *fields,
         (*count)++;
     }
 }
+/* True when the upcoming type is a top-level ManuallyDrop<T> or
+ * MaybeUninit<T> path (any prefix segments) followed by:: LT. */
+static bool field_type_is_transparent_wrapper(RsParser *p) {
+    if (cur(p)->kind != RS_TOK_ID) return false;
+    RsLexer lx = p->lex;
+    RsTok last = lx.cur;
+    for (;;) {
+        rs_lex_next(&lx);
+        if (lx.cur.kind == RS_TOK_COLONCOLON) {
+            rs_lex_next(&lx);
+            if (lx.cur.kind != RS_TOK_ID) return false;
+            last = lx.cur;
+            continue;
+        }
+        break;
+    }
+    if (lx.cur.kind != RS_TOK_LT) return false;
+    return RS_STR_EQ(last.text, last.text_len, "ManuallyDrop") ||
+           RS_STR_EQ(last.text, last.text_len, "MaybeUninit");
+}
 static void parse_struct(RsParser *p, RsAttr *attrs) {
     RsTok stok = *cur(p);
     bool is_union_decl = false;
@@ -17188,6 +17208,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
             RsTypeKind fety = RS_TY_INFER;
             size_t falen = 0, fainner = 0;
             s_last_array_len_expr = NULL;
+            bool ftw = field_type_is_transparent_wrapper(p);
             RsTypeKind fty = parse_type_full_ex(p, &fsid, &fety, &fesid,
                                                 &falen, &fainner);
             RsExpr *falen_expr = s_last_array_len_expr;
@@ -17203,6 +17224,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
                 .array_len = falen,
                 .array_inner_len = fainner,
                 .array_len_expr = falen_expr,
+                .transparent_wrapper = ftw,
             };
             if (!match(p, RS_TOK_COMMA)) break;
         }
@@ -17285,6 +17307,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
         size_t falp_len = 0;
         RsExpr *falen_expr = NULL;
         RsTypeKind fty = RS_TY_INFER;
+        bool ftw = false;
         if (cur(p)->kind == RS_TOK_AMP && tp_count > 0) {
             RsLexer save = p->lex;
             advance(p);
@@ -17357,6 +17380,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
             advance(p);
         } else {
             s_last_array_len_expr = NULL;
+            ftw = field_type_is_transparent_wrapper(p);
             fty = parse_type_full_ex(p, &fsid, &fety, &fesid, &falen, &fainner);
             falen_expr = s_last_array_len_expr;
         }
@@ -17376,6 +17400,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
             .elem_type_param_len = fetp_len,
             .type_param = ftp,
             .type_param_len = ftp_len,
+            .transparent_wrapper = ftw,
             .span = fname.span
         };
         if (!match(p, RS_TOK_COMMA)) break;

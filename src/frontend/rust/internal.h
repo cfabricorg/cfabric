@@ -448,6 +448,11 @@ struct RsExpr {
      * external wrapper collapsed to its argument); a &mut method on it does
      * not require the underlying binding to be declared mutable. */
     bool rvalue_temp;
+    /* Place whose declared type was a transparent wrapper
+     * (ManuallyDrop<T>/MaybeUninit<T>, erased to T at parse time):
+     * a unary * on it derefs the wrapper (identity on T), not T's
+     * own Deref impl. */
+    bool transparent_wrapper_place;
     RsExprKind kind;
     RsSpan span;
     const char *label;
@@ -874,6 +879,9 @@ typedef struct {
     size_t elem_type_param_len;
     const char *type_param;
     size_t type_param_len;
+    /* Declared type was ManuallyDrop<...>/MaybeUninit<...> (erased to
+     * the inner type at parse time); see transparent_wrapper_place. */
+    bool transparent_wrapper;
     RsSpan span;
 } RsStructField;
 

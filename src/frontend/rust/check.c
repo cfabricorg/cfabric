@@ -37,6 +37,14 @@ static RsExpr *scope_guard_unwrap_field(RsModule *mod, RsExpr *base) {
     if (!mod || !base || base->type != RS_TY_STRUCT || base->struct_id < 0 ||
         (size_t)base->struct_id >= mod->struct_count)
         return base;
+    /* `&*place` / `&md.value` where the place type is already the
+     * unwrapped T: borrowing it must not unwrap another layer
+     * (e.g. &*guard.value in ScopeGuard::into_inner, where *guard.value
+     * already denotes the inner T place). */
+    if (base->transparent_wrapper_place)
+        return base;
+    if (base->kind == RS_EXPR_UNARY && base->u.unary.op == RS_UN_DEREF)
+        return base;
     const RsStructDef *sd = &mod->structs[base->struct_id];
     if (sd->field_count < 1 || sd->name_len < 10 ||
         !memmem(sd->name, sd->name_len, "ScopeGuard", 10))
@@ -53,6 +61,7 @@ static RsExpr *scope_guard_unwrap_field(RsModule *mod, RsExpr *base) {
     fe->elem_struct_id = f->elem_struct_id;
     fe->array_len = f->array_len;
     fe->array_inner_len = f->array_inner_len;
+    fe->transparent_wrapper_place = f->transparent_wrapper;
     return fe;
 }
 
@@ -8069,6 +8078,17 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->type = RS_TY_INFER;
                 e->struct_id = -1;
             }
+        } else if (e->u.unary.op == RS_UN_DEREF &&
+                   e->u.unary.operand->transparent_wrapper_place) {
+            /* *place where place: ManuallyDrop<T>/MaybeUninit<T>
+             * (erased to T): dereferencing the wrapper is the
+             * identity on T, not T's own Deref impl. */
+            e->type = e->u.unary.operand->type;
+            e->struct_id = e->u.unary.operand->struct_id;
+            e->elem_type = e->u.unary.operand->elem_type;
+            e->elem_struct_id = e->u.unary.operand->elem_struct_id;
+            e->array_len = e->u.unary.operand->array_len;
+            e->array_inner_len = e->u.unary.operand->array_inner_len;
         } else if (e->u.unary.operand->type == RS_TY_STRUCT &&
                    (e->u.unary.op == RS_UN_NEG ||
                     e->u.unary.op == RS_UN_DEREF ||
@@ -11191,6 +11211,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->elem_struct_id = sf->elem_struct_id;
         e->array_len = sf->array_len;
         e->array_inner_len = sf->array_inner_len;
+        e->transparent_wrapper_place = sf->transparent_wrapper;
         break;
     }
     case RS_EXPR_ARRAY_LIT:
