@@ -8690,8 +8690,12 @@ static void lower_map_key_view_ex(Lower *l, const RsExpr *ke, Type kt,
     if (kt.kind == RS_TY_SLICE || lower_map_key_is_byte_vec(l, kt) ||
         (kt.kind == RS_TY_STRUCT && kt.id >= 0 &&
          (size_t)kt.id < l->mod->struct_count &&
-         lower_container_name_starts(l->mod->structs[kt.id].name,
-                                     l->mod->structs[kt.id].name_len, "String")) ||
+         (lower_container_name_starts(l->mod->structs[kt.id].name,
+                                      l->mod->structs[kt.id].name_len, "String") ||
+          (lower_container_name_starts(l->mod->structs[kt.id].name,
+                                       l->mod->structs[kt.id].name_len, "Box") &&
+           l->mod->structs[kt.id].template_arg_count >= 1 &&
+           l->mod->structs[kt.id].template_args[0] == RS_TY_SLICE))) ||
         (kt.kind == RS_TY_PTR && kt.id >= 0 &&
          (size_t)kt.id < l->mod->ptr_count &&
          (l->mod->ptrs[kt.id].elem_type == RS_TY_U8 ||
@@ -13412,7 +13416,11 @@ static Value method(Lower *l, const RsExpr *e) {
                             lower_map_key_is_byte_vec(l, kt9) ||
                             (kt9.kind == RS_TY_STRUCT && kt9.id >= 0 &&
                              (size_t)kt9.id < l->mod->struct_count &&
-                             lower_struct_is_string_like(&l->mod->structs[kt9.id])) ||
+                             (lower_struct_is_string_like(&l->mod->structs[kt9.id]) ||
+                              (lower_container_name_starts(l->mod->structs[kt9.id].name,
+                                                          l->mod->structs[kt9.id].name_len, "Box") &&
+                               l->mod->structs[kt9.id].template_arg_count >= 1 &&
+                               l->mod->structs[kt9.id].template_args[0] == RS_TY_SLICE))) ||
                             (kt9.kind == RS_TY_PTR && kt9.id >= 0 &&
                              (size_t)kt9.id < l->mod->ptr_count &&
                              (l->mod->ptrs[kt9.id].elem_type == RS_TY_U8 ||
