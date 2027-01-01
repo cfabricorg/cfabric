@@ -13753,11 +13753,16 @@ static Value method(Lower *l, const RsExpr *e) {
 
                 Value t2 = fetch(l, et, a2, 0);
 
-
-                put(l, a1, 0, t2);
-
-
-                put(l, a2, 0, t1);
+                if (record(l, et)) {
+                    unsigned _sz = layout(l, et).size;
+                    Wire _tmp = frame(l, et);
+                    copy_bytes(_tmp, a1, _sz);
+                    copy_bytes(a1, a2, _sz);
+                    copy_bytes(a2, _tmp, _sz);
+                } else {
+                    put(l, a1, 0, t2);
+                    put(l, a2, 0, t1);
+                }
 
                 return unit();
 
