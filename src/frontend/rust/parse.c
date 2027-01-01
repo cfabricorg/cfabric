@@ -195,6 +195,9 @@ static const char *s_impl_trait_name = NULL;
 static size_t s_impl_trait_len = 0;
 static int s_predeclare_types_mode = 0;
 static bool s_prepass_enums = false;
+static bool s_prepass_consts;
+static bool s_prepass_assoc;
+static bool s_prepass_aliases;
 static RsExpr *s_last_array_len_expr = NULL;
 static const RsTypeParam *s_active_tps = NULL;
 static size_t s_active_tp_count = 0;
@@ -14390,6 +14393,34 @@ static bool block_expr_followed_by_continuation(RsParser *p) {
         return true;
     }
 }
+static void parse_top_items_until(RsParser *p, RsTokKind stop);
+
+/* Modules registered on the fly during the normal parse missed the
+ * global prepasses (structs/enums are only parsed there). Run the
+ * alias + enum/struct prepasses for this module before normal parse. */
+static void mg_predeclare_new_module(RsModule *mod, int child) {
+    if (child < 0 || child >= s_mg.module_count) return;
+    RsMgModule *m = &s_mg.modules[child];
+    if (!m->source || m->disabled) return;
+    int saved_module = s_parse_module_id;
+    int saved_cfg_crate = s_cfg_active_crate;
+    s_parse_module_id = child;
+    s_cfg_active_crate = m->crate;
+    RsParser pp;
+    memset(&pp, 0, sizeof(pp));
+    pp.mod = mod;
+    rs_lex_init(&pp.lex, m->source);
+    s_prepass_aliases = true;
+    parse_top_items_until(&pp, RS_TOK_EOF);
+    s_prepass_aliases = false;
+    rs_lex_init(&pp.lex, m->source);
+    s_prepass_enums = true;
+    parse_top_items_until(&pp, RS_TOK_EOF);
+    s_prepass_enums = false;
+    s_parse_module_id = saved_module;
+    s_cfg_active_crate = saved_cfg_crate;
+}
+
 static void parse_block(RsParser *p, RsBlock *blk) {
     int saved_import_scope = s_parse_import_scope;
     int block_import_scope = ++s_next_parse_import_scope;
@@ -14431,9 +14462,30 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             int child = mg_find_child_module(s_parse_module_id, mname.text,
                                              mname.text_len);
             if (child < 0) {
-                cf_micro_diag_error_at(mname.span.line, mname.span.col,
-                                       "internal error: module '%.*s' was not loaded",
-                                       (int)mname.text_len, mname.text);
+                /* Inline/file module produced by nested macro expansion
+                 * (e.g. unsigned_shrinker! inside a fn body) was not
+                 * present for the module scan: register it now. */
+                RsLexer mlx = p->lex;
+                mg_scan_handle_mod(p->mod, &mlx, s_parse_module_id,
+                                   RS_MG_VIS_PRIVATE, mname, NULL, 0);
+                p->lex = mlx;
+                child = mg_find_child_module(s_parse_module_id, mname.text,
+                                             mname.text_len);
+                if (child < 0) {
+                    cf_micro_diag_error_at(mname.span.line, mname.span.col,
+                                           "internal error: module '%.*s' was not loaded",
+                                           (int)mname.text_len, mname.text);
+                }
+                /* During a prepass only register the module; parsing it
+                 * now would mark it parsed while skipping most items
+                 * (structs/enums in consts/aliases/assoc modes). The
+                 * normal pass parses it via the preregistered path. */
+                if (!s_prepass_aliases && !s_prepass_consts &&
+                    !s_prepass_assoc && !s_prepass_enums) {
+                    mg_predeclare_new_module(p->mod, child);
+                    parse_module_tree(p->mod, child);
+                }
+                continue;
             }
             if (match(p, RS_TOK_SEMI)) {
                 parse_module_tree(p->mod, child);
@@ -25510,9 +25562,30 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             int child = mg_find_child_module(s_parse_module_id, mname.text,
                                              mname.text_len);
             if (child < 0) {
-                cf_micro_diag_error_at(mname.span.line, mname.span.col,
-                                       "internal error: module '%.*s' was not loaded",
-                                       (int)mname.text_len, mname.text);
+                /* Inline/file module produced by nested macro expansion
+                 * (e.g. unsigned_shrinker! inside a fn body) was not
+                 * present for the module scan: register it now. */
+                RsLexer mlx = p->lex;
+                mg_scan_handle_mod(p->mod, &mlx, s_parse_module_id,
+                                   RS_MG_VIS_PRIVATE, mname, NULL, 0);
+                p->lex = mlx;
+                child = mg_find_child_module(s_parse_module_id, mname.text,
+                                             mname.text_len);
+                if (child < 0) {
+                    cf_micro_diag_error_at(mname.span.line, mname.span.col,
+                                           "internal error: module '%.*s' was not loaded",
+                                           (int)mname.text_len, mname.text);
+                }
+                /* During a prepass only register the module; parsing it
+                 * now would mark it parsed while skipping most items
+                 * (structs/enums in consts/aliases/assoc modes). The
+                 * normal pass parses it via the preregistered path. */
+                if (!s_prepass_aliases && !s_prepass_consts &&
+                    !s_prepass_assoc && !s_prepass_enums) {
+                    mg_predeclare_new_module(p->mod, child);
+                    parse_module_tree(p->mod, child);
+                }
+                continue;
             }
             if (match(p, RS_TOK_SEMI)) {
                 parse_module_tree(p->mod, child);
