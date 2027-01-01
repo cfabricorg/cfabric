@@ -13798,6 +13798,15 @@ static Value lower_receiver_method(Lower *l, const RsExpr *e, Value a, Value *ar
     if (a.type.kind == RS_TY_PTR && !ptr_scalar_deref9) {
         const char *pmn = e->u.method_call.name;
         size_t pml = e->u.method_call.name_len;
+        if (named(pmn, pml, "read") || named(pmn, pml, "read_unaligned") ||
+            named(pmn, pml, "read_volatile")) {
+            /* *const T::read(): load the pointee (was falling through
+             * to returning the pointer itself as the value). */
+            Type et = element(l, a.type);
+            if (rs_type_is_unresolved(et.kind))
+                return default_value(l, expr_type(e));
+            return fetch(l, et, a.w, 0);
+        }
         if (!list->count &&
             (named(pmn, pml, "as_str") || named(pmn, pml, "as_bytes")) &&
             a.type.id >= 0 && (size_t)a.type.id < l->mod->ptr_count &&
