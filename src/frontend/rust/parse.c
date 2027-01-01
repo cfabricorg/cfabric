@@ -8456,22 +8456,53 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
     /* Bare `transmute(x)` imported from std::mem: desugar to a
      * transmute cast (the mg alias resolves to the builtin). */
     if (rc > 0 && path->count == 1 && !s_parsing_pattern &&
-        cur(p)->kind == RS_TOK_LPAREN &&
+        (cur(p)->kind == RS_TOK_LPAREN || cur(p)->kind == RS_TOK_COLONCOLON) &&
         ((RS_STR_EQ(path->segs[0], path->lens[0], "transmute")) ||
          (RS_STR_EQ(path->segs[0], path->lens[0], "transmute_copy"))) &&
         full.kind == RS_MG_ITEM_BUILTIN && full.mangled &&
         memmem(full.mangled, full.mlen, "transmute", 9)) {
-        advance(p);
+        RsTypeKind tt9 = RS_TY_INFER;
+        int tsid9 = -1;
+        RsTypeKind tety9 = RS_TY_INFER;
+        int tesid9 = -1;
+        if (cur(p)->kind == RS_TOK_COLONCOLON) {
+            /* transmute::<From, To>(x): target is the second type arg. */
+            advance(p); /* :: */
+            RsTypeKind targs9[8];
+            int tsids9[8];
+            size_t tc9s[8] = {0};
+            size_t tcount9 = parse_type_arg_list(p, targs9, tsids9, tc9s);
+            if (cur(p)->kind == RS_TOK_SHR) {
+                p->lex.cur.kind = RS_TOK_GT;
+                p->lex.cur.text_len = 1;
+                p->lex.cur.span.len = 1;
+                advance(p);
+            }
+            if (tcount9 >= 2) {
+                tt9 = targs9[1];
+                tsid9 = tsids9[1];
+                tety9 = s_last_arg_elem_types[1];
+                tesid9 = s_last_arg_elem_sids[1];
+            } else if (tcount9 == 1) {
+                tt9 = targs9[0];
+                tsid9 = tsids9[0];
+                tety9 = s_last_arg_elem_types[0];
+                tesid9 = s_last_arg_elem_sids[0];
+            }
+        }
+        expect(p, RS_TOK_LPAREN);
         RsExpr *a9 = parse_expr(p);
         while (match(p, RS_TOK_COMMA)) (void)parse_expr(p);
         expect(p, RS_TOK_RPAREN);
         RsExpr *cast9 = rs_new_expr(&p->mod->arena, RS_EXPR_CAST, span);
         cast9->u.cast.expr = a9;
-        cast9->u.cast.target = RS_TY_INFER;
-        cast9->u.cast.target_struct_id = -1;
+        cast9->u.cast.target = tt9;
+        cast9->u.cast.target_struct_id = tsid9;
         cast9->u.cast.transmute = true;
-        cast9->type = RS_TY_INFER;
-        cast9->struct_id = -1;
+        cast9->type = tt9;
+        cast9->struct_id = tsid9;
+        cast9->elem_type = tety9;
+        cast9->elem_struct_id = tesid9;
         return cast9;
     }
     if (rc < 0)
@@ -9534,6 +9565,59 @@ finish_path_tail:
     return e;
 }
 static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
+    /* Bare `transmute::<From, To>(x)` imported from core::mem: desugar
+     * to a transmute cast so captures/turbofish target types work. */
+    if (base->count == 1 && !s_parsing_pattern &&
+        !parse_local_shadowed(base->segs[0], base->lens[0]) &&
+        ((RS_STR_EQ(base->segs[0], base->lens[0], "transmute")) ||
+         (RS_STR_EQ(base->segs[0], base->lens[0], "transmute_copy")))) {
+        RsMgResolved full9;
+        char err9[192];
+        err9[0] = '\0';
+        int rc9 = mg_lookup_path_ns(s_parse_module_id, base->segs, base->lens,
+                                     base->count, 1, &full9, err9, sizeof(err9));
+        if (rc9 == 0) {
+            err9[0] = '\0';
+            rc9 = mg_lookup_path(s_parse_module_id, base->segs, base->lens,
+                                 base->count, &full9, err9, sizeof(err9));
+        }
+        if (rc9 > 0 && full9.kind == RS_MG_ITEM_BUILTIN && full9.mangled &&
+            memmem(full9.mangled, full9.mlen, "transmute", 9)) {
+            RsTypeKind targs9[8];
+            int tsids9[8];
+            size_t tc9s[8] = {0};
+            size_t tcount9 = parse_type_arg_list(p, targs9, tsids9, tc9s);
+            if (cur(p)->kind == RS_TOK_SHR) {
+                p->lex.cur.kind = RS_TOK_GT;
+                p->lex.cur.text_len = 1;
+                p->lex.cur.span.len = 1;
+                advance(p);
+            }
+            expect(p, RS_TOK_LPAREN);
+            RsExpr *a9 = parse_expr(p);
+            while (match(p, RS_TOK_COMMA)) (void)parse_expr(p);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *cast9 = rs_new_expr(&p->mod->arena, RS_EXPR_CAST, span);
+            cast9->u.cast.expr = a9;
+            cast9->u.cast.transmute = true;
+            if (tcount9 >= 2) {
+                cast9->u.cast.target = targs9[1];
+                cast9->u.cast.target_struct_id = tsids9[1];
+                cast9->type = targs9[1];
+                cast9->struct_id = tsids9[1];
+                cast9->elem_type = s_last_arg_elem_types[1];
+                cast9->elem_struct_id = s_last_arg_elem_sids[1];
+            } else if (tcount9 == 1) {
+                cast9->u.cast.target = targs9[0];
+                cast9->u.cast.target_struct_id = tsids9[0];
+                cast9->type = targs9[0];
+                cast9->struct_id = tsids9[0];
+                cast9->elem_type = s_last_arg_elem_types[0];
+                cast9->elem_struct_id = s_last_arg_elem_sids[0];
+            }
+            return cast9;
+        }
+    }
     /* Nested/local generic function turbofish: `call::<F>(...)`.  The
      * nested function is bound in the closure-alias table under its local
      * name, just like the non-turbofish finish_path_expr fast path. */
