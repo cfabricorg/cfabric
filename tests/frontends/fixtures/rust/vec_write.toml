@@ -1,0 +1,7 @@
+name = "rust-vec-write"
+language = "rust"
+mode = "run"
+source = "vec_write.rs"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = "n=6 text=hello world"

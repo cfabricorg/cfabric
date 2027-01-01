@@ -4895,6 +4895,24 @@ static Value vec_method(Lower *l, const RsExpr *e, Value a,
         return value(rt, dest);
     }
     if (list->count == 1 &&
+        (named(name, nl, "write") || named(name, nl, "write_all"))) {
+        /* std::io::Write for Vec<u8>: append bytes from the slice. */
+        *handled = true;
+        Value src = expression(l, list->items[0]);
+        Type vst, vet;
+        Wire vd = WIRE_NONE, vl = num(0);
+        if (!lower_slice_view(l, src, &vst, &vd, &vl, &vet)) {
+            str_ptr_len(l, list->items[0], src, &vd, &vl);
+            if (vd == WIRE_NONE) vd = num(0);
+        }
+        Wire args[4] = { field, num(esz), vd, vl };
+        (void)vec_cfrt_call(l, "cf_vec_extend_slice", scalar(RS_TY_VOID), args, 4);
+        if (named(name, nl, "write_all"))
+            return lower_result_ok_value(l, rt, unit());
+        return lower_result_ok_value(l, rt,
+                                     value(scalar(RS_TY_USIZE), vl));
+    }
+    if (list->count == 1 &&
         (named(name, nl, "extend_from_slice") || named(name, nl, "extend"))) {
         Value src = expression(l, list->items[0]);
         Wire sp = num(0), slen = num(0);
@@ -15193,6 +15211,53 @@ if (!list->count &&
             return default_value(l, expr_type(e));
         if (list->count == 0 && named(fmn, fml, "fill"))
             return value(scalar(RS_TY_CHAR), num(' '));
+        if (list->count == 1 && named(fmn, fml, "write_str")) {
+            Value arg = expression(l, list->items[0]);
+            Wire data = WIRE_NONE, len = num(0);
+            str_ptr_len(l, list->items[0], arg, &data, &len);
+            Wire fbuf = load(scalar(RS_TY_PTR), a.w, 0);
+            Binding fpos = temporary(l, scalar(RS_TY_USIZE));
+            set(l, fpos, value(scalar(RS_TY_USIZE),
+                               load(scalar(RS_TY_USIZE), a.w, 8)));
+            fmt_append_range(l, fbuf, &fpos, data, len);
+            store(scalar(RS_TY_USIZE), a.w, 8, get(l, fpos).w);
+            return fmt_ok_result(l, expr_type(e));
+        }
+        if (list->count == 1 && named(fmn, fml, "write_char")) {
+            Value arg = expression(l, list->items[0]);
+            Wire fbuf = load(scalar(RS_TY_PTR), a.w, 0);
+            Binding fpos = temporary(l, scalar(RS_TY_USIZE));
+            set(l, fpos, value(scalar(RS_TY_USIZE),
+                               load(scalar(RS_TY_USIZE), a.w, 8)));
+            Wire buf = stack_bytes(l, 4, 1);
+            Wire c = convert(l, scalar(RS_TY_U32), arg).w;
+            unsigned after1 = label(), after2 = label(), after3 = label();
+            Wire pos = get(l, fpos).w;
+            branch(OP_BRNZ, cmp(CC_LT, c, num(0x80)), after1);
+            store(scalar(RS_TY_U8), op2(OP_ADD, fbuf, pos), 0, c);
+            set(l, fpos, value(scalar(RS_TY_USIZE), op2(OP_ADD, pos, num(1))));
+            jump(after3);
+            mark(after1);
+            branch(OP_BRNZ, cmp(CC_LT, c, num(0x800)), after2);
+            store(scalar(RS_TY_U8), op2(OP_ADD, fbuf, pos), 0,
+                  op2(OP_OR, num(0xC0), shift(OP_LSR_IMM, c, 6)));
+            store(scalar(RS_TY_U8), op2(OP_ADD, op2(OP_ADD, fbuf, pos), num(1)), 0,
+                  op2(OP_OR, num(0x80), op2(OP_AND, c, num(0x3F))));
+            set(l, fpos, value(scalar(RS_TY_USIZE), op2(OP_ADD, pos, num(2))));
+            jump(after3);
+            mark(after2);
+            store(scalar(RS_TY_U8), op2(OP_ADD, fbuf, pos), 0,
+                  op2(OP_OR, num(0xE0), shift(OP_LSR_IMM, c, 12)));
+            store(scalar(RS_TY_U8), op2(OP_ADD, op2(OP_ADD, fbuf, pos), num(1)), 0,
+                  op2(OP_OR, num(0x80), op2(OP_AND, shift(OP_LSR_IMM, c, 6), num(0x3F))));
+            store(scalar(RS_TY_U8), op2(OP_ADD, op2(OP_ADD, fbuf, pos), num(2)), 0,
+                  op2(OP_OR, num(0x80), op2(OP_AND, c, num(0x3F))));
+            set(l, fpos, value(scalar(RS_TY_USIZE), op2(OP_ADD, pos, num(3))));
+            mark(after3);
+            if (buf != WIRE_NONE) { /* keep stack buffer reserved */ }
+            store(scalar(RS_TY_USIZE), a.w, 8, get(l, fpos).w);
+            return fmt_ok_result(l, expr_type(e));
+        }
     }
     if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
         (size_t)a.type.id < l->mod->struct_count &&

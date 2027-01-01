@@ -1682,6 +1682,27 @@ static void debug_append_escaped_bytes(Lower *l, Wire buf, Binding *pos,
     debug_append_lit(l, buf, pos, "\"");
 }
 
+static bool lower_type_has_derive_debug(const Lower *l, Type bt) {
+    if (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
+        (size_t)bt.id < l->mod->struct_count) {
+        const RsStructDef *sd = &l->mod->structs[bt.id];
+        if (sd->derive_debug) return true;
+        if (sd->is_instance && sd->template_sid >= 0 &&
+            (size_t)sd->template_sid < l->mod->struct_count &&
+            l->mod->structs[sd->template_sid].derive_debug)
+            return true;
+    } else if (bt.kind == RS_TY_ENUM && bt.id >= 0 &&
+               (size_t)bt.id < l->mod->enum_count) {
+        const RsEnumDef *ed = &l->mod->enums[bt.id];
+        if (ed->derive_debug) return true;
+        if (ed->is_instance && ed->template_eid >= 0 &&
+            (size_t)ed->template_eid < l->mod->enum_count &&
+            l->mod->enums[ed->template_eid].derive_debug)
+            return true;
+    }
+    return false;
+}
+
 static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
                                unsigned depth) {
     if (depth > 32) return;
@@ -1701,7 +1722,12 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
             (size_t)bt.id < l->mod->ptr_count)
             bt = type(l->mod->ptrs[bt.id].elem_type,
                       l->mod->ptrs[bt.id].elem_struct_id);
-        int fid = find_user_trait_method(l, bt, "fmt", type(RS_TY_INFER, -1));
+        int fid = lower_type_has_derive_debug(l, bt)
+                      ? -1
+                      : find_user_trait_method_named(l, bt, "Debug", "fmt",
+                                                      type(RS_TY_INFER, -1));
+        if (fid < 0 && !lower_type_has_derive_debug(l, bt))
+            fid = find_user_trait_method(l, bt, "fmt", type(RS_TY_INFER, -1));
         if (fid >= 0 && bt.kind != RS_TY_STRUCT && bt.kind != RS_TY_ENUM) {
             /* primitive-style impls handled by callers via fmtframe */
         } else if (fid >= 0) {
@@ -1876,7 +1902,16 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
             const RsStructDef *tsd = &l->mod->structs[sd->template_sid];
             bname = tsd->name;
             blen = tsd->name_len;
-        } else {
+        }
+        if (blen > 5 && memcmp(bname, "_rs_m", 5) == 0) {
+            size_t mi = 5;
+            while (mi < blen && bname[mi] >= '0' && bname[mi] <= '9') mi++;
+            if (mi + 1 < blen && bname[mi] == '_' && bname[mi + 1] == '_') {
+                bname += mi + 2;
+                blen -= mi + 2;
+            }
+        }
+        if (!(sd->is_instance && sd->template_sid >= 0)) {
             for (size_t i = 0; i + 1 < blen; i++)
                 if (bname[i] == '_' && bname[i + 1] == '_') { blen = i; break; }
         }
@@ -2047,7 +2082,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
 /* Call a user Debug::fmt impl for `v` writing into the formatter frame at
  * `fmtframe` (layout: [0]=buffer ptr, [8]=pos). Returns false when the
  * type has no user Debug impl. */
-static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
+static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe, bool want_debug) {
     Type bt = v.type;
     Wire recvaddr = v.w;
     if (bt.kind == RS_TY_PTR && bt.id >= 0 &&
@@ -2055,41 +2090,29 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
         bt = type(l->mod->ptrs[bt.id].elem_type,
                   l->mod->ptrs[bt.id].elem_struct_id);
     }
-    int fid = find_user_trait_method(l, bt, "fmt", type(RS_TY_INFER, -1));
-    if (fid < 0) {
-        bool derived = bt.kind == RS_TY_SLICE || bt.kind == RS_TY_ARRAY || bt.kind == RS_TY_TUPLE ||
+    bool derived = want_debug && (
+                       lower_type_has_derive_debug(l, bt) ||
+                       bt.kind == RS_TY_SLICE || bt.kind == RS_TY_ARRAY ||
+                       bt.kind == RS_TY_TUPLE ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->struct_count &&
                         lower_struct_is_string_like(&l->mod->structs[bt.id])) ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->struct_count &&
-                        RS_STR_PREFIX(l->mod->structs[bt.id].name, l->mod->structs[bt.id].name_len, "Vec") &&
+                        RS_STR_PREFIX(l->mod->structs[bt.id].name,
+                                       l->mod->structs[bt.id].name_len, "Vec") &&
                         (l->mod->structs[bt.id].name_len == 3 ||
                          l->mod->structs[bt.id].name[3] == '_')) ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->struct_count &&
-                        (l->mod->structs[bt.id].derive_debug ||
-                         lower_container_name_starts(
+                        (lower_container_name_starts(
                              l->mod->structs[bt.id].name,
                              l->mod->structs[bt.id].name_len, "HashMap") ||
                          lower_container_name_starts(
                              l->mod->structs[bt.id].name,
-                             l->mod->structs[bt.id].name_len, "BTreeMap") ||
-                         (l->mod->structs[bt.id].is_instance &&
-                          l->mod->structs[bt.id].template_sid >= 0 &&
-                          (size_t)l->mod->structs[bt.id].template_sid <
-                              l->mod->struct_count &&
-                          l->mod->structs[l->mod->structs[bt.id].template_sid]
-                              .derive_debug))) ||
-                       (bt.kind == RS_TY_ENUM && bt.id >= 0 &&
-                        (size_t)bt.id < l->mod->enum_count &&
-                        (l->mod->enums[bt.id].derive_debug ||
-                         (l->mod->enums[bt.id].is_instance &&
-                          l->mod->enums[bt.id].template_eid >= 0 &&
-                          (size_t)l->mod->enums[bt.id].template_eid <
-                              l->mod->enum_count &&
-                          l->mod->enums[l->mod->enums[bt.id].template_eid]
-                              .derive_debug)));
+                             l->mod->structs[bt.id].name_len, "BTreeMap"))));
+    int fid = -1;
+    if (want_debug) {
         if (!derived && bt.kind == RS_TY_ENUM && bt.id >= 0 &&
             (size_t)bt.id < l->mod->enum_count) {
             /* Core Option/Result Debug impls are generic templates we
@@ -2108,7 +2131,17 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
             derived = (RS_STR_EQ(bn, bl, "Option")) ||
                       (RS_STR_EQ(bn, bl, "Result"));
         }
-        if (!derived) return false;
+        if (!derived)
+            fid = find_user_trait_method_named(l, bt, "Debug", "fmt",
+                                                type(RS_TY_INFER, -1));
+        if (!derived && fid < 0)
+            fid = find_user_trait_method(l, bt, "fmt", type(RS_TY_INFER, -1));
+        if (!derived && fid < 0) return false;
+    } else {
+        fid = find_user_trait_method(l, bt, "fmt", type(RS_TY_INFER, -1));
+        if (fid < 0) return false;
+    }
+    if (derived) {
         Wire buf = load(scalar(RS_TY_PTR), fmtframe, 0);
         Binding pos = temporary(l, scalar(RS_TY_USIZE));
         set(l, pos, value(scalar(RS_TY_USIZE),
@@ -2684,7 +2717,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                         Wire fmtframe = stack_bytes(l, 16, 8);
                         store(scalar(RS_TY_PTR), fmtframe, 0, buf);
                         store(scalar(RS_TY_USIZE), fmtframe, 8, get(l, pos).w);
-                        if (fmt_debug_call(l, v, fmtframe)) {
+                        if (fmt_debug_call(l, v, fmtframe, spec_kind == '?')) {
                             set(l, pos, value(scalar(RS_TY_USIZE),
                                               load(scalar(RS_TY_USIZE), fmtframe, 8)));
                             handled_debug = true;

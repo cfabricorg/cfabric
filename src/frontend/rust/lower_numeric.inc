@@ -2197,6 +2197,42 @@ static int find_user_trait_method(Lower *l, Type t, const char *mname, Type rhs)
     return first;
 }
 
+static int find_user_trait_method_named(Lower *l, Type t,
+                                        const char *trait_name,
+                                        const char *mname, Type rhs) {
+    const char *base = NULL;
+    size_t blen = 0;
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        base = l->mod->structs[t.id].name;
+        blen = l->mod->structs[t.id].name_len;
+    } else if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+               (size_t)t.id < l->mod->enum_count) {
+        base = l->mod->enums[t.id].name;
+        blen = l->mod->enums[t.id].name_len;
+    } else {
+        return -1;
+    }
+    if (!trait_name || !mname) return -1;
+    size_t tl = strlen(trait_name), ml = strlen(mname);
+    if (blen + 2 + tl + 2 + ml >= 1024) return -1;
+    char mangled[1024];
+    size_t n = 0;
+    memcpy(mangled, base, blen); n += blen;
+    mangled[n++] = '_'; mangled[n++] = '_';
+    memcpy(mangled + n, trait_name, tl); n += tl;
+    mangled[n++] = '_'; mangled[n++] = '_';
+    memcpy(mangled + n, mname, ml); n += ml;
+    for (size_t i = 0; i < l->mod->fn_count; i++) {
+        const RsFn *fn = &l->mod->fns[i];
+        if (!fn->is_trait_impl || fn->param_count != 2) continue;
+        if (rs_slice_eq(fn->name, fn->name_len, mangled, n))
+            return (int)i;
+    }
+    (void)rhs;
+    return -1;
+}
+
 /* Translate a payload-free enum tag index wire to its discriminant
  * value wire (derived Ord/Eq compare discriminants, not indices). */
 static Wire enum_discr_wire(Lower *l, const RsEnumDef *ed, Wire tagw) {

@@ -6476,6 +6476,27 @@ static bool type_has_trait_for_dispatch(const RsModule *mod,
     if (RS_STR_EQ(trait, trait_len, "Borrow") ||
         RS_STR_EQ(trait, trait_len, "BorrowMut"))
         return true;
+    if (RS_STR_EQ(trait, trait_len, "AsRef") ||
+        RS_STR_EQ(trait, trait_len, "AsMut")) {
+        /* Synthetic reference names (`__cf_ref1_u8` for &[u8]) and
+         * primitive/slice-like/standard container forms satisfy the
+         * builtin AsRef/AsMut impls. */
+        if (RS_STR_PREFIX(type_name, type_len, "__cf_ref"))
+            return true;
+        if (rs_parse_type_name(type_name, type_len) != RS_TY_INFER ||
+            RS_STR_EQ(type_name, type_len, "str"))
+            return true;
+        static const char *const ref_like[] = {
+            "Vec", "VecDeque", "String", "Box", "Arc", "Rc", "Cow",
+            "PathBuf", "Path", "OsString", "OsStr", "CString", "CStr",
+            "Cell", "RefCell", "Mutex", "RwLock", "ManuallyDrop",
+            "MaybeUninit", "Pin", "NonNull", "Unique", "SmallVec"
+        };
+        for (size_t i = 0; i < sizeof(ref_like) / sizeof(ref_like[0]); i++) {
+            if (rs_str_prefix_n(type_name, type_len, ref_like[i], strlen(ref_like[i])))
+                return true;
+        }
+    }
     for (size_t ti = 0; ti < mod->trait_impl_count; ti++) {
         const RsTraitImpl *impl = &mod->trait_impls[ti];
         if (impl->is_template) continue;
@@ -15887,6 +15908,18 @@ static bool check_fmt_formatter_method(RsCheckCtx *ctx, RsExpr *e) {
         e->u.method_call.recv_is_ref = true;
         return true;
     }
+    if (ac == 1 && (RS_STR_EQ(mn, ml, "write_str") ||
+                     RS_STR_EQ(mn, ml, "write_char"))) {
+        if (RS_STR_EQ(mn, ml, "write_char"))
+            check_expr(ctx, e->u.method_call.args.items[0]);
+        int errpid = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+        e->type = RS_TY_ENUM;
+        e->struct_id = find_or_intern_result_enum(
+            ctx->mod, RS_TY_VOID, -1, RS_TY_PTR, errpid);
+        e->u.method_call.recv_struct_id = rsid;
+        e->u.method_call.recv_is_ref = true;
+        return true;
+    }
     return false;
 }
 
@@ -16452,6 +16485,37 @@ static bool check_builtin_method(RsCheckCtx *ctx, RsExpr *e) {
                           ctx->mod->ptrs[mrecv->struct_id].elem_type == RS_TY_STRUCT)
                              ? ctx->mod->ptrs[mrecv->struct_id].elem_struct_id
                              : -1;
+            if (bsid9 >= 0 && (size_t)bsid9 < ctx->mod->struct_count &&
+                (type_name_starts_with_ident(ctx->mod->structs[bsid9].name,
+                                             ctx->mod->structs[bsid9].name_len,
+                                             "Vec") ||
+                 type_name_starts_with_ident(ctx->mod->structs[bsid9].name,
+                                             ctx->mod->structs[bsid9].name_len,
+                                             "SmallVec") ||
+                 type_name_starts_with_ident(ctx->mod->structs[bsid9].name,
+                                             ctx->mod->structs[bsid9].name_len,
+                                             "VecDeque")) &&
+                e->u.method_call.args.count == 1 &&
+                (RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len,
+                           "write") ||
+                 RS_STR_EQ(e->u.method_call.name, e->u.method_call.name_len,
+                           "write_all"))) {
+                int usl = rs_intern_slice(ctx->mod, RS_TY_U8, -1, false);
+                contextualize_arg(ctx, e->u.method_call.args.items[0],
+                                  RS_TY_SLICE, usl);
+                check_expr(ctx, e->u.method_call.args.items[0]);
+                int errpid = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+                e->type = RS_TY_ENUM;
+                e->struct_id = find_or_intern_result_enum(
+                    ctx->mod,
+                    RS_STR_EQ(e->u.method_call.name,
+                              e->u.method_call.name_len, "write_all")
+                        ? RS_TY_VOID : RS_TY_USIZE,
+                    -1, RS_TY_PTR, errpid);
+                e->u.method_call.recv_struct_id = bsid9;
+                e->u.method_call.recv_is_ref = true;
+                break;
+            }
             if (bsid9 >= 0 && (size_t)bsid9 < ctx->mod->struct_count &&
                 ctx->mod->structs[bsid9].is_prelude &&
                 RS_STR_EQ(ctx->mod->structs[bsid9].name,
@@ -21248,6 +21312,27 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 type_name_starts_with_ident(csd->name, csd->name_len, "Box") ||
                 type_name_starts_with_ident(csd->name, csd->name_len, "Arc") ||
                 type_name_starts_with_ident(csd->name, csd->name_len, "Rc");
+            if ((type_name_starts_with_ident(csd->name, csd->name_len, "Vec") ||
+                 type_name_starts_with_ident(csd->name, csd->name_len, "SmallVec") ||
+                 type_name_starts_with_ident(csd->name, csd->name_len, "VecDeque")) &&
+                e->u.method_call.args.count == 1 &&
+                (RS_STR_EQ(cmn, cml, "write") ||
+                 RS_STR_EQ(cmn, cml, "write_all"))) {
+                RS_SHIM(RS_SHIM_CHECK_CONTAINER_METHODS, e->span);
+                int usl = rs_intern_slice(ctx->mod, RS_TY_U8, -1, false);
+                contextualize_arg(ctx, e->u.method_call.args.items[0],
+                                  RS_TY_SLICE, usl);
+                check_expr(ctx, e->u.method_call.args.items[0]);
+                int errpid = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+                e->type = RS_TY_ENUM;
+                e->struct_id = find_or_intern_result_enum(
+                    ctx->mod,
+                    RS_STR_EQ(cmn, cml, "write_all") ? RS_TY_VOID : RS_TY_USIZE,
+                    -1, RS_TY_PTR, errpid);
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                e->u.method_call.recv_is_ref = true;
+                break;
+            }
             if (type_name_starts_with_ident(csd->name, csd->name_len, "String") &&
                 e->u.method_call.args.count == 1 &&
                 ((RS_STR_EQ(cmn, cml, "contains")) ||
