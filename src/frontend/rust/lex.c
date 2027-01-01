@@ -323,9 +323,10 @@ void rs_lex_next(RsLexer *lex) {
         return;
     }
 
-    if (c == 'r' || (c == 'b' && lex_peek_at(lex, 1) == 'r')) {
+    if (c == 'r' || ((c == 'b' || c == 'c') && lex_peek_at(lex, 1) == 'r')) {
         bool is_byte = (c == 'b');
-        size_t base = is_byte ? 2 : 1;
+        bool is_cstr_raw = (c == 'c');
+        size_t base = (is_byte || is_cstr_raw) ? 2 : 1;
         size_t hashes = 0;
         while (lex_peek_at(lex, (int)(base + hashes)) == '#') hashes++;
         if (lex_peek_at(lex, (int)(base + hashes)) == '"') {
@@ -353,9 +354,39 @@ void rs_lex_next(RsLexer *lex) {
             tok.span.len = lex->pos - tok.span.pos;
             tok.kind = is_byte ? RS_TOK_BSTR : RS_TOK_STR;
             tok.is_raw = true;
+            tok.is_cstr = is_cstr_raw;
             lex->cur = tok;
             return;
         }
+    }
+
+    if (c == 'c' && lex_peek_at(lex, 1) == '"') {
+        lex_advance(lex);
+        lex_advance(lex);
+        size_t str_start = lex->pos;
+        size_t byte_len = 0;
+        while (lex_peek(lex) && lex_peek(lex) != '"') {
+            if (lex_peek(lex) == '\\' && lex_peek_at(lex, 1)) {
+                lex_advance(lex);
+                lex_advance(lex);
+            } else {
+                lex_advance(lex);
+            }
+            byte_len++;
+        }
+        if (lex_peek(lex) != '"') {
+            cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                   "unterminated C string literal");
+        }
+        tok.text = lex->src + str_start;
+        tok.text_len = lex->pos - str_start;
+        tok.int_val = byte_len;
+        lex_advance(lex);
+        tok.span.len = lex->pos - tok.span.pos;
+        tok.kind = RS_TOK_STR;
+        tok.is_cstr = true;
+        lex->cur = tok;
+        return;
     }
 
     if (c == 'b' && lex_peek_at(lex, 1) == '"') {

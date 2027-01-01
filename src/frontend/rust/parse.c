@@ -11033,6 +11033,7 @@ static RsExpr *parse_primary(RsParser *p) {
         e->u.str_lit.ptr = tok.text;
         e->u.str_lit.len = tok.text_len;
         e->u.str_lit.is_raw = tok.is_raw;
+        e->u.str_lit.is_cstr = tok.is_cstr;
         return e;
     }
     if (tok.kind == RS_TOK_LBRACKET) {

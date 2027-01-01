@@ -7393,6 +7393,16 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->type = RS_TY_BOOL;
         break;
     case RS_EXPR_STR:
+        if (e->u.str_lit.is_cstr) {
+            int csid = rs_find_struct(ctx->mod, "CStr", 4);
+            if (csid < 0)
+                csid = rs_intern_opaque_builtin_struct(ctx->mod, "CStr", 4, 0);
+            e->type = RS_TY_PTR;
+            e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_STRUCT, csid, false);
+            e->elem_type = RS_TY_STRUCT;
+            e->elem_struct_id = csid;
+            break;
+        }
         e->type = RS_TY_SLICE;
         e->struct_id = rs_intern_str_slice(ctx->mod, false);
         e->elem_type = RS_TY_U8;

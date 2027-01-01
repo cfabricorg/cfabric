@@ -260,6 +260,7 @@ typedef struct {
     double float_val;
     RsTypeKind suffix_type;
     bool is_raw;
+    bool is_cstr;
 } RsTok;
 
 typedef struct {
@@ -486,7 +487,7 @@ struct RsExpr {
         struct { double val; RsTypeKind suffix; const char *exact; } float_lit;
         bool bool_val;
         RsTypeKind sizeof_elem;
-        struct { const char *ptr; size_t len; bool is_raw; } str_lit;
+        struct { const char *ptr; size_t len; bool is_raw; bool is_cstr; } str_lit;
         struct {
             const char *ptr;
             size_t len;

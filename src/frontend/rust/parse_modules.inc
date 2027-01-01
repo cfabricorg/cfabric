@@ -1450,8 +1450,14 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
         s_mb_cur_crate = NULL;
         s_mb_cur_crate_len = 0;
         s_cfg_active_crate = saved_cfg_crate_m;
+        /* Submodules of a #[path]-loaded file resolve relative to the
+         * loaded file's directory (e.g. sys_fill_exact.rs finds
+         * utils/get_errno.rs), not <parent-dir>/<mod-name>. */
+        const char *new_child_dir = child_dir;
+        if (path_attr_len && candidate)
+            new_child_dir = mg_path_dirname(&mod->arena, candidate);
         int child = mg_new_module(mod, module, parent->crate, name.text,
-                                  name.text_len, child_dir, candidate, expanded,
+                                  name.text_len, new_child_dir, candidate, expanded,
                                   original_source_m, name.span.line, name.span.col);
         mg_add_decl(mod, module, name.text, name.text_len, RS_MG_ITEM_MODULE,
                     vis, name.span.line, name.span.col, child);
@@ -1737,13 +1743,38 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 RsLexer blx = lex;
                 int bdepth = 0;
                 bool in_body = false;
+                const char *pend_path = NULL;
+                size_t pend_path_len = 0;
                 while (mcur(&blx)->kind != RS_TOK_EOF) {
                     RsTokKind bk = mcur(&blx)->kind;
+                    if (bk == RS_TOK_HASH) {
+                        /* Capture a #[path = "..."] attribute preceding a
+                         * fn-local mod (e.g. mod lazy in getrandom). */
+                        RsLexer plx = blx;
+                        madv(&plx);
+                        if (mcur(&plx)->kind == RS_TOK_LBRACKET) {
+                            madv(&plx);
+                            if (mcur(&plx)->kind == RS_TOK_ID &&
+                                mg_text_eq(mcur(&plx)->text, mcur(&plx)->text_len, "path")) {
+                                madv(&plx);
+                                if (mcur(&plx)->kind == RS_TOK_EQ) {
+                                    madv(&plx);
+                                    if (mcur(&plx)->kind == RS_TOK_STR) {
+                                        pend_path = mcur(&plx)->text;
+                                        pend_path_len = mcur(&plx)->text_len;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (bk == RS_TOK_MOD && in_body) {
                         madv(&blx);
                         RsTok mname = mexpect_tok(&blx, RS_TOK_ID, "module name");
                         mg_scan_handle_mod(mod, &blx, module_id,
-                                           RS_MG_VIS_PRIVATE, mname, NULL, 0);
+                                           RS_MG_VIS_PRIVATE, mname,
+                                           pend_path, pend_path_len);
+                        pend_path = NULL;
+                        pend_path_len = 0;
                         continue;
                     }
                     if (bk == RS_TOK_LBRACE) {

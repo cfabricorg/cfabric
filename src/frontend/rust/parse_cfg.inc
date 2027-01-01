@@ -311,6 +311,7 @@ static int cfg_eval_expr(RsCfgEval *e) {
             return 0;
         }
         int value = cfg_eval_expr(e);
+        (void)cfg_match_kind(e, RS_TOK_COMMA); /* trailing comma: not(expr,) */
         if (!cfg_match_kind(e, RS_TOK_RPAREN)) {
             cfg_fail_at(e, cfg_peek(e), "expected ')' after not");
             return 0;
