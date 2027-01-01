@@ -8831,7 +8831,15 @@ static Value method(Lower *l, const RsExpr *e) {
                 path_extend9 = true;
         }
     }
-        bool str_clone9 = false;
+        /* *const T::read() resolves to a generic callee whose substituted
+     * return type can be wrong for array pointees; the PTR block
+     * below fetches the pointee directly. */
+    bool ptr_read9 = e->u.method_call.receiver &&
+        (named(e->u.method_call.name, e->u.method_call.name_len, "read") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "read_unaligned") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "read_volatile")) &&
+        e->u.method_call.receiver->type == RS_TY_PTR;
+    bool str_clone9 = false;
     if (named(e->u.method_call.name, e->u.method_call.name_len, "clone") &&
         list->count == 0 && e->u.method_call.receiver) {
         const RsExpr *r9 = e->u.method_call.receiver;
@@ -8916,7 +8924,7 @@ static Value method(Lower *l, const RsExpr *e) {
                          (int)layout(l, type(RS_TY_STRUCT, csid)).offsets[fid]);
         return default_value(l, rt);
     }
-    if (!e->callee && !vec_swap9 && !str_clone9 && !path_extend9) {
+    if (!e->callee && !vec_swap9 && !str_clone9 && !path_extend9 && !ptr_read9) {
         const RsFn *dfn = lower_dynamic_type_method(
             l, e->u.method_call.receiver ? expr_type(e->u.method_call.receiver)
                                          : (Type){RS_TY_UNKNOWN, -1, 0, 0, 0},
@@ -8924,7 +8932,7 @@ static Value method(Lower *l, const RsExpr *e) {
             e->u.method_call.args.count);
         if (dfn) ((RsExpr *)e)->callee = dfn;
     }
-    if (e->callee && !vec_swap9 && !str_clone9 && !path_extend9) {
+    if (e->callee && !vec_swap9 && !str_clone9 && !path_extend9 && !ptr_read9) {
         if (named(e->u.method_call.name, e->u.method_call.name_len, "get_key_value") ||
             named(e->u.method_call.name, e->u.method_call.name_len, "range")) {
         }
@@ -9125,7 +9133,10 @@ static Value method(Lower *l, const RsExpr *e) {
             !named(e->u.method_call.name, e->u.method_call.name_len, "byte_offset_from") &&
             !named(e->u.method_call.name, e->u.method_call.name_len, "cast") &&
             !named(e->u.method_call.name, e->u.method_call.name_len, "cast_mut") &&
-            !named(e->u.method_call.name, e->u.method_call.name_len, "cast_const")) {
+            !named(e->u.method_call.name, e->u.method_call.name_len, "cast_const") &&
+            !named(e->u.method_call.name, e->u.method_call.name_len, "read") &&
+            !named(e->u.method_call.name, e->u.method_call.name_len, "read_unaligned") &&
+            !named(e->u.method_call.name, e->u.method_call.name_len, "read_volatile")) {
             Type at9 = { RS_TY_ARRAY, -1, apd9->arr_elem_type,
                          apd9->arr_elem_sid, apd9->arr_len };
             a.type = at9;
@@ -10845,7 +10856,11 @@ static Value method(Lower *l, const RsExpr *e) {
      * thread-local helpers) have dedicated branches below; never route
      * them through slice_method (which would default them). */
     bool cf_internal9 = RS_STR_PREFIX(e->u.method_call.name, e->u.method_call.name_len, "__cf_");
-    if (!cf_internal9 && !str_pointee9 && (a.type.kind == RS_TY_PTR ||
+    bool ptr_read_slice9 = a.type.kind == RS_TY_PTR &&
+        (named(e->u.method_call.name, e->u.method_call.name_len, "read") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "read_unaligned") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "read_volatile"));
+    if (!cf_internal9 && !str_pointee9 && !ptr_read_slice9 && (a.type.kind == RS_TY_PTR ||
         (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
          (size_t)a.type.id < l->mod->struct_count &&
          (lower_container_name_starts(l->mod->structs[a.type.id].name,
@@ -10867,11 +10882,30 @@ static Value method(Lower *l, const RsExpr *e) {
              * pointer, which is already the first word of the value. It must
              * not go through slice_method, which would treat the pointer as
              * a slice of its own. */
-            if (!list->count && et_expr.kind == RS_TY_PTR &&
+            if (!list->count &&
                 (named(e->u.method_call.name, e->u.method_call.name_len, "cast") ||
                  named(e->u.method_call.name, e->u.method_call.name_len, "cast_mut") ||
-                 named(e->u.method_call.name, e->u.method_call.name_len, "cast_const")))
-                return value(et_expr, a.w);
+                 named(e->u.method_call.name, e->u.method_call.name_len, "cast_const"))) {
+                if (et_expr.kind == RS_TY_PTR)
+                    return value(et_expr, a.w);
+                if (et_expr.kind == RS_TY_ARRAY) {
+                    /* Checker typed the cast as the array pointee itself
+                     * (array targets): result is still a pointer. */
+                    bool is_mut9 = named(e->u.method_call.name,
+                                         e->u.method_call.name_len, "cast_mut") ||
+                        (a.type.id >= 0 &&
+                         (size_t)a.type.id < l->mod->ptr_count &&
+                         l->mod->ptrs[a.type.id].is_mut);
+                    int pid9 = rs_intern_ptr_array_full(
+                        l->mod, et_expr.elem, et_expr.elem_id, et_expr.len,
+                        e->array_inner_len, is_mut9);
+                    Type rt9 = type(RS_TY_PTR, pid9);
+                    rt9.elem = RS_TY_ARRAY;
+                    rt9.elem_id = -1;
+                    rt9.len = et_expr.len;
+                    return value(rt9, a.w);
+                }
+            }
             /* Pointer arithmetic on a pointer to an array strides whole
              * arrays; it is not a slice method. */
             {
@@ -13798,6 +13832,31 @@ static Value lower_receiver_method(Lower *l, const RsExpr *e, Value a, Value *ar
     if (a.type.kind == RS_TY_PTR && !ptr_scalar_deref9) {
         const char *pmn = e->u.method_call.name;
         size_t pml = e->u.method_call.name_len;
+        if ((named(pmn, pml, "cast") || named(pmn, pml, "cast_mut") ||
+             named(pmn, pml, "cast_const")) && e->explicit_type_count > 0) {
+            /* Pointer cast: result is a pointer to the explicit type
+             * (checker sometimes types it as the pointee itself). */
+            bool is_mut9 = named(pmn, pml, "cast_mut") ||
+                (a.type.id >= 0 && (size_t)a.type.id < l->mod->ptr_count &&
+                 l->mod->ptrs[a.type.id].is_mut);
+            Type tty = type(e->explicit_types[0], e->explicit_sids[0]);
+            tty.elem = e->explicit_elem_types[0];
+            tty.elem_id = e->explicit_elem_sids[0];
+            tty.len = e->explicit_array_lens[0];
+            int pid9;
+            if (tty.kind == RS_TY_ARRAY)
+                pid9 = rs_intern_ptr_array_full(l->mod, tty.elem, tty.elem_id,
+                                                tty.len,
+                                                e->explicit_array_inner_lens[0],
+                                                is_mut9);
+            else
+                pid9 = rs_intern_ptr(l->mod, tty.kind, tty.id, is_mut9);
+            Type rt = type(RS_TY_PTR, pid9);
+            rt.elem = tty.kind;
+            rt.elem_id = tty.id;
+            rt.len = tty.len;
+            return value(rt, a.w);
+        }
         if (named(pmn, pml, "read") || named(pmn, pml, "read_unaligned") ||
             named(pmn, pml, "read_volatile")) {
             /* *const T::read(): load the pointee (was falling through
