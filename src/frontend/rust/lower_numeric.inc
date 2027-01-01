@@ -1650,8 +1650,8 @@ static Value convert(Lower *l, Type t, Value v) {
     if (from.kind == RS_TY_STRUCT && from.id >= 0 &&
         (size_t)from.id < l->mod->struct_count &&
         l->mod->structs[from.id].field_count == 1 &&
-        (l->mod->structs[from.id].fields[0].type >= RS_TY_BOOL &&
-         l->mod->structs[from.id].fields[0].type <= RS_TY_F64 ||
+        ((l->mod->structs[from.id].fields[0].type >= RS_TY_BOOL &&
+          l->mod->structs[from.id].fields[0].type <= RS_TY_F64) ||
          (l->mod->structs[from.id].fields[0].type == RS_TY_STRUCT &&
           l->mod->structs[from.id].fields[0].struct_id >= 0 &&
           (size_t)l->mod->structs[from.id].fields[0].struct_id <
