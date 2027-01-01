@@ -67,13 +67,26 @@ void cf_analysis_occurrence(unsigned core, unsigned token, bool definition) {
 }
 
 bool cf_analysis_supported(CfLanguage language) {
+#ifdef CF_EMBED
+    /* The embedded runtime has no analysis worker. */
+    (void)language;
+    return false;
+#else
     return (language == CF_LANG_C && CF_FRONTEND_C) ||
            (language == CF_LANG_TS && CF_FRONTEND_TS);
+#endif
 }
 
 int cf_analyze_source(CfLanguage language, const char *source, const char *path,
                       const char *root, CfDiagnosticHandler diagnostic, CfFunctionVisitor function,
                       CfOccurrenceVisitor occurrence, void *user) {
+#ifdef CF_EMBED
+    /* No analysis worker, no diagnostic driver and no debug line table to
+     * attribute occurrences to; report the stage as unsupported. */
+    (void)language; (void)source; (void)path; (void)root;
+    (void)diagnostic; (void)function; (void)occurrence; (void)user;
+    return -1;
+#else
     if (!cf_analysis_supported(language)) return -1;
     g_cf.target_arch = HOST_ARCH;
     g_cf.target_os = HOST_OS;
@@ -116,4 +129,5 @@ int cf_analyze_source(CfLanguage language, const char *source, const char *path,
     if (language == CF_LANG_TS) ts_parse_file(source, path);
 #endif
     return cf_diagnostic_finish(0);
+#endif /* CF_EMBED */
 }

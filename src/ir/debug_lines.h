@@ -24,6 +24,8 @@ typedef struct CfDebug {
 /* The embedded API has no object writer. Even unoptimized builds must be
  * linkable without the CLI debug implementation. */
 #define CF_DEBUG ((CfDebug *)0)
+#define cf_debug_begin(path) ((void)0)
+#define cf_debug_end() ((void)0)
 #define cf_debug_mark(...) ((void)0)
 #define cf_debug_token(...) ((void)0)
 #define cf_debug_join_tokens(...) ((void)0)
