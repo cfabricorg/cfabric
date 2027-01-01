@@ -4412,6 +4412,124 @@ static bool fn_needs_unwind_frame(Lower *l, const RsFn *fn) {
     return cleanup_block_may_drop(l, &fn->body, 0);
 }
 
+static void record_static_fn_inits(Lower *l) {
+        for (size_t ci9 = 0; ci9 < l->mod->const_count; ci9++) {
+            const RsConstDef *cd9 = &l->mod->consts[ci9];
+            if (!l->static_offs[ci9] || !cd9->is_static ||
+                cd9->type != RS_TY_PTR || cd9->struct_id < 0 ||
+                (size_t)cd9->struct_id >= l->mod->ptr_count ||
+                !cd9->value)
+                continue;
+            int fid9 = -1;
+            const RsExpr *init9 = cd9->value;
+            /* Unwrap pointer casts and AtomicPtr::new(...) so function-item
+             * statics (including block-local AtomicPtr statics) receive the
+             * function's code address. */
+            for (int uw9 = 0; init9 && uw9 < 8; uw9++) {
+                if (init9->kind == RS_EXPR_CAST) {
+                    init9 = init9->u.cast.expr;
+                    continue;
+                }
+                if (init9->kind == RS_EXPR_BORROW) {
+                    init9 = init9->u.borrow.expr;
+                    continue;
+                }
+                if (init9->kind == RS_EXPR_PATH && init9->u.path.is_call &&
+                    init9->u.path.args.count >= 1 &&
+                    (RS_STR_EQ(init9->u.path.member, init9->u.path.member_len,
+                               "new") ||
+                     RS_STR_EQ(init9->u.path.member, init9->u.path.member_len,
+                               "from")) &&
+                    lower_path_is_ident(init9->u.path.type_name,
+                                         init9->u.path.type_len, "AtomicPtr")) {
+                    init9 = init9->u.path.args.items[0];
+                    continue;
+                }
+                break;
+            }
+            /* Unwrap block expressions ({ foo }) and prefer a
+             * checker-resolved callee (turbofish instances). */
+            while (init9 && init9->kind == RS_EXPR_IF &&
+                   init9->u.if_expr.cond &&
+                   init9->u.if_expr.cond->kind == RS_EXPR_BOOL &&
+                   init9->u.if_expr.cond->u.bool_val &&
+                   !init9->u.if_expr.then_blk.count &&
+                   init9->u.if_expr.then_blk.tail)
+                init9 = init9->u.if_expr.then_blk.tail;
+            if (init9 && init9->callee)
+                fid9 = (int)(init9->callee - l->mod->fns);
+            if (fid9 < 0 && init9 && init9->kind == RS_EXPR_VAR) {
+                fid9 = find_fn_idx(l->mod, init9);
+            } else if (fid9 < 0 && init9 &&
+                       init9->kind == RS_EXPR_PATH &&
+                       init9->u.path.type_name &&
+                       init9->u.path.member &&
+                       init9->u.path.type_len + 2 +
+                               init9->u.path.member_len < 1024) {
+                char mm9[1024];
+                size_t mnn9 = init9->u.path.type_len + 2 +
+                              init9->u.path.member_len;
+                memcpy(mm9, init9->u.path.type_name,
+                       init9->u.path.type_len);
+                mm9[init9->u.path.type_len] = '_';
+                mm9[init9->u.path.type_len + 1] = '_';
+                memcpy(mm9 + init9->u.path.type_len + 2,
+                       init9->u.path.member,
+                       init9->u.path.member_len);
+                for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
+                    const RsFn *cf9 = &l->mod->fns[fi9];
+                    if (rs_slice_eq(cf9->name, cf9->name_len, mm9, mnn9)) {
+                        fid9 = (int)fi9;
+                        break;
+                    }
+                }
+            }
+            if (fid9 < 0 && init9 && init9->kind == RS_EXPR_PATH &&
+                init9->u.path.member) {
+                /* Turbofish/plain fn item whose instance name carries
+                 * type suffixes: match by member prefix + arity. */
+                const RsPtrDef *pd9 = &l->mod->ptrs[cd9->struct_id];
+                size_t ml9 = init9->u.path.member_len;
+                for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
+                    const RsFn *cf9 = &l->mod->fns[fi9];
+                    if (cf9->name_len > ml9 + 2 &&
+                        memcmp(cf9->name, init9->u.path.member, ml9) == 0 &&
+                        cf9->name[ml9] == '_' && cf9->name[ml9 + 1] == '_' &&
+                        cf9->param_count == pd9->fn_arg_count &&
+                        cf9->type_param_count == 0) {
+                        fid9 = (int)fi9;
+                        break;
+                    }
+                }
+            }
+            if (fid9 < 0) continue;
+            uint32_t off9 = l->static_offs[ci9] - 1;
+            uint8_t sym_kind9;
+            uint32_t sym_id9;
+            if (l->fn_core[fid9] >= 0) {
+                sym_kind9 = INIT_CORE;
+                sym_id9 = (uint32_t)l->fn_core[fid9];
+            } else {
+                sym_kind9 = INIT_EXTERN;
+                sym_id9 = (uint32_t)extern_fn_id(l, &l->mod->fns[fid9]);
+            }
+            bool updated9 = false;
+            for (uint32_t gi9 = 0; gi9 < g_cf.global_init_count; gi9++) {
+                GlobalInit *ginit9 = &g_cf.global_inits[gi9];
+                if (ginit9->data_off == off9 && ginit9->mem_kind == MEM_I64) {
+                    ginit9->sym_kind = sym_kind9;
+                    ginit9->sym_id = sym_id9;
+                    ginit9->val = 0;
+                    updated9 = true;
+                    break;
+                }
+            }
+            if (!updated9)
+                cf_record_global_initializer((GlobalInit){
+                    off9, MEM_I64, sym_kind9, sym_id9, 0, 0});
+        }
+}
+
 static void lower_function(Lower *l, unsigned fn_idx) {
     const RsFn *fn = &l->mod->fns[fn_idx];
     s_cur_fn = fn->name;
@@ -4477,88 +4595,6 @@ static void lower_function(Lower *l, unsigned fn_idx) {
     for (unsigned cei9 = 0; cei9 < l->closure_env_created_count; cei9++)
         l->closure_envs[l->closure_env_created[cei9]] = WIRE_NONE;
     l->closure_env_created_count = 0;
-    /* Initialize fn-pointer statics with their target's code
-     * address (global initializers cannot encode relocations). */
-    if (l->core - g_cf.cores == g_cf.main_core_id && l->static_offs) {
-        for (size_t ci9 = 0; ci9 < l->mod->const_count; ci9++) {
-            const RsConstDef *cd9 = &l->mod->consts[ci9];
-            if (!l->static_offs[ci9] || !cd9->is_static ||
-                cd9->type != RS_TY_PTR || cd9->struct_id < 0 ||
-                (size_t)cd9->struct_id >= l->mod->ptr_count ||
-                !l->mod->ptrs[cd9->struct_id].is_fn || !cd9->value)
-                continue;
-            int fid9 = -1;
-            const RsExpr *init9 = cd9->value;
-            /* Unwrap block expressions ({ foo }) and prefer a
-             * checker-resolved callee (turbofish instances). */
-            while (init9 && init9->kind == RS_EXPR_IF &&
-                   init9->u.if_expr.cond &&
-                   init9->u.if_expr.cond->kind == RS_EXPR_BOOL &&
-                   init9->u.if_expr.cond->u.bool_val &&
-                   !init9->u.if_expr.then_blk.count &&
-                   init9->u.if_expr.then_blk.tail)
-                init9 = init9->u.if_expr.then_blk.tail;
-            if (init9 && init9->callee)
-                fid9 = (int)(init9->callee - l->mod->fns);
-            if (fid9 < 0 && init9 && init9->kind == RS_EXPR_VAR) {
-                fid9 = find_fn_idx(l->mod, init9);
-            } else if (fid9 < 0 && init9 &&
-                       init9->kind == RS_EXPR_PATH &&
-                       init9->u.path.type_name &&
-                       init9->u.path.member &&
-                       init9->u.path.type_len + 2 +
-                               init9->u.path.member_len < 1024) {
-                char mm9[1024];
-                size_t mnn9 = init9->u.path.type_len + 2 +
-                              init9->u.path.member_len;
-                memcpy(mm9, init9->u.path.type_name,
-                       init9->u.path.type_len);
-                mm9[init9->u.path.type_len] = '_';
-                mm9[init9->u.path.type_len + 1] = '_';
-                memcpy(mm9 + init9->u.path.type_len + 2,
-                       init9->u.path.member,
-                       init9->u.path.member_len);
-                for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
-                    const RsFn *cf9 = &l->mod->fns[fi9];
-                    if (rs_slice_eq(cf9->name, cf9->name_len, mm9, mnn9)) {
-                        fid9 = (int)fi9;
-                        break;
-                    }
-                }
-            }
-            if (fid9 < 0 && init9 && init9->kind == RS_EXPR_PATH &&
-                init9->u.path.member) {
-                /* Turbofish/plain fn item whose instance name carries
-                 * type suffixes: match by member prefix + arity. */
-                const RsPtrDef *pd9 = &l->mod->ptrs[cd9->struct_id];
-                size_t ml9 = init9->u.path.member_len;
-                for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
-                    const RsFn *cf9 = &l->mod->fns[fi9];
-                    if (cf9->name_len > ml9 + 2 &&
-                        memcmp(cf9->name, init9->u.path.member, ml9) == 0 &&
-                        cf9->name[ml9] == '_' && cf9->name[ml9 + 1] == '_' &&
-                        cf9->param_count == pd9->fn_arg_count &&
-                        cf9->type_param_count == 0) {
-                        fid9 = (int)fi9;
-                        break;
-                    }
-                }
-            }
-            if (fid9 < 0) continue;
-            Wire addr9 = node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE,
-                              WIRE_NONE, WIRE_NONE, l->static_offs[ci9] - 1);
-            Wire a9;
-            if (l->fn_core[fid9] >= 0)
-                a9 = node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
-                          WIRE_NONE, l->fn_core[fid9]);
-            else {
-                int eid9 = extern_fn_id(l, &l->mod->fns[fid9]);
-                a9 = node(OP_CORE_ADDR, FLAG_PURE, 1, WIRE_NONE, WIRE_NONE,
-                          WIRE_NONE, eid9);
-            }
-            store(scalar(RS_TY_PTR), addr9, 0, a9);
-        }
-    }
     Type ret = fn_ret_type(fn);
     /* Closures whose return type was never inferred (ret stays
      * UNKNOWN) would convert the tail value to a default zero;
@@ -5654,7 +5690,8 @@ void rs_lower_module(RsModule *mod, const char *path) {
                                * main entry once cores exist. */
                               (k == RS_TY_PTR && cd->struct_id >= 0 &&
                                (size_t)cd->struct_id < mod->ptr_count &&
-                               mod->ptrs[cd->struct_id].is_fn));
+                               (mod->ptrs[cd->struct_id].is_fn ||
+                                mod->ptrs[cd->struct_id].is_atomic)));
         if (!scalar_static) {
             /* Slice/array statics (and thin/fat pointers to them) get real
              * inline storage holding the initializer array, so writes
@@ -5849,6 +5886,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
         cf_diag_scope_leave(&dscope);
         l.fn_core[i] = (int)id;
     }
+    if (l.static_offs) record_static_fn_inits(&l);
     for (size_t i = 0; i < mod->fn_count; i++) {
         if (mod->fns[i].extern_name) continue;
         if (!rs_module_crate_active(mod->fns[i].module_id)) continue;

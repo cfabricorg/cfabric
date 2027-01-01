@@ -3425,6 +3425,41 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
     split_andand_to_amp(p);
     while (cur(p)->kind == RS_TOK_COLONCOLON) advance(p);
     if (match(p, RS_TOK_BANG)) return RS_TY_VOID;
+    /* Unqualified atomic types (brought in by `use std::sync::atomic::*`)
+     * have no module path; model them like their qualified forms. */
+    if (cur(p)->kind == RS_TOK_ID && cur(p)->text) {
+        const char *atn = cur(p)->text;
+        size_t atl = cur(p)->text_len;
+        const char *ap = atomic_prim_type_name(atn, atl);
+        bool is_atomic_ptr = RS_STR_EQ(atn, atl, "AtomicPtr");
+        if (ap || is_atomic_ptr) {
+            advance(p);
+            RsTypeKind aty = ap ? rs_parse_type_name(ap, strlen(ap)) : RS_TY_PTR;
+            int asid = -1;
+            if (is_atomic_ptr) {
+                RsTypeKind _at = RS_TY_U8;
+                int _asid = -1;
+                bool _has_at = false;
+                if (cur(p)->kind == RS_TOK_LT) {
+                    RsTypeKind _t[8];
+                    int _s[8];
+                    size_t _c[8] = {0};
+                    size_t _ac = parse_type_arg_list(p, _t, _s, _c);
+                    if (_ac >= 1) {
+                        _at = _t[0];
+                        _asid = _s[0];
+                        _has_at = true;
+                    }
+                }
+                asid = rs_intern_ptr_ex(p->mod,
+                                        _has_at ? _at : RS_TY_U8,
+                                        _has_at ? _asid : -1,
+                                        true, true, true);
+            }
+            if (out_struct_id) *out_struct_id = asid;
+            return aty;
+        }
+    }
     if (cur(p)->kind == RS_TOK_FOR ||
         (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
          memcmp(cur(p)->text, "for", 3) == 0)) {
