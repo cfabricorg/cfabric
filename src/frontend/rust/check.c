@@ -24738,6 +24738,23 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->u.method_call.recv_struct_id = recv->struct_id;
                 break;
             }
+            if (e->u.method_call.args.count == 1 &&
+                recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+                (size_t)recv->struct_id < ctx->mod->struct_count &&
+                ctx->mod->structs[recv->struct_id].name_len >= 7 &&
+                memcmp(ctx->mod->structs[recv->struct_id].name +
+                       ctx->mod->structs[recv->struct_id].name_len - 7,
+                       "PathBuf", 7) == 0 &&
+                RS_STR_EQ(mn, ml, "extend")) {
+                /* PathBuf::extend is lowered in method()'s PathBuf
+                 * block (repeated cf_rust_path_join); keep the
+                 * METHOD_CALL instead of erasing it to DEFAULT. */
+                check_expr(ctx, e->u.method_call.args.items[0]);
+                e->type = RS_TY_VOID;
+                e->struct_id = -1;
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                break;
+            }
             {
                 /* Cell<T>/UnsafeCell<T> get/set/replace/take are lowered
                  * against the heap cell in method(). */

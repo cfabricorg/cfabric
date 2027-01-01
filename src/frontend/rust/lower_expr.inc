@@ -8762,7 +8762,7 @@ static Value lower_receiver_method(Lower *l, const RsExpr *e, Value a, Value *ar
 
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
-    if (!e->callee &&
+        if (!e->callee &&
         (named(e->u.method_call.name, e->u.method_call.name_len, "context") ||
          named(e->u.method_call.name, e->u.method_call.name_len, "with_context")) &&
         list->count == 1 && e->u.method_call.receiver &&
@@ -8810,7 +8810,25 @@ static Value method(Lower *l, const RsExpr *e) {
      * (its struct lit only initializes the handle field); the
      * container/PTR clone intercepts below copy the whole frame.
      * Bypass the callee invoke like Vec::swap. */
-    bool str_clone9 = false;
+    /* PathBuf::extend resolves to a trait callee with no useful body;
+     * the PathBuf container intercept below implements it via push. */
+    bool path_extend9 = false;
+    if (named(e->u.method_call.name, e->u.method_call.name_len, "extend") &&
+        list->count == 1 && e->u.method_call.receiver) {
+        const RsExpr *r9 = e->u.method_call.receiver;
+        int sid9 = -1;
+        if (r9->type == RS_TY_STRUCT) sid9 = r9->struct_id;
+        else if (r9->type == RS_TY_PTR && r9->struct_id >= 0 &&
+                 (size_t)r9->struct_id < l->mod->ptr_count)
+            sid9 = l->mod->ptrs[r9->struct_id].elem_struct_id;
+        if (sid9 >= 0 && (size_t)sid9 < l->mod->struct_count) {
+            const RsStructDef *sd9 = &l->mod->structs[sid9];
+            if (sd9->name_len >= 7 &&
+                memcmp(sd9->name + sd9->name_len - 7, "PathBuf", 7) == 0)
+                path_extend9 = true;
+        }
+    }
+        bool str_clone9 = false;
     if (named(e->u.method_call.name, e->u.method_call.name_len, "clone") &&
         list->count == 0 && e->u.method_call.receiver) {
         const RsExpr *r9 = e->u.method_call.receiver;
@@ -8895,7 +8913,7 @@ static Value method(Lower *l, const RsExpr *e) {
                          (int)layout(l, type(RS_TY_STRUCT, csid)).offsets[fid]);
         return default_value(l, rt);
     }
-    if (!e->callee && !vec_swap9 && !str_clone9) {
+    if (!e->callee && !vec_swap9 && !str_clone9 && !path_extend9) {
         const RsFn *dfn = lower_dynamic_type_method(
             l, e->u.method_call.receiver ? expr_type(e->u.method_call.receiver)
                                          : (Type){RS_TY_UNKNOWN, -1, 0, 0, 0},
@@ -8903,7 +8921,7 @@ static Value method(Lower *l, const RsExpr *e) {
             e->u.method_call.args.count);
         if (dfn) ((RsExpr *)e)->callee = dfn;
     }
-    if (e->callee && !vec_swap9 && !str_clone9) {
+    if (e->callee && !vec_swap9 && !str_clone9 && !path_extend9) {
         if (named(e->u.method_call.name, e->u.method_call.name_len, "get_key_value") ||
             named(e->u.method_call.name, e->u.method_call.name_len, "range")) {
         }
@@ -12437,6 +12455,95 @@ static Value method(Lower *l, const RsExpr *e) {
                 Wire nl = load(scalar(RS_TY_USIZE), outl, 0);
                 store(scalar(RS_TY_PTR), a.w, 0, np);
                 store(scalar(RS_TY_USIZE), a.w, 8, nl);
+                return unit();
+            }
+            if (list->count == 1 && named(pmn, pml, "extend")) {
+                /* PathBuf::extend(iter): push each item in turn. */
+                Value itv = expression(l, list->items[0]);
+                int iid = -1;
+                if (itv.type.kind == RS_TY_STRUCT && itv.type.id >= 0 &&
+                    (size_t)itv.type.id < l->mod->struct_count)
+                    iid = l->mod->structs[itv.type.id].iter_def - 1;
+                                if (iid < 0 && (itv.type.kind == RS_TY_SLICE ||
+                                itv.type.kind == RS_TY_ARRAY)) {
+                    /* Vec::iter() is modeled as a slice: index over it. */
+                    Type et = element(l, itv.type);
+                    Binding idxb = temporary(l, scalar(RS_TY_USIZE));
+                    set(l, idxb, value(scalar(RS_TY_USIZE), num(0)));
+                    unsigned lp = label(), done = label();
+                    mark(lp);
+                    Wire slen = itv.type.kind == RS_TY_SLICE
+                                    ? itv.hi : num((int64_t)itv.type.len);
+                    branch(OP_BRNZ, cmp(CC_GE, get(l, idxb).w, slen), done);
+                    Wire addr = indexed(l, itv.w, et, get(l, idxb).w);
+                    Wire idata, ilen;
+                    if (et.kind == RS_TY_PTR) {
+                        Wire pw = load(scalar(RS_TY_PTR), addr, 0);
+                        idata = load(scalar(RS_TY_PTR), pw, 0);
+                        ilen = load(scalar(RS_TY_USIZE), pw, 8);
+                    } else {
+                        idata = load(scalar(RS_TY_PTR), addr, 0);
+                        ilen = load(scalar(RS_TY_USIZE), addr, 8);
+                    }
+                    Wire data = load(scalar(RS_TY_PTR), a.w, 0);
+                    Wire len = load(scalar(RS_TY_USIZE), a.w, 8);
+                    Wire outl = stack_bytes(l, 8, 8);
+                    Type p[5] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE),
+                                  scalar(RS_TY_PTR), scalar(RS_TY_USIZE),
+                                  scalar(RS_TY_PTR) };
+                    Wire ca[5] = { data, len, idata, ilen, outl };
+                    Wire np = call(l, true,
+                                   runtime_cfrt_fn(l, "cf_rust_path_join",
+                                                   scalar(RS_TY_PTR), p, 5),
+                                   scalar(RS_TY_PTR), ca, 5);
+                    Wire nl = load(scalar(RS_TY_USIZE), outl, 0);
+                    store(scalar(RS_TY_PTR), a.w, 0, np);
+                    store(scalar(RS_TY_USIZE), a.w, 8, nl);
+                    set(l, idxb, value(scalar(RS_TY_USIZE),
+                                       op2(OP_ADD, get(l, idxb).w, num(1))));
+                    jump(lp);
+                    mark(done);
+                    return unit();
+                }
+                if (iid >= 0 && (size_t)iid < l->mod->iter_count) {
+                    const RsIterDef *idef = &l->mod->iters[iid];
+                    unsigned lp = label(), done = label(), have = label();
+                    mark(lp);
+                    Value opt = iter_next_option(l, iid, itv.w);
+                    const RsEnumDef *oed = &l->mod->enums[opt.type.id];
+                    int osome = rs_find_enum_variant(oed, "Some", 4);
+                    branch(OP_BRNZ, cmp(CC_EQ, tag(l, opt), num(osome)), have);
+                    jump(done);
+                    mark(have);
+                    Value item = payload(l, opt, osome);
+                    Wire idata, ilen;
+                    if (item.type.kind == RS_TY_PTR) {
+                        Wire pw = item.w;
+                        /* &OsString/&Path: pointee frame holds (ptr,len) */
+                        idata = load(scalar(RS_TY_PTR), pw, 0);
+                        ilen = load(scalar(RS_TY_USIZE), pw, 8);
+                    } else {
+                        idata = load(scalar(RS_TY_PTR), item.w, 0);
+                        ilen = load(scalar(RS_TY_USIZE), item.w, 8);
+                    }
+                    Wire data = load(scalar(RS_TY_PTR), a.w, 0);
+                    Wire len = load(scalar(RS_TY_USIZE), a.w, 8);
+                    Wire outl = stack_bytes(l, 8, 8);
+                    Type p[5] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE),
+                                  scalar(RS_TY_PTR), scalar(RS_TY_USIZE),
+                                  scalar(RS_TY_PTR) };
+                    Wire ca[5] = { data, len, idata, ilen, outl };
+                    Wire np = call(l, true,
+                                   runtime_cfrt_fn(l, "cf_rust_path_join",
+                                                   scalar(RS_TY_PTR), p, 5),
+                                   scalar(RS_TY_PTR), ca, 5);
+                    Wire nl = load(scalar(RS_TY_USIZE), outl, 0);
+                    store(scalar(RS_TY_PTR), a.w, 0, np);
+                    store(scalar(RS_TY_USIZE), a.w, 8, nl);
+                    (void)idef;
+                    jump(lp);
+                    mark(done);
+                }
                 return unit();
             }
             if (list->count == 0 && named(pmn, pml, "pop")) {
@@ -20249,7 +20356,8 @@ static Value expression(Lower *l, const RsExpr *e) {
     }
     case RS_EXPR_PATH: return path_expr(l, e);
     case RS_EXPR_MATCH: return match_expr(l, e, t);
-    case RS_EXPR_METHOD_CALL: return method(l, e);
+    case RS_EXPR_METHOD_CALL:
+                return method(l, e);
     case RS_EXPR_AWAIT: {
         Value v = expression(l, e->u.await_expr.expr);
         if (t.kind == RS_TY_UNKNOWN || t.kind == RS_TY_INFER)

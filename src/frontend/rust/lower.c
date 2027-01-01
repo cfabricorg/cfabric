@@ -3444,7 +3444,7 @@ static void statement(Lower *l, const RsStmt *s) {
     case RS_STMT_LET: let_statement(l, s); break;
     case RS_STMT_ASSIGN: assignment(l, s); break;
     case RS_STMT_EXPR: {
-        unsigned tb9 = l->temp_count;
+                unsigned tb9 = l->temp_count;
         Value rv9 = expression(l, s->u.expr);
         /* Capture registration before temp_drop_from pops the entry
          * (checking after would misread it as unregistered and drop
