@@ -7250,6 +7250,66 @@ static int test_name_matches(const char *name, const char *pattern) {
            strstr(short_name, pattern) != NULL;
 }
 
+typedef struct {
+    char *name;
+    int expect_panic;
+} CfPkgTestItem;
+
+static void finish_test_result(const char *name, int expect_panic, int rc,
+                                const char *out, const char *err,
+                                size_t *passed_total, size_t *failed_total) {
+    /* A panic exits with a positive non-signal status (the Rust runtime
+     * exits 1).  A crash (SIGSEGV = 128+11) must not satisfy
+     * #[should_panic]. */
+    int panicked = rc > 0 && rc < 128;
+    int ok = expect_panic ? panicked : (rc == 0);
+    if (ok) {
+        printf("test %s ... ok%s\n", name,
+               expect_panic ? " - should panic" : "");
+        (*passed_total)++;
+    } else if (expect_panic) {
+        printf("test %s ... FAILED (exit %d, expected panic)\n", name, rc);
+        (*failed_total)++;
+    } else {
+        printf("test %s ... FAILED (exit %d)\n", name, rc);
+        (*failed_total)++;
+    }
+    if (!ok) {
+        if (out && *out) {
+            fputs(out, stdout);
+            if (out[strlen(out) - 1] != '\n') fputc('\n', stdout);
+        }
+        if (err && *err) {
+            fputs(err, stderr);
+            if (err[strlen(err) - 1] != '\n') fputc('\n', stderr);
+        }
+    }
+    fflush(stdout);
+    fflush(stderr);
+}
+
+#ifndef _WIN32
+typedef struct {
+    pid_t pid;
+    size_t item;
+    FILE *out;
+    FILE *err;
+} CfPkgTestJob;
+
+static char *read_tmp_stream(FILE *f) {
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) return NULL;
+    long size = ftell(f);
+    if (size < 0) return NULL;
+    rewind(f);
+    char *buf = (char *)malloc((size_t)size + 1);
+    if (!buf) return NULL;
+    size_t got = fread(buf, 1, (size_t)size, f);
+    buf[got] = '\0';
+    return buf;
+}
+#endif
+
 static int run_test_artifact(char *artifact, const BuildOptions *opts,
                              const char *package_name,
                              size_t *passed_total, size_t *failed_total) {
@@ -7316,50 +7376,197 @@ static int run_test_artifact(char *artifact, const BuildOptions *opts,
         return 0;
     }
 
+    CfPkgTestItem *items = (CfPkgTestItem *)calloc(
+        names.count ? names.count : 1, sizeof(*items));
+    if (!items) {
+        errorf("out of memory");
+        dirlist_free(&names);
+        free(artifact);
+        return 1;
+    }
     size_t selected = 0;
     for (size_t i = 0; i < names.count; i++) {
         char *name = names.items[i];
         size_t nlen = strlen(name);
         static const char sp_suf[] = " [should_panic]";
         size_t sp_len = sizeof(sp_suf) - 1;
-        char saved = 0;
-        if (nlen > sp_len && !strcmp(name + nlen - sp_len, sp_suf)) {
-            saved = name[nlen - sp_len];
-            name[nlen - sp_len] = '\0';
-        }
-        if (test_name_matches(name, opts->test_pattern)) selected++;
-        if (saved) name[nlen - sp_len] = saved;
-    }
-    printf("running %zu test%s\n", selected, selected == 1 ? "" : "s");
-    for (size_t i = 0; i < names.count; i++) {
-        char *name = names.items[i];
         int expect_panic = 0;
-        size_t nlen = strlen(name);
-        static const char sp_suf[] = " [should_panic]";
-        size_t sp_len = sizeof(sp_suf) - 1;
-        if (nlen > sp_len && strcmp(name + nlen - sp_len, sp_suf) == 0) {
+        if (nlen > sp_len && !strcmp(name + nlen - sp_len, sp_suf)) {
             name[nlen - sp_len] = '\0';
             expect_panic = 1;
         }
         if (!test_name_matches(name, opts->test_pattern)) continue;
-        char *test_argv[] = {artifact, name, NULL};
-        int rc = cfpkg_run_process(test_argv);
-        if (expect_panic ? (rc != 0) : (rc == 0)) {
-            printf("test %s ... ok%s\n", name,
-                   expect_panic ? " - should panic" : "");
-            (*passed_total)++;
-        } else if (expect_panic) {
-            printf("test %s ... FAILED (did not panic)\n", name);
-            (*failed_total)++;
-        } else {
-            printf("test %s ... FAILED (exit %d)\n", name, rc);
-            (*failed_total)++;
-        }
-        fflush(stdout);
+        items[selected].name = name;
+        items[selected].expect_panic = expect_panic;
+        selected++;
     }
+    printf("running %zu test%s\n", selected, selected == 1 ? "" : "s");
+#ifndef _WIN32
+    int jobs = opts->jobs;
+    if (jobs == 0) {
+        long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        jobs = cpus > 0 ? (int)cpus : 1;
+    }
+    if (jobs > 64) jobs = 64;
+    if (jobs > 1 && selected > 1) {
+        CfPkgTestJob *running = (CfPkgTestJob *)calloc((size_t)jobs,
+                                                       sizeof(*running));
+        if (running) {
+            size_t next = 0, finished = 0;
+            int active = 0;
+            int parallel_ok = 1;
+            while (finished < selected &&
+                   (active > 0 || (parallel_ok && next < selected))) {
+                while (parallel_ok && next < selected && active < jobs) {
+                    size_t slot = (size_t)-1;
+                    for (int j = 0; j < jobs; j++)
+                        if (running[j].pid == 0) { slot = (size_t)j; break; }
+                    if (slot == (size_t)-1) break;
+                    FILE *out = tmpfile();
+                    FILE *err = tmpfile();
+                    if (!out || !err) {
+                        if (out) fclose(out);
+                        if (err) fclose(err);
+                        parallel_ok = 0;
+                        break;
+                    }
+                    fflush(stdout);
+                    fflush(stderr);
+                    pid_t pid = fork();
+                    if (pid < 0) {
+                        fclose(out);
+                        fclose(err);
+                        parallel_ok = 0;
+                        break;
+                    }
+                    if (pid == 0) {
+                        dup2(fileno(out), STDOUT_FILENO);
+                        dup2(fileno(err), STDERR_FILENO);
+                        fclose(out);
+                        fclose(err);
+                        char *test_argv[] = {artifact, items[next].name, NULL};
+                        execvp(test_argv[0], test_argv);
+                        _exit(127);
+                    }
+                    running[slot].pid = pid;
+                    running[slot].item = next;
+                    running[slot].out = out;
+                    running[slot].err = err;
+                    active++;
+                    next++;
+                }
+                if (active == 0) break;
+                int wstatus = 0;
+                pid_t w = waitpid(-1, &wstatus, 0);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                size_t slot = (size_t)-1;
+                for (int j = 0; j < jobs; j++)
+                    if (running[j].pid == w) { slot = (size_t)j; break; }
+                if (slot == (size_t)-1) continue;
+                int rc = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus)
+                        : WIFSIGNALED(wstatus) ? 128 + WTERMSIG(wstatus) : 1;
+                char *out = read_tmp_stream(running[slot].out);
+                char *err = read_tmp_stream(running[slot].err);
+                fclose(running[slot].out);
+                fclose(running[slot].err);
+                running[slot].pid = 0;
+                size_t idx = running[slot].item;
+                finish_test_result(items[idx].name, items[idx].expect_panic,
+                                    rc, out, err, passed_total, failed_total);
+                free(out);
+                free(err);
+                active--;
+                finished++;
+            }
+            for (size_t i = next; i < selected; i++) {
+                char *test_argv[] = {artifact, items[i].name, NULL};
+                int rc = cfpkg_run_process(test_argv);
+                finish_test_result(items[i].name, items[i].expect_panic, rc,
+                                    NULL, NULL, passed_total, failed_total);
+            }
+            free(running);
+            free(items);
+            dirlist_free(&names);
+            free(artifact);
+            return 0;
+        }
+    }
+#endif
+    for (size_t i = 0; i < selected; i++) {
+        char *test_argv[] = {artifact, items[i].name, NULL};
+        int rc = cfpkg_run_process(test_argv);
+        finish_test_result(items[i].name, items[i].expect_panic, rc, NULL, NULL,
+                            passed_total, failed_total);
+    }
+    free(items);
     dirlist_free(&names);
     free(artifact);
     return 0;
+}
+
+static int collect_integration_test_paths(const char *root, DirList *paths) {
+    char *tests_dir = join_path(root, "tests");
+    if (!tests_dir) return -1;
+    DIR *dir = opendir(tests_dir);
+    if (!dir) {
+        free(tests_dir);
+        return 0;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        const char *fn = entry->d_name;
+        if (!fn[0] || fn[0] == '.') continue;
+        size_t flen = strlen(fn);
+        char *full = join_path(tests_dir, fn);
+        if (!full) {
+            closedir(dir);
+            free(tests_dir);
+            return -1;
+        }
+        char rel[CFPKG_PATH_MAX];
+        if (cfpkg_is_regular_file(full) && flen > 3 &&
+            !strcmp(fn + flen - 3, ".rs")) {
+            if (snprintf(rel, sizeof(rel), "tests/%s", fn) < (int)sizeof(rel) &&
+                dirlist_append(paths, rel) != 0) {
+                free(full);
+                closedir(dir);
+                free(tests_dir);
+                return -1;
+            }
+        } else if (cfpkg_is_directory(full)) {
+            char *main_rs = join_path(full, "main.rs");
+            if (main_rs && cfpkg_is_regular_file(main_rs)) {
+                if (snprintf(rel, sizeof(rel), "tests/%s/main.rs", fn) <
+                        (int)sizeof(rel) &&
+                    dirlist_append(paths, rel) != 0) {
+                    free(main_rs);
+                    free(full);
+                    closedir(dir);
+                    free(tests_dir);
+                    return -1;
+                }
+            }
+            free(main_rs);
+        }
+        free(full);
+    }
+    closedir(dir);
+    free(tests_dir);
+    dirlist_sort(paths);
+    return 0;
+}
+
+static char *integration_test_name(const char *rel) {
+    const char *p = rel;
+    if (!strncmp(p, "tests/", 6)) p += 6;
+    const char *slash = strchr(p, '/');
+    size_t len = slash ? (size_t)(slash - p) : strlen(p);
+    if (!slash && len > 3 && !strcmp(p + len - 3, ".rs")) len -= 3;
+    if (!len) len = strlen(p);
+    return dup_text(p, len);
 }
 
 static int single_test(const BuildOptions *opts, const char *argv0,
@@ -7390,10 +7597,21 @@ static int single_test(const BuildOptions *opts, const char *argv0,
         free_loaded(&pkg);
         return 1;
     }
+    DirList itest_paths = {0};
+    DirList itest_names = {0};
+    if (!selected_bin && !selected_lib &&
+        collect_integration_test_paths(pkg.root, &itest_paths) != 0) {
+        errorf("out of memory");
+        dirlist_free(&itest_paths);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
+    }
     BuildSpec *specs = (BuildSpec *)calloc(
-        pkg.manifest->bin_count + 1, sizeof(*specs));
+        pkg.manifest->bin_count + 1 + itest_paths.count, sizeof(*specs));
     if (!specs) {
         errorf("out of memory");
+        dirlist_free(&itest_paths);
         free(cfabric_path);
         free_loaded(&pkg);
         return 1;
@@ -7420,6 +7638,25 @@ static int single_test(const BuildOptions *opts, const char *argv0,
             specs[spec_count].is_lib = 0;
             specs[spec_count].name = pkg.manifest->bins[i].name;
             specs[spec_count].path = pkg.manifest->bins[i].path;
+            spec_count++;
+        }
+        /* Cargo-style integration tests: tests/<name>.rs and tests/<name>/main.rs. */
+        for (size_t i = 0; i < itest_paths.count; i++) {
+            char *tname = integration_test_name(itest_paths.items[i]);
+            if (!tname || dirlist_append(&itest_names, tname) != 0) {
+                free(tname);
+                errorf("out of memory");
+                dirlist_free(&itest_paths);
+                dirlist_free(&itest_names);
+                free(specs);
+                free(cfabric_path);
+                free_loaded(&pkg);
+                return 1;
+            }
+            free(tname);
+            specs[spec_count].is_lib = 0;
+            specs[spec_count].name = itest_names.items[i];
+            specs[spec_count].path = itest_paths.items[i];
             spec_count++;
         }
     }
@@ -7449,6 +7686,8 @@ static int single_test(const BuildOptions *opts, const char *argv0,
         }
     }
     free(specs);
+    dirlist_free(&itest_paths);
+    dirlist_free(&itest_names);
     free(cfabric_path);
     free_loaded(&pkg);
     if (status != 0) return status;
