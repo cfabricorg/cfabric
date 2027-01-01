@@ -957,7 +957,8 @@ typedef enum {
     RS_ITER_UTF8_CHUNKS,
     RS_ITER_READ_DIR,
     RS_ITER_REPEAT_WITH,
-    RS_ITER_EMPTY
+    RS_ITER_EMPTY,
+    RS_ITER_SUCCESSORS
 } RsIterKind;
 
 typedef struct {

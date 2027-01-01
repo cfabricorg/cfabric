@@ -8540,6 +8540,34 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = -1;
             break;
         }
+        if (!e->u.call.callee_expr && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "successors") &&
+            e->u.call.args.count == 2) {
+            check_expr(ctx, e->u.call.args.items[0]);
+            const RsFn *cf = iter_closure(ctx->mod, e->u.call.args.items[1]);
+            if (cf) {
+                int cfidx = (int)(cf - ctx->mod->fns);
+                patch_closure_item_type(ctx->mod, (RsFn *)cf, 0,
+                                        e->u.call.args.items[0]->type,
+                                        e->u.call.args.items[0]->struct_id);
+                if (!ctx->mod->fns[cfidx].checked)
+                    check_fn_once(ctx->mod, &ctx->mod->fns[cfidx]);
+                RsIterDef def;
+                memset(&def, 0, sizeof(def));
+                def.kind = RS_ITER_SUCCESSORS;
+                def.fn_idx = cfidx;
+                def.item_type = e->u.call.args.items[0]->type;
+                def.item_sid = e->u.call.args.items[0]->struct_id;
+                def.option_enum = iter_option_enum(ctx->mod, def.item_type, def.item_sid);
+                e->type = RS_TY_STRUCT;
+                e->struct_id = push_iter_type(ctx->mod, def);
+                break;
+            }
+            e->type = rs_type_unknown(ctx->mod, e->span,
+                                      RS_SHIM_CHECK_ITERATOR_INDEX_ADAPTER,
+                                      "successors closure type unknown");
+            e->struct_id = -1;
+            break;
+        }
         if (!e->u.call.callee_expr && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_from_fn") &&
             e->u.call.args.count == 1) {
             check_expr(ctx, e->u.call.args.items[0]);

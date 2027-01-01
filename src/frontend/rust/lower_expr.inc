@@ -5216,6 +5216,7 @@ static bool iter_def_is_concrete(const RsModule *mod, int id) {
     case RS_ITER_FLATTEN:
         return iter_def_is_concrete(mod, d->base1);
     case RS_ITER_USER:
+    case RS_ITER_SUCCESSORS:
     case RS_ITER_FROM_FN:
     case RS_ITER_REPEAT_WITH:
         return true;
@@ -6419,6 +6420,41 @@ static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
         }
         mark(empty);
         ITER_SET(iter_option(l, def->option_enum, false, unit()));
+    } else if (def->kind == RS_ITER_SUCCESSORS) {
+        Wire flags = load(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0);
+        unsigned not_done = label(), started = label(), first = label();
+        branch(OP_BRZ, op2(OP_AND, flags, num(ITER_FLAG_DONE)), not_done);
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
+        mark(not_done);
+        branch(OP_BRNZ, op2(OP_AND, flags, num(ITER_FLAG_STARTED)), started);
+        jump(first);
+        mark(started);
+        {
+            Type it = type(def->item_type, def->item_sid);
+            Value cur = iter_load_value(l, iter_base, ITER_OFF_STATE, it);
+            Value mapped = iter_call_stateful(l, def, iter_base, cur, true);
+            if (mapped.type.id != def->option_enum)
+                mapped = iter_convert_option(l, mapped, def->option_enum);
+            const RsEnumDef *med = &l->mod->enums[mapped.type.id];
+            int msome = rs_find_enum_variant(med, "Some", 4);
+            unsigned got = label();
+            branch(OP_BRNZ, cmp(CC_EQ, tag(l, mapped), num(msome)), got);
+            store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+                  op2(OP_OR, flags, num(ITER_FLAG_STARTED | ITER_FLAG_DONE)));
+            ITER_SET(iter_option(l, def->option_enum, false, unit()));
+            mark(got);
+            Value out = payload(l, mapped, msome);
+            iter_store_value(l, iter_base, ITER_OFF_STATE, it, out);
+            ITER_SET(iter_option(l, def->option_enum, true, out));
+        }
+        mark(first);
+        store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+              op2(OP_OR, flags, num(ITER_FLAG_STARTED)));
+        {
+            Type it = type(def->item_type, def->item_sid);
+            Value cur = iter_load_value(l, iter_base, ITER_OFF_STATE, it);
+            ITER_SET(iter_option(l, def->option_enum, true, cur));
+        }
     } else if (def->kind == RS_ITER_FROM_FN) {
         if (def->fn_idx >= 0 && (size_t)def->fn_idx < l->mod->fn_count) {
             Value opt = iter_call_stateful(l, def, iter_base, unit(), false);
@@ -6714,7 +6750,9 @@ static Wire iter_len_from_frame(Lower *l, int def_id, Wire fp) {
         return get(l, cnt).w;
     }
     if (d->kind == RS_ITER_SPLIT_PAT || d->kind == RS_ITER_MATCH_INDICES ||
-        d->kind == RS_ITER_CHUNK || d->kind == RS_ITER_FLAT_MAP) {
+        d->kind == RS_ITER_CHUNK || d->kind == RS_ITER_FLAT_MAP ||
+        d->kind == RS_ITER_SUCCESSORS || d->kind == RS_ITER_FROM_FN ||
+        d->kind == RS_ITER_ONCE || d->kind == RS_ITER_EMPTY) {
         Type rt = type(RS_TY_STRUCT, d->struct_id);
         uint32_t rsz = layout(l, rt).size;
         Wire tmp;
@@ -7153,7 +7191,9 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
         }
         if (def->kind == RS_ITER_SPLIT_PAT ||
             def->kind == RS_ITER_MATCH_INDICES ||
-            def->kind == RS_ITER_CHUNK || def->kind == RS_ITER_FLAT_MAP) {
+            def->kind == RS_ITER_CHUNK || def->kind == RS_ITER_FLAT_MAP ||
+            def->kind == RS_ITER_SUCCESSORS || def->kind == RS_ITER_FROM_FN ||
+            def->kind == RS_ITER_ONCE || def->kind == RS_ITER_EMPTY) {
             Type rt = recv.type;
             uint32_t rsz = layout(l, rt).size;
             Wire tmp;
@@ -7965,6 +8005,29 @@ static Value iter_once(Lower *l, const RsExpr *e) {
     Value val = expression(l, e->u.call.args.items[0]);
     Type it = type(def->item_type, def->item_sid);
     iter_store_value(l, dest, ITER_OFF_STATE, it, convert(l, it, val));
+    return value(rt, dest);
+}
+
+static Value iter_successors(Lower *l, const RsExpr *e, Type rt) {
+    if (rt.kind != RS_TY_STRUCT || rt.id < 0 ||
+        (size_t)rt.id >= l->mod->struct_count ||
+        l->mod->structs[rt.id].iter_def <= 0) {
+        cf_micro_diag_error_at(e->span.line, e->span.col,
+                               "invalid successors iterator type");
+        return default_value(l, rt);
+    }
+    int did = l->mod->structs[rt.id].iter_def - 1;
+    const RsIterDef *def = &l->mod->iters[did];
+    Wire dest = frame(l, rt);
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
+          num((uint64_t)did + 1));
+    store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, num(0));
+    store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, num(0));
+    Type it = type(def->item_type, def->item_sid);
+    Value first = expression(l, e->u.call.args.items[0]);
+    iter_store_value(l, dest, ITER_OFF_STATE, it, convert(l, it, first));
+    iter_store_captures(l, def->fn_idx, dest);
     return value(rt, dest);
 }
 
@@ -19094,6 +19157,8 @@ static Value expression(Lower *l, const RsExpr *e) {
             ((RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_repeat")) ||
              (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "repeat"))))
             return iter_repeat(l, e, t);
+        if (!e->callee && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "successors") && e->u.call.args.count == 2)
+            return iter_successors(l, e, t);
         if (!e->callee && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "empty") && e->u.call.args.count == 0)
             return iter_empty(l, e);
         if (!e->callee && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "once") && e->u.call.args.count == 1)

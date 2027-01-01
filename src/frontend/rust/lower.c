@@ -1593,6 +1593,7 @@ static Value zero_value(Lower *l, Type t);
 #define ITER_FLAG_INCLUSIVE 64
 #define ITER_FLAG_LINES 128
 #define ITER_FLAG_INNER 256
+#define ITER_FLAG_STARTED 512
 
 static void lower_fn_diag_scope_enter(CfDiagScope *scope, const RsFn *fn,
                                       const char *fallback_path) {

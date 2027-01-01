@@ -479,7 +479,9 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         return iter_index_item(l, idf->base1, inner, actual);
     }
     if (idf->kind == RS_ITER_SPLIT_PAT || idf->kind == RS_ITER_MATCH_INDICES ||
-        idf->kind == RS_ITER_CHUNK || idf->kind == RS_ITER_FLAT_MAP) {
+        idf->kind == RS_ITER_CHUNK || idf->kind == RS_ITER_FLAT_MAP ||
+        idf->kind == RS_ITER_SUCCESSORS || idf->kind == RS_ITER_FROM_FN ||
+        idf->kind == RS_ITER_ONCE || idf->kind == RS_ITER_EMPTY) {
         Type rt = type(RS_TY_STRUCT, idf->struct_id);
         uint32_t rsz = layout(l, rt).size;
         Wire tmp;
