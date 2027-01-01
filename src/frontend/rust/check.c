@@ -1628,6 +1628,7 @@ static void mark_addr_taken(RsCheckCtx *ctx, RsExpr *e) {
 }
 
 static void check_expr(RsCheckCtx *ctx, RsExpr *e);
+static void check_thread_spawn_like(RsCheckCtx *ctx, RsExpr *e, const RsExpr *carg);
 static void check_const_once(RsModule *mod, RsConstDef *cd);
 static void refine_local_binding_type(RsCheckCtx *ctx, RsExpr *e,
                                       RsTypeKind ty, int sid);
@@ -10456,44 +10457,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = -1;
         } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_thread_spawn")) {
             if (e->u.call.args.count >= 1)
-                patch_closure_captures_from_ctx(ctx, e->u.call.args.items[0]);
-            const RsFn *cf9 = e->u.call.args.count >= 1
-                                  ? iter_closure(ctx->mod, e->u.call.args.items[0])
-                                  : NULL;
-            if (cf9 && cf9->closure_cap_count > 0 &&
-                cf9->param_count >= cf9->closure_cap_count) {
-                size_t ca9 = cf9->param_count - cf9->closure_cap_count;
-                for (size_t ci9 = ca9; ci9 < cf9->param_count; ci9++) {
-                    const RsParam *cp9 = &cf9->params[ci9];
-                    if (cp9->type == RS_TY_STRUCT && cp9->struct_id >= 0 &&
-                        (size_t)cp9->struct_id < ctx->mod->struct_count &&
-                        type_name_starts_with_ident(
-                            ctx->mod->structs[cp9->struct_id].name,
-                            ctx->mod->structs[cp9->struct_id].name_len, "Rc")) {
-                        rs_check_error_at(e->span.line, e->span.col,
-                                          "`Rc` cannot be sent between threads safely");
-                    }
-                }
-            }
-            if (cf9 && cf9->inferred_ret && !cf9->checked) {
-                int cfidx9 = (int)(cf9 - ctx->mod->fns);
-                check_fn_once(ctx->mod, (RsFn *)cf9);
-                cf9 = &ctx->mod->fns[cfidx9];
-            }
-            RsTypeKind rty9 = cf9 ? cf9->ret_type : RS_TY_INFER;
-            int rsid9 = cf9 ? cf9->ret_struct_id : -1;
-            int jtpl9 = rs_find_struct(ctx->mod, "JoinHandle", 10);
-            if (jtpl9 >= 0) {
-                int jinst9 = rs_intern_generic_struct1(ctx->mod, jtpl9, rty9,
-                                                       rsid9, e->span);
-                if (jinst9 >= 0) {
-                    e->type = RS_TY_STRUCT;
-                    e->struct_id = jinst9;
-                } else {
-                    e->type = RS_TY_UNKNOWN;
-                    e->struct_id = -1;
-                }
-            } else {
+                check_thread_spawn_like(ctx, e, e->u.call.args.items[0]);
+            else {
                 e->type = RS_TY_UNKNOWN;
                 e->struct_id = -1;
             }
@@ -16317,6 +16282,49 @@ static bool receiver_write_method_fits_args(const RsModule *mod, const RsFn *fn,
 
 /* Handle built-ins before general method lookup. Keep this phase separate
  * so both functions fit in one self-hosted IR window apiece. */
+static void check_thread_spawn_like(RsCheckCtx *ctx, RsExpr *e,
+                                    const RsExpr *carg) {
+    patch_closure_captures_from_ctx(ctx, carg);
+    const RsFn *cf9 = iter_closure(ctx->mod, carg);
+    if (cf9 && cf9->closure_cap_count > 0 &&
+        cf9->param_count >= cf9->closure_cap_count) {
+        size_t ca9 = cf9->param_count - cf9->closure_cap_count;
+        for (size_t ci9 = ca9; ci9 < cf9->param_count; ci9++) {
+            const RsParam *cp9 = &cf9->params[ci9];
+            if (cp9->type == RS_TY_STRUCT && cp9->struct_id >= 0 &&
+                (size_t)cp9->struct_id < ctx->mod->struct_count &&
+                type_name_starts_with_ident(
+                    ctx->mod->structs[cp9->struct_id].name,
+                    ctx->mod->structs[cp9->struct_id].name_len, "Rc")) {
+                rs_check_error_at(e->span.line, e->span.col,
+                                  "`Rc` cannot be sent between threads safely");
+            }
+        }
+    }
+    if (cf9 && cf9->inferred_ret && !cf9->checked) {
+        int cfidx9 = (int)(cf9 - ctx->mod->fns);
+        check_fn_once(ctx->mod, (RsFn *)cf9);
+        cf9 = &ctx->mod->fns[cfidx9];
+    }
+    RsTypeKind rty9 = cf9 ? cf9->ret_type : RS_TY_INFER;
+    int rsid9 = cf9 ? cf9->ret_struct_id : -1;
+    int jtpl9 = rs_find_struct(ctx->mod, "JoinHandle", 10);
+    if (jtpl9 >= 0) {
+        int jinst9 = rs_intern_generic_struct1(ctx->mod, jtpl9, rty9,
+                                               rsid9, e->span);
+        if (jinst9 >= 0) {
+            e->type = RS_TY_STRUCT;
+            e->struct_id = jinst9;
+        } else {
+            e->type = RS_TY_UNKNOWN;
+            e->struct_id = -1;
+        }
+    } else {
+        e->type = RS_TY_UNKNOWN;
+        e->struct_id = -1;
+    }
+}
+
 static bool check_builtin_method(RsCheckCtx *ctx, RsExpr *e) {
     do {
         {
@@ -16437,6 +16445,38 @@ static bool check_builtin_method(RsCheckCtx *ctx, RsExpr *e) {
             }
         }
         RsExpr *mrecv = e->u.method_call.receiver;
+        if (mrecv && !e->callee) {
+            int bsid9 = mrecv->type == RS_TY_STRUCT ? mrecv->struct_id
+                       : (mrecv->type == RS_TY_PTR && mrecv->struct_id >= 0 &&
+                          (size_t)mrecv->struct_id < ctx->mod->ptr_count &&
+                          ctx->mod->ptrs[mrecv->struct_id].elem_type == RS_TY_STRUCT)
+                             ? ctx->mod->ptrs[mrecv->struct_id].elem_struct_id
+                             : -1;
+            if (bsid9 >= 0 && (size_t)bsid9 < ctx->mod->struct_count &&
+                ctx->mod->structs[bsid9].is_prelude &&
+                RS_STR_EQ(ctx->mod->structs[bsid9].name,
+                           ctx->mod->structs[bsid9].name_len, "Builder")) {
+                const char *bmn = e->u.method_call.name;
+                size_t bml = e->u.method_call.name_len;
+                size_t bac = e->u.method_call.args.count;
+                if (bac == 1 &&
+                    (RS_STR_EQ(bmn, bml, "stack_size") ||
+                     RS_STR_EQ(bmn, bml, "name"))) {
+                    check_expr(ctx, e->u.method_call.args.items[0]);
+                    e->type = RS_TY_STRUCT;
+                    e->struct_id = bsid9;
+                    e->u.method_call.recv_struct_id = bsid9;
+                    e->u.method_call.recv_is_ref = true;
+                    break;
+                }
+                if (bac == 1 && RS_STR_EQ(bmn, bml, "spawn")) {
+                    check_thread_spawn_like(ctx, e,
+                                             e->u.method_call.args.items[0]);
+                    e->u.method_call.recv_is_ref = true;
+                    break;
+                }
+            }
+        }
         if (mrecv && !e->callee) {
             int fsid9 = -1;
             if (mrecv->type == RS_TY_STRUCT) {

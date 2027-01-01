@@ -884,6 +884,49 @@ static void str_ptr_len(Lower *l, const RsExpr *e, Value v,
 static Value fmt_ok_result(Lower *l, Type rt);
 static void fmt_append_range(Lower *l, Wire buf, Binding *pos, Wire src, Wire len);
 
+static Value lower_thread_spawn_like(Lower *l, const RsExpr *carg, Type ht) {
+    /* Deferred thread semantics: stage the closure's arguments
+     * now; join() replays the call. The inner state frame is
+     * [0]=state (0 pending, 1 ok, 2 panicked), [8]=staging buf,
+     * [16]=result value. */
+    int fid = -1;
+    if (carg->kind == RS_EXPR_VAR) {
+        for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
+            if (rs_slice_eq(l->mod->fns[fi9].name, l->mod->fns[fi9].name_len, carg->u.var.name, carg->u.var.len)) {
+                fid = (int)fi9;
+                break;
+            }
+        }
+    }
+    if (fid < 0) return default_value(l, ht);
+    const RsFn *cf = &l->mod->fns[fid];
+    Type ret = type(cf->ret_type, cf->ret_struct_id);
+    unsigned rsize = rs_type_is_unresolved(ret.kind) ? 8 : layout(l, ret).size;
+    if (rsize < 8) rsize = 8;
+    Wire handle = stack_bytes(l, 16 + rsize, 8);
+    store(scalar(RS_TY_I32), handle, 0, num(0));
+    Wire stage = stack_bytes(l, 16384, 8);
+    store(scalar(RS_TY_PTR), handle, 8, stage);
+    {
+        RsExprList empty = {0};
+        s_invoke_stage = true;
+        s_invoke_stage_fn = cf;
+        s_invoke_stage_buf = stage;
+        (void)invoke(l, cf, NULL, &empty);
+        s_invoke_stage = false;
+    }
+    Wire outer = stack_bytes(l, 8, 8);
+    store(scalar(RS_TY_PTR), outer, 0, handle);
+    /* Remember for recv()-driven replay in this function. */
+    if (l->pending_spawn_count < 16) {
+        unsigned psi9 = l->pending_spawn_count++;
+        l->pending_spawn_wires[psi9] = outer;
+        l->pending_spawn_types[psi9] = ht;
+        l->pending_spawn_rets[psi9] = ret;
+    }
+    return value(ht, outer);
+}
+
 static Value fixed_point(Lower *l, const RsExpr *e) {
     if (named(e->u.call.name, e->u.call.name_len, "__cf_write_fmt") &&
         e->u.call.args.count >= 2) {
@@ -1030,50 +1073,7 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
     }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_thread_spawn") &&
         e->u.call.args.count == 1) {
-        /* Deferred thread semantics: stage the closure's arguments
-         * now; join() replays the call. The inner state frame is
-         * [0]=state (0 pending, 1 ok, 2 panicked), [8]=staging buf,
-         * [16]=result value. */
-        const RsExpr *carg = e->u.call.args.items[0];
-        int fid = -1;
-        if (carg->kind == RS_EXPR_VAR) {
-            for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
-                if (rs_slice_eq(l->mod->fns[fi9].name, l->mod->fns[fi9].name_len, carg->u.var.name, carg->u.var.len)) {
-                    fid = (int)fi9;
-                    break;
-                }
-            }
-        }
-        Type ht = expr_type(e);
-        if (fid < 0) return default_value(l, ht);
-        const RsFn *cf = &l->mod->fns[fid];
-        Type ret = type(cf->ret_type, cf->ret_struct_id);
-        unsigned rsize = rs_type_is_unresolved(ret.kind) ? 8 : layout(l, ret).size;
-        if (rsize < 8) rsize = 8;
-        Wire handle = stack_bytes(l, 16 + rsize, 8);
-        store(scalar(RS_TY_I32), handle, 0, num(0));
-        Wire stage = stack_bytes(l, 16384, 8);
-        store(scalar(RS_TY_PTR), handle, 8, stage);
-        {
-            RsExprList empty = {0};
-            s_invoke_stage = true;
-            s_invoke_stage_fn = cf;
-            s_invoke_stage_buf = stage;
-            (void)invoke(l, cf, NULL, &empty);
-            s_invoke_stage = false;
-        }
-        {
-            Wire outer = stack_bytes(l, 8, 8);
-            store(scalar(RS_TY_PTR), outer, 0, handle);
-            /* Remember for recv()-driven replay in this function. */
-            if (l->pending_spawn_count < 16) {
-                unsigned psi9 = l->pending_spawn_count++;
-                l->pending_spawn_wires[psi9] = outer;
-                l->pending_spawn_types[psi9] = ht;
-                l->pending_spawn_rets[psi9] = ret;
-            }
-            return value(ht, outer);
-        }
+        return lower_thread_spawn_like(l, e->u.call.args.items[0], expr_type(e));
     }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_fs_read_to_string") &&
         e->u.call.args.count == 1) {

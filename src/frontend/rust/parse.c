@@ -26244,6 +26244,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "ChildStdout", 0);
         register_prelude_struct(mod, "ChildStderr", 0);
         register_prelude_struct(mod, "Stdio", 0);
+        register_prelude_struct(mod, "Builder", 0);
         register_prelude_struct(mod, "Args", 0);
         register_prelude_struct(mod, "ArgsOs", 0);
         register_prelude_struct(mod, "Stdin", 0);

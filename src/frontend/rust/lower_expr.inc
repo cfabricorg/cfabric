@@ -8786,6 +8786,31 @@ static Value lower_receiver_method(Lower *l, const RsExpr *e, Value a, Value *ar
 
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
+    if (e->u.method_call.receiver && !e->callee) {
+        Type rt9 = expr_type(e->u.method_call.receiver);
+        int sid9 = rt9.kind == RS_TY_STRUCT ? rt9.id
+                  : (rt9.kind == RS_TY_PTR && rt9.id >= 0 &&
+                     (size_t)rt9.id < l->mod->ptr_count &&
+                     l->mod->ptrs[rt9.id].elem_type == RS_TY_STRUCT)
+                        ? l->mod->ptrs[rt9.id].elem_struct_id : -1;
+        if (sid9 >= 0 && (size_t)sid9 < l->mod->struct_count &&
+            l->mod->structs[sid9].is_prelude &&
+            RS_STR_EQ(l->mod->structs[sid9].name, l->mod->structs[sid9].name_len,
+                       "Builder")) {
+            const char *bmn = e->u.method_call.name;
+            size_t bml = e->u.method_call.name_len;
+            if (list->count == 1 &&
+                (named(bmn, bml, "stack_size") || named(bmn, bml, "name"))) {
+                Value rv = expression(l, e->u.method_call.receiver);
+                (void)expression(l, list->items[0]);
+                return rv;
+            }
+            if (list->count == 1 && named(bmn, bml, "spawn")) {
+                (void)expression(l, e->u.method_call.receiver);
+                return lower_thread_spawn_like(l, list->items[0], expr_type(e));
+            }
+        }
+    }
         if (!e->callee &&
         (named(e->u.method_call.name, e->u.method_call.name_len, "context") ||
          named(e->u.method_call.name, e->u.method_call.name_len, "with_context")) &&

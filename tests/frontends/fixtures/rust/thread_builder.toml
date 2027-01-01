@@ -1,0 +1,7 @@
+name = "rust-thread-builder"
+language = "rust"
+mode = "run"
+source = "thread_builder.rs"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = ["ran", "v=42"]
