@@ -68,12 +68,14 @@ static void skip_parser_braces(RsParser *p);
 static void parse_type_alias_item(RsParser *p);
 static RsExpr *parse_pattern_expr(RsParser *p);
 static RsExpr *parse_pattern_expr_ext(RsParser *p);
+static size_t parse_pattern_alternatives(RsParser *p, RsExpr **out, size_t max);
 static RsExpr *parse_range_after_lhs(RsParser *p, RsExpr *lhs);
 static void parse_push_pattern_locals(RsParser *p, const RsExpr *pat,
                                       const RsExpr *subject);
 static void collect_pattern_bindings(const RsExpr *e, const char **names,
                                      size_t *lens, bool *muts, size_t *count);
-static RsExpr *make_if_let_match(RsParser *p, RsExpr *pat_expr, RsExpr *subject,
+static RsExpr *make_if_let_match(RsParser *p, RsExpr **pats, size_t pat_count,
+                                 RsExpr *subject,
                                  RsBlock then_blk, RsBlock else_blk,
                                  bool has_else, RsSpan span);
 static int rs_lex_peek_is_coloncolon(RsParser *p) {
@@ -215,7 +217,8 @@ static bool s_parsing_pattern = false;
 static bool s_stop_before_let_and = false;
 typedef struct {
     bool is_let;
-    RsExpr *pat;
+    RsExpr *pats[64];
+    size_t pat_count;
     RsExpr *expr;
 } RsCondTerm;
 static size_t parse_cond_terms(RsParser *p, RsCondTerm terms[16],
@@ -11716,7 +11719,8 @@ bool saved_nobb = s_no_binary_after_block;
         RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
         blk->type = RS_TY_INFER;
         if (match(p, RS_TOK_LET)) {
-            RsExpr *pat_expr = parse_pattern_expr_ext(p);
+            RsExpr *pats[64];
+            size_t pat_count = parse_pattern_alternatives(p, pats, 64);
             expect(p, RS_TOK_EQ);
             RsExpr *subj_expr;
             {
@@ -11726,7 +11730,8 @@ bool saved_nobb = s_no_binary_after_block;
                 s_no_struct_lit = saved_nsl;
             }
             size_t saved_pat_locals = s_parse_local_count;
-            parse_push_pattern_locals(p, pat_expr, subj_expr);
+            for (size_t pi = 0; pi < pat_count; pi++)
+                parse_push_pattern_locals(p, pats[pi], subj_expr);
             RsBlock then_blk;
             parse_block(p, &then_blk);
             s_parse_local_count = saved_pat_locals;
@@ -11736,7 +11741,7 @@ bool saved_nobb = s_no_binary_after_block;
             memset(&else_blk, 0, sizeof(else_blk));
             rs_block_push(&p->mod->arena, &else_blk,
                           rs_new_stmt(&p->mod->arena, RS_STMT_BREAK, tok.span));
-            RsExpr *me = make_if_let_match(p, pat_expr, subj_expr, then_blk,
+            RsExpr *me = make_if_let_match(p, pats, pat_count, subj_expr, then_blk,
                                            else_blk, true, tok.span);
             RsStmt *se = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
             se->u.expr = me;
@@ -13229,6 +13234,20 @@ static RsExpr *parse_pattern_expr_ext(RsParser *p) {
     }
     return pat;
 }
+static size_t parse_pattern_alternatives(RsParser *p, RsExpr **out, size_t max) {
+    size_t n = 0;
+    for (;;) {
+        if (n >= max) {
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "too many pattern alternatives (max %zu)", max);
+            break;
+        }
+        out[n++] = parse_pattern_expr_ext(p);
+        if (!match(p, RS_TOK_PIPE)) break;
+    }
+    return n;
+}
+
 static RsExpr *make_block_expr(RsArena *arena, RsBlock blk, RsSpan span) {
     RsExpr *e = rs_new_expr(arena, RS_EXPR_IF, span);
     RsExpr *cond = rs_new_expr(arena, RS_EXPR_BOOL, span);
@@ -13255,7 +13274,8 @@ static RsMatchPat *make_pattern_pat(RsArena *arena, RsExpr *pat_expr, RsSpan spa
     }
     return p;
 }
-static RsExpr *make_if_let_match(RsParser *p, RsExpr *pat_expr, RsExpr *subject,
+static RsExpr *make_if_let_match(RsParser *p, RsExpr **pats, size_t pat_count,
+                                 RsExpr *subject,
                                  RsBlock then_blk, RsBlock else_blk,
                                  bool has_else, RsSpan span) {
     RsExpr *me = rs_new_expr(&p->mod->arena, RS_EXPR_MATCH, span);
@@ -13263,10 +13283,14 @@ static RsExpr *make_if_let_match(RsParser *p, RsExpr *pat_expr, RsExpr *subject,
     me->u.match_expr.arm_count = 2;
     me->u.match_expr.arms = (RsMatchArm *)rs_alloc(
         &p->mod->arena, 2 * sizeof(RsMatchArm));
-    RsMatchPat *p0 = make_pattern_pat(&p->mod->arena, pat_expr, span);
+    if (pat_count < 1) pat_count = 1;
+    RsMatchPat *p0 = (RsMatchPat *)rs_alloc(
+        &p->mod->arena, pat_count * sizeof(RsMatchPat));
+    for (size_t pi = 0; pi < pat_count; pi++)
+        p0[pi] = *make_pattern_pat(&p->mod->arena, pats[pi], span);
     RsExpr *then_expr = make_block_expr(&p->mod->arena, then_blk, span);
     me->u.match_expr.arms[0] = (RsMatchArm){
-        .pats = p0, .pat_count = 1, .body = then_expr, .span = span
+        .pats = p0, .pat_count = pat_count, .body = then_expr, .span = span
     };
     RsMatchPat *p1 = (RsMatchPat *)rs_alloc(&p->mod->arena, sizeof(RsMatchPat));
     memset(p1, 0, sizeof(*p1));
@@ -13292,10 +13316,11 @@ static size_t parse_cond_terms(RsParser *p, RsCondTerm terms[16],
         memset(&term, 0, sizeof(term));
         if (match(p, RS_TOK_LET)) {
             term.is_let = true;
-            term.pat = parse_pattern_expr_ext(p);
+            term.pat_count = parse_pattern_alternatives(p, term.pats, 64);
             expect(p, RS_TOK_EQ);
             term.expr = parse_range_after_lhs(p, parse_bin(p, 3));
-            parse_push_pattern_locals(p, term.pat, term.expr);
+            for (size_t pi = 0; pi < term.pat_count; pi++)
+                parse_push_pattern_locals(p, term.pats[pi], term.expr);
         } else {
             bool saved_stop = s_stop_before_let_and;
             s_stop_before_let_and = true;
@@ -13320,7 +13345,8 @@ static RsExpr *build_cond_chain(RsParser *p, const RsCondTerm *terms,
             tb.tail = cur;
             RsBlock eb = else_blk;
             if (!has_else) memset(&eb, 0, sizeof(eb));
-            cur = make_if_let_match(p, t->pat, t->expr, tb, eb, true, span);
+            cur = make_if_let_match(p, (RsExpr **)t->pats, t->pat_count,
+                                     t->expr, tb, eb, true, span);
         } else {
             RsExpr *ife = rs_new_expr(&p->mod->arena, RS_EXPR_IF, span);
             ife->type = RS_TY_INFER;
@@ -15433,7 +15459,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         if (tok.kind == RS_TOK_WHILE) {
             advance(p);
             if (match(p, RS_TOK_LET)) {
-                RsExpr *pat_expr = parse_pattern_expr_ext(p);
+                RsExpr *pats[64];
+                size_t pat_count = parse_pattern_alternatives(p, pats, 64);
                 expect(p, RS_TOK_EQ);
                 RsExpr *subj_expr;
                 {
@@ -15443,7 +15470,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     s_no_struct_lit = saved_nsl;
                 }
                 size_t saved_pat_locals = s_parse_local_count;
-                parse_push_pattern_locals(p, pat_expr, subj_expr);
+                for (size_t pi = 0; pi < pat_count; pi++)
+                    parse_push_pattern_locals(p, pats[pi], subj_expr);
                 RsBlock then_blk;
                 parse_block(p, &then_blk);
                 s_parse_local_count = saved_pat_locals;
@@ -15456,7 +15484,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 memset(&else_blk, 0, sizeof(else_blk));
                 rs_block_push(&p->mod->arena, &else_blk,
                               rs_new_stmt(&p->mod->arena, RS_STMT_BREAK, tok.span));
-                RsExpr *me = make_if_let_match(p, pat_expr, subj_expr, then_blk,
+                RsExpr *me = make_if_let_match(p, pats, pat_count, subj_expr, then_blk,
                                                else_blk, true, tok.span);
                 RsStmt *se = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
                 se->u.expr = me;

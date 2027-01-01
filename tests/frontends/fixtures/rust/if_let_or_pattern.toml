@@ -1,0 +1,7 @@
+name = "rust-if-let-or-pattern"
+language = "rust"
+mode = "run"
+source = "if_let_or_pattern.rs"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = ["yes", "nos", "3"]
