@@ -1781,6 +1781,10 @@ static void dump_expr(const RsExpr *e, FILE *out, int depth) {
     case RS_EXPR_ASSERT:
         fputs("assert!(", out);
         dump_expr(e->u.assert_expr.cond, out, depth);
+        if (e->u.assert_expr.msg) {
+            fputs(", ", out);
+            dump_expr(e->u.assert_expr.msg, out, depth);
+        }
         fputc(')', out);
         break;
     case RS_EXPR_DEFAULT:

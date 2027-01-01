@@ -2075,16 +2075,34 @@ long cf_rust_fmt_f32(char *buf, float v) {
     return cf_rust_fmt_f64(buf, (double)v);
 }
 
-void cf_rust_panic(int line) {
-    fprintf(stderr, "panicked at 'explicit panic'\n");
+static void cf_rust_panic_finish(int line, const char *kind, const char *msg,
+                                  size_t len) {
+    if (msg && len)
+        fprintf(stderr, "%s at line %d: %.*s\n",
+                kind, line, (int)len, msg);
+    else if (line > 0)
+        fprintf(stderr, "%s at line %d\n", kind, line);
+    /* line 0 with no message is panic propagation during unwind cleanup:
+     * the original panic already printed its message. */
     fflush(stderr);
     if (cf_panic_sp > 0) {
         void *jb = cf_panic_jbs[--cf_panic_sp];
         longjmp(*(jmp_buf *)jb, 1);
     }
-    printf("assertion failed at line %d\n", line);
     fflush(stdout);
     exit(1);
+}
+
+void cf_rust_panic(int line) {
+    cf_rust_panic_finish(line, "panicked", NULL, 0);
+}
+
+void cf_rust_panic_msg(int line, const char *msg, size_t len) {
+    cf_rust_panic_finish(line, "panicked", msg, len);
+}
+
+void cf_rust_assert_msg(int line, const char *msg, size_t len) {
+    cf_rust_panic_finish(line, "assertion failed", msg, len);
 }
 
 
@@ -2358,6 +2376,8 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_rust_fmt_f64") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f64;
     if (strcmp(name, "cf_rust_fmt_f32") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f32;
     if (strcmp(name, "cf_rust_panic") == 0) return (void *)(uintptr_t)&cf_rust_panic;
+    if (strcmp(name, "cf_rust_panic_msg") == 0) return (void *)(uintptr_t)&cf_rust_panic_msg;
+    if (strcmp(name, "cf_rust_assert_msg") == 0) return (void *)(uintptr_t)&cf_rust_assert_msg;
     if (strcmp(name, "cf_panic_register") == 0) return (void *)(uintptr_t)&cf_panic_register;
     if (strcmp(name, "cf_panic_unregister") == 0) return (void *)(uintptr_t)&cf_panic_unregister;
 #ifdef __APPLE__

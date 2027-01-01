@@ -25499,6 +25499,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         break;
     case RS_EXPR_ASSERT:
         check_expr(ctx, e->u.assert_expr.cond);
+        check_expr(ctx, e->u.assert_expr.msg);
         e->type = RS_TY_VOID;
         e->struct_id = -1;
         break;
@@ -27327,6 +27328,7 @@ static void find_concrete_return_expr(RsModule *mod, const RsExpr *e,
         break;
     case RS_EXPR_ASSERT:
         find_concrete_return_expr(mod, e->u.assert_expr.cond, rty, rsid, found, false);
+        find_concrete_return_expr(mod, e->u.assert_expr.msg, rty, rsid, found, false);
         break;
     case RS_EXPR_RANGE:
         find_concrete_return_expr(mod, e->u.range_expr.lo, rty, rsid, found, false);

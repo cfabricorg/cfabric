@@ -608,6 +608,7 @@ static uint64_t part_est_expr(const RsExpr *e, int depth) {
         break;
     case RS_EXPR_ASSERT:
         w = part_est_sat_add(w + 2, part_est_expr(e->u.assert_expr.cond, depth + 1));
+        w = part_est_sat_add(w, part_est_expr(e->u.assert_expr.msg, depth + 1));
         break;
     case RS_EXPR_SIZEOF_VAL:
     case RS_EXPR_ALIGN_VAL:
@@ -3986,7 +3987,8 @@ static bool expr_uses_iter_method_on(const RsExpr *e, const char *name,
     case RS_EXPR_AWAIT:
         return expr_uses_iter_method_on(e->u.await_expr.expr, name, name_len, depth + 1);
     case RS_EXPR_ASSERT:
-        return expr_uses_iter_method_on(e->u.assert_expr.cond, name, name_len, depth + 1);
+        return expr_uses_iter_method_on(e->u.assert_expr.cond, name, name_len, depth + 1) ||
+               expr_uses_iter_method_on(e->u.assert_expr.msg, name, name_len, depth + 1);
     case RS_EXPR_SIZEOF_VAL:
         return expr_uses_iter_method_on(e->u.sizeof_val.expr, name, name_len, depth + 1);
     default:
@@ -4097,7 +4099,8 @@ static unsigned count_bindings_expr(const RsExpr *e, bool in_pat) {
     case RS_EXPR_PRINTLN:
         return count_bindings_list(&e->u.println.args, in_pat);
     case RS_EXPR_ASSERT:
-        return count_bindings_expr(e->u.assert_expr.cond, in_pat);
+        return count_bindings_expr(e->u.assert_expr.cond, in_pat) +
+               count_bindings_expr(e->u.assert_expr.msg, in_pat);
     case RS_EXPR_IF: {
         unsigned n = count_bindings_expr(e->u.if_expr.cond, in_pat);
         n += count_bindings_block(&e->u.if_expr.then_blk);
@@ -4331,7 +4334,8 @@ static bool cleanup_expr_may_drop(Lower *l, const RsExpr *e, int depth) {
     case RS_EXPR_AWAIT:
         return cleanup_expr_may_drop(l, e->u.await_expr.expr, depth + 1);
     case RS_EXPR_ASSERT:
-        return cleanup_expr_may_drop(l, e->u.assert_expr.cond, depth + 1);
+        return cleanup_expr_may_drop(l, e->u.assert_expr.cond, depth + 1) ||
+               cleanup_expr_may_drop(l, e->u.assert_expr.msg, depth + 1);
     case RS_EXPR_SIZEOF_VAL:
         return cleanup_expr_may_drop(l, e->u.sizeof_val.expr, depth + 1);
     case RS_EXPR_RANGE:
@@ -5084,6 +5088,7 @@ static void reach_expr(FnReach *r, const RsExpr *e) {
         break;
     case RS_EXPR_ASSERT:
         reach_expr(r, e->u.assert_expr.cond);
+        reach_expr(r, e->u.assert_expr.msg);
         break;
     case RS_EXPR_RANGE:
         reach_expr(r, e->u.range_expr.lo);

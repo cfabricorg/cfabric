@@ -1,0 +1,7 @@
+name = "rust-panic-message"
+language = "rust"
+mode = "run"
+source = "panic_message.rs"
+expect_build_exit = 0
+expect_exit = 1
+contains = "panicked at line 3: boom 5"

@@ -611,6 +611,7 @@ struct RsExpr {
         } await_expr;
         struct {
             RsExpr *cond;
+            RsExpr *msg; /* optional panic/assert message expression */
         } assert_expr;
     } u;
 };

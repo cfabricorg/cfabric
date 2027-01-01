@@ -748,6 +748,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         break;
     case RS_EXPR_ASSERT:
         borrow_expr(ctx, e->u.assert_expr.cond, false);
+        borrow_expr(ctx, e->u.assert_expr.msg, false);
         break;
     case RS_EXPR_SIZEOF:
     case RS_EXPR_ALIGNOF:

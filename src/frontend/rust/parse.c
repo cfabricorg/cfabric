@@ -10338,8 +10338,7 @@ static const char *rs_raw_fmt_text(RsArena *arena, const char *text,
     *out_len = n;
     return out;
 }
-static RsExpr *parse_format_macro_call(RsParser *p, RsTok tok, bool is_format) {
-    expect(p, RS_TOK_LPAREN);
+static RsExpr *parse_format_body_inline(RsParser *p, RsTok tok, bool is_format) {
     RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PRINTLN, tok.span);
     e->type = RS_TY_VOID;
     RsTok fmt = expect(p, RS_TOK_STR);
@@ -10417,8 +10416,25 @@ static RsExpr *parse_format_macro_call(RsParser *p, RsTok tok, bool is_format) {
             rs_expr_list_push(&p->mod->arena, &e->u.println.args, ve);
         }
     }
+    return e;
+}
+static RsExpr *parse_format_macro_call(RsParser *p, RsTok tok, bool is_format) {
+    expect(p, RS_TOK_LPAREN);
+    RsExpr *e = parse_format_body_inline(p, tok, is_format);
     expect(p, RS_TOK_RPAREN);
     return e;
+}
+static RsExpr *parse_message_expr(RsParser *p, RsTok tok) {
+    if (cur(p)->kind == RS_TOK_RPAREN)
+        return NULL;
+    if (cur(p)->kind == RS_TOK_STR)
+        return parse_format_body_inline(p, tok, true);
+    RsExpr *msg = parse_expr(p);
+    while (match(p, RS_TOK_COMMA)) {
+        if (cur(p)->kind == RS_TOK_RPAREN) break;
+        (void)parse_expr(p);
+    }
+    return msg;
 }
 static double rv_read_version(RsParser *p) {
     char buf[64];
@@ -11889,18 +11905,15 @@ bool saved_nobb = s_no_binary_after_block;
                     (RS_STR_EQ(last_seg, last_len, "todo")) ||
                     (RS_STR_EQ(last_seg, last_len, "unimplemented"))) {
                     expect(p, RS_TOK_LPAREN);
-                    int pdepth = 1;
-                    while (pdepth > 0 && cur(p)->kind != RS_TOK_EOF) {
-                        if (cur(p)->kind == RS_TOK_LPAREN) pdepth++;
-                        else if (cur(p)->kind == RS_TOK_RPAREN) pdepth--;
-                        advance(p);
-                    }
+                    RsExpr *msg = parse_message_expr(p, tok);
+                    expect(p, RS_TOK_RPAREN);
                     RsExpr *f = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
                     f->type = RS_TY_BOOL;
                     f->u.bool_val = false;
                     RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, tok.span);
                     e->type = RS_TY_VOID;
                     e->u.assert_expr.cond = f;
+                    e->u.assert_expr.msg = msg;
                     return e;
                 }
                 bool is_vec = RS_STR_EQ(last_seg, last_len, "vec");
@@ -12514,23 +12527,14 @@ bool saved_nobb = s_no_binary_after_block;
             advance(p);
             expect(p, RS_TOK_LPAREN);
             RsExpr *cond = parse_expr(p);
-            if (match(p, RS_TOK_COMMA)) {
-                int depth = 0;
-                while (cur(p)->kind != RS_TOK_EOF) {
-                    if (depth == 0 && cur(p)->kind == RS_TOK_RPAREN) break;
-                    if (cur(p)->kind == RS_TOK_LPAREN ||
-                        cur(p)->kind == RS_TOK_LBRACKET ||
-                        cur(p)->kind == RS_TOK_LBRACE) depth++;
-                    else if ((cur(p)->kind == RS_TOK_RPAREN ||
-                              cur(p)->kind == RS_TOK_RBRACKET ||
-                              cur(p)->kind == RS_TOK_RBRACE) && depth > 0) depth--;
-                    advance(p);
-                }
-            }
+            RsExpr *msg = NULL;
+            if (match(p, RS_TOK_COMMA))
+                msg = parse_message_expr(p, tok);
             expect(p, RS_TOK_RPAREN);
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, tok.span);
             e->type = RS_TY_VOID;
             e->u.assert_expr.cond = cond;
+            e->u.assert_expr.msg = msg;
             return e;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
@@ -12541,19 +12545,9 @@ bool saved_nobb = s_no_binary_after_block;
             RsExpr *lhs = parse_expr(p);
             expect(p, RS_TOK_COMMA);
             RsExpr *rhs = parse_expr(p);
-            if (match(p, RS_TOK_COMMA)) {
-                int depth = 0;
-                while (cur(p)->kind != RS_TOK_EOF) {
-                    if (depth == 0 && cur(p)->kind == RS_TOK_RPAREN) break;
-                    if (cur(p)->kind == RS_TOK_LPAREN ||
-                        cur(p)->kind == RS_TOK_LBRACKET ||
-                        cur(p)->kind == RS_TOK_LBRACE) depth++;
-                    else if ((cur(p)->kind == RS_TOK_RPAREN ||
-                              cur(p)->kind == RS_TOK_RBRACKET ||
-                              cur(p)->kind == RS_TOK_RBRACE) && depth > 0) depth--;
-                    advance(p);
-                }
-            }
+            RsExpr *msg = NULL;
+            if (match(p, RS_TOK_COMMA))
+                msg = parse_message_expr(p, tok);
             expect(p, RS_TOK_RPAREN);
             RsExpr *eq = rs_new_expr(&p->mod->arena, RS_EXPR_BINARY, tok.span);
             eq->u.binary.op = RS_BIN_EQ;
@@ -12562,6 +12556,7 @@ bool saved_nobb = s_no_binary_after_block;
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, tok.span);
             e->type = RS_TY_VOID;
             e->u.assert_expr.cond = eq;
+            e->u.assert_expr.msg = msg;
             return e;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
@@ -12572,19 +12567,9 @@ bool saved_nobb = s_no_binary_after_block;
             RsExpr *lhs = parse_expr(p);
             expect(p, RS_TOK_COMMA);
             RsExpr *rhs = parse_expr(p);
-            if (match(p, RS_TOK_COMMA)) {
-                int depth = 0;
-                while (cur(p)->kind != RS_TOK_EOF) {
-                    if (depth == 0 && cur(p)->kind == RS_TOK_RPAREN) break;
-                    if (cur(p)->kind == RS_TOK_LPAREN ||
-                        cur(p)->kind == RS_TOK_LBRACKET ||
-                        cur(p)->kind == RS_TOK_LBRACE) depth++;
-                    else if ((cur(p)->kind == RS_TOK_RPAREN ||
-                              cur(p)->kind == RS_TOK_RBRACKET ||
-                              cur(p)->kind == RS_TOK_RBRACE) && depth > 0) depth--;
-                    advance(p);
-                }
-            }
+            RsExpr *msg = NULL;
+            if (match(p, RS_TOK_COMMA))
+                msg = parse_message_expr(p, tok);
             expect(p, RS_TOK_RPAREN);
             RsExpr *ne = rs_new_expr(&p->mod->arena, RS_EXPR_BINARY, tok.span);
             ne->u.binary.op = RS_BIN_NEQ;
@@ -12593,6 +12578,7 @@ bool saved_nobb = s_no_binary_after_block;
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, tok.span);
             e->type = RS_TY_VOID;
             e->u.assert_expr.cond = ne;
+            e->u.assert_expr.msg = msg;
             return e;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
@@ -12601,18 +12587,15 @@ bool saved_nobb = s_no_binary_after_block;
              (RS_STR_EQ(tok.text, tok.text_len, "unimplemented")))) {
             advance(p);
             expect(p, RS_TOK_LPAREN);
-            int pdepth = 1;
-            while (pdepth > 0 && cur(p)->kind != RS_TOK_EOF) {
-                if (cur(p)->kind == RS_TOK_LPAREN) pdepth++;
-                else if (cur(p)->kind == RS_TOK_RPAREN) pdepth--;
-                advance(p);
-            }
+            RsExpr *msg = parse_message_expr(p, tok);
+            expect(p, RS_TOK_RPAREN);
             RsExpr *f = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
             f->type = RS_TY_BOOL;
             f->u.bool_val = false;
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, tok.span);
             e->type = RS_TY_VOID;
             e->u.assert_expr.cond = f;
+            e->u.assert_expr.msg = msg;
             return e;
         }
         if (cur(p)->kind == RS_TOK_BANG &&

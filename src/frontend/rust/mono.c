@@ -1170,6 +1170,10 @@ RsExpr *rs_clone_expr(RsArena *arena, const RsExpr *e) {
 
 
 
+        d->u.assert_expr.msg = rs_clone_expr(arena, e->u.assert_expr.msg);
+
+
+
         break;
 
 
@@ -2030,6 +2034,10 @@ static void subst_expr_types(RsModule *mod, RsExpr *e,
 
 
         subst_expr_types(mod, e->u.assert_expr.cond, args, sids, argc, span);
+
+
+
+        subst_expr_types(mod, e->u.assert_expr.msg, args, sids, argc, span);
 
 
 
@@ -7989,6 +7997,10 @@ static void collect_closure_names_expr(const RsExpr *e, const char **names,
 
 
 
+        collect_closure_names_expr(e->u.assert_expr.msg, names, lens, count, max);
+
+
+
         break;
 
 
@@ -8590,6 +8602,10 @@ static void rename_closure_expr(RsExpr *e, const char *oldn, size_t oldl,
 
 
         rename_closure_expr(e->u.assert_expr.cond, oldn, oldl, newn, newl);
+
+
+
+        rename_closure_expr(e->u.assert_expr.msg, oldn, oldl, newn, newl);
 
 
 
@@ -10178,7 +10194,10 @@ static void rewrite_generic_trait_consts_expr(RsModule *mod, RsExpr *e,
 
 
 
-    case RS_EXPR_ASSERT: rewrite_generic_trait_consts_expr(mod, e->u.assert_expr.cond, tpl, tp_types, tp_sids, argc); break;
+    case RS_EXPR_ASSERT:
+        rewrite_generic_trait_consts_expr(mod, e->u.assert_expr.cond, tpl, tp_types, tp_sids, argc);
+        rewrite_generic_trait_consts_expr(mod, e->u.assert_expr.msg, tpl, tp_types, tp_sids, argc);
+        break;
 
 
 
@@ -12021,7 +12040,10 @@ static void infer_closure_expr(const RsModule *mod, const RsExpr *e,
 
 
 
-    case RS_EXPR_ASSERT: infer_closure_expr(mod, e->u.assert_expr.cond, host, pname, plen, cf, call_arity); break;
+    case RS_EXPR_ASSERT:
+        infer_closure_expr(mod, e->u.assert_expr.cond, host, pname, plen, cf, call_arity);
+        infer_closure_expr(mod, e->u.assert_expr.msg, host, pname, plen, cf, call_arity);
+        break;
 
 
 
@@ -12724,7 +12746,10 @@ static void rw_fn_expr(RsExpr *e, const char *pn, size_t pl,
 
 
 
-    case RS_EXPR_ASSERT: rw_fn_expr(e->u.assert_expr.cond, pn, pl, tn, tl); break;
+    case RS_EXPR_ASSERT:
+        rw_fn_expr(e->u.assert_expr.cond, pn, pl, tn, tl);
+        rw_fn_expr(e->u.assert_expr.msg, pn, pl, tn, tl);
+        break;
 
 
 
@@ -13368,7 +13393,9 @@ static bool expr_uses_var(const RsExpr *e, const char *name, size_t len) {
 
 
 
-    case RS_EXPR_ASSERT: return expr_uses_var(e->u.assert_expr.cond, name, len);
+    case RS_EXPR_ASSERT:
+        return expr_uses_var(e->u.assert_expr.cond, name, len) ||
+               expr_uses_var(e->u.assert_expr.msg, name, len);
 
 
 
@@ -18220,7 +18247,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-    case RS_EXPR_ASSERT: mono_expr(ctx, e->u.assert_expr.cond); break;
+    case RS_EXPR_ASSERT:
+        mono_expr(ctx, e->u.assert_expr.cond);
+        mono_expr(ctx, e->u.assert_expr.msg);
+        break;
 
 
 
@@ -19749,6 +19779,7 @@ static void virtual_scan_expr(RsModule *mod, const RsExpr *e) {
         break;
     case RS_EXPR_ASSERT:
         virtual_scan_expr(mod, e->u.assert_expr.cond);
+        virtual_scan_expr(mod, e->u.assert_expr.msg);
         break;
     case RS_EXPR_RANGE:
         virtual_scan_expr(mod, e->u.range_expr.lo);

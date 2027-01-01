@@ -1,0 +1,7 @@
+name = "rust-assert-message"
+language = "rust"
+mode = "run"
+source = "assert_message.rs"
+expect_build_exit = 0
+expect_exit = 1
+contains = "assertion failed at line 3: bad x=5"
