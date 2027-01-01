@@ -37,7 +37,9 @@ INTRINSICS = {"sqrt", "sqrtf", "fabs", "fabsf", "floor", "floorf", "abs",
 # libc header. Keep the list explicit so new libc bindings are still audited.
 RUNTIME_INTRINSICS = {
     "cf_run_parallel", "cf_panic_register", "cf_panic_unregister",
-    "cf_rust_barrier", "cf_rust_env_collect", "cf_rust_env_strdup",
+    "cf_rust_barrier", "cf_rust_cpu_feature",
+    "cf_rust_panic_msg", "cf_rust_assert_msg",
+    "cf_rust_env_collect", "cf_rust_env_strdup",
     "cf_rust_vec_from_bytes", "cf_rust_guest_argc", "cf_rust_guest_arg",
     "cf_rust_command_new", "cf_rust_command_arg", "cf_rust_command_run",
     "cf_rust_command_spawn", "cf_rust_child_wait", "cf_rust_child_kill",

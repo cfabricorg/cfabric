@@ -657,6 +657,53 @@ char *cf_rust_env_strdup(const char *s) {
     return p;
 }
 
+/* Runtime CPU feature detection backing std::is_x86_feature_detected!
+ * and std::is_aarch64_feature_detected!. The feature name is the macro's
+ * string literal; unknown or unsupported features report false. */
+int cf_rust_cpu_feature(const char *name) {
+    if (!name) return 0;
+#if (defined(__x86_64__) || defined(__i386__)) && defined(__GNUC__)
+    __builtin_cpu_init();
+    if (!strcmp(name, "sse")) return __builtin_cpu_supports("sse") ? 1 : 0;
+    if (!strcmp(name, "sse2")) return __builtin_cpu_supports("sse2") ? 1 : 0;
+    if (!strcmp(name, "sse3")) return __builtin_cpu_supports("sse3") ? 1 : 0;
+    if (!strcmp(name, "ssse3")) return __builtin_cpu_supports("ssse3") ? 1 : 0;
+    if (!strcmp(name, "sse4.1")) return __builtin_cpu_supports("sse4.1") ? 1 : 0;
+    if (!strcmp(name, "sse4.2")) return __builtin_cpu_supports("sse4.2") ? 1 : 0;
+    if (!strcmp(name, "sse4a")) return __builtin_cpu_supports("sse4a") ? 1 : 0;
+    if (!strcmp(name, "avx")) return __builtin_cpu_supports("avx") ? 1 : 0;
+    if (!strcmp(name, "avx2")) return __builtin_cpu_supports("avx2") ? 1 : 0;
+    if (!strcmp(name, "avx512f")) return __builtin_cpu_supports("avx512f") ? 1 : 0;
+    if (!strcmp(name, "avx512bw")) return __builtin_cpu_supports("avx512bw") ? 1 : 0;
+    if (!strcmp(name, "avx512cd")) return __builtin_cpu_supports("avx512cd") ? 1 : 0;
+    if (!strcmp(name, "avx512dq")) return __builtin_cpu_supports("avx512dq") ? 1 : 0;
+    if (!strcmp(name, "avx512vl")) return __builtin_cpu_supports("avx512vl") ? 1 : 0;
+    if (!strcmp(name, "fma")) return __builtin_cpu_supports("fma") ? 1 : 0;
+    if (!strcmp(name, "bmi1")) return __builtin_cpu_supports("bmi") ? 1 : 0;
+    if (!strcmp(name, "bmi2")) return __builtin_cpu_supports("bmi2") ? 1 : 0;
+    if (!strcmp(name, "popcnt")) return __builtin_cpu_supports("popcnt") ? 1 : 0;
+    if (!strcmp(name, "lzcnt")) return __builtin_cpu_supports("lzcnt") ? 1 : 0;
+    if (!strcmp(name, "movbe")) return __builtin_cpu_supports("movbe") ? 1 : 0;
+    if (!strcmp(name, "aes")) return __builtin_cpu_supports("aes") ? 1 : 0;
+    if (!strcmp(name, "pclmulqdq")) return __builtin_cpu_supports("pclmul") ? 1 : 0;
+    if (!strcmp(name, "rdrand")) return __builtin_cpu_supports("rdrnd") ? 1 : 0;
+    if (!strcmp(name, "rdseed")) return __builtin_cpu_supports("rdseed") ? 1 : 0;
+    if (!strcmp(name, "sha")) return __builtin_cpu_supports("sha") ? 1 : 0;
+    if (!strcmp(name, "f16c")) return __builtin_cpu_supports("f16c") ? 1 : 0;
+    if (!strcmp(name, "adx")) return __builtin_cpu_supports("adx") ? 1 : 0;
+    if (!strcmp(name, "cmpxchg16b")) return __builtin_cpu_supports("cmpxchg16b") ? 1 : 0;
+    if (!strcmp(name, "xsave")) return __builtin_cpu_supports("xsave") ? 1 : 0;
+    return 0;
+#elif defined(__aarch64__)
+    if (!strcmp(name, "neon") || !strcmp(name, "asimd") ||
+        !strcmp(name, "fp"))
+        return 1;
+    return 0;
+#else
+    return 0;
+#endif
+}
+
 /* Collect environment entries as (key, value) char* pairs into a Vec
  * handle field (element size 16: two pointers). Buffer manipulation
  * mirrors CfRtBuf in buf_core.c (see CfRustBufMirror below). */
@@ -2313,6 +2360,7 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "atexit")   == 0) return (void *)(uintptr_t)&atexit;
     if (strcmp(name, "cf_run_parallel") == 0) return (void *)(uintptr_t)&cf_run_parallel;
     if (strcmp(name, "cf_rust_barrier") == 0) return (void *)(uintptr_t)&cf_rust_barrier;
+    if (strcmp(name, "cf_rust_cpu_feature") == 0) return (void *)(uintptr_t)&cf_rust_cpu_feature;
     if (strcmp(name, "cf_rust_env_collect") == 0) return (void *)(uintptr_t)&cf_rust_env_collect;
     if (strcmp(name, "cf_rust_env_strdup") == 0) return (void *)(uintptr_t)&cf_rust_env_strdup;
     if (strcmp(name, "cf_rust_vec_from_bytes") == 0) return (void *)(uintptr_t)&cf_rust_vec_from_bytes;

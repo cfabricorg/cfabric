@@ -650,6 +650,8 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
         bool recv_autoderef = false;
         if (recv && !i && !p->is_ref && e && e->type == RS_TY_PTR &&
             e->struct_id >= 0 && (size_t)e->struct_id < l->mod->ptr_count &&
+            !l->mod->ptrs[e->struct_id].is_raw &&
+            t.kind != RS_TY_PTR &&
             !rs_type_is_unresolved(t.kind)) {
             recv_autoderef = ref_pointee_matches(l, t, type(e->type, e->struct_id));
         }
@@ -1139,6 +1141,17 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
 
     }
 
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_cpu_feature") &&
+        e->u.call.args.count == 1) {
+        Value fv = expression(l, e->u.call.args.items[0]);
+        Type fparms[1] = { scalar(RS_TY_PTR) };
+        Wire fargs[1] = { fv.w };
+        return value(scalar(RS_TY_BOOL),
+                     call(l, true,
+                          runtime_cfrt_fn(l, "cf_rust_cpu_feature",
+                                           scalar(RS_TY_BOOL), fparms, 1),
+                          scalar(RS_TY_BOOL), fargs, 1));
+    }
     if ((named(e->u.call.name, e->u.call.name_len, "__cpuid") ||
          named(e->u.call.name, e->u.call.name_len, "__cpuid_count") ||
          named(e->u.call.name, e->u.call.name_len, "_xgetbv")) &&

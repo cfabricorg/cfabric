@@ -220,16 +220,81 @@ Completed foundation work so far:
   demangled; function-pointer statics are recorded as symbolic
   `INIT_CORE`/`INIT_EXTERN` initializers and also stored at main entry for
   direct JIT.
-- **Current gates**: `tests/frontends/micro/test_microrust.py` 422/430,
-  `tests/frontends/rust/test_book.py` 76/76, Rust fixtures 88/88; cfg-if 3/3,
-  simdutf8 11/11; aho-corasick 50/163; globset and regex-syntax `check --lib`
-  pass. `tools/run_crate_suite.py` records the per-crate ledger.
+- **Current gates (end of this session)**: `tests/frontends/micro/
+  test_microrust.py` all Tier 1-22 pass, `tests/frontends/rust/test_book.py`
+  76/76, Rust fixtures 94/94, `tests/integration/
+  test_ffi_surface.py` passes (394 JIT declarations resolve), aho-corasick
+  140/163 pass (13 fail, 4 timeout, 6 signal). `tools/run_crate_suite.py`
+  records the per-crate ledger.
 
 Next items from Phase 1/2: quickcheck `VecShrinker` generic specialization,
 unicode-segmentation `size_hint`, rand_core associated-type inference,
 `std::thread`/sval/serde_test test-build blockers, aho packed/panic + NFA
 timeouts, scopeguard Drop/catch_unwind, and large-function lowering for
 regex-syntax tests.
+
+## Continuation notes (2027-01-01 session)
+
+### Reproduce / validate
+
+- Recreate the aho-corasick testbed if `/tmp/opencode` was cleared:
+  - `rm -rf /tmp/opencode/aho-test && mkdir -p /tmp/opencode/aho-test`
+  - `cp -a /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aho-corasick-1.1.5/. /tmp/opencode/aho-test/`
+  - `cd /tmp/opencode/aho-test && CFPKG_HOME=/root/.cache/cfpkg /root/git/cfabric/cfpkg import cargo --force`
+- Run the crate suite:
+  - `cd /root/git/cfabric && CFPKG_HOME=/root/.cache/cfpkg python3 tools/run_crate_suite.py /tmp/opencode/aho-test --jobs 32 --ledger-dir /tmp/opencode/crate-suite-ledger/aho-corasick`
+  - `rm -rf /tmp/opencode/aho-test/target` before the run whenever the compiler changed (do not trust an unchanged test-build time).
+- Regression gates:
+  - `python3 tests/frontends/micro/test_microrust.py`
+  - `python3 tools/frontend_loop.py fixture run "tests/frontends/fixtures/**/*.toml"`
+  - `python3 tests/frontends/rust/test_book.py`
+  - `python3 tests/integration/test_ffi_surface.py`
+- The ledger under `/tmp/opencode/crate-suite-ledger/aho-corasick/aho-test/` has per-test `.out`/`.err` and `results.txt`.
+
+### General compiler fixes landed this session
+
+All are in shared frontend/runtime semantics, not crate-specific hacks:
+
+1. **Mono / closure / const generics**
+   - `mono.c`: closure capture type refinement only overwrites unresolved capture types and takes concrete types from caller symbols; `infer_arg_type` resolves associated constants (e.g. `DFA::DEAD -> StateID`) and const generic values; explicit const args flow from parse (`RsExpr::explicit_consts`) through mono/check.
+   - `mono.c`: closure return inference follows local `let` initializers in the closure body and can read capture types from the enclosing mono scope.
+   - `check.c`: expected-type refinement (`refine_generic_call_expected`) can retarget concrete generic-impl associated functions and infer const generic args from the expected struct instance; `contextualize_arg` updates the `let` declaration and refines its initializer through the same path.
+   - `check.c`: generic methods (`RsTraitMethodSig::has_type_params`) are not dispatched through the dyn vtable.
+   - `parse.c` + `mono.c` + `internal.h`: range literals passed to generic parameters use the concrete `Range<T>` struct; const generic function parameters carry `RsExpr::const_param_index` and are substituted in specialized bodies (`rs_mono_subst_const_block`).
+2. **Iterators / slices / containers**
+   - `lower_iter.inc` + `lower_expr.inc`: user iterators (`RS_ITER_USER`/`RS_ITER_ABSTRACT`) use their own struct layout rather than the synthetic `ITER_OFF_LEN` slot; user iterators work with `.len()`, for-loop indexing and `collect()`.
+   - `with_state_ids` / `with_pattern_ids` on slices now construct a real `ENUMERATE` frame over a slice iterator (including `StateID`/`PatternID` newtype tuple IDs), not a zero frame. `ENUMERATE` indexing produces the tuple's declared ID type.
+   - `Vec::extend` accepts arbitrary synthetic iterators via `iter_next_option` + `vec_push_field`; `I: Iterator` bounds accept the slice iterator proxy.
+3. **Raw pointers / SIMD**
+   - Raw pointer trait impls (`impl<T> Trait for *const T` / `*mut T`) are registered as templates under a distinct `__cf_rawptr<depth>_<T>` receiver name and resolved before pointer builtin fallback; `as_ptr`/`as_mut_ptr` preserve the raw-pointer flag.
+   - Pointer `.sub`/`.wrapping_sub` actually subtracts; `offset_from` is checked and lowered (with element-size division); `&vec[id]` routes the index through `lower_index_wire`; receiver autoderef does not dereference raw pointers.
+   - `_mm_movemask_epi8` / `_mm256_movemask_epi8` iterate the vector width rather than the `i32` return width; `Self::assoc` resolves for builtin SIMD types; const-generic SIMD shift amounts are substituted.
+   - `std::is_x86_feature_detected!` / `is_aarch64_feature_detected!` expand to a `cf_rust_cpu_feature` runtime probe (`src/runtime.c`, embedded runtime in `src/main.c`, whitelisted in `tests/integration/test_ffi_surface.py`).
+4. **Patterns / dyn trait objects**
+   - `Some(&binding)` (and other enum ref-binding patterns) no longer evaluate the payload dereference when the variant is absent (`pattern_arg_is_binding` follows `&`).
+   - `Arc`/`Rc`/`Box` receivers of `dyn Trait` are recognized in check and lowering; `Arc/Rc/Box::new` heap-copies the concrete value for a `dyn` target so the data pointer does not dangle; unary `*` on a place whose type is already the target struct is a no-op (fixes `**self` in wrapper impls).
+5. **Runtime / FFI audit**
+   - Added `cf_rust_cpu_feature`; runtime feature comparisons use `!strcmp` so the FFI audit regex does not mistake feature names for pre-bound libc symbols; whitelisted `cf_rust_cpu_feature`, `cf_rust_panic_msg`, `cf_rust_assert_msg`.
+
+### Current aho-corasick ledger (163 tests: 140 pass / 13 fail / 4 timeout / 6 signal)
+
+Still failing/blocked:
+
+1. **Packed Teddy searches (10 fails)**: `packed::tests::search_{default,teddy,teddy_avx2,teddy_ssse3,teddy_fat}_{leftmost_first,leftmost_longest}` fail at `run_search_tests` (`basic010`, offset-both haystack `ZZZZZZZZaZZZZZZZZ`, expected match 0 at 8..9).
+   - Confirmed with probe: `Config::new().builder().extend(["a"]).build()` returns no matches for any haystack length >= 16 (e.g. `"aaaaaaaaaaaaaaaaa"`, `"ZZZZZZZZaZZZZZZZZ"`), while length 9 (`"Zaaaaaaaa"`) works through Rabin-Karp.
+   - Root cause found via gdb on `Teddy<8>::verify_bucket`: `self.buckets` is all zero. In `generic.rs`, `let buckets = <[Vec<PatternID>; BUCKETS]>::try_from(vec![vec![]; BUCKETS]).unwrap();` is normalized to `array::try_from(...)`; `try_parse_core_prelude` falls through to `if (a) return a;`, dropping the `try_from`, and the struct field ends up as a zeroed array. Implement real `array::try_from(Vec<T>)` / `<[T; N]>::try_from(Vec<T>)` lowering into `Result<[T; N], _>` (or transform the core-prelude path into the existing lower `try_from` array branch in `lower_expr.inc`), then verify Teddy buckets are populated.
+   - Also note: `vec![vec![]; N]` currently shares one inner `Vec` handle across elements (shallow cloning). That is a separate general bug in `Vec`/`Clone` and should be fixed (it also affects `RabinKarp`'s 64 buckets).
+2. **`packed::tests::search_rabinkarp_leftmost_longest` (1 fail)**: `leftlong000`, patterns `["ab", "abcd"]`, haystack `"abcd"`, expected `(1, 0, 4)`; likely returned `(0, 0, 2)`. Suspect `Patterns::set_match_kind` ordering / `Vec::sort_by` or the shallow `Vec` clone sharing `order`/`by_id` handles between the builder and searcher (`src/packed/pattern.rs`, `src/packed/rabinkarp.rs`).
+3. **Signals (6)**:
+   - `packed::tests::search_tests_have_unique_names` and `tests::search_tests_have_unique_names`: SIGSEGV in `cf_map_find_slot` -> `cf_map_insert` from the test closure using `HashMap`; investigate HashMap construction/clone/insert and generic closure handling.
+   - `packed::vector::tests_x86_64_ssse3::vector_for_each_64bit_lane`, `...avx2::vector_for_each_64bit_lane`, `...avx2::fat_vector_for_each_low_64bit_lane`: SIGSEGV in `for_each_low_64bit_lane`/`for_each_64bit_lane`, likely `core::mem::transmute(self)` to `[u64; 2]` / `[u64; 4]` or the closure call inside these methods.
+   - `tests::regression_stream_rare_byte_prefilter`: SIGSEGV.
+4. **Timeouts (4, 10s each)**: `tests::anchored_not_allowed_even_if_technically_available`, `tests::unanchored_not_allowed_even_if_technically_available`, `tests::prefilter_stays_in_bounds`, `tests::regression_ascii_case_insensitive_no_exponential`. Need backtrace via gdb attach; earlier hangs were fixed by the iterator/const-generic/dyn fixes.
+5. **Main assertion fails (2)**:
+   - `tests::regression_case_insensitive_prefilter`: `failed to find "aa" in "AA"` (`src/tests.rs` around line 176).
+   - `tests::regression_rare_byte_prefilter`: assertion at line 1163; retrieve the full message via gdb `break exit` + `bt`, or temporarily replace `assert!` in a throwaway copy.
+
+Next recommended order: implement `array::try_from` (unblocks all 10 Teddy tests + likely vector signals), fix `Vec` clone/shared handles (Teddy/RabinKarp buckets and `vec![x; n]`), then diagnose the remaining HashMap/vector/stream signals and the 4 timeouts.
 
 ## 4. Guardrails
 

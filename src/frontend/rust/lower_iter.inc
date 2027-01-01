@@ -4,6 +4,8 @@
  * the original relative order. */
 static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base);
 static Value payload(Lower *l, Value v, int variant);
+static Value iter_call_stateful(Lower *l, const RsIterDef *def, Wire iter_base,
+                                Value item, bool has_item);
 
 static void iter_store_value(Lower *l, Wire base, unsigned off, Type t, Value v) {
     Wire addr = offset(base, off);
@@ -16,6 +18,33 @@ static void iter_store_value(Lower *l, Wire base, unsigned off, Type t, Value v)
     } else {
         store(part(t, 0), addr, 0, v.w);
     }
+}
+
+/* Only compiler-generated iterator frames have a length hint at ITER_OFF_LEN.
+ * User iterator structs (Iterator impls) and abstract wrappers have their own
+ * layout, so reading offset ITER_OFF_LEN from them would see an arbitrary
+ * field. */
+static bool iter_state_has_len(const RsIterDef *def) {
+    return def && def->kind != RS_ITER_USER && def->kind != RS_ITER_ABSTRACT;
+}
+
+static Wire iter_len_hint(Lower *l, const RsIterDef *def, Wire base) {
+    (void)l;
+    if (!iter_state_has_len(def)) return num(0);
+    return load(scalar(RS_TY_USIZE), offset(base, ITER_OFF_LEN), 0);
+}
+
+static Value iter_index_id_value(Lower *l, Type idty, Wire pos) {
+    if (idty.kind == RS_TY_STRUCT || idty.kind == RS_TY_ENUM) {
+        Wire cell = frame(l, idty);
+        unsigned sz = layout(l, idty).size;
+        RsTypeKind st = sz <= 1 ? RS_TY_U8
+                       : sz <= 2 ? RS_TY_U16
+                       : sz <= 4 ? RS_TY_U32 : RS_TY_U64;
+        put(l, cell, 0, value(scalar(st), pos));
+        return value(idty, cell);
+    }
+    return convert(l, idty, value(scalar(RS_TY_USIZE), pos));
 }
 
 static Value iter_load_value(Lower *l, Wire base, unsigned off, Type t) {
@@ -223,6 +252,11 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
     if (def_id < 0 || (size_t)def_id >= l->mod->iter_count)
         return unit();
     const RsIterDef *idf = &l->mod->iters[def_id];
+    if (idf->kind == RS_ITER_MAP) {
+        Wire base = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
+        Value item = iter_index_item(l, idf->base1, base, idx);
+        return iter_call_stateful(l, idf, iter_addr, item, true);
+    }
     if (idf->kind == RS_ITER_READ_DIR) {
         Wire handle = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
         Type ap[2] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE) };
@@ -286,7 +320,9 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         if (enb && enb->kind != RS_ITER_SLICE) {
             Value ev2 = iter_index_item(l, idf->base1, inner, actual);
             put(l, edst, (int)etl.offsets[0],
-                value(scalar(RS_TY_USIZE), actual));
+                iter_index_id_value(l,
+                    tuple_elem_type(&l->mod->tuples[idf->item_sid], 0),
+                    actual));
             const RsTupleDef *etd = &l->mod->tuples[idf->item_sid];
             Type e1t = etd->count >= 2 ? tuple_elem_type(etd, 1)
                                        : scalar(RS_TY_INFER);
@@ -310,7 +346,10 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         }
         Layout tl = layout(l, tt);
         Wire dest = frame(l, tt);
-        put(l, dest, tl.offsets[0], value(scalar(RS_TY_USIZE), actual));
+        put(l, dest, tl.offsets[0],
+            iter_index_id_value(l,
+                tuple_elem_type(&l->mod->tuples[idf->item_sid], 0),
+                actual));
         put(l, dest, tl.offsets[1], ev);
         return value(tt, dest);
     }
@@ -481,7 +520,8 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
     if (idf->kind == RS_ITER_SPLIT_PAT || idf->kind == RS_ITER_MATCH_INDICES ||
         idf->kind == RS_ITER_CHUNK || idf->kind == RS_ITER_FLAT_MAP ||
         idf->kind == RS_ITER_SUCCESSORS || idf->kind == RS_ITER_FROM_FN ||
-        idf->kind == RS_ITER_ONCE || idf->kind == RS_ITER_EMPTY) {
+        idf->kind == RS_ITER_ONCE || idf->kind == RS_ITER_EMPTY ||
+        idf->kind == RS_ITER_USER || idf->kind == RS_ITER_ABSTRACT) {
         Type rt = type(RS_TY_STRUCT, idf->struct_id);
         uint32_t rsz = layout(l, rt).size;
         Wire tmp;

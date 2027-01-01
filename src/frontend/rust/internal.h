@@ -473,6 +473,7 @@ struct RsExpr {
     size_t explicit_array_lens[8];
     size_t explicit_array_inner_lens[8];
     size_t explicit_type_count;
+    int const_param_index; /* 1-based fn const-generic param for RS_EXPR_INT */
     /* Qualified paths `<Self as Trait>::Assoc::member`: self type and
      * trait/assoc names recorded at parse time for impl resolution. */
     RsTypeKind qual_self_type;
@@ -1136,6 +1137,7 @@ typedef struct {
     bool is_unsafe;
     bool returns_param;
     bool has_receiver;
+    bool has_type_params; /* generic method: not callable through dyn */
     RsSpan span;
 } RsTraitMethodSig;
 
@@ -1329,6 +1331,16 @@ static inline char *rs_synth_ref_name(RsArena *arena, unsigned depth,
                                       size_t *out_len) {
     char *buf = (char *)rs_alloc(arena, base_len + 24);
     int n = snprintf(buf, base_len + 24, "__cf_ref%u_%.*s", depth,
+                     (int)base_len, base);
+    if (out_len) *out_len = n > 0 ? (size_t)n : 0;
+    return n > 0 ? buf : NULL;
+}
+/* Synthetic raw-pointer impl base name: __cf_rawptr<depth>_<base>. */
+static inline char *rs_synth_rawptr_name(RsArena *arena, unsigned depth,
+                                         const char *base, size_t base_len,
+                                         size_t *out_len) {
+    char *buf = (char *)rs_alloc(arena, base_len + 30);
+    int n = snprintf(buf, base_len + 30, "__cf_rawptr%u_%.*s", depth,
                      (int)base_len, base);
     if (out_len) *out_len = n > 0 ? (size_t)n : 0;
     return n > 0 ? buf : NULL;
@@ -1570,6 +1582,8 @@ void rs_report_crate_done(int crate);
 
 /* Generic function monomorphization (mono.c) */
 void rs_mono_module(RsModule *mod);
+void rs_mono_subst_const_block(RsModule *mod, RsBlock *b,
+                                const size_t *const_args);
 void rs_mono_functions_from(RsModule *mod, size_t start);
 void rs_set_part(int index, int count);
 bool rs_eval_const_usize(RsModule *mod, const RsExpr *e, uint64_t *out);
