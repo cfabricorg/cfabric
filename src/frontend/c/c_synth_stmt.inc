@@ -1149,9 +1149,10 @@ static void synth_stmt_value(ExprVal *value) {
         }
 
         emit_label(lbl_top);
-        s_break_lbl[s_loop_sp]      = lbl_end;
-        s_cont_lbl[s_loop_sp]       = lbl_cont;
-        s_loop_is_switch[s_loop_sp] = 0;
+        s_break_lbl[s_loop_sp]       = lbl_end;
+        s_cont_lbl[s_loop_sp]        = lbl_cont;
+        s_loop_is_switch[s_loop_sp]  = 0;
+        s_loop_local_base[s_loop_sp] = (uint16_t)s_local_count;
         s_loop_sp++;
         synth_stmt();
         s_loop_sp--;
@@ -1181,9 +1182,10 @@ static void synth_stmt_value(ExprVal *value) {
         uint32_t lbl_end  = alloc_label();
         emit_block_label(lbl_top);
 
-        s_break_lbl[s_loop_sp]      = lbl_end;
-        s_cont_lbl[s_loop_sp]       = lbl_cond;
-        s_loop_is_switch[s_loop_sp] = 0;
+        s_break_lbl[s_loop_sp]       = lbl_end;
+        s_cont_lbl[s_loop_sp]        = lbl_cond;
+        s_loop_is_switch[s_loop_sp]  = 0;
+        s_loop_local_base[s_loop_sp] = (uint16_t)s_local_count;
         s_loop_sp++;
         synth_stmt();
         s_loop_sp--;
@@ -1441,9 +1443,10 @@ static void synth_stmt_value(ExprVal *value) {
                         }
                         write_flop(iv_loc->slot, emit_const_int(init_c0 + t * step_c));
                         uint32_t lbl_iter = alloc_label();
-                        s_break_lbl[s_loop_sp]      = lbl_end;
-                        s_cont_lbl[s_loop_sp]       = lbl_iter;
-                        s_loop_is_switch[s_loop_sp] = 0;
+                        s_break_lbl[s_loop_sp]       = lbl_end;
+                        s_cont_lbl[s_loop_sp]        = lbl_iter;
+                        s_loop_is_switch[s_loop_sp]  = 0;
+                        s_loop_local_base[s_loop_sp] = (uint16_t)s_local_count;
                         s_loop_sp++;
                         cf_token_pos = body_pos;
                         synth_stmt();
@@ -1549,9 +1552,10 @@ static void synth_stmt_value(ExprVal *value) {
                             s_cur_core->num_fp_flops  = saved_nff;
                         }
                         uint32_t lbl_cont = alloc_label();
-                        s_break_lbl[s_loop_sp]      = lbl_end;
-                        s_cont_lbl[s_loop_sp]       = lbl_cont;
-                        s_loop_is_switch[s_loop_sp] = 0;
+                        s_break_lbl[s_loop_sp]       = lbl_end;
+                        s_cont_lbl[s_loop_sp]        = lbl_cont;
+                        s_loop_is_switch[s_loop_sp]  = 0;
+                        s_loop_local_base[s_loop_sp] = (uint16_t)s_local_count;
                         s_loop_sp++;
                         cf_token_pos = body_pos;
                         synth_stmt();
@@ -2142,9 +2146,10 @@ generic_for: ;
         cf_token_pos = step_end;
         expect_tok(TOK_RPAREN, "')' in for");
 
-        s_break_lbl[s_loop_sp]      = lbl_end;
-        s_cont_lbl[s_loop_sp]       = lbl_step;
-        s_loop_is_switch[s_loop_sp] = 0;
+        s_break_lbl[s_loop_sp]       = lbl_end;
+        s_cont_lbl[s_loop_sp]        = lbl_step;
+        s_loop_is_switch[s_loop_sp]  = 0;
+        s_loop_local_base[s_loop_sp] = (uint16_t)s_local_count;
         s_loop_sp++;
         uint32_t inner_first = g_cf.node_count;
         synth_stmt();
@@ -2395,7 +2400,8 @@ generic_for: ;
         SwitchBody labels = {first, s_switch_label_count, s_loop_sp, s_if_arm_depth};
         SwitchBody *outer = s_switch_body;
         s_switch_body = &labels;
-        s_break_lbl[s_loop_sp] = end_label;
+        s_break_lbl[s_loop_sp]       = end_label;
+        s_loop_local_base[s_loop_sp] = (uint16_t)s_local_count;
         s_loop_is_switch[s_loop_sp++] = 1;
         cf_token_pos = body;
         if (compound) synth_block(NULL);
@@ -2407,11 +2413,11 @@ generic_for: ;
         return;
     }
 
-    /* AUDIT[RED] C-12 (source): break/continue/goto skip __attribute__((cleanup(...))) destructors */
     if (k == TOK_KW_BREAK) {
         cf_token_pos++;
         expect_tok(TOK_SEMI, "';'");
         if (s_loop_sp <= 0) cf_die((int)cur_line(), "break outside loop/switch");
+        emit_cleanup_calls(s_loop_local_base[s_loop_sp - 1]);
         flush_and_invalidate_flops();
         objc_drain_pools(s_loop_sp);
         emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)s_break_lbl[s_loop_sp - 1]);
@@ -2423,6 +2429,7 @@ generic_for: ;
         int sp = s_loop_sp - 1;
         while (sp >= 0 && s_loop_is_switch[sp]) sp--;
         if (sp < 0) cf_die((int)cur_line(), "continue outside loop");
+        emit_cleanup_calls(s_loop_local_base[sp]);
         flush_and_invalidate_flops();
         objc_drain_pools(sp + 1);
         emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)s_cont_lbl[sp]);

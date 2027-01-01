@@ -43,17 +43,17 @@ rg 'AUDIT\[(BLACK|RED)\]' src/frontend/
 | 2 | **qasm** | **BLACK** | 4 | 7 | 3 | 1 | 0 | `qasm_fuse_body` >64-gate O(N²) dup, `if` mid-block re-eval, `c[-1]` OOB, stale `consts` | [qasm.md](qasm.md) |
 | 2 | **tforth** | **ORANGE** | 1 | 2 | 9 | 3 | 0 | `flow_branch` missing `cf_tf_loans_branch` borrow bypass, `BASE` NULL UB | [tforth.md](tforth.md) |
 | 2 | **holyc** | **ORANGE** | 3 | 8 | 7 | 0 | 0 | Mutual macro hang, `$$ = -N` SIGBUS, class-ret NULL SIGSEGV, `--safe` pre-policy `fopen` | [holyc.md](holyc.md) |
-| 2 | **assembly** | **BLACK** | 12 | 6 | 1 | 0 | 0 | Swapped `scasb`/`scasl`, `movq %xmm,%gp`, dropped `%gs:`/`REX.B`/`REX.R`, `invpcid`, ELF32 reloc 27, `/* */` & `.comm` crashes | [assembly.md](assembly.md) |
+| 2 | **assembly** | **ORANGE** | 0 | 1 | 0 | 18 | 0 | x86/x64 `ASM-01`–`ASM-17`, `ASM-19` fixed (`test_assembly_audit.py` 15/15); remaining: `ASM-18` ARM64/RV64 standalone stub | [assembly.md](assembly.md) |
 | 2 | **python** | **BLACK** | 5 | 12 | 1 | 0 | 0 | `""`/`[]`/`{}` truthy, untagged value erasure, unchecked stack overflows, cross-class `@property` SIGSEGV, swallowed unmatched `try` | [python.md](python.md) |
 | 3 | **chapel** | **BLACK** | 9 | 4 | 2 | 1 | 0 | `max reduce [1,5,3]` → `0`, `otherwise {}` SIGSEGV, `..<` by `s` off-by-one, mutable-bound BCE bypass, 2D slice `writeln`, `ch_strat` ring | [chapel.md](chapel.md) |
 | 3 | **cfperl** | **RED** | 9 | 7 | 2 | 0 | 0 | Dual-pipeline drift, `my $x` clobbers global `$x`, flow-insensitive type SIGSEGV, `[...]` → length, `2^62` wrap | [cfperl.md](cfperl.md) |
 | 3 | **ts** | **RED** | 5 | 8 | 3 | 1 | 1 | `Number.isInteger(i)` → `false` in versioned loop, Mandelbrot `OP_FTOI`, `f64x2` sum reassociation, `s[-1]` UB | [ts.md](ts.md) |
 | 3 | **vala** | **ORANGE-RED** | 3 | 8 | 7 | 0 | 0 | `a[i] += v` drops op, `@"$c"` prints `"65"`, nullability unchecked, `1.to_string()` mis-lexed | [vala.md](vala.md) |
-| 4 | **c** | **RED** | 4 | 8 | 5 | 0 | 1 | `1 ?: *p` & `p ? (int)*p : 0` speculative SIGSEGV, `((uchar)&x)>255==1`, `a = 42` struct SIGSEGV | [c.md](c.md) |
+| 4 | **c** | **GREEN** | 0 | 0 | 4 | 13 | 1 | All 4 `BLACK`, 8 `RED`, and `--safe` (`C-17`) fixed (`test_audit_fixes.py` 12/12 + full C/core suites) | [c.md](c.md) |
 | 4 | **v** | **ORANGE** | 5 | 9 | 6 | 0 | 0 | Host `sizeof(pthread_rwlock_t)` in IR, bit-63 closure tag, `asm amd64` drops clobbers, OOB C struct load, `cbridge` `--safe` bypass | [v.md](v.md) |
 | 4 | **cpp** | **BLACK** | 8 | 8 | 3 | 0 | 1 | `>=192B` strings → `""`, `switch` `break` double-dtor, `try` dangling `exc_head`, MI OOB, `delete[] nullptr` SIGSEGV, shallow `operator=` | [cpp.md](cpp.md) |
 | 4 | **swift** | **RED** | 8 | 7 | 3 | 0 | 0 | Static global `[Int]`/`String` clobbered by recursion, unchecked `[Int]` OOB & mutable `let`, `nil!` → `0`, `__cf_swift_retbuf` race | [swift.md](swift.md) |
-| **Total** | **20 frontends** | — | **84** | **128** | **103** | **21** | **6** | **342 logged findings** | — |
+| **Total** | **20 frontends** | — | **68** | **115** | **101** | **52** | **6** | **342 logged findings (31 Tier-0 fixed)** | — |
 
 ---
 

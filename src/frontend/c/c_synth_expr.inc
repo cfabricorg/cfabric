@@ -331,8 +331,6 @@ static CType fn_ptr_type_for_extern(int eid) {
 static void check_call_arity(int line, CfStr name, unsigned nargs,
                              uint8_t num_params, bool variadic, bool no_prototype) {
     if (no_prototype) return;
-    /* AUDIT[RED] C-10 (verified): skips arity check when num_params==0 even for f(void) prototypes */
-    if (num_params == 0) return;
     if (variadic) {
         if (nargs < (unsigned)num_params)
             cf_die(line, "'%.*s' expects at least %u argument(s), got %u",
@@ -5359,7 +5357,10 @@ static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
             ExprVal r = { diff, word_int_type(false) };
             return r;
         }
-        /* AUDIT[RED] C-09 (source): fails to reject int - ptr and ptr + ptr (C99 6.5.6) */
+        if (op == TOK_PLUS && ty_is_ptr_or_arr(lhs.type) && ty_is_ptr_or_arr(rhs.type))
+            cf_die((int)cur_line(), "invalid operands to binary '+' (cannot add two pointers)");
+        if (op == TOK_MINUS && !ty_is_ptr_or_arr(lhs.type))
+            cf_die((int)cur_line(), "invalid operands to binary '-' (cannot subtract pointer from integer)");
         ExprVal ptr = ty_is_ptr_or_arr(lhs.type) ? lhs : rhs;
         ExprVal idx = ty_is_ptr_or_arr(lhs.type) ? rhs : lhs;
         uint32_t esz = cf_type_size(cf_deref_type(ptr.type));
@@ -5427,8 +5428,7 @@ static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
             else if (op == TOK_GE) cc = CC_GE;
             uint16_t w = emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL | (ty_is_f32(ct) ? FLAG_F32 : 0),
                                    cc, lw, rw, WIRE_NONE, 0);
-            /* AUDIT[RED] C-08 (verified): OP_FCMP yields word_int_type (8B long) instead of int (4B) */
-            ExprVal r = { w, word_int_type(false) };
+            ExprVal r = { w, cf_int_type(false) };
             return r;
         }
         /* Pointers compare in the target's word type: U64 on LP64, but U32 on
@@ -5682,9 +5682,8 @@ static bool expr_tokens_are_pure(uint32_t start, uint32_t end) {
             /* Allow binary multiply (preceded by value), reject unary pointer dereference *p */
             if (i == start) return false;
             uint16_t prev = g_cf.tokens[i - 1].kind;
-            /* AUDIT[BLACK] C-02 (source): allows TOK_STAR after ')' as multiply -> speculative NULL deref on (int)*p */
             if (prev != TOK_IDENT && prev != TOK_INT && prev != TOK_FLOAT &&
-                prev != TOK_CHAR && (prev != TOK_RPAREN || has_volatile_types)) {
+                prev != TOK_CHAR) {
                 return false;
             }
         }
@@ -5711,20 +5710,46 @@ static ExprVal synth_cond_tail(ExprVal first) {
     ExprVal c = synth_prec_tail(first, 1);
     if (peek_kind() != TOK_QUEST) return c;
     cf_token_pos++;
-    /* AUDIT[BLACK] C-01 (verified): GNU cond ?: alt unconditionally evaluates alt via branchless OP_MUX */
     if (peek_kind() == TOK_COLON) {
-        /* GNU omitted middle operand: `cond ?: alt` is cond ? cond : alt. */
+        /* GNU omitted middle operand: `cond ?: alt` evaluates cond once and
+         * only evaluates alt when cond is falsy (short-circuiting). */
         cf_token_pos++;
+        uint32_t lbl_else = alloc_label();
+        uint32_t lbl_end  = alloc_label();
         uint16_t cw = to_bool_wire(c);
+        emit_cond_branch(OP_BRZ, cw, lbl_else);
+        if (s_cur_core->num_locals == MAX_LOCALS)
+            cf_die((int)cur_line(), "too many locals for ternary");
+        ExprVal tv = c;
+        if (!ty_is_float(tv.type) && !ty_is_ptr_or_arr(tv.type) &&
+            !ty_is_struct(tv.type) && tv.type.base != TY_VOID &&
+            cf_type_size(tv.type) < cf_type_size(cf_int_type(false))) {
+            tv.wire = coerce_wire(tv.wire, tv.type, cf_int_type(false));
+            tv.type = cf_int_type(false);
+        }
+        bool is_fp = ty_is_float(tv.type);
+        uint16_t tmp_slot = cf_add_core_slot(s_cur_core, (FlopSlot){
+            .is_fp = is_fp, .is_f32 = ty_is_f32(tv.type),
+        });
+        cf_flop_count(s_cur_core, is_fp);
+        emit_node(OP_FFLOP_WR, type_wire_flags(tv.type), 0, tv.wire, WIRE_NONE, WIRE_NONE, tmp_slot);
+        flush_and_invalidate_flops();
+        emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
+
+        emit_label(lbl_else);
         ExprVal fv = synth_cond_tail(synth_unary(NULL));
-        CType rt = (ty_is_ptr_or_arr(c.type) || ty_is_ptr_or_arr(fv.type))
-            ? (ty_is_ptr_or_arr(c.type) ? merge_volatile_pointee(c.type, fv.type)
-                                        : merge_volatile_pointee(fv.type, c.type))
-            : usual_arith_type(c.type, fv.type);
-        uint16_t tw = coerce_wire(c.wire, c.type, rt);
-        uint16_t fw = coerce_wire(fv.wire, fv.type, rt);
-        g_cf.stat_mux_gates++;
-        return (ExprVal){ emit_node(OP_MUX, FLAG_PURE | type_wire_flags(rt), 0, tw, fw, cw, 0), rt };
+        bool fv_is_ptr = ty_is_ptr_or_arr(fv.type) && !ty_is_ptr_or_arr(tv.type);
+        CType rt = fv_is_ptr
+            ? merge_volatile_pointee(fv.type, tv.type)
+            : (ty_is_ptr_or_arr(tv.type) || ty_is_struct(tv.type) || tv.type.base == TY_VOID)
+                ? merge_volatile_pointee(tv.type, fv.type)
+                : usual_arith_type(tv.type, fv.type);
+        uint16_t fw = fv_is_ptr ? fv.wire : coerce_wire(fv.wire, fv.type, rt);
+        emit_node(OP_FFLOP_WR, type_wire_flags(rt), 0, fw, WIRE_NONE, WIRE_NONE, tmp_slot);
+        flush_and_invalidate_flops();
+        emit_label(lbl_end);
+        uint16_t res_w = emit_node(OP_FFLOP_RD, type_wire_flags(rt), 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, tmp_slot);
+        return (ExprVal){ res_w, rt };
     }
 
     /* Scan to find ':' and end of ternary to test if pure -> Branchless OP_MUX! */
@@ -5895,7 +5920,6 @@ static uint16_t compound_to_binop(uint16_t k) {
     }
 }
 
-/* AUDIT[RED] C-11 (verified): const qualification never checked on assignment/inc/dec */
 static ExprVal synth_assign(void) {
     CF_CHECK_STACK();
     /* A unary expression can start either an assignment or a conditional.
@@ -5909,6 +5933,8 @@ static ExprVal synth_assign(void) {
      * of the RHS into the first bytes of an array corrupts its contents. */
     if (lv.type.is_array && !lv.type.ptr_to_arr)
         cf_die((int)cur_line(), "cannot assign to an array");
+    if (cf_const_qualified(lv.type))
+        cf_die((int)cur_line(), "assignment of read-only location");
 
     uint16_t aop = peek_kind();
     cf_token_pos++;
@@ -5920,8 +5946,10 @@ static ExprVal synth_assign(void) {
             return atomic_bitwise_update(lv, rhs, aop);
         cf_die((int)cur_line(), "unsupported atomic compound assignment");
     }
-    /* AUDIT[BLACK] C-04 (source): struct assign/init/arg skips type check before emit_object_copy (SIGSEGV) */
     if (aop == TOK_ASSIGN && ty_is_struct(lv.type)) {
+        if (!cf_type_is_complex(lv.type) &&
+            (!ty_is_struct(rhs.type) || rhs.type.base != lv.type.base))
+            cf_die((int)cur_line(), "incompatible types when assigning to struct/union");
         uint16_t address = lval_address(lv);
         uint8_t vaux = volatile_mem_aux(lv.type);
         /* A complex object may be assigned from any arithmetic value; the

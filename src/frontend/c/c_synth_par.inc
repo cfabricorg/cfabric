@@ -1122,9 +1122,10 @@ static void synth_parallel_sites(void) {
         emit_label(lbl_top);
 
         uint32_t prev_locals = s_local_count;
-        s_break_lbl[s_loop_sp]      = lbl_end;
-        s_cont_lbl[s_loop_sp]       = lbl_step;
-        s_loop_is_switch[s_loop_sp] = 0;
+        s_break_lbl[s_loop_sp]       = lbl_end;
+        s_cont_lbl[s_loop_sp]        = lbl_step;
+        s_loop_is_switch[s_loop_sp]  = 0;
+        s_loop_local_base[s_loop_sp] = (uint16_t)s_local_count;
         s_loop_sp++;
         cf_token_pos = ps->body_pos;
         uint32_t prev_type_scope = s_current_scope;

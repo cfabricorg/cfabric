@@ -213,6 +213,10 @@ static inline void cf_unqualify_const_top(CType *type) {
     if (type->ptr_depth < 31) type->const_quals &= ~(1u << type->ptr_depth);
 }
 
+static inline bool cf_const_qualified(CType type) {
+    return type.ptr_depth < 31 && (type.const_quals & (1u << type.ptr_depth)) != 0;
+}
+
 static inline bool atomic_object(CType type) {
     return (!type.is_array || type.ptr_to_arr) && type.atomic_level == type.ptr_depth + 1;
 }

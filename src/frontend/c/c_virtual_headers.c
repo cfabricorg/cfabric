@@ -1,5 +1,6 @@
 /* Hosted virtual headers and their native ABI declarations. */
 #include "c_preprocess.h"
+#include "policy.h"
 #include "c_virtual_decls.h"
 #include "c_virtual_decls.inc"
 
@@ -1100,7 +1101,7 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
             DEFINE_MACRO("SEEK_SET", "0");
             DEFINE_MACRO("SEEK_CUR", "1");
             DEFINE_MACRO("SEEK_END", "2");
-            const char *win_msvcrt = getenv("CF_WIN_MSVCRT");
+            const char *win_msvcrt = cf_safe_getenv("CF_WIN_MSVCRT");
             if (win_msvcrt && *win_msvcrt && strcmp(win_msvcrt, "0") != 0) {
                 /* Link against Wine-compatible msvcrt.dll stdio: its three
                  * FILE structures are adjacent and 48 bytes each on x64. */

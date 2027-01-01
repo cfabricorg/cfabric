@@ -895,31 +895,14 @@ static CfStr substitute_macro(const MacroDef *m, CfStr body, const CfStr *args, 
                 append_macro_chunk(out, cf_str_between(segment, start), separate);
                 bool paste = next_to_paste(body.ptr, end, start, p);
                 if (stringify) stringify_arg(out, arg);
-                /* AUDIT[RED] C-05 (source): ## token pasting pre-expands function-like args and injects space */
                 else if (paste) {
-                    /* Paste operands that are themselves macro invocations
-                     * (the two-level __PASTE(__PASTE(...), __COUNTER__)
-                     * idiom) must expand first: after substitution the
-                     * rescan would paint the inner macro as active and
-                     * leave it unexpanded. */
-                    /* An operand adjacent to ## substitutes its argument
-                     * unexpanded: expanding a lone identifier naming an
-                     * object-like macro (READ -> 0) would paste the
-                     * expansion (`REQ_OP_ 0`) instead of the name
-                     * (`REQ_OP_READ`).  Invocation-shaped arguments still
-                     * expand first for the two-level __PASTE idiom above. */
+                    /* C99 6.10.3.3: an operand adjacent to ## is substituted
+                     * unexpanded (trimmed so no space breaks token pasting). */
                     const char *a0 = arg.ptr, *a1 = arg.ptr + arg.len;
                     while (a0 < a1 && is_pp_space(*a0)) a0++;
                     while (a1 > a0 && is_pp_space(a1[-1])) a1--;
-                    const char *a2 = a0;
-                    while (a2 < a1 && is_ident_char(*a2)) a2++;
-                    int mi = (a2 > a0 && a2 == a1 && is_ident_start(*a0))
-                                 ? find_macro(cf_str_between(a0, a2)) : -1;
-                    if (mi >= 0 && s_macros[mi].num_params < 0)
-                        pp_append(out, cf_str_between(a0, a2));
-                    else
-                        expand_to_buf(arg, depth + 1, out, NULL, active, condition);
-                    placemarker = !arg.len && pending != PASTE_TOKEN;
+                    pp_append(out, cf_str_between(a0, a1));
+                    placemarker = (a0 == a1) && pending != PASTE_TOKEN;
                 } else {
                     if (idx >= 0 && idx <= MAX_MACRO_PARAMS && arg_ctr_seen[idx]) {
                         s_pp_counter = arg_ctr_start[idx];
@@ -1496,9 +1479,9 @@ static bool include_candidate(PpBuffer *path, CfStr dir, CfStr name, struct stat
     pp_reserve(path, 1);
     path->data[path->len] = '\0';
     if (inc_miss_seen(path->data, path->len)) return false;
-    /* AUDIT[ORANGE] C-17 (source): calls stat() before cf_safe_read_allowed(); raw getenv() in 2 sites */
+    if (!cf_safe_read_allowed(path->data)) return false;
     if (!stat(path->data, st) && S_ISREG(st->st_mode))
-        return cf_safe_read_allowed(path->data);
+        return true;
     inc_miss_remember(path->data, path->len);
     return false;
 }
@@ -3540,7 +3523,7 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
                 static const char *const kmon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
                 unsigned long long epoch = 0;
-                const char *sde = getenv("SOURCE_DATE_EPOCH");
+                const char *sde = cf_safe_getenv("SOURCE_DATE_EPOCH");
                 if (sde && *sde) {
                     unsigned long long v = 0;
                     int ok = 1;

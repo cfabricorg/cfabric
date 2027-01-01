@@ -518,6 +518,9 @@ static void add_local_var(CfStr name, CType ty, bool has_init, uint8_t alignment
                 uint16_t base = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
                                           WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)v->stack_off);
                 if (ty_is_struct(ty)) {
+                    if (!cf_type_is_complex(ty) &&
+                        (!ty_is_struct(iv.type) || iv.type.base != ty.base))
+                        cf_die((int)cur_line(), "incompatible initializer for struct/union");
                     /* A complex object can be initialized from an ordinary
                      * scalar; convert it to the two-part value first. */
                     uint16_t src = cf_type_is_complex(ty)

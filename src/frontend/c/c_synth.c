@@ -180,6 +180,7 @@ static void restore_var_cache(uint32_t index) {
 static uint32_t s_break_lbl[32];
 static uint32_t s_cont_lbl[32];
 static uint8_t  s_loop_is_switch[32];
+static uint16_t s_loop_local_base[32];
 static int      s_loop_sp;
 static int      s_if_arm_depth;
 static int      s_if_body_depth; /* pure-cache: arm bodies only, not conditions */
@@ -948,22 +949,24 @@ static uint16_t coerce_wire(uint16_t w, CType from, CType to) {
     if (cf_type_is_complex(from) || cf_type_is_complex(to)) return complex_coerce(w, from, to);
     if (ty_is_quad(from) || ty_is_quad(to)) return convert_quad(w, from, to);
     if (ty_is_wide_int(from) || ty_is_wide_int(to)) return convert_wide(w, from, to);
-    /* AUDIT[BLACK] C-03 (verified): ptr->narrow-int skips truncation (((uchar)&x)>255==1); ptr<->float unchecked */
+    if (ty_is_struct(from) || ty_is_struct(to)) {
+        if (!ty_is_struct(from) || !ty_is_struct(to) || from.base != to.base)
+            cf_die((int)cur_line(), "incompatible struct/union conversion");
+        return w;
+    }
     if (from.ptr_depth > 0 || from.is_array) {
         if (to.ptr_depth > 0 || to.is_array) return w;
         if (to.base == TY_BOOL) {
             uint16_t z = emit_const_int(0);
             return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, w, z, WIRE_NONE, 0);
         }
-        if (ty_is_float(to)) {
-            return emit_node(OP_UTOF, FLAG_PURE | type_wire_flags(to), 0, w, WIRE_NONE, WIRE_NONE, 0);
-        }
-        return w;
+        if (ty_is_float(to))
+            cf_die((int)cur_line(), "cannot convert pointer to floating-point type");
+        from = word_int_type(true);
     }
     if (to.ptr_depth > 0 || to.is_array) {
-        if (ty_is_float(from)) {
-            return emit_node(OP_FTOU, FLAG_PURE, 0, w, WIRE_NONE, WIRE_NONE, 0);
-        }
+        if (ty_is_float(from))
+            cf_die((int)cur_line(), "cannot convert floating-point type to pointer");
         return w;
     }
 
