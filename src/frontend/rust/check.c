@@ -1857,6 +1857,29 @@ static bool refine_generic_call_expected(RsCheckCtx *ctx, RsExpr *init,
             nlens[k] = cur->template_arg_array_lens[k];
             ncargs[k] = cur->template_const_args[k];
         }
+        /* Recover type args already bound in the current specialized
+         * callee (e.g. a closure argument's function-pointer type)
+         * before filling placeholders from the expected return type. */
+        for (size_t pi = 0; pi < tpl->param_count &&
+                             pi < cur->param_count; pi++) {
+            if (!tpl->params[pi].type_param) continue;
+            for (size_t k = 0; k < nt; k++) {
+                if (tpl->type_params[k].is_const) continue;
+                if (!rs_slice_eq(tpl->type_params[k].name,
+                                  tpl->type_params[k].len,
+                                  tpl->params[pi].type_param,
+                                  tpl->params[pi].type_param_len))
+                    continue;
+                if (rs_type_is_unresolved(nargs[k]) &&
+                    !rs_type_is_unresolved(cur->params[pi].type)) {
+                    nargs[k] = cur->params[pi].type;
+                    nsids[k] = cur->params[pi].struct_id;
+                    netys[k] = cur->params[pi].elem_type;
+                    nesids[k] = cur->params[pi].elem_struct_id;
+                }
+                break;
+            }
+        }
     }
     RsTypeKind saved_args[8], saved_etys[8];
     int saved_sids[8], saved_esids[8];
