@@ -1128,6 +1128,8 @@ typedef struct {
     const char *name;
     size_t name_len;
     size_t param_count;
+    RsTypeKind param_types[8];
+    int param_sids[8];
     RsTypeKind ret_type;
     int ret_struct_id;
     bool has_default_body;

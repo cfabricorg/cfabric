@@ -18540,6 +18540,12 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
         expect(p, RS_TOK_LPAREN);
         size_t pcount = 0;
         bool has_receiver = false;
+        RsTypeKind psig_types[8];
+        int psig_sids[8];
+        for (int psi = 0; psi < 8; psi++) {
+            psig_types[psi] = RS_TY_INFER;
+            psig_sids[psi] = -1;
+        }
         if (cur(p)->kind != RS_TOK_RPAREN) {
             for (;;) {
                 int param_enabled = 1;
@@ -18583,7 +18589,14 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
                         npx.cur.kind == RS_TOK_COMMA ||
                         npx.cur.kind == RS_TOK_RPAREN) {
                         /* Unnamed parameter: a bare type. */
-                        (void)parse_type(p, NULL);
+                        {
+                            int usid = -1;
+                            RsTypeKind uty = parse_type(p, &usid);
+                            if (pcount < 8) {
+                                psig_types[pcount] = uty;
+                                psig_sids[pcount] = usid;
+                            }
+                        }
                         pcount++;
                         if (!match(p, RS_TOK_COMMA)) break;
                         if (cur(p)->kind == RS_TOK_RPAREN) break;
@@ -18593,11 +18606,22 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
                 RsTok pname = expect(p, RS_TOK_ID);
                 if (pcount == 0 && RS_STR_EQ(pname.text, pname.text_len, "self")) {
                     has_receiver = true;
-                    if (match(p, RS_TOK_COLON))
-                        (void)parse_type(p, NULL);
+                    if (match(p, RS_TOK_COLON)) {
+                        int ssid = -1;
+                        RsTypeKind sty = parse_type(p, &ssid);
+                        if (pcount < 8) {
+                            psig_types[pcount] = sty;
+                            psig_sids[pcount] = ssid;
+                        }
+                    }
                 } else {
                     expect(p, RS_TOK_COLON);
-                    (void)parse_type(p, NULL);
+                    int ssid = -1;
+                    RsTypeKind sty = parse_type(p, &ssid);
+                    if (pcount < 8) {
+                        psig_types[pcount] = sty;
+                        psig_sids[pcount] = ssid;
+                    }
                 }
                 pcount++;
                 if (!match(p, RS_TOK_COMMA)) break;
@@ -18641,18 +18665,23 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
             default_lens[default_count] = mname.text_len;
             default_count++;
         }
-        tmp[count++] = (RsTraitMethodSig){
-            .name = mname.text,
-            .name_len = mname.text_len,
-            .param_count = pcount,
-            .ret_type = rty,
-            .ret_struct_id = rsid,
-            .has_default_body = has_default_body,
-            .is_unsafe = unsafe_method,
-            .returns_param = returns_param,
-            .has_receiver = has_receiver,
-            .span = fn_tok.span
-        };
+        {
+            RsTraitMethodSig sig;
+            memset(&sig, 0, sizeof(sig));
+            sig.name = mname.text;
+            sig.name_len = mname.text_len;
+            sig.param_count = pcount;
+            memcpy(sig.param_types, psig_types, sizeof(psig_types));
+            memcpy(sig.param_sids, psig_sids, sizeof(psig_sids));
+            sig.ret_type = rty;
+            sig.ret_struct_id = rsid;
+            sig.has_default_body = has_default_body;
+            sig.is_unsafe = unsafe_method;
+            sig.returns_param = returns_param;
+            sig.has_receiver = has_receiver;
+            sig.span = fn_tok.span;
+            tmp[count++] = sig;
+        }
     }
     expect(p, RS_TOK_RBRACE);
     s_in_trait_body = saved_in_trait;

@@ -2455,6 +2455,10 @@ static void contextualize_arg(RsCheckCtx *ctx, RsExpr *e,
                               RsTypeKind ty, int sid) {
     if (!e) return;
     if (e->kind == RS_EXPR_BORROW) {
+        if (e->u.borrow.expr &&
+            (e->u.borrow.expr->kind == RS_EXPR_ARRAY_LIT ||
+             e->u.borrow.expr->kind == RS_EXPR_ARRAY_REPEAT))
+            contextualize_expr(ctx->mod, e, ty, sid);
         RsTypeKind ity = ty;
         int isid = sid;
         if (ity == RS_TY_PTR && isid >= 0 &&
@@ -11884,6 +11888,56 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
         }
+        if (e->u.index.implicit_for) {
+            int dyn_id9 = -1;
+            if (base_ty == RS_TY_DYN && base_sid >= 0 &&
+                (size_t)base_sid < ctx->mod->dyn_count)
+                dyn_id9 = base_sid;
+            else if (base_ty == RS_TY_STRUCT && base_sid >= 0 &&
+                     (size_t)base_sid < ctx->mod->struct_count) {
+                const RsStructDef *bsd9 = &ctx->mod->structs[base_sid];
+                if (bsd9->template_arg_count >= 1 &&
+                    (type_name_starts_with_ident(bsd9->name, bsd9->name_len, "Box") ||
+                     type_name_starts_with_ident(bsd9->name, bsd9->name_len, "Arc") ||
+                     type_name_starts_with_ident(bsd9->name, bsd9->name_len, "Rc")) &&
+                    bsd9->template_args[0] == RS_TY_DYN &&
+                    bsd9->template_arg_sids[0] >= 0 &&
+                    (size_t)bsd9->template_arg_sids[0] < ctx->mod->dyn_count)
+                    dyn_id9 = bsd9->template_arg_sids[0];
+            } else if (base_ty == RS_TY_SLICE && base_ety == RS_TY_DYN &&
+                       base_esid >= 0 &&
+                       (size_t)base_esid < ctx->mod->dyn_count) {
+                dyn_id9 = base_esid;
+            }
+            if (dyn_id9 >= 0) {
+                const RsDynDef *dd9 = &ctx->mod->dyns[dyn_id9];
+                const char *seg9 = dd9->trait_name;
+                size_t sl9 = dd9->trait_len;
+                for (size_t k9 = 0; k9 + 1 < sl9; k9++) {
+                    if (seg9[k9] == '_' && seg9[k9 + 1] == '_') {
+                        seg9 += k9 + 2;
+                        sl9 -= k9 + 2;
+                        k9 = 0;
+                    }
+                }
+                if (RS_STR_EQ(seg9, sl9, "Iterator")) {
+                    for (size_t ai9 = 0; ai9 < dd9->assoc_count; ai9++) {
+                        if (RS_STR_EQ(dd9->assoc_names[ai9],
+                                       dd9->assoc_lens[ai9], "Item")) {
+                            e->type = dd9->assoc_types[ai9];
+                            e->struct_id = dd9->assoc_sids[ai9];
+                            e->elem_type = dd9->assoc_elem_types[ai9];
+                            e->elem_struct_id = dd9->assoc_elem_sids[ai9];
+                            e->array_len = dd9->assoc_array_lens[ai9];
+                            goto index_done9;
+                        }
+                    }
+                    e->type = RS_TY_INFER;
+                    e->struct_id = -1;
+                    goto index_done9;
+                }
+            }
+        }
         if (e->u.index.implicit_for && base_ty == RS_TY_STRUCT &&
             base_sid >= 0 && (size_t)base_sid < ctx->mod->struct_count &&
             ctx->mod->structs[base_sid].iter_def > 0) {
@@ -12115,6 +12169,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->array_inner_len = bsl->arr_inner_len;
             }
         }
+        index_done9:
         break;
     case RS_EXPR_PATH: {
         if (e->u.path.is_call && RS_STR_EQ(e->u.path.member, e->u.path.member_len, "exit") &&
@@ -20060,6 +20115,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                        (int)ml, mn,
                                        sig->param_count > 0 ? sig->param_count - 1 : 0,
                                        e->u.method_call.args.count);
+            }
+            /* Trait method signatures give dyn-call arguments their expected
+             * types (e.g. &[1, 2, 3] for a &[u8] parameter). */
+            for (size_t ai9 = 0; ai9 < e->u.method_call.args.count; ai9++) {
+                size_t pi9 = ai9 + 1;
+                if (pi9 >= 8 || pi9 >= sig->param_count) break;
+                if (!rs_type_is_unresolved(sig->param_types[pi9]))
+                    contextualize_arg(ctx, e->u.method_call.args.items[ai9],
+                                      sig->param_types[pi9], sig->param_sids[pi9]);
+                check_expr(ctx, e->u.method_call.args.items[ai9]);
             }
             if (RS_STR_EQ(mn, ml, "child_ids")) {
                 int nsid = -1;

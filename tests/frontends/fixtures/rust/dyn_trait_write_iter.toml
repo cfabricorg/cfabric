@@ -1,0 +1,7 @@
+name = "rust-dyn-trait-write-iter"
+language = "rust"
+mode = "run"
+source = "dyn_trait_write_iter.rs"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = ["3", "6"]

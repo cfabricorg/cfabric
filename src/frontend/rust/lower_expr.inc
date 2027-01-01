@@ -20008,29 +20008,60 @@ static Value expression(Lower *l, const RsExpr *e) {
             /* For-loop desugar indexes the iterator sequentially:
              * on a dyn Iterator receiver each index consumes one
              * next() item. */
-            Value dynv9 = base;
+            Value cur9 = base;
+            for (int uw9 = 0; uw9 < 3; uw9++) {
+                if (cur9.type.kind != RS_TY_STRUCT || cur9.type.id < 0 ||
+                    (size_t)cur9.type.id >= l->mod->struct_count)
+                    break;
+                const RsStructDef *wsd9 = &l->mod->structs[cur9.type.id];
+                if (wsd9->field_count != 1 || wsd9->template_arg_count < 1)
+                    break;
+                Type it9 = type(wsd9->template_args[0],
+                                 wsd9->template_arg_sids[0]);
+                it9.elem = wsd9->template_arg_elem_types[0];
+                it9.elem_id = wsd9->template_arg_elem_sids[0];
+                it9.len = wsd9->template_arg_array_lens[0];
+                Type fld9 = field_type(&wsd9->fields[0]);
+                if (lower_container_name_starts(wsd9->name, wsd9->name_len,
+                                                "Arc") ||
+                    lower_container_name_starts(wsd9->name, wsd9->name_len,
+                                                "Rc")) {
+                    Wire ptr9 = load(scalar(RS_TY_PTR), cur9.w, 0);
+                    cur9 = fetch(l, it9, ptr9, 0);
+                    continue;
+                }
+                if (lower_container_name_starts(wsd9->name, wsd9->name_len,
+                                                "Box")) {
+                    Type ft9 = it9;
+                    if (fld9.kind == RS_TY_PTR && fld9.id >= 0 &&
+                        (size_t)fld9.id < l->mod->ptr_count &&
+                        l->mod->ptrs[fld9.id].elem_type == RS_TY_DYN &&
+                        l->mod->ptrs[fld9.id].elem_struct_id >= 0)
+                        ft9 = type(RS_TY_DYN,
+                                   l->mod->ptrs[fld9.id].elem_struct_id);
+                    else if (fld9.kind == RS_TY_DYN)
+                        ft9 = fld9;
+                    if (record(l, it9) || ft9.kind == RS_TY_DYN) {
+                        cur9 = fetch(l, ft9, cur9.w,
+                                     (int)layout(l, cur9.type).offsets[0]);
+                        continue;
+                    }
+                }
+                break;
+            }
+            Value dynv9 = cur9;
             bool have_dyn9 = true;
-            if (base.type.kind == RS_TY_STRUCT && base.type.id >= 0 &&
-                (size_t)base.type.id < l->mod->struct_count &&
-                l->mod->structs[base.type.id].field_count >= 1 &&
-                l->mod->structs[base.type.id].fields[0].type == RS_TY_DYN &&
-                l->mod->structs[base.type.id].fields[0].struct_id >= 0 &&
-                (size_t)l->mod->structs[base.type.id].fields[0].struct_id <
+            if (dynv9.type.kind == RS_TY_PTR && dynv9.type.id >= 0 &&
+                (size_t)dynv9.type.id < l->mod->ptr_count &&
+                l->mod->ptrs[dynv9.type.id].elem_type == RS_TY_DYN &&
+                l->mod->ptrs[dynv9.type.id].elem_struct_id >= 0 &&
+                (size_t)l->mod->ptrs[dynv9.type.id].elem_struct_id <
                     l->mod->dyn_count) {
-                dynv9 = fetch(l, type(RS_TY_DYN,
-                                      l->mod->structs[base.type.id]
-                                          .fields[0].struct_id), base.w, 0);
-            } else if (base.type.kind == RS_TY_PTR && base.type.id >= 0 &&
-                       (size_t)base.type.id < l->mod->ptr_count &&
-                       l->mod->ptrs[base.type.id].elem_type == RS_TY_DYN &&
-                       l->mod->ptrs[base.type.id].elem_struct_id >= 0 &&
-                       (size_t)l->mod->ptrs[base.type.id].elem_struct_id <
-                           l->mod->dyn_count) {
                 dynv9 = (Value){type(RS_TY_DYN,
-                                     l->mod->ptrs[base.type.id].elem_struct_id),
-                                base.w,
-                                base.hi != WIRE_NONE ? base.hi : num(0)};
-            } else if (base.type.kind != RS_TY_DYN) {
+                                     l->mod->ptrs[dynv9.type.id].elem_struct_id),
+                                dynv9.w,
+                                dynv9.hi != WIRE_NONE ? dynv9.hi : num(0)};
+            } else if (dynv9.type.kind != RS_TY_DYN) {
                 have_dyn9 = false;
             }
             if (have_dyn9 && dynv9.type.id >= 0 &&
@@ -20073,10 +20104,6 @@ static Value expression(Lower *l, const RsExpr *e) {
                     for (size_t si9 = 0; si9 < l->mod->struct_count; si9++) {
                         const RsStructDef *sd9 = &l->mod->structs[si9];
                         if (!sd9->name || sd9->iter_def <= 0) continue;
-                        const RsIterDef *rd9d = &l->mod->iters[sd9->iter_def - 1];
-                        if (rd9d->item_type != ity9.kind ||
-                            rd9d->item_sid != ity9.id)
-                            continue;
                         any9 = true;
                         unsigned next9 = label();
                         branch(OP_BRNZ,
