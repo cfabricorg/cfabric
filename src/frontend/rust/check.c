@@ -3819,7 +3819,8 @@ int rs_intern_chunk_iter(RsModule *mod, RsTypeKind elem_ty, int elem_sid,
     memset(&def, 0, sizeof(def));
     def.kind = RS_ITER_CHUNK;
     def.map_mode = mode;
-    int slid = rs_intern_slice(mod, elem_ty, elem_sid, mode == 4);
+    int slid = rs_intern_slice(mod, elem_ty, elem_sid,
+                               mode == 4 || mode == 6 || mode == 7);
     def.item_type = RS_TY_SLICE;
     def.item_sid = slid;
     def.base_elem_type = elem_ty;
@@ -5165,12 +5166,16 @@ static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
          (RS_STR_EQ(mn, ml, "chunks_exact")) ||
          (RS_STR_EQ(mn, ml, "rchunks")) ||
          (RS_STR_EQ(mn, ml, "chunks_mut")) ||
+         (RS_STR_EQ(mn, ml, "chunks_exact_mut")) ||
+         (RS_STR_EQ(mn, ml, "rchunks_exact_mut")) ||
          (RS_STR_EQ(mn, ml, "rchunks_exact")))) {
         int mode = RS_STR_EQ(mn, ml, "windows") ? 0 :
                    RS_STR_EQ(mn, ml, "chunks") ? 1 :
                    RS_STR_EQ(mn, ml, "chunks_exact") ? 2 :
                    RS_STR_EQ(mn, ml, "rchunks") ? 3 :
-                   RS_STR_EQ(mn, ml, "chunks_mut") ? 4 : 5;
+                   RS_STR_EQ(mn, ml, "chunks_mut") ? 4 :
+                   RS_STR_EQ(mn, ml, "chunks_exact_mut") ? 6 :
+                   RS_STR_EQ(mn, ml, "rchunks_exact_mut") ? 7 : 5;
         RsTypeKind ety = RS_TY_INFER;
         int esid = -1;
         if (recv->type == RS_TY_SLICE && recv->struct_id >= 0 &&
@@ -21535,13 +21540,17 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                  (RS_STR_EQ(cmn, cml, "chunks_exact")) ||
                  (RS_STR_EQ(cmn, cml, "rchunks")) ||
                  (RS_STR_EQ(cmn, cml, "chunks_mut")) ||
+                 (RS_STR_EQ(cmn, cml, "chunks_exact_mut")) ||
+                 (RS_STR_EQ(cmn, cml, "rchunks_exact_mut")) ||
                  (RS_STR_EQ(cmn, cml, "rchunks_exact")))) {
                 RS_SHIM(RS_SHIM_CHECK_CONTAINER_METHODS, e->span);
                 int mode = RS_STR_EQ(cmn, cml, "windows") ? 0 :
                            RS_STR_EQ(cmn, cml, "chunks") ? 1 :
                            RS_STR_EQ(cmn, cml, "chunks_exact") ? 2 :
                            RS_STR_EQ(cmn, cml, "rchunks") ? 3 :
-                           RS_STR_EQ(cmn, cml, "chunks_mut") ? 4 : 5;
+                           RS_STR_EQ(cmn, cml, "chunks_mut") ? 4 :
+                           RS_STR_EQ(cmn, cml, "chunks_exact_mut") ? 6 :
+                           RS_STR_EQ(cmn, cml, "rchunks_exact_mut") ? 7 : 5;
                 e->type = RS_TY_STRUCT;
                 e->struct_id = rs_intern_chunk_iter(ctx->mod, cety, cesid, mode);
                 e->u.method_call.recv_is_ref = true;

@@ -5788,7 +5788,7 @@ static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
             set(l, takeb, value(scalar(RS_TY_USIZE), mux(isrev, take_r, take_f)));
             set(l, nextposb, value(scalar(RS_TY_USIZE), mux(isrev, next_r, next_f)));
             set(l, validb, value(scalar(RS_TY_BOOL), mux(isrev, valid_r, valid_f)));
-        } else if (mode == 2) {
+        } else if (mode == 2 || mode == 6) {
             Wire valid_f = op2(OP_AND, cmp(CC_NE, k, num(0)),
                                cmp(CC_LE, op2(OP_ADD, pos, k), len));
             Wire next_f = op2(OP_ADD, pos, k);
@@ -14704,7 +14704,8 @@ static Value lower_receiver_method(Lower *l, const RsExpr *e, Value a, Value *ar
                 ((RS_STR_EQ(wmn, wml, "windows") ||
                               RS_STR_EQ(wmn, wml, "rchunks"))) ||
                 (RS_STR_EQ(wmn, wml, "chunks")) ||
-                (RS_STR_EQ(wmn, wml, "chunks_exact"));
+                (RS_STR_EQ(wmn, wml, "chunks_exact")) ||
+                (RS_STR_EQ(wmn, wml, "chunks_exact_mut"));
             if (wm) {
                 RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
                 if (RS_STR_EQ(wmn, wml, "len"))
