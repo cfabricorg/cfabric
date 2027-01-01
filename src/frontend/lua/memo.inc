@@ -3,6 +3,7 @@
  * for non-integers, both signed zeros and keys outside the cache. */
 enum { MEMO_SIZE = 64, MEMO_BYTES = MEMO_SIZE * 9 };
 
+/* AUDIT[GREEN] LUA-11 (source): sound bounded 576B stack memoization with slot-0 sink */
 static bool memo_candidate(Instance *f) {
     return f->branching && !f->effects && f->def->count == 1 &&
            f->types[0] == NUM && f->result == NUM &&

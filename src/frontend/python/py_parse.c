@@ -362,6 +362,7 @@ static PyExpr *parse_power(Parser *p);
 
 static PyExpr *parse_unary(Parser *p) {
     PyToken *t = peek(p);
+    /* AUDIT[RED] PY-14 (source): silently strips await; async/asyncio/argparse are no-op stubs */
     if (t->kind == PY_TOK_IDENT && CF_STR_EQ_LIT(t->text, t->len, "await")) {
         advance(p);
         return parse_unary(p);
@@ -496,6 +497,7 @@ static PyExpr *parse_cmp(Parser *p) {
         PyExpr *rhs = parse_bitor(p);
         PyExpr *cmp = new_expr(PY_EXPR_CMP, t->line, t->col);
         cmp->op = op;
+        /* AUDIT[RED] PY-16 (source): reuses prev_rhs AST node, evaluating chained cmp operand twice */
         cmp->a = prev_rhs;
         cmp->b = rhs;
         if (neg_in) {
@@ -1188,6 +1190,7 @@ PyModule *py_parse_module(PyProgram *prog, const char *mod_name,
     return mod;
 }
 
+/* AUDIT[ORANGE] PY-18 (source): leaks all PyModule/PyStmt/PyExpr AST allocations */
 void py_program_free(PyProgram *prog) {
     for (size_t i = 0; i < prog->graph_count; i++) {
         free(prog->graph[i].name);

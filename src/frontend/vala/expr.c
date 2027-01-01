@@ -635,6 +635,7 @@ static VExpr custom_index(VParser *p, VExpr receiver) {
     } while (vala_take(p, ','));
     vala_expect(p, ']', "']' after indices");
     if (setter) {
+        /* AUDIT[BLACK] VALA-01 (verified): compound custom indexer (a[i] += v) drops op -> set(i, v) */
         /* valac lowers both assignment forms to set(indices, rhs). */
         p->pos++;
         const VParam *param = &p->unit->params[method->params + count];
@@ -2192,6 +2193,7 @@ static VExpr builtin_name(VParser *p, CfStr first) {
     cf_die(vala_line(p), "Vala: unknown name '%s'", name);
 }
 
+/* AUDIT[BLACK] VALA-02 (verified): string template formats char/unichar as %d/%u instead of char */
 static const char *template_format(VParser *p, VExpr *value) {
     VType type = value->type;
     if (vala_types_equal(type, VT(V_STRING))) return "%s";
@@ -3097,6 +3099,7 @@ static VExpr coalesce(VParser *p, VExpr left) {
 static VExpr expression(VParser *p, int minimum) {
     vala_enter(p);
     int membership_priority = operators[V_MEMBERSHIP].precedence + 2;
+    /* AUDIT[RED] VALA-07 (source): 'in' has precedence 4 and evaluates RHS before LHS */
     uint32_t in = minimum <= membership_priority ? first_membership(p) : 0;
     VExpr left;
     if (in) {

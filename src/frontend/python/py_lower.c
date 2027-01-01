@@ -1347,6 +1347,7 @@ static uint16_t numeric_truth(Lower *l, PyVal v) {
 static uint16_t lower_bool_expr(Lower *l, const PyExpr *e) {
     PyVal v = lower_expr(l, e);
     if (v.kind == PYV_NONE) return emit_i64(0);
+    /* AUDIT[BLACK] PY-01 (verified): makes ""/[]/{} truthy (returns const 1 for all PYV_STR) */
     if (v.kind == PYV_STR) return emit_i64(1);
     return numeric_truth(l, v);
 }
@@ -1778,6 +1779,7 @@ static bool stmt_returns_str(const PyStmt *def) {
     return stmts_return_str(def->else_body, def->else_count);
 }
 
+/* AUDIT[RED] PY-12 (source): brittle AST shape heuristic misclassifies return type as closure */
 static bool stmt_returns_closure(const PyStmt *s) {
     if (!s || !s->else_body) return false;
     bool has_nested_def = false;
@@ -1793,6 +1795,7 @@ static bool stmt_returns_closure(const PyStmt *s) {
     return false;
 }
 
+/* AUDIT[RED] PY-13 (source): closure call ignores defaults/kwargs and truncates >7 args */
 static uint16_t call_closure(Lower *l, uint16_t cl, const PyExpr *call) {
     uint16_t fn_ptr = call_ext_1(l, "cfrt_closure_fn", cl);
     uint16_t args[8];
@@ -1846,6 +1849,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                         if (el >= sizeof(name_buf)) el = sizeof(name_buf) - 1;
                         memcpy(name_buf, s + es, el);
                         name_buf[el] = '\0';
+                        /* AUDIT[RED] PY-09 (source): f-string only looks up locals; drops exprs/globals/floats */
                         PyLocal *loc = find_local(l, name_buf);
                         if (loc) {
                             uint16_t w = read_local_val(l, loc);
@@ -1954,6 +1958,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         }
         return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)out_slot), PYV_LIST};
     }
+    /* AUDIT[BLACK] PY-02 (verified): untagged 64-bit slots erase container/attr/param types to PYV_INT */
     case PY_EXPR_INDEX: {
         PyVal base = lower_expr(l, e->a);
         PyVal idx = lower_expr(l, e->b);
@@ -2051,6 +2056,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             return (PyVal){call_ext_1(l, "cfrt_class_name", obj.wire), PYV_STR};
         if (!strcmp(e->name, "__class__") && obj.kind == PYV_OBJ)
             return (PyVal){call_ext_1(l, "cfrt_obj_class", obj.wire), PYV_CLASS};
+        /* AUDIT[BLACK] PY-04 (source): global name-only @property lookup causes cross-class SIGSEGV */
         if (obj.kind == PYV_OBJ && (method_dec_flags(l, -1, e->name) & PY_DEC_PROPERTY)) {
             PyFnEntry *fe = find_method_entry(l, -1, e->name);
             uint16_t fn = call_ext_2(l, "cfrt_obj_get_attr", obj.wire, emit_str_addr(e->name, strlen(e->name)));
@@ -2119,6 +2125,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             case PY_TOK_MINUS: fop = OP_FSUB; break;
             case PY_TOK_STAR:  fop = OP_FMUL; break;
             case PY_TOK_SLASH:
+            /* AUDIT[RED] PY-11 (verified): float // emits OP_FDIV (7.0//2.0==3.5); % uses C fmod */
             case PY_TOK_DBLSLASH: fop = OP_FDIV; break;
             case PY_TOK_DBLSTAR: return (PyVal){call_libm_2(l, "pow", fa, fb), PYV_FLOAT};
             case PY_TOK_PERCENT: return (PyVal){call_libm_2(l, "fmod", fa, fb), PYV_FLOAT};
@@ -3046,6 +3053,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
     switch (s->kind) {
     case PY_STMT_PASS:
     case PY_STMT_CLASS:
+    /* AUDIT[RED] PY-10 (verified): global/nonlocal statements are no-ops; global write creates local */
     case PY_STMT_NONLOCAL:
     case PY_STMT_GLOBAL:
     case PY_STMT_IMPORT:
@@ -3087,6 +3095,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         }
         return;
     }
+    /* AUDIT[RED] PY-15 (source): single-RHS sequence unpack sets a=pair, b=0; excess RHS dropped */
     case PY_STMT_TUPLE_ASSIGN: {
         /* Evaluate all RHS expressions first so swaps (a, b = b, a) work */
         unsigned tmps[16];
@@ -3213,6 +3222,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         }
         return;
     }
+    /* AUDIT[RED] PY-17 (source): calls __exit__(self) 1-arg and skips cleanup on exceptions */
     case PY_STMT_WITH: {
         PyVal ctx = lower_expr(l, s->expr);
         unsigned cs = new_slot(l->core);
@@ -3264,6 +3274,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         uint32_t catch_lbl = cf_new_label(0);
         uint32_t finally_lbl = cf_new_label(0);
         uint32_t end_lbl = cf_new_label(0);
+        /* AUDIT[BLACK] PY-03 (source): unchecked stack overflow on exc_handlers[16]/loops[32]/locals[256] */
         l->exc_handlers[l->exc_depth++] = catch_lbl;
         lower_stmts(l, s->branches[0].body, s->branches[0].body_count);
         l->exc_depth--;
@@ -3271,6 +3282,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
 
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)catch_lbl);
         uint16_t tag = load_global_ptr(l->exc_tag_off);
+        /* AUDIT[BLACK] PY-05 (verified): unmatched try/except exceptions are silently swallowed */
         for (size_t i = 1; i < s->branch_count; i++) {
             uint32_t next_h = cf_new_label(0);
             if (s->branches[i].cond && s->branches[i].cond->kind == PY_EXPR_IDENT) {
@@ -3353,6 +3365,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
         uint16_t cur = read_local_val(l, idx);
         uint16_t stp = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)stop_slot);
+        /* AUDIT[RED] PY-06 (verified): range() hardcodes LT; negative step never runs, step=0 loops */
         uint16_t cond = integer_cmp(l, PY_TOK_LT, cur, stp);
         emit_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)end);
 

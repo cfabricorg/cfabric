@@ -47,6 +47,7 @@ static HcToken *expand_macro(Aholyc *cc, AholyMacro *m, HcToken *use) {
 	int line = use->line;
 	bool reuse = !use->hint_bits && !use->hint_align && !use->hints;
 	for (HcToken *b = m->body; b; b = b->next) {
+		/* AUDIT[BLACK] HOLYC-01 (source): mutual macro recursion (#define A B / B A) hangs forever */
 		HcToken *t = reuse && !head? use: hc_xmalloc (cc, sizeof(*t));
 		*t = *b;
 		t->file = file;
@@ -173,6 +174,7 @@ static int64_t pp_expr(Aholyc *cc, HcToken **pp, int min_prec) {
 		const HcOperator *op = hc_operator (t);
 		if (op->prec < min_prec || op->kind == ND_POW) return v;
 		*pp = t->next;
+		/* AUDIT[ORANGE] HOLYC-12 (source): #if evaluates &&/|| eagerly; unchecked INT64_MIN/-1 UB */
 		int64_t r = pp_expr (cc, pp, op->prec + 1);
 		switch (op->kind) {
 		case ND_SHL: v = (uint64_t)v << (r & 63); break;
@@ -332,6 +334,7 @@ HcTokens hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 			if (!tok_is_word (d)) {
 				hc_error_tok (cc, tok, "invalid preprocessor directive");
 			}
+			/* AUDIT[ORANGE] HOLYC-13 (source): no #include depth limit; #define accepts newline before name */
 			if (!strcmp (d->str, "include")) {
 				HcToken *f = d->next;
 				if (f->kind != TK_STR) {
@@ -357,6 +360,7 @@ HcTokens hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 					hc_error_tok (cc, n, "function-like macros are not supported");
 				}
 				HcToken *last = n;
+				/* AUDIT[RED] HOLYC-04 (source): ExeStreamSet(NULL)+directive causes NULL deref SIGSEGV */
 				while (last->next->kind != TK_EOF && !last->next->at_bol) last = last->next;
 				tok = last->next;
 				last->next = NULL;
@@ -451,6 +455,7 @@ HcTokens hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 			}
 			expand_location (cc, tok);
 		}
+		/* AUDIT[RED] HOLYC-11 (source): top-level Cd() check omits parens==0, eating Cd in for() */
 		if (braces == 0 && (cur == &head || tok_is (cur, ";"))) {
 			HcToken *cd = pp_toplevel_cd (cc, tok);
 			if (cd) {

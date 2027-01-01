@@ -618,6 +618,7 @@ static bool write_insert(FILE *out, const char *path) {
     return ok;
 }
 
+/* AUDIT[ORANGE] V-17 (source): Vinix heuristic detects freestanding SDK solely via access(pthread.h) */
 static bool hosted_headers_shadowed(void) {
     for (size_t i = 0; i < g_cf.inc_dir_count; i++) {
         char path[PATH_MAX];
@@ -924,6 +925,7 @@ static bool scan_atom(const char **pp, const char *end, int64_t *out, bool *uns,
     return false;
 }
 
+/* AUDIT[RED] V-06 (source): textual C macro fallback has no operator precedence and ignores #if */
 static bool scan_expr(const char **pp, const char *end, int64_t *out, bool *uns, int depth) {
     const char *p = *pp;
     int64_t left; bool lu;
@@ -1096,6 +1098,7 @@ static bool scan_included_headers(const char *text, const char *dir, CfStr name,
 }
 
 static bool scan_header_file_depth(const char *path, CfStr name, uint64_t *bits, bool *is_unsigned, unsigned depth) {
+    /* AUDIT[RED] V-07 (source): raw fopen() bypasses --safe read-path policy when scanning C headers */
     FILE *in = fopen(path, "rb");
     if (!in) return false;
     size_t cap = 1 << 16, len = 0;

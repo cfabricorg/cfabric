@@ -1,5 +1,6 @@
 /* Shared arguments carry only the payload address. The preceding pointer
  * names the lock, so a boxed interface can use its implementor's lock. */
+/* AUDIT[BLACK] V-01 (source): bakes host sizeof(pthread_rwlock_t) into target IR (cross-compile overflow) */
 enum { V_LOCK_BYTES = (sizeof(pthread_rwlock_t) + 15) & ~15 };
 
 static void shared_lock_call(VParser *p, const char *name, VValue address, bool init) {
@@ -183,6 +184,7 @@ static bool lock_block(VParser *p, VJoin *join) {
         for (unsigned i = 0; i < count; i++)
             if (!offset && ids[i] == id && !offsets[i]) cf_die(line(p), "V: duplicate lock target");
         for (unsigned i = 0; i < base; i++)
+            /* AUDIT[RED] V-11 (source): uint16_t locked_local wraps negative shared-global IDs -> nested lock deadlock */
             if (p->defers[i].locked_local == id + 1 && p->defers[i].locked_field == offset) cf_die(line(p), "V: nested lock on same variable");
         ids[count] = id;
         offsets[count] = offset;

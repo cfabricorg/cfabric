@@ -1,5 +1,6 @@
 /* Keep the user's body as one C for statement so break and continue have
  * their ordinary targets. The compound literal lives in the enclosing scope. */
+/* AUDIT[ORANGE] OBJC-15 (source): for-in misses pre-declared vars and runs after objc_expand_arc */
 static void objc_expand_enumeration(void) {
     oc_end = g_cf.tok_count;
     bool used = false;

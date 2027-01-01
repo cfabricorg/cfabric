@@ -16,11 +16,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* AUDIT[GREEN] WRENVM-01 (source): forwards VM output cleanly to stdout */
 static void wrenvm_write(WrenVM *vm, const char *text) {
     (void)vm;
     fputs(text, stdout);
 }
 
+/* AUDIT[GREEN] WRENVM-02 (source): matches upstream Wren error/stack-trace format */
 static void wrenvm_error(WrenVM *vm, WrenErrorType type, const char *module,
                          int line, const char *message) {
     (void)vm;
@@ -45,6 +47,7 @@ static char *wrenvm_strdup(const char *s) {
     return p;
 }
 
+/* AUDIT[GREEN] WRENVM-03 (source): preserves builtin names per resolveModuleFn contract */
 static bool wrenvm_is_builtin_module(const char *name) {
     return strcmp(name, "random") == 0 || strcmp(name, "meta") == 0;
 }
@@ -52,6 +55,7 @@ static bool wrenvm_is_builtin_module(const char *name) {
 /* Lexically normalize an absolute or relative module path.  The result has no
  * trailing slash and no "." segments; leading ".." segments are preserved for
  * relative paths. */
+/* AUDIT[GREEN] WRENVM-04 (source): safe path normalization for abs/rel/dot/dotdot */
 static char *wrenvm_normalize_path(const char *path) {
     size_t len = strlen(path);
     bool absolute = len > 0 && path[0] == '/';
@@ -105,6 +109,7 @@ static char *wrenvm_normalize_path(const char *path) {
 }
 
 static char *wrenvm_join_module(const char *importer, const char *module) {
+    /* AUDIT[ORANGE] WRENVM-05 (source): dead local variable ilen (and unused errno.h) */
     size_t ilen = strlen(importer);
     size_t mlen = strlen(module);
     const char *slash = NULL;
@@ -125,6 +130,7 @@ static char *wrenvm_join_module(const char *importer, const char *module) {
 }
 
 static char *wrenvm_relative_module_path(char *path) {
+    /* AUDIT[ORANGE] WRENVM-06 (source): checks path[0]=='.' instead of './' or '../' */
     if (!path || path[0] == '/' || path[0] == '.' ) return path;
     size_t n = strlen(path);
     char *prefixed = (char *)malloc(n + 3);
@@ -139,6 +145,7 @@ static char *wrenvm_relative_module_path(char *path) {
     return prefixed;
 }
 
+/* AUDIT[ORANGE] WRENVM-07 (source): does not strip .wren suffix unlike wrenvm_module_name */
 static const char *wrenvm_resolve_module(WrenVM *vm, const char *importer,
                                          const char *module) {
     (void)vm;
@@ -162,6 +169,7 @@ static void wrenvm_module_complete(WrenVM *vm, const char *name,
     free((void *)result.source);
 }
 
+/* AUDIT[GREEN] WRENVM-08 (source): safe-checks read and frees on partial read */
 static char *wrenvm_read_file(const char *path, size_t *out_len) {
     cf_safe_check_read(path, "module", 0);
     FILE *f = cf_safe_fopen(path);
@@ -191,6 +199,7 @@ static char *wrenvm_read_file(const char *path, size_t *out_len) {
     return buf;
 }
 
+/* AUDIT[GREEN] WRENVM-09 (source): appends .wren and returns zeroed result on error */
 static WrenLoadModuleResult wrenvm_load_module(WrenVM *vm, const char *module) {
     (void)vm;
     WrenLoadModuleResult result;
@@ -210,6 +219,7 @@ static WrenLoadModuleResult wrenvm_load_module(WrenVM *vm, const char *module) {
     return result;
 }
 
+/* AUDIT[ORANGE] WRENVM-10 (source): strips .wren but skips wrenvm_normalize_path */
 static char *wrenvm_module_name(const char *path) {
     const char *raw = path ? path : "main";
     size_t rawlen = strlen(raw);
@@ -245,6 +255,7 @@ int cf_wrenvm_run(const char *path, const char *source) {
         fprintf(stderr, "cfabric: wrenvm: could not create Wren VM\n");
         return 1;
     }
+    /* AUDIT[ORANGE] WRENVM-11 (source): mutates process-global GC stress flag via inline extern */
     extern void cfWrenSetGcStress(int enabled);
     if (gc_stress) cfWrenSetGcStress(1);
     char *module = wrenvm_module_name(path);

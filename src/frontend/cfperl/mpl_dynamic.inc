@@ -177,6 +177,7 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
     return m->id;
 }
 
+/* AUDIT[BLACK] PERL-07 (source): omits package name in mangling; our $x collides across packages */
 static char *mpl_name(MplDynamic *d, CfStr s, char sigil) {
     if (sigil == '%') d->hashes = true;
     if (sigil == '@') d->arrays = true;
@@ -498,6 +499,7 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
         if (!d->in_sub) d->argv = true;
         return d->in_sub ? "shift(&a__)" : "shift(&a_ARGV)";
     }
+    /* AUDIT[BLACK] PERL-09 (verified): push @a,@b pushes length; unshift evaluates args right-to-left */
     if (MPL_IS(f, "push") || MPL_IS(f, "unshift")) {
         if (e->nargs < 2) mpl_die(e->line, "expected an array and a value");
         const char *array = mpl_items(d, a);
@@ -663,6 +665,7 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     if (mpl_is_list(e)) return mpl_fmt("integer((%s)->len)", mpl_items(d, e));
     CfStr op = e->text;
     switch (e->kind) {
+    /* AUDIT[BLACK] PERL-05 (verified): >=2^62 literals silently wrap negative in tagged V */
     case MPL_E_NUM: return mpl_fmt("integer(%lldLL)", (long long)e->num);
     case MPL_E_REAL: return mpl_fmt("numeric(%.*s)", CF_STR_FMT(op));
     case MPL_E_STR: {
@@ -740,6 +743,7 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
             return mpl_fmt("(truth(%s=%s)?%s:%s)", tmp, a, MPL_IS(op, "&&") ? b : tmp,
                            MPL_IS(op, "&&") ? tmp : b);
         }
+        /* AUDIT[RED] PERL-13 (source): dynamic % uses C signed % (not Perl floored mod) with no /0 guard */
         if (MPL_IS(op, "%")) return mpl_fmt("integer((V)number(%s)%%(V)number(%s))", a, b);
         if (MPL_IS(op, "**")) mpl_die(e->line, "exponentiation is unsupported with dynamic values");
         return mpl_fmt("numeric(number(%s)%.*snumber(%s))", a, CF_STR_FMT(op), b);
@@ -1411,6 +1415,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             }
             for (unsigned j = 0; j < s->nnames; j++) {
                 CfStr var = s->names[j];
+                /* AUDIT[BLACK] PERL-08 (verified): declares v_x={0} before RHS; my $x=$x+1 reads 0 */
                 mpl_declare(d, var, global);
                 if (!e) continue;
                 if (d->in_sub && e->kind == MPL_E_VAR && MPL_IS(e->text, "@_")) {
@@ -1485,6 +1490,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
                 d->borrowed_name = e->a->text;
             }
             const char *cond;
+            /* AUDIT[RED] PERL-14 (source): while(my $x) leaks to enclosing C scope; if(my $x) undeclared */
             if (loop && e->kind == MPL_E_ASSIGN && e->a->kind == MPL_E_VAR && e->a->num)
                 mpl_declare(d, e->a->text, false);
             if (loop && (e->kind == MPL_E_READ || e->kind == MPL_E_READDIR)) cond = mpl_fmt("((v__=%s)!=0)", mpl_value(d, e));
@@ -1515,6 +1521,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             const char *items = mpl_items(d, e);
             /* The loop guard proves this load is in bounds. Reload both
              * length and storage each iteration since the body may resize it. */
+            /* AUDIT[RED] PERL-15 (source): for my $x (@a) copies instead of aliasing; for (@a) shadows $_ */
             mpl_add(out, mpl_fmt("{Array *p%u=%s;for(V i%u=0;i%u<p%u->len;i%u++){V %s=p%u->items[i%u];\n",
                                  k, items, k, k, k, k, mpl_name(d, s->text, '$'), k, k));
             mpl_statements(d, s->body, s->nbody, false);

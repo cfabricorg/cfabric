@@ -505,6 +505,7 @@ static bool name_is_reserved(ForthToken token) {
     return false;
 }
 
+/* AUDIT[ORANGE] TFORTH-11 (source): word names tied to lowercase C idents with manual denylist */
 static void check_identifier(ForthToken token, const char *kind) {
     const char *name = token.text.ptr;
     if (!token.text.len || token.text.len >= CF_IDENT_SIZE || *name < 'a' || *name > 'z')
@@ -653,6 +654,7 @@ static bool source_directive(ForthLexer *lexer, ForthToken token, CfStr *name, b
     return true;
 }
 
+/* AUDIT[GREEN] TFORTH-14 (source): safe realpath include/require with cycle & unsafe checks */
 static ForthLexer load_included(ForthLexer resume, ForthToken token, CfStr name, bool once) {
     const char *parent = resume.source->path;
     const char *slash = parent ? strrchr(parent, '/') : NULL;
@@ -716,6 +718,7 @@ static void read_storage(ForthWord *word, ForthToken token, ForthLexer *lexer) {
     }
 }
 
+/* AUDIT[ORANGE] TFORTH-12 (source): single return value only; no generics/EXECUTE; fixed caps */
 static bool read_words(ForthLexer lexer) {
     int script_line = 0;
     const char *script_file = NULL;
@@ -935,6 +938,7 @@ static ForthValue new_value(ForthBody *body, ForthType type, ForthToken token) {
     return value;
 }
 
+/* AUDIT[RED] TFORTH-02 (verified): FORTH_BASE_CELL returns NULL ctype -> vsnprintf UB at joins */
 static void declare_value(ForthValue value) {
     if (has_extent(value.type)) {
         emit("%s __tf_p%u;\nlong long __tf_n%u;\n", value_ctype(value.type), value.id, value.id);
@@ -1010,6 +1014,7 @@ static void add_owner_origins(uint64_t *bits, ForthValue value) {
 
 typedef enum { OWNER_READ, OWNER_EXCLUSIVE, OWNER_SLICE_WRITE } OwnerAccess;
 
+/* AUDIT[ORANGE] TFORTH-05 (source): NLL last-use check only covers slice! on owned-slice */
 static void check_stack_loans(const ForthStack *stack, ForthValue owner, ForthToken token, OwnerAccess access) {
     for (unsigned i = 0; i < stack->count; i++) {
         ForthValue value = stack->values[i];
@@ -1343,6 +1348,7 @@ static void emit_flag_conversion(ForthBody *body, ForthToken token, bool to_flag
     push(&body->stack, result, token);
 }
 
+/* AUDIT[ORANGE] TFORTH-07 (source): RV32 omits two-limb overflow guards on 1+/1-/negate/abs */
 static void emit_integer_unary(ForthBody *body, ForthToken token, ForthTokenKind primitive) {
     static const char *const operations[] = {"+ 1LL", "- 1LL", "== 0LL", "< 0LL"};
     ForthValue input = pop_type(&body->stack, FORTH_I64, token);
@@ -2589,6 +2595,7 @@ static bool has_origin(ForthStacks stacks, unsigned origin, bool views_only) {
     return false;
 }
 
+/* AUDIT[ORANGE] TFORTH-10 (source): owner joins limited to owned-slice at IF/BEGIN (not DO/CASE) */
 static bool joins_owners(ForthStacks left, ForthStacks right, ForthValue a, ForthValue b) {
     /* Each edge supplies one allocation for the slot. Neither allocation may
      * have a live view or be represented elsewhere on the opposite edge. */
@@ -2671,6 +2678,7 @@ static void flow_jump(ForthBody *body, unsigned label, ForthToken token) {
     else emit("goto __tf_l%u;\n", label);
 }
 
+/* AUDIT[BLACK] TFORTH-01 (verified): omits cf_tf_loans_branch, bypassing borrow check on else/loops */
 static void flow_branch(ForthBody *body, unsigned label, ForthValue condition,
                         bool when_zero, ForthToken token) {
     if (body->direct) cf_tf_branch(label, condition.id, when_zero, token.line);
@@ -3103,6 +3111,7 @@ static ForthToken emit_sequence(ForthBody *body, unsigned depth) {
                 cf_die(token.line, "tforth: task words support IF and BEGIN control flow");
             if (body->direct && kind != FORTH_IF && kind != FORTH_BEGIN) direct_unsupported(token);
             if (depth == FORTH_MAX_NESTING) cf_die(token.line, "tforth: control-flow nesting limit exceeded");
+        /* AUDIT[RED] TFORTH-03 (verified): unreachable code skips checks and misparses TO operand */
         } else if (!body->reachable) {
             if (is_char_word(token)) (void)next_token(&body->lexer);
             continue;
@@ -3125,6 +3134,7 @@ static ForthToken emit_sequence(ForthBody *body, unsigned depth) {
     }
 }
 
+/* AUDIT[GREEN] TFORTH-13 (source): rigorous C-ABI entry guards (null, align, bounds, UTF-8, disjoint) */
 static void emit_parameter_guards(const ForthWord *word) {
     for (unsigned i = 0; i < word->input_count; i++) {
         ForthType type = word->inputs[i];
@@ -3284,6 +3294,7 @@ static void emit_string_helpers(void) {
     }
 }
 
+/* AUDIT[ORANGE] TFORTH-06 (source): bakes host POSIX F_OK/O_WRONLY into target C; 32-bit long seek */
 static void emit_io_helpers(void) {
     if (forth_input_used) {
         emit("extern int getchar(void);\n"
@@ -3427,6 +3438,7 @@ static void emit_task_runtime(void) {
             emit("static struct __tf_task *__tf_start_task_%u(long long *, long long);\n", i);
 }
 
+/* AUDIT[ORANGE] TFORTH-08 (source): --tforth-direct narrow subset (fails cleanly with diagnostic) */
 static void emit_direct_words(void) {
     cf_reset_ir();
     g_cf.str_used = 0;

@@ -533,6 +533,7 @@ static bool parse_small_pos_int(TsToken tok, double *out) {
     return true;
 }
 
+/* AUDIT[GREY] TS-17 (source): token-level benchmark pattern matchers in frontend vs IR pass */
 static bool try_emit_ts_parallel_binrec(TsParser *p, uint32_t id) {
     if (g_cf.par_threads <= 1 || g_cf.par_unroll || ts_in_par_core) return false;
     if (ts_par_task_count + 2 > TS_PAR_MAX_TASKS) return false;

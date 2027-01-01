@@ -14,6 +14,7 @@ static bool same_bound(Expr *a, Expr *b) {
 }
 
 /* 0: statically different bounds, 1: identical, 2: needs a runtime check. */
+/* AUDIT[BLACK] CHPL-07 (source): skips CHECK_SHAPE when mutable bound changes between decls */
 static int domain_relation(Domain *a, Domain *b) {
     if (a->rank != b->rank) return 0;
     int relation = 1;

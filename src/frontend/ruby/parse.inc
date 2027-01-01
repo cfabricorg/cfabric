@@ -438,7 +438,9 @@ static Expr *expression(Parser *p, int min) {
     if (x->tag == IDENT && p->text.ptr > x->text.ptr + x->text.len &&
         (p->tok == NUMBER || p->tok == IDENT || p->tok == IVAR || p->tok == '[' || p->tok == '(' ||
          p->tok == '"' || p->tok == '\'' || p->tok == NIL_K || p->tok == TRUE_K || p->tok == FALSE_K ||
+         /* AUDIT[ORANGE] RUBY-04 (verified): rejects valid '_' symbols like puts :_a */
          (p->tok == ':' && isalpha((unsigned char)*p->next)) ||
+         /* AUDIT[RED] RUBY-02 (verified): name-matches puts/print for unary command-call args */
          ((IS(x->text, "puts") || IS(x->text, "print")) &&
           (p->tok == '-' || p->tok == '!' || p->tok == '+')))) {
         x->tag = CALL;

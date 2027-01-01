@@ -1,5 +1,6 @@
 /* Native I/O completes synchronously. An async call always yields a boxed
  * result or rejection, whether awaited immediately or passed to a chain. */
+/* AUDIT[RED] TS-09 (source): async/await runs synchronously with no microtask queue */
 static TsValue promise_method(TsParser *p) {
     TsToken method = name_token(p);
     if (cf_str_eq(method.text, CF_STR_LIT("all"))) {

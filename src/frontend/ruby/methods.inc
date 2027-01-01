@@ -59,6 +59,7 @@ static Value invoke(Lower *l, Expr *def, Value self, Value *args, int count) {
         lower_method(m, NULL);
         unit.depth--;
     }
+    /* AUDIT[ORANGE] RUBY-09 (source): recursive method fails if recursive branch precedes base */
     if (!m->result)
         fail("recursive method needs a base return before recursion");
     Value actual[MAX_ARGS + 2];
@@ -235,6 +236,7 @@ static Value builtin(Lower *l, Value recv, CfStr name) {
         return array_sum(l, recv);
     if (recv.type == INT || recv.type == FLOAT) {
         if (IS(name, "abs"))
+            /* AUDIT[RED] RUBY-03 (verified): unchecked OP_ABS wraps INT64_MIN (2**63 also wraps) */
             return unary(l, recv.type, recv.type == INT ? OP_ABS : OP_FABS, recv);
         if (IS(name, "to_f"))
             return as_float(l, recv);
@@ -263,6 +265,7 @@ static Value application(Lower *l, Expr *x) {
         args[count++] = lower_expr(l, arg);
     }
     if (cls) {
+        /* AUDIT[ORANGE] RUBY-10 (source): source-order check compares raw char* pointers */
         if (!l->core && cls->text.ptr > unit.current->text.ptr)
             fail("class used before its definition");
         int type = layout(l, CLASS, cls, 0);

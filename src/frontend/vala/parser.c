@@ -2163,6 +2163,7 @@ static void declare_main_block(VParser *p, uint32_t end) {
     if (g_cf.main_core_id >= 0) cf_die(vala_line(p), "Vala: multiple entry points");
     if (p->unit->function_count == V_MAX_FUNCTIONS) cf_die(vala_line(p), "Vala: too many functions");
     bool async = false;
+    /* AUDIT[RED] VALA-11 (source): raw token scan for 'yield' misclassifies scripts as async main */
     for (uint32_t i = p->pos; i < end; i++)
         async |= vala_word(p->unit->tokens[i], CF_STR_LIT("yield"));
     uint16_t entry = vala_native_core(p, "main", 0);
@@ -2284,6 +2285,7 @@ static bool lock_member_token(const VUnit *unit, uint32_t first, uint32_t last) 
            (last - first == 1 || (last - first >= 3 && unit->tokens[last - 2].kind == '.'));
 }
 
+/* AUDIT[RED] VALA-08 (source): lock() restricted to current-class local fields only */
 static void mark_locks(VParser *p, uint16_t record, uint32_t first, uint32_t last) {
     for (uint32_t i = first; i + 1 < last; i++) {
         VToken token = p->unit->tokens[i];
@@ -2609,6 +2611,7 @@ static void find_local_function_captures(VParser *p, const VToken *name) {
     p->pos = saved;
 }
 
+/* AUDIT[ORANGE] VALA-17 (source): unscoped fixed hash bitsets over-box on name/hash collisions */
 static void find_address_taken(VParser *p) {
     memset(p->address_taken, 0, sizeof(p->address_taken));
     memset(p->captured_names, 0, sizeof(p->captured_names));
@@ -3538,6 +3541,7 @@ static bool switch_statement(VParser *p) {
             if (vala_kind(p) == V_EOF) cf_die(vala_line(p), "Vala: unterminated switch");
             flows = statement(p) && flows;
         }
+        /* AUDIT[RED] VALA-09 (source): switch silently inserts implicit break instead of rejecting fallthrough */
         if (flows) {
             reaches_end = true;
             release_locals(p, scope.locals);

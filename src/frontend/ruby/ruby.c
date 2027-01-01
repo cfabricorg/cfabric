@@ -14,6 +14,7 @@
 #define error_at(x, ...) cf_micro_diag_error_at((x)->line, (x)->col, __VA_ARGS__)
 
 enum {
+    /* AUDIT[ORANGE] RUBY-12 (source): fixed static AST/depth/args/methods/types/fields caps */
     MAX_AST = 16384,
     MAX_DEPTH = 96,
     MAX_ARGS = 4,
@@ -102,6 +103,7 @@ void ruby_compile_pipeline(const char *source, const char *path) {
         Method *m = &unit.methods[i];
         IPCore *core = &g_cf.cores[g_cf.core_count++];
         cf_reset_core(core);
+        /* AUDIT[GREEN] RUBY-16 (source): clean two-pass specialization and hidden ABI lowering */
         if (i)
             snprintf(core->name, sizeof core->name, "__ruby_%d", i);
         else

@@ -673,6 +673,7 @@ void v_skip_imports(VLexer *lex) {
     read_imports(NULL, NULL, lex, false);
 }
 
+/* AUDIT[ORANGE] V-19 (source): overwrites g_cf.diagnostic_file without restoring on normal return */
 static void load_file(VProgram *program, uint16_t module_id, const char *path, const char *source,
                       bool same_module_only) {
     if (program->file_count == V_MAX_FILES) cf_die(0, "V: too many source files");

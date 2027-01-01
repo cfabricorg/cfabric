@@ -103,6 +103,7 @@ int sw_mutable_receiver(SwiftParser *p, SwVal v) {
            (p->in_mutating_method && !strcmp(v.lv_var->name, "self"))));
 }
 
+/* AUDIT[BLACK] SWIFT-03 (verified): [Int] subscript write lacks bounds check & let mutability check */
 void sw_array_assign_lvalue(SwiftParser *p, SwVal recv, SwVal index,
                                    SwVal value, int line) {
     if (recv.type >= 0 && p->types[recv.type].kind == SW_T_VALUE_ARRAY) {
@@ -461,6 +462,7 @@ SwVal sw_value_array_insert(SwiftParser *p, SwVal v, int insert, int line) {
     return sw_void_value();
 }
 
+/* AUDIT[RED] SWIFT-09 (source): append drops past 64; insert/removeLast/remove(at:) silently no-op/0 */
 SwVal sw_array_append(SwiftParser *p, SwVal v, int line) {
     SwArrayMut m;
     sw_array_receiver_ok(p, v, "append", line, &m);
@@ -713,6 +715,7 @@ SwVal sw_array_method_call(SwiftParser *p, SwVal v, const char *name,
 
 /* --- S7a: bounded String values ------------------------------------------ */
 
+/* AUDIT[BLACK] SWIFT-02 (verified): static global __cf_swift_string per site clobbered by recursion */
 uint32_t sw_string_alloc_site(SwiftParser *p, int capacity,
                                      const char *what, int line) {
     if (capacity < 1) capacity = 1;

@@ -312,6 +312,7 @@ static int sw_condition(SwLexer *l, int depth, int precedence) {
     return value;
 }
 
+/* AUDIT[RED] SWIFT-12 (source): #if prescanner ignores block comments (fails with unterminated #if) */
 void sw_conditions(SwLexer *l, SwSkip *skips, int capacity) {
     if (!strchr(l->src, '#')) return;
     struct { int parent, taken, seen_else, line; } stack[SW_MAX_NESTING];
@@ -552,6 +553,7 @@ void sw_next(SwLexer *l) {
             sw_die(t->line, "expected an identifier after backtick");
         int n = 0;
         while (sw_is_id(l->src[l->pos])) {
+            /* AUDIT[RED] SWIFT-13 (source): lexer truncates idents at 63 chars vs SwVar 47 chars */
             if (n < 63) t->text[n++] = l->src[l->pos];
             l->pos++;
         }

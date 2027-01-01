@@ -864,6 +864,7 @@ static CppExpr *parse_primary(void) {
         size_t len = 0;
         while (cur()->kind == TOP_STR) {
             size_t add = cur()->slen;
+            /* AUDIT[BLACK] CPP-01 (verified): string literals >= 192B silently vanish to "" */
             if (len + add < sizeof(e->name)) {
                 memcpy(e->name + len, cur()->text, add);
                 len += add;
@@ -8390,6 +8391,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             if (self2->nbases < 16) {
                                 self2->bases[self2->nbases].struct_id = bid;
                                 self2->bases[self2->nbases].access = baccess;
+                                /* AUDIT[RED] CPP-12 (source): virtual base inheritance recorded then ignored */
                                 self2->bases[self2->nbases].is_virtual = bvirtual;
                                 self2->nbases++;
                             }
@@ -8404,6 +8406,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 for (int bi = 0; bi < nbases; bi++) {
                     CppStruct *b = &P->structs[bases[bi]];
                     {
+                        /* AUDIT[BLACK] CPP-06 (source): MI base offset diverges from field placement (OOB) */
                         uint32_t boff = self->is_union ? 0 : align_up(self->size, b->align);
                         if (bi < self->nbases) self->bases[bi].offset = boff;
                     }

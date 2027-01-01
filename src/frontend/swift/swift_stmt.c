@@ -4,6 +4,7 @@
 
 /* Arena objects keep their address after deinit. Serialize weak promotion
  * with the last release and drop the lock before running user code. */
+/* AUDIT[RED] SWIFT-14 (source): weak-ref lock hardcodes macOS os_unfair_lock; ARC refcount non-atomic */
 static void sw_ref_lock(SwiftParser *p, uint16_t obj, int off, int lock, int line) {
     uint16_t address = sw_node(OP_ADD, FLAG_PURE, 0, obj, sw_const(off + 8), WIRE_NONE, 0);
     CType ptr = {.base = TY_VOID, .ptr_depth = 1};
@@ -1627,6 +1628,7 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
                 int root = sw_switch_pattern(p, &spat, scrut.type, 0);
                 SwSPatNode *pattern = &spat.nodes[root];
                 int guarded = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where");
+                /* AUDIT[BLACK] SWIFT-08 (verified): marks payload enum case seen on literal sub-pattern */
                 if (!guarded && pattern->kind == SW_SK_ENUM) seen[pattern->case_idx] = 1;
                 if (!guarded && sw_pattern_covers_all(&spat, root)) catch_all = 1;
                 SwBindings pb;
@@ -2814,6 +2816,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         sw_emit_return(p, 1, value, tok.line);
         return;
     }
+    /* AUDIT[RED] SWIFT-15 (source): guard rejects top-level loops/fatalError & leaks early guard-let refs */
     if (tok.kind == SW_ID && !strcmp(tok.text, "guard")) {
         if (p->in_top_level && !p->in_locked_body && !p->transform) sw_die(tok.line, "guard requires a function");
         sw_next(&p->lex);

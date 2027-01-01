@@ -40,6 +40,7 @@ static const uint64_t JSON_QUOTES = 0x0021002100210021ULL;
 static const uint64_t JSON_SLASHES = 0x005C005C005C005CULL;
 
 /* `tail` is the last, zero padded word of the text and `hash` covers it all. */
+/* AUDIT[GREEN] TS-18 (source): clean SWAR UTF-16 JSON parser with depth/overflow guards */
 static CfTsString *json_intern(const uint16_t *units, size_t length, uint64_t tail, uint64_t hash) {
     unsigned slot = (unsigned)(hash >> 23) & (JSON_STRING_CACHE - 1);
     CfTsString *entry = json_string_cache[slot];

@@ -149,6 +149,7 @@ static void objc_expand_arc(void) {
             }
         }
         char life = oc_local(locals,n,i);
+        /* AUDIT[BLACK] OBJC-01 (source): ARC assign rewrite gated on stmt; if(c) x=y skips retain/release */
         if (life && stmt && oc_kind(i+1) == TOK_ASSIGN) {
             unsigned end = oc_expr_end(i+2);
             if (life == 's' || life == 'w') {
@@ -158,6 +159,7 @@ static void objc_expand_arc(void) {
             oc_arc_value(locals,n,life,i+2,end);
             if (life == 's' || life == 'w') oc_emit(")");
             i = end-1;
+        /* AUDIT[BLACK] OBJC-02 (source): ARC return only matches bare ident; return (x) causes UAF */
         } else if (k == TOK_KW_RETURN && oc_local(locals,n,i+1) == 's' && oc_kind(i+2)==TOK_SEMI) {
             oc_emit("return objc_retainAutorelease("); oc_copy(i+1,i+2); oc_emit(")");
             i++;

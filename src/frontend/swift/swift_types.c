@@ -1270,6 +1270,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
                 iv.type = vin;
                 iv.n = vin_n;
                 for (int i = 0; i < vin_n; i++) iv.w[i] = v.w[1 + i];
+                /* AUDIT[ORANGE] SWIFT-18 (source): T? -> U? eagerly evaluates inner convert on nil (leaks arena) */
                 SwVal cv = sw_convert(p, iv, wt->inner, line);
                 if (cv.n != inner_n)
                     sw_die(line, "optional payload has the wrong shape");

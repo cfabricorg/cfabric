@@ -66,6 +66,7 @@ static CfStr method_name(VParser *p, const VFunction *fn, char buffer[CF_IDENT_S
     return cf_str(buffer, length);
 }
 
+/* AUDIT[ORANGE] VALA-15 (source): D-Bus proxy limited to 0-arg sync void/string[] methods */
 VExpr vala_dbus_call(VParser *p, const VFunction *fn, VExpr receiver) {
     bool strv = vala_is_strv(fn->result) && !fn->result.unowned;
     if (fn->count || fn->async || !fn->error_count ||

@@ -106,6 +106,7 @@ static int arg_registers(ArgReg *regs) {
 }
 
 /* Choose address arguments only from registers the block does not mention. */
+/* AUDIT[ORANGE] HOLYC-17 (source): narrow inline-asm ISA; x64 sub-reg alias blind spot in bind_locals */
 static int bind_locals(Aholyc *cc, AholyAsm *block, ArgReg *regs) {
     int count = arg_registers(regs);
     for (HcToken *t = block->begin; t != block->end; t = t->next) {

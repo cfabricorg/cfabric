@@ -96,6 +96,7 @@ static void allocate_captures(Parser *p) {
     }
 }
 
+/* AUDIT[ORANGE] LUA-04 (source): capture ordering compares raw source-buffer pointers */
 static Local *lookup(Parser *p, CfStr s) {
     for (int i = p->count - 1; i >= 0; i--)
         if (cf_str_eq(p->vars[i].name, s))

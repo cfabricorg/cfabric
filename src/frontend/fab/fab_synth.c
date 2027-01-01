@@ -90,6 +90,7 @@ static void sb_insert(FabParser *p, size_t pos, const char *s) {
 }
 
 static void sb_printf(FabParser *p, const char *fmt, ...) {
+    /* AUDIT[ORANGE] FAB-15 (source): fixed 1024-byte tmp buffer silently truncates output */
     char tmp[1024];
     va_list ap;
     va_start(ap, fmt);
@@ -125,6 +126,7 @@ static void map_type(FabParser *p, char *out, size_t out_sz) {
         advance(p);
         char inner[128];
         map_type(p, inner, sizeof(inner));
+        /* AUDIT[BLACK] FAB-01 (verified): unconditionally emits restrict on all *T pointers */
         join_type(out, out_sz, inner, " * restrict", t);
         return;
     }
@@ -147,6 +149,7 @@ static void map_type(FabParser *p, char *out, size_t out_sz) {
             map_type(p, err_t, sizeof(err_t));
         }
         expect(p, FAB_RBRACK, "']'");
+        /* AUDIT[RED] FAB-06 (verified): ignores type args; hardcodes int64_t/const char* */
         snprintf(out, out_sz, "_fab_res_int64_t_cstr");
         return;
     }
@@ -282,6 +285,7 @@ static void emit_args(FabParser *p, const char *it_name, const FabFnDef *fn, int
     expect(p, FAB_RPAREN, "')'");
     for (; fn && argc < fn->nparams; argc++) {
         const char *def = argc < 16 ? fn->pdefs[argc] : "";
+        /* AUDIT[RED] FAB-08 (verified): missing args on free functions silently default to 0 */
         if (!def[0] && fn->owner >= 0)
             cf_die((int)p->toks[p->pos - 1].line, "fab: missing argument to '%s'", fn->name);
         if (argc) sb_append(p, ", ", 2);
@@ -384,6 +388,7 @@ static FabValue emit_comptime(FabParser *p, const char *it_name) {
     long long lhs = strtoll(tmp.buf, &end, 0);
     while (*end == ' ') end++;
     char op = *end;
+    /* AUDIT[RED] FAB-11 (verified): only folds 2-literal +,-,*; silently falls back to runtime */
     if (op == '+' || op == '-' || op == '*') {
         long long rhs = strtoll(end + 1, &end, 0);
         while (*end == ' ') end++;
@@ -529,6 +534,7 @@ static FabValue emit_expr(FabParser *p, const char *it_name) {
         case FAB_BANG:  sb_append(p, "!", 1); break;
         case FAB_DOT:   sb_append(p, ".", 1); break;
         case FAB_EQ:    sb_append(p, " = ", 3); break;
+        /* AUDIT[BLACK] FAB-03 (verified): silently drops unknown tokens (1 ? 2 -> 12) */
         default: break;
         }
         if (atom && (t->kind == FAB_LPAREN || t->kind == FAB_IDENT || t->kind == FAB_STR ||
@@ -582,6 +588,7 @@ static void emit_loop_pipeline(FabParser *p, const char *input, const char *rang
     int id = p->tmp_id++;
     char acc[32], iv[32], mapped[32];
     snprintf(acc, sizeof(acc), "_fab_acc_%d", id);
+    /* AUDIT[RED] FAB-10 (verified): hardcodes int64_t accumulator; truncates [float] sum */
     sb_printf(p, "int64_t %s = 0;\n", acc);
 
     const char *saved_it_type = p->it_type;
@@ -751,6 +758,7 @@ static void emit_indexed_sum(FabParser *p, const FabTok *acc, const char *type) 
 static void parse_block(FabParser *p) {
     expect(p, FAB_INDENT, "indented block");
     int binding_start = p->binding_count;
+    /* AUDIT[RED] FAB-09 (verified): block-local defers[16] skipped on nested returns */
     char defers[16][256];
     int ndefer = 0;
     while (!at(p, FAB_DEDENT) && !at(p, FAB_EOF)) {
@@ -769,6 +777,7 @@ static void parse_block(FabParser *p) {
         }
         if (at_ident(p, "return")) {
             advance(p);
+            /* AUDIT[BLACK] FAB-02 (verified): defers run BEFORE return expr (use-after-free) */
             for (int di = ndefer - 1; di >= 0; di--) sb_append(p, defers[di], strlen(defers[di]));
             emit_pipeline_or_expr(p, true);
         } else if (at_ident(p, "break")) {
@@ -918,6 +927,7 @@ static void parse_block(FabParser *p) {
                 while (at(p, FAB_NEWLINE)) advance(p);
             }
             if (at(p, FAB_DEDENT)) advance(p);
+            /* AUDIT[RED] FAB-12 (verified): no exhaustiveness check for user-defined enums */
             if (!has_wild) {
                 if (has_ok && !has_err)
                     cf_die((int)subj->line, "fab: non-exhaustive when: missing unguarded 'err' arm");
@@ -966,6 +976,7 @@ static void parse_block(FabParser *p) {
                 int row_scope = p->binding_count;
                 sb_append(p, "{\n", 2);
                 for (int c = 0; c < ncols; c++) {
+                    /* AUDIT[ORANGE] FAB-21 (source): cases columns hardcode int64_t */
                     bind_local(p, cols[c], "int64_t");
                     sb_printf(p, "int64_t %.*s = (%s);\n",
                               (int)cols[c]->len, cols[c]->ptr, rows[r][c]);
@@ -1105,6 +1116,7 @@ static void parse_block(FabParser *p) {
         } else if (p->pos + 1 < p->count && p->toks[p->pos + 1].kind == FAB_COLONEQ) {
             FabTok *name = advance(p);
             advance(p); /* := */
+            /* AUDIT[RED] FAB-05 (verified): := unconditionally binds int64_t (truncates 1.5) */
             bind_local(p, name, "int64_t");
             sb_printf(p, "int64_t %.*s = ", (int)name->len, name->ptr);
             emit_expr(p, NULL);
@@ -1144,6 +1156,7 @@ static void parse_use(FabParser *p) {
                 advance(p);
                 FabTok *alias = peek(p);
                 expect(p, FAB_IDENT, "import alias");
+                /* AUDIT[RED] FAB-14 (source): emits unscoped #define aliases; loads whole module */
                 sb_printf(p, "#define %.*s %.*s\n",
                           (int)alias->len, alias->ptr,
                           (int)item->len, item->ptr);
@@ -1163,6 +1176,7 @@ static void parse_use(FabParser *p) {
         FILE *mf = cf_safe_fopen(mod_path);
         if (!mf) cf_die((int)seg->line, "fab: cannot open module '%s'", mod_path);
         fseek(mf, 0, SEEK_END);
+        /* AUDIT[ORANGE] FAB-17 (source): ftell() cast to size_t without checking < 0 */
         long msz = ftell(mf);
         fseek(mf, 0, SEEK_SET);
         char *msrc = (char *)malloc((size_t)msz + 1);
@@ -1340,6 +1354,7 @@ static void parse_top(FabParser *p) {
             parse_test(p);
             continue;
         }
+        /* AUDIT[ORANGE] FAB-18 (source): pub visibility modifier parsed and discarded */
         if (at_ident(p, "pub")) advance(p);
         if (at_ident(p, "enum")) {
             advance(p);
@@ -1457,6 +1472,7 @@ static void parse_top(FabParser *p) {
             }
             while (!at(p, FAB_DEDENT) && !at(p, FAB_EOF)) {
                 if (at(p, FAB_NEWLINE)) { advance(p); continue; }
+                /* AUDIT[ORANGE] FAB-22 (source): struct body allows use/test directives */
                 if (at_ident(p, "use")) {
                     parse_use(p);
                     continue;
@@ -1465,8 +1481,10 @@ static void parse_top(FabParser *p) {
                     parse_test(p);
                     continue;
                 }
+                /* AUDIT[ORANGE] FAB-18 (source): pub visibility modifier parsed and discarded */
                 if (at_ident(p, "pub")) advance(p);
                 FabTok *fld = peek(p);
+                /* AUDIT[ORANGE] FAB-23 (source): reads toks[pos+1] relying on EOF sentinel */
                 if (fld->kind == FAB_IDENT && p->toks[p->pos + 1].kind == FAB_LPAREN) {
                     if (owner < 0) cf_die((int)fld->line, "fab: too many structs");
                     register_function(p, fld, owner);
@@ -1478,6 +1496,7 @@ static void parse_top(FabParser *p) {
                 char ftype[128];
                 map_type(p, ftype, sizeof(ftype));
                 sb_printf(p, "    %s %.*s;\n", ftype, (int)fld->len, fld->ptr);
+                /* AUDIT[ORANGE] FAB-16 (source): silently drops field metadata past cap 16 */
                 int fi = (sd && sd->nfields < 16) ? sd->nfields++ : -1;
                 if (fi >= 0) {
                     snprintf(sd->fnames[fi], 64, "%.*s", (int)fld->len, fld->ptr);
@@ -1489,6 +1508,7 @@ static void parse_top(FabParser *p) {
                     skip.buf = NULL; skip.len = 0; skip.cap = 0;
                     emit_expr(&skip, NULL);
                     p->pos = skip.pos;
+                    /* AUDIT[RED] FAB-07 (verified): struct field defaults parsed and discarded */
                     free(skip.buf);
                 }
                 while (at(p, FAB_NEWLINE)) advance(p);
@@ -1535,6 +1555,7 @@ void fab_compile_pipeline(const char *src) {
         "typedef struct { bool is_ok; int64_t ok_val; const char *err_val; } _fab_res_int64_t_cstr;\n"
         "typedef struct { int64_t *data; int64_t len; } _fab_list_int64_t;\n"
         "typedef struct { int64_t data[256]; int64_t len; } _fab_stack_int64_t;\n"
+        /* AUDIT[BLACK] FAB-04 (source): fixed data[256] stack has zero bounds checks */
         "static inline void _fab_spush(_fab_stack_int64_t *s, int64_t v) { s->data[s->len++] = v; }\n"
         "static inline int64_t _fab_spop(_fab_stack_int64_t *s) { return s->data[--s->len]; }\n"
         "static inline int64_t _fab_speek(_fab_stack_int64_t *s) { return s->data[s->len - 1]; }\n"

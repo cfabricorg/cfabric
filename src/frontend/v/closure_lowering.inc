@@ -3,6 +3,7 @@
  * high bit and points at application storage whose first word is code. */
 static const VField closure_code = {.type = VT_POINTER};
 
+/* AUDIT[BLACK] V-02 (source): bit-63 closure tagging breaks higher-half/32-bit; skips check at MAX_CALL_ARGS */
 static VValue callback_is_closure(VParser *p, VValue callback) {
     callback.type = VT_I64;
     return compare(p, CC_LT, callback, constant(p, VT_I64, 0));

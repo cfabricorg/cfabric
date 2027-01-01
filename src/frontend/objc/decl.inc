@@ -91,6 +91,7 @@ static char objc_decl_type(void) {
     return 0;
 }
 
+/* AUDIT[ORANGE] OBJC-13 (source): erased object types -> 1 global selector table; no categories/@class */
 static void objc_interface(void) {
     cf_token_pos++;
     bool supplement = tok_is_ident_eq(cur_tok(), CF_STR_LIT("__cf_methods"));

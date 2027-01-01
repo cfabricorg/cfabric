@@ -447,6 +447,7 @@ static LVal synth_compound_literal(CType type) {
  * name is bound to a pointer slot.  C99 releases the storage at the end of the
  * block; CFabric rolls the frame back at the next return, exactly like
  * __builtin_alloca. */
+/* AUDIT[ORANGE] C-14 (source): VLAs lower as mutable alloca pointers leaking stack in loops */
 static void add_vla_local_var(CfStr name, CType ty, uint16_t count, uint8_t alignment) {
     CType element = cf_array_element(ty);
     uint32_t stride = cf_type_size(element);

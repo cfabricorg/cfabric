@@ -18,6 +18,7 @@ uint16_t sw_const(int64_t value) {
 
 
 
+/* AUDIT[BLACK] SWIFT-07 (source): global __cf_swift_retbuf races across actors/Tasks */
 void sw_ensure_retbuf(SwiftParser *p) {
     if (p->retbuf_ready) return;
     g_cf.data_used = (g_cf.data_used + 7u) & ~7u;
@@ -70,6 +71,7 @@ uint8_t sw_mem_aux_i64(void) {
 
 
 
+/* AUDIT[RED] SWIFT-10 (source): 512-word global bump arena never frees on deinit (SIGTRAP) */
 uint16_t sw_alloc_words(SwiftParser *p, int words, const char *what, int line) {
     sw_ensure_arena(p);
     if (words < 1) words = 1;
@@ -88,6 +90,7 @@ uint16_t sw_alloc_words(SwiftParser *p, int words, const char *what, int line) {
 
 
 
+/* AUDIT[BLACK] SWIFT-01 (verified): static global __cf_swift_array per site clobbered by recursion */
 uint32_t sw_array_alloc_site(SwiftParser *p, int capacity,
                                     const char *what, int line) {
     if (capacity < 1 || capacity > SW_MAX_ARRAY)

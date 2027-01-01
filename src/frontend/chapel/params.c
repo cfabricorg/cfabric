@@ -86,6 +86,7 @@ static Value evaluate(Parser *p, Expr *e) {
             else {
                 v.i = 1;
                 for (long long base = a.i, e2 = b.i; e2; e2 >>= 1) {
+                    /* AUDIT[RED] CHPL-12 (source): unguarded host C UB on param <</>>/signed ** */
                     if (e2 & 1) v.i *= base;
                     if (e2 >> 1) base *= base;
                 }

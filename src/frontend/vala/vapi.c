@@ -117,6 +117,7 @@ static bool search_data_dirs(char path[PATH_MAX], const char *dirs, const char *
         size_t length = end ? (size_t)(end - dir) : strlen(dir);
         if (length && length < PATH_MAX - 20) {
             char base[PATH_MAX];
+            /* AUDIT[ORANGE] VALA-14 (source): hardcodes vala-0.56/vapi and Thread<void*> */
             snprintf(base, sizeof(base), "%.*s/vala-0.56/vapi", (int)length, dir);
             if (binding_at(path, base, name)) return true;
             snprintf(base, sizeof(base), "%.*s/vala/vapi", (int)length, dir);

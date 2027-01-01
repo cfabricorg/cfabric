@@ -934,6 +934,7 @@ static VConstant *constant_reference(VParser *p, CfStr qualifier, VToken name, V
  * __global initialized to u64(0x1000) in the arch file selected for this
  * build). Falls back to the declaring-pass cache when the global itself
  * is not registered yet in this pass. */
+/* AUDIT[RED] V-13 (source): Vinix workaround folds mutable __global into compile-time const */
 static bool literal_global_fold(VParser *p, CfStr qualifier, VToken name, VStaticValue *out) {
     const VGlobal *global = NULL;
     if (qualifier.len) {

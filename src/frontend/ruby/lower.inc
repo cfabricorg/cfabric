@@ -77,6 +77,7 @@ static Value binary_expr(Lower *l, Expr *x) {
         int count = l->count;
         Value b = lower_expr(l, x->b);
         l->count = count;
+        /* AUDIT[ORANGE] RUBY-07 (source): dynamic &&/|| rejects non-bool RHS */
         if (b.type != BOOL)
             fail("short-circuit expression has different result types");
         write_slot(l, out, b);
@@ -84,6 +85,7 @@ static Value binary_expr(Lower *l, Expr *x) {
         return read_slot(l, out);
     }
     if (x->op == POW) {
+        /* AUDIT[ORANGE] RUBY-13 (source): POW requires literal exp and wraps silently (2**63) */
         if (x->b->tag != LITERAL || x->b->op || (a.type != INT && a.type != FLOAT))
             fail("power requires a nonnegative literal integer exponent");
         int64_t n = x->b->bits;
@@ -125,9 +127,11 @@ static Value lower_if(Lower *l, Expr *x, bool wanted, bool tail) {
         }
         jump(l, done);
     }
+    /* AUDIT[ORANGE] RUBY-08 (source): restores l->count after if/while, diverging from Ruby scope */
     l->count = count;
     mark(l, other);
     Value b = body(l, x->c, wanted);
+    /* AUDIT[ORANGE] RUBY-08 (source): restores l->count after if/while, diverging from Ruby scope */
     l->count = count;
     if (wanted && b.type != DEAD) {
         if (a.type == DEAD)

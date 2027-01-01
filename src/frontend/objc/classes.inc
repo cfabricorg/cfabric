@@ -86,6 +86,7 @@ static char oc_encoding(unsigned a, unsigned b) {
     if (oc_kind(a) == TOK_KW_VOID) return 'v';
     if (oc_kind(a) == TOK_KW_DOUBLE) return 'd';
     if (oc_kind(a) == TOK_KW_FLOAT) return 'f';
+    /* AUDIT[RED] OBJC-07 (source): unsigned char/short misencoded as 4-byte 'I' in class_addIvar */
     bool uns = oc_kind(a) == TOK_KW_UNSIGNED;
     if (oc_kind(a + uns) == TOK_KW_LONG) return uns ? 'Q' : 'q';
     if (uns || oc_kind(a) == TOK_KW_INT) return uns ? 'I' : 'i';
@@ -122,6 +123,7 @@ static void oc_access(ObjClass *cls, unsigned k) {
     oc_emit(" *)((char *)self + __cf_offset_%s_%u))", cls->name, k);
 }
 
+/* AUDIT[BLACK] OBJC-04 (verified): blind token ivar rewrite shadows params/locals; skips super ivars */
 static bool oc_ivar(ObjClass *cls, unsigned *index) {
     unsigned i = *index;
     if (oc_kind(i) != TOK_IDENT || (i && (oc_kind(i-1) == TOK_DOT ||
@@ -361,6 +363,7 @@ static void objc_expand_classes(void) {
         }
         int k = oc_kind(i);
         oc_copy(i, i + 1);
+        /* AUDIT[ORANGE] OBJC-12 (source): injects non-atomic __cf_register_classes at every top-level '){' */
         if (k == TOK_LBRACE && depth++ == 0 && i && oc_kind(i - 1) == TOK_RPAREN)
             oc_emit("__cf_register_classes();");
         if (k == TOK_RBRACE && depth) depth--;

@@ -255,6 +255,7 @@ static void emit_begin(VParser *p, const VFunction *fn, uint32_t size) {
     core->start_node = g_cf.node_count;
     uint16_t frame = vala_read_parameter(p, VP(TY_VOID));
     if (checked) check_async_thread(p, frame);
+    /* AUDIT[ORANGE] VALA-16 (source): abandoned GTask leaks owned inputs and spilled frame locals */
     if (async_owns(p, fn->result)) {
         VExpr result = finish_value(p, frame);
         result.owned_reference = true;

@@ -1,3 +1,4 @@
+/* AUDIT[GREY] LUA-15 (source): deliberate monomorphic subset without tagged values */
 /* Lua/LuaJIT source -> CFabric netlist. Discover reachable specializations
  * with the same parser used for emission. No interpreter or tagged values. */
 #include "cf_str.h"
@@ -90,6 +91,7 @@ static Value invoke(Parser *p, Definition *def, Value *args, int n);
 #include "stmt.inc"
 
 /* Cache by concrete signature. Install before descending for recursion. */
+/* AUDIT[GREEN] LUA-02 (source): clean monomorphic specialization cache with fail-closed limits */
 static Value invoke(Parser *p, Definition *def, Value *args, int n) {
     if (n != def->count)
         fail("'%.*s' expects %d arguments", CF_STR_FMT(def->name), def->count);

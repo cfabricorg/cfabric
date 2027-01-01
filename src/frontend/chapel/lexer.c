@@ -106,6 +106,7 @@ void ch_scan(Parser *p) {
         while (*p->cursor != '"') {
             if (!*p->cursor || *p->cursor == '\n')
                 ch_error(p, t, "unterminated string literal");
+            /* AUDIT[BLACK] CHPL-01 (source): trailing '\' at EOF steps past NUL (OOB read UB) */
             if (*p->cursor == '\\') step(p);
             step(p);
         }

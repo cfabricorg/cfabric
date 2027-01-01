@@ -1,5 +1,6 @@
 /* Function declarations are top-level. Save a cursor, then skip the
  * balanced body. Only a call creates a native specialization. */
+/* AUDIT[ORANGE] LUA-03 (source): uncalled function bodies skipped by keyword counter */
 static void declaration(Parser *p) {
     if (p->fn->id || p->blocks != 1)
         fail("nested function declarations are unsupported");
@@ -161,6 +162,7 @@ static bool conditional(Parser *p) {
     mark(p, done);
     return returns;
 }
+/* AUDIT[ORANGE] LUA-14 (source): raw pointer array without dedup; overflow disables IV reuse */
 static bool unmodified(CfStr s) {
     if (unit.writes == VARIABLES)
         return false;
@@ -262,6 +264,7 @@ static void loop(Parser *p, int t) {
             }
         } else {
             Value test = cmp(p, CC_LE, i, last);
+            /* AUDIT[RED] LUA-07 (verified): step==0 uses CC_GT instead of CC_GE, skipping loop */
             if (explicit_step) {
                 Value positive = cmp(p, CC_GT, step, number(p, 0));
                 Value descending = cmp(p, CC_GE, i, last);

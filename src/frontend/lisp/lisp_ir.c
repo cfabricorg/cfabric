@@ -126,6 +126,7 @@ static int lir_recursive(LirProgram *p, LirFunc *f, uint8_t *state) {
         unsigned op = lir_op(p->code[pc]);
         if (op != LISP_OP_CALL && op != LISP_OP_TAILCALL) continue;
         LirFunc *callee = lir_find_func(p, lir_payload(p->code[pc]));
+        /* AUDIT[ORANGE] LISP-14 (source): missing callee == NULL guard before recursion */
         if (lir_recursive(p, callee, state)) return 1;
     }
     state[id] = 2;
@@ -309,6 +310,7 @@ static void lir_print_result(IPCore *core, uint16_t value) {
 }
 
 /* make-vector: bump-allocate words from the fixed heap; returns the base. */
+/* AUDIT[ORANGE] LISP-08 (verified): negative n wraps unsigned and exhausts 64-word heap */
 static uint16_t lir_vnew(LirProgram *p, uint16_t n) {
     uint16_t base = lir_global_load(p->heap_used_off);
     uint16_t sum = lir_node(OP_ADD, FLAG_PURE, 0, base, n, WIRE_NONE, 0);
@@ -321,6 +323,7 @@ static uint16_t lir_vnew(LirProgram *p, uint16_t n) {
 }
 
 /* Match the VM: only words allocated by make-vector are accessible. */
+/* AUDIT[ORANGE] LISP-09 (verified): bounds check uses global heap_used, not vector length */
 static uint16_t lir_vget(IPCore *core, LirProgram *p, uint16_t base, uint16_t index) {
     uint16_t offset = lir_node(OP_ADD, FLAG_PURE, 0, base, index, WIRE_NONE, 0);
     uint16_t limit = lir_global_load(p->heap_used_off);
@@ -592,6 +595,7 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
             LirFunc *callee = lir_find_func(p, payload);
             if (!callee) lisp_die(0, "call to an unknown function");
             uint16_t old_fp = lir_sm_fp_read(fp_slot);
+            /* AUDIT[RED] LISP-07 (source): no fp bounds check against LIR_STACK_FRAMES (32) */
             uint16_t new_fp = lir_node(OP_ADD_IMM, FLAG_PURE, 0, old_fp,
                                        WIRE_NONE, WIRE_NONE, (int32_t)record_bytes);
             for (unsigned i = 0; i < callee->arity; i++) {
@@ -610,6 +614,7 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
             if (in_main) {
                 /* Top-level tail position: do not inherit a return record. */
                 uint16_t old_fp = lir_sm_fp_read(fp_slot);
+                /* AUDIT[RED] LISP-07 (source): no fp bounds check against LIR_STACK_FRAMES (32) */
                 uint16_t new_fp = lir_node(OP_ADD_IMM, FLAG_PURE, 0, old_fp,
                                            WIRE_NONE, WIRE_NONE, (int32_t)record_bytes);
                 for (unsigned i = 0; i < callee->arity; i++) {
@@ -663,6 +668,7 @@ static void lir_emit_stack_program(LirProgram *p, unsigned *depth,
              (int32_t)ret_dispatch);
     uint16_t rid = lir_sm_fp_read(retid_slot);
     for (unsigned r = 0; r < ret_count; r++) {
+        /* AUDIT[RED] LISP-06 (source): checks !ret_store[r] instead of UINT32_MAX sentinel */
         if (!ret_store[r]) continue;
         uint16_t br = lir_node(OP_BR_CMP_IMM, 0, CC_EQ, rid, WIRE_NONE, WIRE_NONE,
                                (int32_t)ret_store[r]);
@@ -811,6 +817,7 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
             } else {
                 /* Keep recursive calls in Wasm, where the accumulator
                  * transform would expand the structured function body. */
+                /* AUDIT[ORANGE] LISP-13 (source): target-arch check leaks into frontend IR lowering */
                 bool narrow = g_cf.target_arch != ARCH_WASM && labels[pc + 1] == UINT16_MAX &&
                               lir_binary_op(lir_op(p->code[pc + 1]));
                 stk[sp] = narrow ? call : lir_sxtw(call);
@@ -871,6 +878,7 @@ int lisp_ir_compile(const unsigned *code, unsigned count, int capture,
     unsigned max_depth = 0;
     int handled = 0;
 
+    /* AUDIT[GREY] LISP-16 (source): closures unconditionally fall back to generated-C VM */
     if (capture || cf_safe_getenv("CF_LISP_VM")) return 0;
     if (count == 0) return 0;
 

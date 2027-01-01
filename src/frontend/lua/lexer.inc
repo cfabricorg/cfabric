@@ -69,6 +69,7 @@ static const char *scan_bracket(Cursor *c, const char *s, size_t width) {
     error_at(c, "unterminated long bracket");
 }
 
+/* AUDIT[ORANGE] LUA-01 (source): locale strtod, 1..2 malformed, EOF line on long bracket */
 static void lex(Cursor *c) {
     const char *s = c->next;
     for (;;) {

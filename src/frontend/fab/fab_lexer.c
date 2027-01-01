@@ -17,6 +17,7 @@ static FabTokKind paired_operator(const char **p, char suffix, FabTokKind single
     return pair;
 }
 
+/* AUDIT[ORANGE] FAB-19 (source): truncates at 127B, no exponent lexing or overflow check */
 static const char *scan_number(FabTok *tok) {
     const char *p = tok->ptr;
     char buf[128];
@@ -57,6 +58,7 @@ static const char *scan_string(FabTok *tok) {
     }
     tok->kind = FAB_STR;
     tok->len = (uint32_t)(p - tok->ptr);
+    /* AUDIT[RED] FAB-13 (verified): unterminated string literal silently accepted to EOF */
     return *p == '"' ? p + 1 : p;
 }
 
@@ -105,6 +107,7 @@ void fab_lex(const char *src, FabTok **out_toks, uint32_t *out_count) {
         case '(': tok.kind = FAB_LPAREN; group_depth++; break;
         case ')': tok.kind = FAB_RPAREN; if (group_depth > 0) group_depth--; break;
         case '[': tok.kind = FAB_LBRACK; group_depth++; break;
+        /* AUDIT[ORANGE] FAB-20 (source): group_depth does not match '(' vs '[' kinds */
         case ']': tok.kind = FAB_RBRACK; if (group_depth > 0) group_depth--; break;
         case ',': tok.kind = FAB_COMMA; break;
         case '|': tok.kind = FAB_PIPE; break;
@@ -135,6 +138,7 @@ void fab_lex(const char *src, FabTok **out_toks, uint32_t *out_count) {
                 switch (*p) {
                 case '.': tok.kind = FAB_ELLIPSIS; p++; break;
                 case '=': tok.kind = FAB_DOTDOTEQ; p++; break;
+                /* AUDIT[GREY] FAB-24 (source): '..' and '..<' both lex as FAB_DOTDOT */
                 case '<': tok.kind = FAB_DOTDOT; p++; break;
                 default: tok.kind = FAB_DOTDOT; break;
                 }

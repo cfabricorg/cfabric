@@ -132,6 +132,7 @@ static void oc_synthesize(ObjClass *cls, unsigned first) {
     if (!cleanup || (arc && oc_has_method(first,"dealloc"))) return;
     if (oc_nmethod == 512) cf_die(oc_line, "too many Objective-C methods");
     unsigned index = oc_nmethod++;
+    /* AUDIT[RED] OBJC-09 (source): MRC .cxx_destruct never runs on runtime class; ARC skips early return */
     oc_methods[index] = (ObjImp){.selector = ".cxx_destruct", .encoding = "v@:"};
     oc_emit("static void __cf_imp_%u(id self, SEL _cmd) {", index);
     if (arc) {

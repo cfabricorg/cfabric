@@ -35,6 +35,7 @@ static void declare_local_function(TsParser *p, TsToken name) {
 }
 
 static void hoist_js_locals(TsParser *p) {
+    /* AUDIT[RED] TS-07 (source): skips local function hoisting in .ts when !has_var; double-emits with var */
     if (!js_class_file(files[p->file].path) && !functions[p->core - g_cf.cores].has_var) return;
     TsLexer body = p->lex;
     TsHoists locals = {0};

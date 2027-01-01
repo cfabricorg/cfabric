@@ -213,6 +213,7 @@ static bool select_statement(VParser *p, bool looping, uint16_t active) {
             branch(p, OP_BRNZ, all_closed.wire, looping ? p->loop->end : done);
         }
     }
+    /* AUDIT[ORANGE] V-18 (source): blocking multi-arm select lowers to busy-poll spin loop */
     if (blocking) {
         uint32_t timeout = label(p);
         if (duration.type) branch(p, OP_BRNZ, timeout_expired(p, start, duration).wire, timeout);

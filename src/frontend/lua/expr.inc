@@ -7,6 +7,7 @@ static Value to_int(Parser *p, Value v) {
     numeric(p, v);
     return op(p, INT, OP_FTOI, v.w, WIRE_NONE);
 }
+/* AUDIT[ORANGE] LUA-05 (source): literal-only '..' concat, 4KiB cap, unguarded strchr on NUL */
 static Value literal(Parser *p) {
     char buf[4096];
     size_t n = 0;
@@ -67,6 +68,7 @@ static Value literal(Parser *p) {
 
 /* LuaJIT BitOp rounds inputs to the nearest integer (ties to even).
  * The double at 1.5 * 2^52 has unit spacing throughout the 32-bit range. */
+/* AUDIT[GREEN] LUA-10 (source): exact LuaJIT BitOp round-to-nearest-even semantics */
 static Value bit_input(Parser *p, Value v) {
     numeric(p, v);
     double n;
@@ -178,6 +180,7 @@ static Definition *find_def(CfStr s) {
             return &unit.defs[i];
     return NULL;
 }
+/* AUDIT[ORANGE] LUA-06 (source): hard-matched builtins; io.write stmt-only; no varargs */
 static Value application(Parser *p, CfStr s, bool statement) {
     CfStr key = {0};
     Local *local = lookup(p, s);
@@ -257,6 +260,7 @@ static Value table(Parser *p) {
     need(p, '}', "'}'");
     if (p->core) {
         unsigned bytes = a.len ? a.len * 8 : 8;
+        /* AUDIT[ORANGE] LUA-09 (source): unsigned underflow if local_mem_bytes > 32768 */
         if (bytes > 32768 - p->core->local_mem_bytes)
             fail("table storage limit exceeded");
         g_cf.nodes[a.w].imm = p->core->local_mem_bytes;
@@ -264,6 +268,7 @@ static Value table(Parser *p) {
     }
     return a;
 }
+/* AUDIT[ORANGE] LUA-13 (source): dense arrays only; dynamic OOB calls abort() */
 static uint16_t index_wire(Parser *p, Value a) {
     if (a.k != ARRAY)
         fail("expected a dense table");
@@ -342,6 +347,7 @@ static Value primary(Parser *p) {
     Value v = read_local(p, l);
     if (take(p, '[')) {
         uint16_t i = index_wire(p, v);
+        /* AUDIT[ORANGE] LUA-08 (source): FLAG_PURE on mutable table OP_MEM_LD load */
         return val(NUM, node(p, OP_MEM_LD, FLAG_FLOAT | FLAG_PURE, MEM_AUX(MEM_F64, 3), v.w, i, 0));
     }
     return v;

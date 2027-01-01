@@ -82,6 +82,7 @@ static void execute(Aholyc *cc, HcProgram *program) {
     }
 }
 
+/* AUDIT[ORANGE] HOLYC-18 (source): fixed 1MiB #exe stream, hardcoded exe.hc HcToken offsets */
 char *hc_exe_run(Aholyc *cc, HcToken *block, HcToken **rest) {
     if (cf_link_active() || cf_function_gc_discovering())
         hc_error_tok(cc, block, "#exe requires a single compilation unit");

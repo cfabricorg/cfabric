@@ -121,6 +121,7 @@ static const char *lex_template(VUnit *unit, const char *s, int *line, unsigned 
         if (*s == '\\' && s[1]) {
             if (s[1] == '\n') (*line)++;
             s += 2;
+        /* AUDIT[RED] VALA-06 (source): lex_template lacks $$ escape; 'é' rejected; strtoull ERANGE */
         } else if (*s == '$' && (s[1] == '(' || ident_start((unsigned char)s[1]))) {
             if (s > text) push_token(unit, V_TEXT, text, (size_t)(s - text), start_line);
             push_token(unit, V_TEMPLATE_VALUE, s++, 0, *line);
@@ -237,6 +238,7 @@ static const char *lex_tokens(VUnit *unit, const char *source, int *current_line
         const char *text = s;
         int token_line = line;
         int kind = V_EOF;
+        /* AUDIT[RED] VALA-05 (source): @keyword still receives keyword_flags after stripping '@' */
         if (ident_start((unsigned char)*s) || (*s == '@' && ident_char((unsigned char)s[1]))) {
             if (*s == '@') text = ++s;
             do { s++; } while (ident_char((unsigned char)*s));
@@ -248,6 +250,7 @@ static const char *lex_tokens(VUnit *unit, const char *source, int *current_line
                 while (isxdigit((unsigned char)*s)) s++;
             } else {
                 while (isdigit((unsigned char)*s)) s++;
+                /* AUDIT[RED] VALA-04 (source): lexes 1.to_string() as V_REAL without checking isdigit(s[1]) */
                 if (*s == '.') {
                     real = true;
                     s++;

@@ -569,6 +569,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
         const CfObjcMethod *m = &methods[i];
         if (strcmp(selector, m->selector)) continue;
+        /* AUDIT[RED] OBJC-10 (source): ~150 instance methods have non-NULL class_name (unreachable in ObjC) */
         if (cls ? m->class_name && !strcmp(cls, m->class_name) : !m->class_name) return m;
     }
     return NULL;

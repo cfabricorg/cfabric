@@ -83,6 +83,7 @@ static char *decode_string(const char *p, size_t len, size_t *out_len, int line,
             case '\'': buf[w++] = '\''; break;
             case '"': buf[w++] = '"'; break;
             case '0': buf[w++] = '\0'; break;
+            /* AUDIT[RED] PY-08 (verified): strips backslash on unknown escapes (\d -> d) */
             default: buf[w++] = p[i]; break;
             }
         } else {
@@ -181,6 +182,7 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
 
         int col = (int)(p - line_start) + 1;
         /* f-string prefix check must run before identifier lexing */
+        /* AUDIT[RED] PY-07 (source): duplicate f-string block; r/b/u/rf prefixes below are dead code */
         if ((*p == 'f' || *p == 'F') && (p[1] == '\'' || p[1] == '"')) {
             p++;
             char quote = *p;

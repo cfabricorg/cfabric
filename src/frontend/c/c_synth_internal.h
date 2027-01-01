@@ -155,6 +155,7 @@ static inline bool tok_is_ident_eq(const Token *t, CfStr name) {
 
 static inline void expect_tok(uint16_t kind, const char *what) {
     if (peek_kind() != kind) {
+        /* AUDIT[GREY] C-18 (source): single-pass fail-fast cf_die ignores --max-errors/--recover-check */
         cf_die((int)cur_line(), "expected %s", what);
     }
     cf_token_pos++;

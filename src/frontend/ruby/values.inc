@@ -59,6 +59,7 @@ static Value format_number(Lower *l, Value v) {
     Value whole = compare(l, CC_EQ, v, unary(l, FLOAT, OP_FFLOOR, v));
     Value limit = unary(l, FLOAT, OP_ITOF, integer(l, 1000000000000000LL));
     Value small = compare(l, CC_LT, unary(l, FLOAT, OP_FABS, v), limit);
+    /* AUDIT[ORANGE] RUBY-06 (verified): libc printf emits inf/1e+15 instead of Ruby Infinity/1.0e+15 */
     return choose(l, op(l, BOOL, OP_AND, whole, small), string(l, "%.1f"), string(l, "%.15g"));
 }
 static Value to_string(Lower *l, Value v) {
@@ -164,6 +165,7 @@ static Value divide(Lower *l, int token, Value a, Value b) {
 static Value binary(Lower *l, int t, Value a, Value b) {
     if (t == '+' && a.type == STR && b.type == STR)
         return concat(l, a, b);
+    /* AUDIT[ORANGE] RUBY-05 (verified): lossy OP_ITOF int==float comparison at 2^53 */
     if (a.type != b.type && (a.type == FLOAT || a.type == INT) && (b.type == FLOAT || b.type == INT)) {
         a = as_float(l, a);
         b = as_float(l, b);
@@ -175,6 +177,7 @@ static Value binary(Lower *l, int t, Value a, Value b) {
                  : t == '>' ? CC_GT
                  : t == LE  ? CC_LE
                             : CC_GE;
+        /* AUDIT[RED] RUBY-01 (verified): type-mismatch shortcut returns false for distinct hash/array layouts */
         if (a.type != b.type && (t == EQ || t == NE))
             return constant(l, BOOL, t == NE);
         if (a.type != b.type || kind(a.type) == ARRAY || kind(a.type) == HASH)
@@ -240,6 +243,7 @@ static Value array_literal(Lower *l, Expr *x) {
     int count = 0;
     for (Expr *item = x->a; item; item = item->next)
         count++;
+    /* AUDIT[ORANGE] RUBY-14 (source): empty array defaults to ARRAY<INT>, single-type only */
     Value array = allocate(l, integer(l, (count + 1) * 8));
     store(l, array.w, WIRE_NONE, 0, integer(l, count));
     int type = UNKNOWN, offset = 8;
@@ -268,6 +272,7 @@ static Field *field(Lower *l, int type, Expr *key, int create) {
     Layout *shape = &unit.layouts[type];
     if (shape->kind == HASH && key->tag != SYMBOL && key->tag != STRING)
         fail("expected a literal symbol or string key");
+    /* AUDIT[ORANGE] RUBY-11 (source): rejects escaped string keys in hash literals */
     if (key->tag == STRING && memchr(key->text.ptr, '\\', key->text.len))
         fail("escaped hash keys are unsupported");
     for (int i = 0; i < shape->count; i++)

@@ -23,6 +23,7 @@ typedef struct {
     CfStr tok;
     int line, depth, loops;
     Text globals, main, initializers, *out;
+    /* AUDIT[ORANGE] ADA-10 (source): fixed 1024-symbol cap (fails cleanly on overflow) */
     Symbol symbols[1024];
     int count, scope, locals, object, routine;
     bool threads, barrier;
@@ -110,6 +111,7 @@ static void need(Parser *p, const char *s) {
     if (!take(p, s)) fail(p, "expected '%s', got '%.*s'", s, CF_STR_FMT(p->tok));
 }
 
+/* AUDIT[RED] ADA-05 (verified): no reserved keyword table; 'if' accepted as identifier */
 static CfStr name(Parser *p) {
     CfStr id = p->tok;
     if (!isalpha((unsigned char)*id.ptr)) fail(p, "expected identifier");
@@ -124,6 +126,7 @@ static void finish(Parser *p, CfStr id) {
     need(p, ";");
 }
 
+/* AUDIT[RED] ADA-03 (verified): erases all scalar types to int64_t with no type/range checks */
 static void scalar(Parser *p) {
     if (!take(p, "integer") && !take(p, "natural") && !take(p, "positive") &&
         !take(p, "long_integer") && !take(p, "long_long_integer") && !take(p, "boolean"))
@@ -233,7 +236,9 @@ static void number(Parser *p) {
 }
 
 static void expr(Parser *p, int min) {
+    /* AUDIT[RED] ADA-06 (verified): relational ops are left-associative; 1 < 2 < 3 accepted */
     static const struct { const char *op, *c; int precedence; } ops[] = {
+        /* AUDIT[ORANGE] ADA-09 (verified): and/or lower to bitwise &/| while xor lowers to != */
         {"and","&",1}, {"or","|",1}, {"xor","!=",1},
         {"=","==",2}, {"/=","!=",2}, {"<","<",2}, {">",">",2}, {"<=","<=",2}, {">=",">=",2},
         {"+","+",3}, {"-","-",3}, {"*","*",4}, {"/","/",4}, {"rem","%",4}, {"mod",NULL,4}
@@ -245,6 +250,7 @@ static void expr(Parser *p, int min) {
         expr(p, 1);
         need(p, ")");
         emit(p, ")");
+    /* AUDIT[RED] ADA-01 (verified): unary -/+ at prec 5 above mod/rem; -7 mod 3 yields 2 not -1 */
     } else if (at(p, "-") || at(p, "+") || at(p, "not")) {
         emit(p, "(%c", at(p, "not") ? '!' : *p->tok.ptr);
         next(p);
@@ -307,6 +313,7 @@ static void output(Parser *p) {
             emit(p, "\"");
             next(p);
         } else {
+            /* AUDIT[ORANGE] ADA-07 (verified): omits Long_Integer/Long_Long_Integer for 'Image */
             bool image = at(p, "integer") || at(p, "natural") || at(p, "positive") || at(p, "boolean");
             bool boolean = at(p, "boolean");
             if (image) { next(p); need(p, "'"); need(p, "image"); need(p, "("); }
@@ -426,6 +433,7 @@ static void instance(Parser *p, int i, int type) {
     Symbol *obj = &p->symbols[i];
     if (p->routine && spec->captures_outer)
         fail(p, "local protected initializer cannot capture outer variables");
+    /* AUDIT[GREEN] ADA-12 (source): independent protected instance with mutex/condvar cleanup */
     obj->kind = OBJECT;
     obj->type = type;
     if (i != type) obj->defined = true;
@@ -451,6 +459,7 @@ static void finalize_instances(Parser *p, int base) {
 
 static void declaration(Parser *p, int owner) {
     int first = p->count + 1;
+    /* AUDIT[ORANGE] ADA-11 (source): grouped initializer replay backtracks raw token pointers */
     do { declare(p, name(p), VAR, owner); } while (take(p, ","));
     need(p, ":");
     int type = find(p, p->tok, 0);
@@ -542,6 +551,7 @@ static void body(Parser *p, int i) {
     else {
         Symbol sig = { .kind = s->kind };
         signature(p, &sig);
+        /* AUDIT[RED] ADA-04 (verified): conformance checks only (arity, refs), not names/types/modes */
         if (s->owner && (sig.arity != s->arity || sig.refs != s->refs))
             fail(p, "protected operation signature mismatch");
         s->arity = sig.arity;
@@ -553,6 +563,7 @@ static void body(Parser *p, int i) {
             emit(p, "%sint64_t %sv%d", j || s->owner ? "," : "",
                  sig.refs & (1u << j) ? "*" : "", p->scope + j + 1);
         emit(p, sig.arity || s->owner ? "){\n" : "void){\n");
+        /* AUDIT[RED] ADA-02 (verified): missing return silently falls through returning 0 */
         if (s->kind == FUNC) emit(p, "int64_t result=0;\n");
     }
     /* All returns go through done. A guard is checked under the same lock
@@ -684,6 +695,7 @@ void ada_compile_pipeline(const char *source) {
     Parser *p = &parser;
     p->out = &p->globals;
     emit(p, "#include <stdint.h>\n#include <stdio.h>\n"
+                /* AUDIT[ORANGE] ADA-08 (source): ada_mod lacks zero-divisor and INT64_MIN % -1 guard */
             "static int64_t ada_mod(int64_t a,int64_t b){int64_t r=a%%b;"
             "return r && ((r<0)!=(b<0)) ? r+b : r;}\n");
     next(p);

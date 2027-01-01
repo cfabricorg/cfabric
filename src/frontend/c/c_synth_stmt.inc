@@ -912,6 +912,7 @@ static void synth_stmt_value(ExprVal *value) {
         (k == TOK_KW_FOR || k == TOK_KW_WHILE || k == TOK_KW_DO || k == TOK_KW_SWITCH))
         cf_die((int)cur_line(), "nested loops/switches exceed %d", 32);
 
+    /* AUDIT[GREEN] OBJC-16 (source): @autoreleasepool drains on return/break/continue; fails on goto */
     if (k == TOK_OBJC_AT && tok_is_ident_eq(cur_tok() + 1, CF_STR_LIT("autoreleasepool"))) {
         cf_token_pos += 2;
         if (peek_kind() != TOK_LBRACE) cf_die(cur_line(), "expected block after @autoreleasepool");
@@ -2184,6 +2185,7 @@ generic_for: ;
         expect_tok(TOK_LPAREN, "'(' after switch");
         ExprVal test = synth_expr();
         expect_tok(TOK_RPAREN, "')'");
+        /* AUDIT[ORANGE] C-13 (source): switch allows float/ptr and drops duplicate case values */
         if (cf_type_is_complex(test.type) || ty_is_struct(test.type))
             cf_die((int)cur_line(), "switch quantity is not an integer");
         uint32_t body = cf_token_pos;
@@ -2405,6 +2407,7 @@ generic_for: ;
         return;
     }
 
+    /* AUDIT[RED] C-12 (source): break/continue/goto skip __attribute__((cleanup(...))) destructors */
     if (k == TOK_KW_BREAK) {
         cf_token_pos++;
         expect_tok(TOK_SEMI, "';'");

@@ -257,6 +257,7 @@ static const StructField *mpl_field(MplLower *l, MplExpr *e) {
     mpl_die(e->line, "%s has no field '%.*s'", record->name, CF_STR_FMT(e->text));
 }
 
+/* AUDIT[BLACK] PERL-02 (source): flow-insensitive var->type mutation -> SIGSEGV; sub str -> raw addr */
 static CType mpl_expr_type(MplLower *l, MplExpr *e) {
     CType number = {.base = mpl_type()};
     if (!e) return number;
@@ -282,6 +283,7 @@ static bool mpl_expr_is_str(MplLower *l, MplExpr *e) {
     return mpl_is_string(mpl_expr_type(l, e));
 }
 
+/* AUDIT[BLACK] PERL-01 (verified): no block scopes; my $x in sub/block overwrites outer/global $x */
 static MplVar *mpl_resolve(MplLower *l, CfStr name) {
     MplVar *v = mpl_lookup(l, name);
     if (v) {
@@ -429,6 +431,7 @@ static uint16_t mpl_pair_format(bool left_str, bool right_str) {
 }
 
 /* Stored concatenations use a separate buffer for each expression. */
+/* AUDIT[BLACK] PERL-03 (source): 1024B static buffer per AST site truncates & aliases across calls */
 static uint16_t mpl_concat(MplLower *l, uint16_t a, bool left_str, uint16_t b, bool right_str) {
     const uint32_t size = MPL_BUF_SIZE;
     uint32_t off = mpl_global_alloc(CF_STR_LIT("__cf_mpl_buf"), size);
@@ -700,6 +703,7 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
         if (MPL_IS(e->text, "+")) return mpl_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
         if (MPL_IS(e->text, "-")) return mpl_node(OP_SUB, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
         if (MPL_IS(e->text, "*")) return mpl_node(OP_MUL, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+        /* AUDIT[BLACK] PERL-04 (verified): direct / uses integer OP_SDIV (7/2==3) vs dynamic double 3.5 */
         if (MPL_IS(e->text, "/")) return mpl_node(OP_SDIV, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
         if (MPL_IS(e->text, "%")) return mpl_node(OP_SMOD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
         int cc = mpl_cmp_cc(e->text);
@@ -1050,6 +1054,7 @@ static void mpl_lower_sub(MplProgram *prog, unsigned idx) {
         l.nvars++;
     }
     mpl_lower_block(&l, sub->body, sub->nbody);
+    /* AUDIT[RED] PERL-12 (source): direct subs return 0 instead of implicit last-expression value */
     if (!sub->nbody || sub->body[sub->nbody - 1]->kind != MPL_S_RETURN)
         mpl_node(OP_RET, 0, 0, mpl_const(0), WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;

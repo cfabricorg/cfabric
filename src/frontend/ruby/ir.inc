@@ -161,6 +161,7 @@ static Value allocate(Lower *l, Value size) {
     unit.context = unit.heap = true;
     if (!l->core)
         return value(STR, 0);
+    /* AUDIT[GREEN] RUBY-15 (source): frame-local intrusive arena freed on normal and error exit */
     Value bytes = op(l, INT, OP_ADD, size, integer(l, 8));
     Value mem = external(l, "malloc", STR, &bytes, 1);
     check(l, mem, "Ruby: allocation failed");

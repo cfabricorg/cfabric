@@ -14,6 +14,7 @@ static void objc_prepare_types(void) {
     }
     for (unsigned i = 0; i < oc_end; i++) {
         oc_line = g_cf.tokens[i].line;
+        /* AUDIT[RED] OBJC-05 (source): hardcodes void(^)(BOOL) only; 5 generic classes; rewrites C .class */
         if (oc_kind(i) == TOK_KW_VOID && oc_kind(i+1) == TOK_LPAREN &&
             oc_kind(i+2) == TOK_CARET && oc_kind(i+3) == TOK_RPAREN &&
             oc_kind(i+4) == TOK_LPAREN && oc_is(i+5,"BOOL") && oc_kind(i+6) == TOK_RPAREN &&

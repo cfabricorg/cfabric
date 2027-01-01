@@ -144,6 +144,7 @@ static AsmInsn arm64_register_insn(CfStr mnemonic, CfStr operands) {
     return (AsmInsn){cf_arm64_asm_regs(op->bits, op->unary, dest, lhs, rhs), 4};
 }
 
+/* AUDIT[RED] ASM-18 (source): standalone ARM64/RV64 stub (4 RV64 insns; no branches/sections) */
 AsmInsn cf_asm_file_insn(int arch, CfStr mnemonic, CfStr operands) {
     if (!operands.len && cf_str_eq(mnemonic, CF_STR_LIT("ret"))) {
         if (arch == ARCH_ARM64) return (AsmInsn){0xD65F03C0u, 4};
@@ -343,6 +344,7 @@ int cf_asm_patch_extern_relocs(void) {
         void *addr = cf_link_lookup(r->name);
         if (!addr) addr = cf_resolve_extern_quiet(r->name);
         if (!addr) { unresolved++; continue; }
+        /* AUDIT[BLACK] ASM-11 (source): double-adds s_asm_sec_base in link mode; 4-bit secidx wraps >=16 */
         uint32_t abs_off = s_asm_sec_base[r->patch_off >> 28] + (r->patch_off & 0x0fffffffu);
         uint8_t *field = g_cf.jit_buf + abs_off;
         if (r->kind == X86_RELOC_PC16) {
@@ -791,6 +793,7 @@ static bool asm_parse_x86_operand(CfStr t, CfStr mnemonic, X86AsmArg *a, int lin
                         else if (!have_base) a->no_base = true;
                     }
                 } else {
+                    /* AUDIT[RED] ASM-14 (source): bad mem disp silently becomes 0 even in pass 2; 64-bit trunc */
                     /* pass 1 forward reference: size-only disp32 placeholder */
                     a->imm = 0;
                     a->has_disp = true;
@@ -1721,6 +1724,7 @@ static AsmExprVal asm_expr_combine(AsmExprParser *ps, AsmExprVal l, AsmExprVal r
         out.kind = 0;
         out.has_label = l.has_label || r.has_label;
         out.sym = l.has_label ? l.sym : r.sym;
+        /* AUDIT[RED] ASM-19 (source): div/mod by 0 silently returns 0; unchecked signed shift/div UB */
         out.num = op == '+' ? l.num + r.num : op == '-' ? l.num - r.num
                 : op == '*' ? l.num * r.num : op == '/' ? (r.num ? l.num / r.num : 0)
                 : op == '%' ? (r.num ? l.num % r.num : 0)
@@ -2282,9 +2286,11 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
             asm_symbol(text, line)->visibility = VIS_HIDDEN;
             return;
         }
+        /* AUDIT[RED] ASM-16 (source): .intel_syntax/.type/.size silently ignored as no-ops */
         if (cf_str_eq(mnemonic, CF_STR_LIT(".type")) || cf_str_eq(mnemonic, CF_STR_LIT(".size")) ||
             cf_str_eq(mnemonic, CF_STR_LIT(".ltorg")) || cf_str_eq(mnemonic, CF_STR_LIT(".intel_syntax")))
             return;
+        /* AUDIT[RED] ASM-15 (source): .equ/.set skips expr eval and never updates existing equate */
         if (cf_str_eq(mnemonic, CF_STR_LIT(".equ")) || cf_str_eq(mnemonic, CF_STR_LIT(".set"))) {
             const char *comma = memchr(text.ptr, ',', text.len);
             if (!comma) cf_die(line, "unsupported '%.*s' form", CF_STR_FMT(mnemonic));
@@ -2679,6 +2685,7 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
                                         asm_defer(1, s_asm_cursec, (uint32_t)sec->data.len,
                                                   s_asm_nobj_relocs - 1, 4, add, sym);
                                         v = 0;
+                                    /* AUDIT[RED] ASM-13 (source): .long sym in JIT mode never registers ABS32 patch */
                                     } else v = (int64_t)toff + add; /* patched at layout for ABS32 below */
                                 } else if (width == 8) {
                                     if (ctx->object_mode) {
@@ -2876,6 +2883,7 @@ static bool asm_x86_strip_comment(CfStr *text) {
         if (c == '#') { text->len = i; return true; } /* AT&T comment to EOL */
         if (c == '/' && i + 1 < text->len && text->ptr[i + 1] == '/') { text->len = i; return true; }
         if (c == '/' && i + 1 < text->len && text->ptr[i + 1] == '*') {
+            /* AUDIT[BLACK] ASM-09 (source): multi-line block comment underflows size_t in memmove (SIGSEGV) */
             const char *close = strstr(text->ptr + i + 2, "*/");
             if (!close) { text->len = i; return true; }
             size_t tail = text->len - (size_t)(close + 2 - text->ptr);
@@ -3027,6 +3035,7 @@ static int asm_write_elf_object(const char *path, int arch) {
     }
     /* ELF requires local symbols before global ones. */
     int first_global = nosym;
+    /* AUDIT[ORANGE] ASM-17 (source): ELF writer never emits STB_WEAK (only local/global) */
     for (int bind = 0; bind <= 1; bind++) {
         if (bind) first_global = nosym;
         for (int i = 0; i < s_asm_nlabels; i++) {
@@ -3171,6 +3180,7 @@ static int asm_write_elf_object(const char *path, int arch) {
                 asm_elf_put64(ent + 16, (uint64_t)addend);
                 asmbuf_put(&img, ent, 24);
             } else {
+                /* AUDIT[BLACK] ASM-12 (source): ELF32 X86_RELOC_PLT32 emits type 27 instead of 4 */
                 type = rec->kind == X86_RELOC_PC32 ? 2 : rec->kind == X86_RELOC_PLT32 ? 27
                      : rec->kind == X86_RELOC_PC16 ? 21
                      : rec->kind == X86_RELOC_ABS16 ? 20
@@ -3372,6 +3382,7 @@ static void cf_assemble_x86_file(const char *source, const char *path, int arch)
         for (int i = 0; i < s_asm_nsecs; i++) {
             if (sec_base[i] + s_asm_secs[i].data.len > capacity)
                 cf_die(0, "assembly code buffer overflow");
+            /* AUDIT[BLACK] ASM-10 (source): .comm has data.data==NULL -> SIGSEGV in memcpy */
             memcpy(g_cf.jit_buf + sec_base[i], s_asm_secs[i].data.data,
                    s_asm_secs[i].data.len);
         }
@@ -3762,6 +3773,7 @@ static bool x86_asm_encode_sse(CfStr mnemonic, const X86AsmArg *args, unsigned n
         found = true;
         break;
     }
+    /* AUDIT[BLACK] ASM-03 (source): pshufhw/pshuflw/pshufw all emit 0x66 prefix (wrong pshufd) */
     bool is_pshufd = x86_asm_is(m, "pshufd") || x86_asm_is(m, "pshufhw") ||
                      x86_asm_is(m, "pshuflw") || x86_asm_is(m, "pshufw");
     if (is_pshufd) pfx = 0x66;
@@ -3820,6 +3832,7 @@ static bool x86_asm_encode_sse(CfStr mnemonic, const X86AsmArg *args, unsigned n
         if (a0->xmm && a1 && a1->kind == X86A_MEM) { pfx = 0x66; op2 = 0xD6; regop = a0; rmop = a1; }
         else if (a0->kind == X86A_MEM && a1 && a1->xmm) { pfx = 0xF3; op2 = 0x7E; regop = a1; rmop = a0; }
         else if (a0->kind == X86A_REG && !a0->xmm && a1 && a1->xmm) { pfx = 0x66; op2 = 0x6E; regop = a1; rmop = a0; rexw = true; }
+        /* AUDIT[BLACK] ASM-02 (source): movq %xmm,%gp swaps regop/rmop; SSE mem dst silently reg-reg */
         else if (a0->xmm && a1 && a1->kind == X86A_REG && !a1->xmm) { pfx = 0x66; op2 = 0x7E; regop = a1; rmop = a0; rexw = true; }
         else if (a0->xmm && a1 && a1->xmm) { pfx = 0x66; op2 = 0xD6; regop = a0; rmop = a1; }
         else return false;
@@ -3927,6 +3940,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     {
         static const struct { const char *name; uint8_t b, w; } strs[] = {
             {"movs", 0xA4, 0xA5}, {"stos", 0xAA, 0xAB}, {"lods", 0xAC, 0xAD},
+            /* AUDIT[BLACK] ASM-04 (verified): scasb/scasl opcodes swapped (0xAF/0xAE instead of 0xAE/0xAF) */
             {"scas", 0xAF, 0xAE}, {"cmps", 0xA6, 0xA7}, {"ins", 0x6C, 0x6D},
             {"outs", 0x6E, 0x6F},
         };
@@ -4215,6 +4229,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             (a0->kind != X86A_MEM && a0->kind != X86A_REG)) return false;
         x86_prefix(out, mode64, 2, a0->kind == X86A_MEM ? a0->seg : 0, a0, a1);
         x86_emit(out, 0x63);
+        /* AUDIT[BLACK] ASM-01 (source): arpl reverses operand check and passes reg to x86_emit_mem */
         if (a0->kind == X86A_MEM) x86_emit_mem(out, a0->reg, a1);
         else x86_emit_modrm(out, a0->reg, a1->reg);
         return true;
@@ -4474,6 +4489,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             if (!src || !dst || dst->kind != X86A_REG) return false;
             if (a0->kind == X86A_IMM && src->kind == X86A_IMM) return false;
             if (!x86_imm32_fits(a0->imm64) && !(a0->imm64 >= -128 && a0->imm64 <= 127)) return false;
+            /* AUDIT[BLACK] ASM-06 (verified): 3-op imul omits REX.B when src is r8..r15 */
             x86_prefix(out, mode64, isz, src->kind == X86A_MEM ? src->seg : 0,
                        dst, src->kind == X86A_MEM ? src : dst);
             if (a0->imm64 >= -128 && a0->imm64 <= 127) {
@@ -4783,6 +4799,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
                 return true;
             }
             if (a0->kind == X86A_REG && a1->kind == X86A_MEM) {
+                /* AUDIT[BLACK] ASM-05 (verified): ALU reg,mem passes a0->seg instead of a1->seg, dropping %gs: */
                 x86_prefix(out, mode64, size, a0->seg, a0, a1);
                 x86_emit(out, (uint8_t)((size == 1 ? 0x00 : 0x01) | (sub << 3)));
                 x86_emit_mem(out, a0->reg, a1);
@@ -5260,6 +5277,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         }
         if (!mem || !reg) return false;
         x86_emit(out, 0x66);
+        /* AUDIT[BLACK] ASM-08 (source): invept/invvpid pass NULL regop, dropping REX.R for r8..r15 */
         x86_prefix(out, mode64, size, mem->seg, NULL, mem);
         x86_emit(out, 0x0F); x86_emit(out, 0x38);
         x86_emit(out, x86_asm_is(m, "invept") ? 0x80 : 0x81);
@@ -5438,6 +5456,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     if (x86_asm_is(m, "invpcid")) {
         if (!a0 || !a1 || a0->kind != X86A_MEM || a1->kind != X86A_REG) return false;
         x86_prefix(out, mode64, size, a0->seg, a1, a0);
+        /* AUDIT[BLACK] ASM-07 (verified): invpcid emits 0F 38 F3 instead of 66 0F 38 82 */
         x86_emit(out, 0x0F); x86_emit(out, 0x38); x86_emit(out, 0xF3);
         x86_emit_mem(out, a1->reg, a0);
         return true;

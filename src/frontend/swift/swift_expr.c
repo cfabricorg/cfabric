@@ -7912,6 +7912,7 @@ static int sw_trailing_predicate(SwiftParser *p) {
 
 /* Both ! and ? project the same storage after checking the tag. A
  * mutating method must write back to the payload, never over the tag. */
+/* AUDIT[BLACK] SWIFT-05 (verified): force unwrap ! skips nil check (nil! silently yields 0/NULL) */
 SwVal sw_optional_payload(SwiftParser *p, SwVal v, int line) {
     int type = p->types[v.type].inner;
     SwVal out = {.type = type, .n = sw_type_nvals(p, type)};
@@ -8288,6 +8289,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             }
             index = sw_convert(p, index, SW_TYPE_INT, line);
             uint16_t iw = sw_int_wire(p, index, "array subscript", line);
+            /* AUDIT[BLACK] SWIFT-04 (source): [Int] subscript read has no runtime bounds check */
             sw_array_check_index(p, capacity, index, line);
             uint8_t aux = sw_mem_aux_i64();
             uint16_t addr = sw_array_elem_addr(p, v.w[0], iw, line);
@@ -10917,6 +10919,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     memset(&r, 0, sizeof(r));
     r.type = is_arith ? (unsigned_type >= 0 ? unsigned_type : SW_TYPE_INT) : SW_TYPE_BOOL;
     r.n = 1;
+    /* AUDIT[BLACK] SWIFT-06 (source): 64-bit Int +/-/*///% unchecked (wraps & 10/0==0 on ARM64) */
     if (!strcmp(op, "+")) r.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
     else if (!strcmp(op, "-")) r.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
     else if (!strcmp(op, "*")) r.w[0] = sw_node(OP_MUL, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);

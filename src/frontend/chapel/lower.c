@@ -83,6 +83,7 @@ static bool bound_offset(Expr *bound, Expr *base, long long *offset) {
     return false;
 }
 
+/* AUDIT[BLACK] CHPL-06 (source): elides bounds check on mutable domain bound -> heap overflow */
 static bool same_bound(Expr *a, Expr *b) {
     if (!a || !b) return a == b;
     if (a->kind != b->kind || a->type != b->type || a->symbol != b->symbol ||
@@ -617,6 +618,7 @@ static void expr(Parser *p, Expr *e) {
         emit(p, "))");
         break;
     case REDUCE:
+        /* AUDIT[RED] CHPL-13 (source): REDUCE in any subexpression fails lowering */
         ch_error(p, e->token, "unsupported nested reduction expression");
     case MAXIMUM:
     case MINIMUM:
@@ -828,6 +830,7 @@ static void range_loop(Parser *p, Stmt *s) {
         return;
     }
     int id = s->symbol->id;
+    /* AUDIT[BLACK] CHPL-05 (verified): strided/counted lo..<hi ignores inclusive (runs lo..hi) */
     if (s->step || s->count) {
         emit(p, "{ long long lo%d = ", id);
         expr(p, s->value);
@@ -1109,6 +1112,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                     if (arr->type == BOOL) emit(p, "printf(\"%%s\", ");
                     else if (arr->type == STRING) emit(p, "printf(\"%%s\", ");
                     else emit(p, arr->type >= F32 ? "printf(\"%%g\", (double)(" : "printf(\"%%lld\", (long long)(");
+                    /* AUDIT[BLACK] CHPL-08 (verified): writeln(arr2d) ignores strides on 2D ref slices */
                     emit(p, "v%d[r%d * n%d_1 + r%d]", arr->id, rid, arr->domain->id, cid);
                     if (arr->type == BOOL) emit(p, " ? \"true\" : \"false\");\n");
                     else if (arr->type == STRING) emit(p, ");\n");
@@ -1184,6 +1188,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             statements(p, s->body);
             emit(p, "}\n");
             break;
+        /* AUDIT[ORANGE] CHPL-14 (source): readln(string) reads 1023B word via scanf; dynamic strings leak */
         case READ_STMT:
             if (sym->type == I32)
                 emit(p, "if (scanf(\"%%d\", &v%d) != 1) { printf(\"Chapel readln failed\\n\"); exit(1); }\n", sym->id);
@@ -1207,6 +1212,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                     "write(2, ch_halt, (unsigned long)strlen(ch_halt)); "
                     "write(2, \"\\n\", 1); exit(1); }\n");
             break;
+        /* AUDIT[RED] CHPL-11 (source): break/continue jump past free() of loop-local heap arrays */
         case BREAK_STMT:
             emit(p, "break;\n");
             break;
@@ -1847,6 +1853,7 @@ void ch_lower(Parser *p) {
         "  unsigned long n = strlen(s), m = strlen(suffix);\n"
         "  return m <= n && !memcmp(s + n - m, suffix, m);\n"
         "}\n");
+    /* AUDIT[BLACK] CHPL-09 (verified): ch_strat 64-slot static ring buffer clobbers live chars */
     if (str_ops & STR_INDEX) emit(p,
         "static inline const char *ch_strat(const char *s, long long i) {\n"
         "  static char ring[64][2];\n"
@@ -1987,6 +1994,7 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
         return;
     }
     ch_lower(&p);
+    /* AUDIT[ORANGE] CHPL-15 (source): raw getenv bypasses --safe; use Sort/Random/etc silent no-ops */
     if (getenv("CF_CHAPEL_DUMP_C")) fputs(p.code, stderr);
     Parser structured = {.metal = g_cf.target_arch == ARCH_METAL, .options = options, .next_id = p.next_id};
     if ((structured.metal || g_cf.target_arch == ARCH_HIP) && !(g_cf.cli_flags & CLI_OVERFLOW)) {

@@ -3467,6 +3467,7 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
                 int scalar = v->n == 1 && (v->type == SW_TYPE_INT || v->type == SW_TYPE_BOOL ||
                                           v->type == SW_TYPE_DOUBLE);
                 int writeback = scalar || (v->type >= 0 && p->types[v->type].kind == SW_T_DATA);
+                /* AUDIT[ORANGE] SWIFT-16 (source): escaping closures reject var/managed captures; arena leaks */
                 if (v != weak && ((v->is_var && !returning && !(updates && writeback)) || v->is_inout ||
                     (!capture_mode && sw_managed_type(p, v->type))))
                     sw_die(line, "unsupported mutable or managed capture '%s'", v->name);
@@ -7562,6 +7563,7 @@ void sw_class_def(SwiftParser *p) {
         if (cd->url_protocol) p->has_deinit = 1;
         SwClass *parent = sw_class_find(p, p->lex.t.text);
         if (!cd->view_dealloc && parent && parent != cd && !(g_cf.cli_flags & CLI_VERILOG)) {
+            /* AUDIT[ORANGE] SWIFT-17 (source): class inheritance capped at 1 level; no Bool switch/fallthrough */
             if (parent->is_final || parent->swift_parent || parent->from_generic || parent->nsobject ||
                 parent->view_dealloc || parent->url_protocol || !parent->has_init)
                 sw_die(line, "class inheritance is not in the subset for superclass '%s'", parent->name);

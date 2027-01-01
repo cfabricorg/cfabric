@@ -46,6 +46,7 @@ static unsigned new_block(int line) {
     return block;
 }
 
+/* AUDIT[ORANGE] TFORTH-04 (source): unguarded loans.labels[label] write if label >= MAX_NODES */
 void cf_tf_loans_label(unsigned label, int line) {
     loans.labels[label] = new_block(line);
 }
@@ -120,6 +121,7 @@ static uint64_t bit(unsigned value) {
     return UINT64_C(1) << (value % 64);
 }
 
+/* AUDIT[GREEN] TFORTH-15 (source): sound backward fixed-point liveness solver with parallel copies */
 static void scan(const LoanBlock *block, uint64_t *live, bool diagnose) {
     for (unsigned word = 0; word < VIEW_WORDS; word++) {
         live[word] = block->target == WIRE_NONE ? 0 : loans.blocks[block->target].live[word];

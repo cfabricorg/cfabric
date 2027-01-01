@@ -733,6 +733,7 @@ static Expr *primary(Parser *p) {
                     if (!constant(item) || item->type != arg->left->type)
                         ch_error(p, item->token, "expected constant reduction elements");
                     if (!acc) acc = item;
+                    /* AUDIT[BLACK] CHPL-03 (verified): max/min reduce [1,5,3] ignored by ch_eval -> prints 0 */
                     else acc = node(p, BINARY, t, arg->left->type, acc, item);
                 }
                 return ch_eval(p, acc, arg->left->type);
@@ -821,6 +822,7 @@ static Expr *primary(Parser *p) {
         if (a->type < I32 || a->type != b->type)
             ch_error(p, t, "expected matching numeric operands");
         bool maximum = !strcmp(t.text, "max");
+        /* AUDIT[BLACK] CHPL-02 (source): STRING==8 passes <I32 check -> OOB write p->max_used[8] */
         (maximum ? p->max_used : p->min_used)[a->type] = true;
         return node(p, maximum ? MAXIMUM : MINIMUM, t, a->type, a, b);
     }
@@ -1644,6 +1646,7 @@ static bool array_operand(Expr *e) {
 
 /* Destructure a location reduction without constructing an array of tuples. */
 /* Location reductions and tuple destructuring share `(a, b) = ...`. */
+/* AUDIT[RED] CHPL-10 (source): tuple decl/assign silently drops excess RHS elements */
 static bool location_decl(Parser *p, Stmt *s) {
     if (!at(p, "var") && !at(p, "const")) return false;
     Scanner saved = ch_position(p);
@@ -1857,6 +1860,7 @@ static Stmt *parse_statement(Parser *p) {
                 ifstmt->body = body(p, true);
                 *link = ifstmt;
                 link = &ifstmt->other;
+            /* AUDIT[BLACK] CHPL-04 (source): empty select otherwise {} dereferences NULL -> SIGSEGV */
             } else if (take(p, "otherwise")) {
                 take(p, "do");
                 *link = body(p, true);

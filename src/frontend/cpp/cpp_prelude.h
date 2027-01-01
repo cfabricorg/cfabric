@@ -560,6 +560,7 @@ static const char cf_prelude_memory[] =
 /* std::thread runs its callable synchronously at construction (no real
  * threads in this compiler yet); join/detach are no-ops.  Observable
  * behaviour matches for programs that join before observing results. */
+/* AUDIT[GREY] CPP-20 (source): <thread>/<mutex>/<atomic>/<condition_variable> are sync stubs */
 static const char cf_prelude_thread[] =
     "#ifndef __CF_PRELUDE_THREAD\n"
     "#define __CF_PRELUDE_THREAD 1\n"

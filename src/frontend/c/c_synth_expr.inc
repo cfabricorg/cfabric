@@ -331,6 +331,7 @@ static CType fn_ptr_type_for_extern(int eid) {
 static void check_call_arity(int line, CfStr name, unsigned nargs,
                              uint8_t num_params, bool variadic, bool no_prototype) {
     if (no_prototype) return;
+    /* AUDIT[RED] C-10 (verified): skips arity check when num_params==0 even for f(void) prototypes */
     if (num_params == 0) return;
     if (variadic) {
         if (nargs < (unsigned)num_params)
@@ -1948,6 +1949,7 @@ static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev, bool for_as
             ev.wire = WIRE_NONE;
             continue;
         }
+        /* AUDIT[RED] OBJC-08 (source): dot-syntax triggers on ANY C pointer (p.length -> objc_msgSend) */
         if (g_cf.objc_mode && k == TOK_DOT && (lv.kind == LV_NONE ? ev.type : lv.type).ptr_depth) {
             cf_token_pos++;
             ExprVal obj = lv.kind == LV_NONE ? ev : lval_to_rval(lv);
@@ -4973,6 +4975,7 @@ static ExprVal synth_unary(LVal *assignment) {
         if (peek_kind() == TOK_LBRACE)
             return synth_postfix_tail(assignment, synth_compound_literal(target), (ExprVal){0}, true);
         ExprVal v = synth_unary(NULL);
+        /* AUDIT[ORANGE] C-16 (source): (void)expr returns int 0 instead of TY_VOID */
         if (target.base == TY_VOID && target.ptr_depth == 0 && target.fn_sig == 0) {
             /* `(void)expr;` discards the value but keeps its side effects. */
             ExprVal r = { emit_const_int(0), cf_int_type(false) };
@@ -5356,6 +5359,7 @@ static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
             ExprVal r = { diff, word_int_type(false) };
             return r;
         }
+        /* AUDIT[RED] C-09 (source): fails to reject int - ptr and ptr + ptr (C99 6.5.6) */
         ExprVal ptr = ty_is_ptr_or_arr(lhs.type) ? lhs : rhs;
         ExprVal idx = ty_is_ptr_or_arr(lhs.type) ? rhs : lhs;
         uint32_t esz = cf_type_size(cf_deref_type(ptr.type));
@@ -5423,6 +5427,7 @@ static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
             else if (op == TOK_GE) cc = CC_GE;
             uint16_t w = emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL | (ty_is_f32(ct) ? FLAG_F32 : 0),
                                    cc, lw, rw, WIRE_NONE, 0);
+            /* AUDIT[RED] C-08 (verified): OP_FCMP yields word_int_type (8B long) instead of int (4B) */
             ExprVal r = { w, word_int_type(false) };
             return r;
         }
@@ -5677,6 +5682,7 @@ static bool expr_tokens_are_pure(uint32_t start, uint32_t end) {
             /* Allow binary multiply (preceded by value), reject unary pointer dereference *p */
             if (i == start) return false;
             uint16_t prev = g_cf.tokens[i - 1].kind;
+            /* AUDIT[BLACK] C-02 (source): allows TOK_STAR after ')' as multiply -> speculative NULL deref on (int)*p */
             if (prev != TOK_IDENT && prev != TOK_INT && prev != TOK_FLOAT &&
                 prev != TOK_CHAR && (prev != TOK_RPAREN || has_volatile_types)) {
                 return false;
@@ -5705,6 +5711,7 @@ static ExprVal synth_cond_tail(ExprVal first) {
     ExprVal c = synth_prec_tail(first, 1);
     if (peek_kind() != TOK_QUEST) return c;
     cf_token_pos++;
+    /* AUDIT[BLACK] C-01 (verified): GNU cond ?: alt unconditionally evaluates alt via branchless OP_MUX */
     if (peek_kind() == TOK_COLON) {
         /* GNU omitted middle operand: `cond ?: alt` is cond ? cond : alt. */
         cf_token_pos++;
@@ -5888,6 +5895,7 @@ static uint16_t compound_to_binop(uint16_t k) {
     }
 }
 
+/* AUDIT[RED] C-11 (verified): const qualification never checked on assignment/inc/dec */
 static ExprVal synth_assign(void) {
     CF_CHECK_STACK();
     /* A unary expression can start either an assignment or a conditional.
@@ -5912,6 +5920,7 @@ static ExprVal synth_assign(void) {
             return atomic_bitwise_update(lv, rhs, aop);
         cf_die((int)cur_line(), "unsupported atomic compound assignment");
     }
+    /* AUDIT[BLACK] C-04 (source): struct assign/init/arg skips type check before emit_object_copy (SIGSEGV) */
     if (aop == TOK_ASSIGN && ty_is_struct(lv.type)) {
         uint16_t address = lval_address(lv);
         uint8_t vaux = volatile_mem_aux(lv.type);

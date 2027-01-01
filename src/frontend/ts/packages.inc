@@ -3,6 +3,7 @@
  * run to discover the entry point. */
 #include <sys/stat.h>
 
+/* AUDIT[ORANGE] TS-16 (source): stat/realpath probe paths before cf_safe_check_read (existence oracle) */
 static bool ts_source_file(const char *candidate, char *out) {
     struct stat st;
     return stat(candidate, &st) == 0 && S_ISREG(st.st_mode) && realpath(candidate, out);

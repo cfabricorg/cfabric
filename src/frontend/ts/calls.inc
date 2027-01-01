@@ -643,6 +643,7 @@ static TsValue parse_math_call(TsParser *p) {
         return runtime_call(p, CF_STR_LIT("pow"), TY_F64, args, 2);
     }
     bool maximum = cf_str_eq(method.text, CF_STR_LIT("max"));
+    /* AUDIT[RED] TS-11 (verified): Math misses sqrt/PI/etc; Math.pow/ ** return 1 on 1**Infinity */
     if (!maximum && !cf_str_eq(method.text, CF_STR_LIT("min")))
         ts_die(method.line, "unsupported Math method");
     expect(p, '(', "'(' after Math method");
@@ -914,6 +915,7 @@ static TsValue number_member(TsParser *p) {
         uint16_t whole = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_GE, floor, x, 0);
         return ts_value(TY_BOOL, op(p, OP_AND, FLAG_BOOL, whole, bounded));
     }
+    /* AUDIT[BLACK] TS-01 (verified): Number.isInteger/isFinite return false for TS_TYPE_INT loop vars */
     if (args[0].type != TS_TYPE_ANY) {
         release_value(p, args[0]);
         return ts_value(TY_BOOL, constant(p, FLAG_NONNEG | FLAG_BOOL, 0));

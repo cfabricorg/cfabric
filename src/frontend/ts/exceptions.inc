@@ -75,6 +75,7 @@ typedef struct TsFinally {
 
 /* Return, break and continue bypass the normal join. Replay only the
  * finalizers whose protected regions the transfer actually leaves. */
+/* AUDIT[RED] TS-10 (source): finally early return/throw/break leaks try-scope locals & error */
 static bool run_cleanups(TsParser *p, const TsControl *target) {
     for (TsFinally *f = p->cleanup; f; f = f->outer) {
         if (target) {

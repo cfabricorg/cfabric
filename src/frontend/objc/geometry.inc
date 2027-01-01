@@ -17,6 +17,7 @@ static ExprVal objc_simple_send(ExprVal receiver, const char *sel, char result, 
     return objc_call(cf_objc_dispatch(&method), args);
 }
 
+/* AUDIT[RED] OBJC-11 (source): struct sends use NSInvocation bridge; [super initWithFrame:] fails */
 static ExprVal objc_invoke(const CfObjcMethod *method, ExprVal *args) {
     /* Darwin arm64 passes small homogeneous aggregates in successive FP
      * registers. Initializers must be called directly on the allocated

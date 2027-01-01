@@ -12,6 +12,7 @@ static bool vector_body(Cursor c, CfStr index) {
     return true;
 }
 
+/* AUDIT[GREEN] LUA-12 (source): conservative NEON widening (remove FLAG_PURE on OP_VLOAD per LUA-08) */
 static bool vector_table(Parser *p, Local *var, Cursor body, unsigned first) {
     enum { CAP = 48 };
     unsigned size = g_cf.node_count - first;

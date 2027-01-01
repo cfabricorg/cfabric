@@ -503,6 +503,7 @@ static HcNode *new_binary(Parser *ps, HcNodeKind kind, HcNode *lhs, HcNode *rhs,
 				/* ptr - ptr: element difference (C semantics) */
 				n->ty = ty_i64;
 			} else {
+					/* AUDIT[RED] HOLYC-05 (verified): swaps 1-ptr to ptr-1; accepts ptr+ptr as I64 */
 				if (is_ptrish (rhs->ty)) { /* int + ptr */
 					HcNode *t = lhs; lhs = rhs; rhs = t;
 				}
@@ -655,6 +656,7 @@ static void require_fnptr_compat(Parser *ps, HcType *dst, HcNode *v, HcToken *to
 	}
 }
 
+/* AUDIT[RED] HOLYC-06 (source): missing HC_CLASS/HC_VOID type checks in assign & binary ops */
 static HcNode *new_assign(Parser *ps, HcNode *lhs, HcNode *rhs, HcToken *tok) {
 	if (!is_lvalue (lhs)) {
 		hc_error_tok (ps->cc, tok, "not an assignable expression");
@@ -1718,6 +1720,7 @@ static HcNode *switch_stmt(Parser *ps, HcToken *t) {
 				br->as.flow.then = new_goto (label, t);
 			}
 			tail = tail->next = new_labelstmt (label, ct);
+		/* AUDIT[ORANGE] HOLYC-15 (source): switch silently accepts duplicate default:/case */
 		} else if (eat (ps, "default")) {
 			expect (ps, ":");
 			fallback = new_label (ps);
@@ -2015,6 +2018,7 @@ static HcNode *stmt(Parser *ps) {
 		n->as.asm_block = a;
 		return n;
 	}
+	/* AUDIT[RED] HOLYC-10 (verified): lock { ... } silently dropped without locking or diagnostic */
 	if (eat (ps, "lock")) {
 		/* compile the block without lock semantics */
 		return block_stmt (ps);
@@ -2146,6 +2150,7 @@ static void add_func(Parser *ps, HcObj *fn) {
 	ps->funcs_tail = fn;
 }
 
+/* AUDIT[RED] HOLYC-08 (source): class redefinition silently overwrites HcType layout in place */
 static void parse_class(Parser *ps, bool is_union, int align_all) {
 	ps->tk = ps->tk->next; /* class/union */
 	char *name = take_name (ps, "class name", false);
@@ -2196,6 +2201,7 @@ static void parse_class(Parser *ps, bool is_union, int align_all) {
 		if (eat (ps, ";")) {
 			continue;
 		}
+		/* AUDIT[BLACK] HOLYC-02 (source): negative $$ = -N causes OOB stack/global write (SIGBUS) */
 		if (is_punct (ps, "$$")) {
 			ps->tk = ps->tk->next;
 			expect (ps, "=");
@@ -2280,6 +2286,7 @@ static void parse_func(Parser *ps, DeclSpec *decl, HcType *ret, char *name) {
 	}
 	HcType *fnty = new_type (ps->cc, HC_FUNC, 8, 8);
 	fnty->base = ret;
+	/* AUDIT[RED] HOLYC-09 (source): redecl overwrites fn->ty/is_extern, dropping defaults/body */
 	fn->ty = fnty;
 	fn->is_extern = decl->is_extern;
 	if (link_name) {

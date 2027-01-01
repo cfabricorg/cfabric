@@ -90,6 +90,7 @@ static ExprVal objc_collection(bool dictionary) {
     return objc_call(cf_objc_dispatch(objc_method(sel, cls)), args);
 }
 
+/* AUDIT[ORANGE] OBJC-14 (source): @YES/@NO box as numberWithLong; @-1 and @("str") fail */
 static ExprVal objc_box(void) {
     ExprVal value;
     if (peek_kind() == TOK_LPAREN) {

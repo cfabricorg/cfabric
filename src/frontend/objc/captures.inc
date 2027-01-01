@@ -33,6 +33,7 @@ static void oc_captures(ObjBlock *b, unsigned fn) {
             oc_kind(j-1) != TOK_KW_CONST) continue;
         unsigned object = oc_is(j, "id") ? 3 : oc_is(j, "__cf_bool_block") ? 7 : 0;
         unsigned name = j+1;
+        /* AUDIT[BLACK] OBJC-03 (source): marks ANY Ident* (FILE*, NSRect*) as BLOCK_FIELD_IS_OBJECT -> crash */
         if (oc_kind(j) == TOK_IDENT && oc_kind(j+1) == TOK_STAR) {
             object = 3;
             name++;
@@ -95,6 +96,7 @@ static void objc_expand_captures(void) {
             for (unsigned j = 0; j < n; j++) if (blocks[j].scope == fn) blocks[j].limit = i;
             fn = i+1;
         }
+        /* AUDIT[RED] OBJC-06 (source): blocks only parse after ':' or 1-tok decl; no __block; direct invoke */
         bool literal = depth && i && oc_kind(i-1) == TOK_COLON && oc_kind(i) == TOK_CARET;
         if (!literal && (!depth || oc_kind(i+1) != TOK_LPAREN || oc_kind(i+2) != TOK_CARET ||
             oc_kind(i+3) != TOK_IDENT || oc_kind(i+4) != TOK_RPAREN || oc_kind(i+5) != TOK_LPAREN)) continue;

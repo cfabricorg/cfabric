@@ -33,6 +33,7 @@ static void skip_pattern(TsParser *p) {
     expect(p, close, "end of binding pattern");
 }
 
+/* AUDIT[RED] TS-13 (source): destructuring lacks nested/rest patterns and top-level destructuring */
 static void bind_pattern(TsParser *p, TsValue object, bool declare, bool read_only) {
     bool array = take(p, '[');
     if (!array) expect(p, '{', "a binding pattern");

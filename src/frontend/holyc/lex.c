@@ -221,6 +221,7 @@ HcTokens hc_tokenize(Aholyc *cc, const char *src, const char *fname) {
 		} else if ((*p >= '0' && *p <= '9') ||
 		           (*p == '.' && p[1] >= '0' && p[1] <= '9')) {
 			/* number: hex, binary, decimal int or float */
+			/* AUDIT[ORANGE] HOLYC-14 (source): 0x/0b with no digits lex as 0; >8B char lit truncates */
 			if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
 				uint64_t v = 0;
 				p += 2;
@@ -346,6 +347,7 @@ char *hc_search_include(Aholyc *cc, const char *name,
 	const char *slash = from_file? strrchr (from_file, '/'): NULL;
 	if (slash) {
 		char *path = hc_xasprintf (cc, "%.*s/%s", (int)(slash - from_file), from_file, name);
+		/* AUDIT[RED] HOLYC-07 (source): calls fopen/stat before --safe policy check (path oracle) */
 		FILE *f = fopen (path, "r");
 		if (f) {
 			fclose (f);

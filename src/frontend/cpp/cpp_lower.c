@@ -1403,6 +1403,7 @@ static CppVar *var_lookup_scoped(const char *name) {
         v = var_lookup_exact(fullname);
         if (v) return v;
     }
+    /* AUDIT[RED] CPP-13 (verified): legacy any-namespace fallback breaks namespace isolation */
     return var_lookup(name); /* legacy any-namespace fallback */
 }
 
@@ -14354,6 +14355,7 @@ static bool virt_dispatch_ok(CppFunction *fn, int static_sid) {
     if (virtual_slot_of(fn) < 0) return false;
     if (vptr_field_offset(fn->this_struct) < 0) return false;
     if (!virt_primary_path(static_sid, fn->this_struct)) return false;
+    /* AUDIT[RED] CPP-11 (source): secondary base disables virtual dispatch TU-wide (static fallback) */
     if (virt_owner_secondary_somewhere(fn->this_struct)) return false;
     return true;
 }
@@ -17274,6 +17276,7 @@ static CppValue lower_call(CppExpr *e) {
         }
         int min_args = fn->nparams;
         while (min_args > 0 && fn->params[min_args - 1].deflt) min_args--;
+        /* AUDIT[ORANGE] CPP-18 (source): overload ties break by decl order (violates Pareto dominance) */
         if (!fn->variadic && (e->nargs < min_args || e->nargs > fn->nparams)) continue;
         int score = 0;
         for (int a = 0; a < e->nargs && a < fn->nparams; a++)
@@ -17648,6 +17651,7 @@ static void throw_std_exception(const char *tname, const char *msg, int line) {
         (void)throw_value(make_value(addr, tt), tt, line);
 }
 
+/* AUDIT[BLACK] CPP-05 (source): throw destroys outer same-fn locals while skipping caller dtors */
 static CppValue throw_value(CppValue v, CppType tt, int line) {
     CppType i64t = cpp_type_scalar(TY_U64);
     uint16_t head = exc_load_head();
@@ -17867,6 +17871,7 @@ static void lambda_collect_captures(CppExpr *e, int line) {
     int mode = e->lam_default == 2 ? 1 : 0;
     int cap_floor9 = cur_local_base;
     if (lam_collect_floor > cap_floor9) cap_floor9 = lam_collect_floor;
+    /* AUDIT[ORANGE] CPP-19 (source): [=]/[&] lambdas eagerly capture all in-scope locals (up to 64) */
     for (int i = cap_floor9; i < nvars; i++) {
         CppVar *v = &vars[i];
         if (!v->name[0] || !strcmp(v->name, "this")) continue;
@@ -19671,6 +19676,7 @@ static CppValue lower_expr(CppExpr *e) {
                 }
                 uint16_t src = rv.lvalue ? rv.addr : rv.wire;
                 if (noemit == 0)
+                    /* AUDIT[BLACK] CPP-08 (source): default struct operator= uses raw memcpy (double-free) */
                     node(OP_MEM_BLOCK, 0, 0, lv.addr, src, (int32_t)cpp_type_size(&lt));
                 return make_value(lv.addr, lt);
             }
@@ -19680,6 +19686,7 @@ static CppValue lower_expr(CppExpr *e) {
                  * tolerate char-array = string only through init contexts */
                 cpp_die(e->line, "array assignment is not supported");
             }
+            /* AUDIT[RED] CPP-14 (verified): const mutation, =delete, and final inheritance unchecked */
             uint16_t w = convert_wire(rw, &rv.type, &lt, e->line);
             store_at(lv.addr, &lt, 0, w);
             return make_value(w, lt);
@@ -19712,6 +19719,7 @@ static CppValue lower_expr(CppExpr *e) {
     case CE_TERN: {
         CppValue cond = lower_expr(e->a);
         uint16_t cw = truth_wire(cond, e->line);
+        /* AUDIT[RED] CPP-15 (source): ternary ?: takes only then-branch type (truncates else) */
         /* result type from the then-branch (noemit probe) */
         noemit++;
         CppValue probe = lower_expr(e->b);
@@ -20328,6 +20336,7 @@ static CppValue lower_expr(CppExpr *e) {
         {
             CppType et = elem_type(&v.type);
             uint16_t daddr = rvalue_of(v);
+            /* AUDIT[BLACK] CPP-07 (source): delete/delete[] nullptr lacks null check (SIGSEGV) */
             if (et.struct_id >= 0 && et.ptr == 0 && et.ndims == 0 && daddr != WIRE_NONE) {
                 CppStruct *ds = &TU->structs[et.struct_id];
                 CppFunction *dfn = ds->dtor_fn >= 0 ? &TU->fns[ds->dtor_fn] : NULL;
@@ -22061,6 +22070,7 @@ static void lower_stmt(CppStmt *s) {
             node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, (int32_t)case_labels[i]);
         }
         emit_jump(default_label ? default_label : end_label);
+        /* AUDIT[BLACK] CPP-02 (verified): switch omits break_floors -> break double-destroys outer locals */
         break_labels[nbreak_stack++] = end_label;
         scope_push();
         for (int i = 0; i < ncase_children; i++) {
@@ -22207,6 +22217,7 @@ static void lower_stmt(CppStmt *s) {
     }
     case CS_STATIC_ASSERT: {
         int64_t v;
+        /* AUDIT[RED] CPP-16 (source): un-evaluable static_assert silently passes; goto skips dtors */
         if (s->expr && cpp_const_eval_expr(s->expr, &v) && !v)
             cpp_die(s->line, "static_assert failed: %s", s->label[0] ? s->label : "(no message)");
         return;
@@ -22224,6 +22235,7 @@ static void lower_stmt(CppStmt *s) {
         uint16_t frame_addr = stack_addr(frame_base);
         store_at(add_off(frame_addr, EXC_PREV_OFF), &i64t, 0, exc_load_head());
         store_at(add_off(frame_addr, EXC_TAG_OFF), &i64t, 0, const_int(0));
+        /* AUDIT[BLACK] CPP-03 (source): early exit from try leaves dangling exc_head (UAR) */
         exc_store_head(frame_addr);
         uint32_t catch_lbl = cf_new_label(s->line);
         uint32_t end_lbl = cf_new_label(s->line);
@@ -22263,6 +22275,7 @@ static void lower_stmt(CppStmt *s) {
                                    const_int(0), 0);
             uint32_t done = cf_new_label(s->line);
             node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)done);
+            /* AUDIT[BLACK] CPP-04 (source): unmatched catch propagation drops tag/payload for outer try */
             exc_longjmp_to(prev, s->line);
             emit_label(done);
             exc_terminate(s->line);

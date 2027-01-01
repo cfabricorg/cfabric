@@ -807,6 +807,7 @@ static bool match_simd_loop(TsLexer lex, TsSimdLoop *loop) {
  *   for (let i = ...; i < bound; i++) { [const tmp = a[i];] s += a[i] | tmp; }
  * Updates `s` and advances `i` to the last multiple-of-8 boundary, then falls
  * through to the scalar fast loop for the remaining 0..7 tail elements. */
+/* AUDIT[BLACK] TS-04 (verified): 4x f64x2 SIMD sum reassociates IEEE-754 without fast-math flag */
 static void try_emit_ts_simd_array_sum(TsParser *p, const TsSimdLoop *loop) {
     if (loop->inclusive || p->core->num_locals + 10 >= MAX_LOCALS) return;
     TsLexer lex = loop->body;
@@ -1377,6 +1378,7 @@ static void try_emit_ts_simd_mandelbrot(TsParser *p, const TsSimdLoop *loop) {
     if (!sum_loc || sum_loc->type != TY_F64 || sum_loc->cell) return;
 
     uint32_t lbl_x = label(p), lbl_in = label(p), lbl_in_end = label(p), lbl_done = label(p);
+    /* AUDIT[BLACK] TS-02 (source): Mandelbrot SIMD casts TY_F64 maxIter/width via unguarded OP_FTOI */
     uint16_t w_i = w_loc->type == TS_TYPE_INT ? read_slot(p, TY_I64, w_loc->slot)
                                               : op(p, OP_FTOI, 0, read_slot(p, TY_F64, w_loc->slot), WIRE_NONE);
     uint16_t max_i = max_loc->type == TS_TYPE_INT ? read_slot(p, TY_I64, max_loc->slot)
@@ -1460,6 +1462,7 @@ static void try_emit_ts_simd_mandelbrot(TsParser *p, const TsSimdLoop *loop) {
     branch(p, OP_LABEL, WIRE_NONE, lbl_done);
 }
 
+/* AUDIT[RED] TS-06 (verified): for(let i=...) shares one cell across iterations instead of per-iter */
 static void lower_loop(TsParser *p, bool counted) {
     unsigned first = p->local_count;
     if (counted) {
@@ -1573,6 +1576,7 @@ static void lower_loop(TsParser *p, bool counted) {
             }
         }
     }
+    /* AUDIT[BLACK] TS-03 (source): speculative TS_TYPE_INT loop versioning lacks overflow/precision deopt */
     if (can_version && iv_cnt > 0) {
         uint32_t slow_loop = label(p), after_loop = label(p);
         uint16_t iv_orig[4], iv_slot[4], bnd_orig[4], bnd_slot[4];
@@ -1893,6 +1897,7 @@ static bool lower_statement(TsParser *p) {
         lower_loop(p, tok.kind == TS_FOR);
         return false;
     }
+    /* AUDIT[RED] TS-12 (source): labeled statements/break/continue and top-level do..while unsupported */
     if (take(p, TS_BREAK) || take(p, TS_CONTINUE)) {
         TsControl *target = p->control;
         if (tok.kind == TS_CONTINUE)

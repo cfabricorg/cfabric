@@ -27,6 +27,7 @@ static MPL_TLS char *line_buf;
 static MPL_TLS size_t line_cap;
 static MPL_TLS char *scratch;
 static MPL_TLS size_t scratch_cap;
+/* AUDIT[ORANGE] PERL-17 (source): bump-only arena never frees until exit (leaks in long loops) */
 static void *take(size_t n) {
     if (n > (size_t)-1 - sizeof(Page) - 7) exit(1);
     n = (n + 7) & ~(size_t)7;
@@ -471,6 +472,7 @@ static V bless(V ref, V package) {
     object(ref)->package = package;
     return ref;
 }
+/* AUDIT[RED] PERL-10 (source): ref($queue) matches (v&3)==2 then aborts in object() on (v&7)!=2 */
 static V ref_name(V v) {
     if ((v & 3) != 2) return string("");
     V pkg = object(v)->package;

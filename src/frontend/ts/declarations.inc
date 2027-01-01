@@ -757,6 +757,7 @@ static const TsBinding *promotable(TsParser *p, const TsInitializer *init) {
         for (; s && s <= last; s++) {
             s = memchr(s, found->name.ptr[0], (size_t)(last - s) + 1);
             if (!s) break;
+            /* AUDIT[BLACK] TS-05 (source): s[-1] reads 1B before source buffer at byte 0 (underflow UB) */
             if (!memcmp(s, found->name.ptr, found->name.len) && !name_start(s[-1]) && !name_start(s[found->name.len]))
                 return NULL;
         }

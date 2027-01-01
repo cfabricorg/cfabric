@@ -25,6 +25,7 @@ static bool ts_inferring;
 static unsigned ts_restarts;
 static uint32_t ts_data_end; /* of all globals this compilation gave an initial value */
 
+/* AUDIT[ORANGE] TS-15 (source): ts_die longjmps to ts_restart during ts_inferring (double-compile errors) */
 static void ts_die(int line, const char *fmt, ...) {
     if (ts_inferring) {
         ts_inferring = false;

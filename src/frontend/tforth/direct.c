@@ -401,6 +401,7 @@ static unsigned incoming_value(const TfOrigins *origins, const TfBlock *from, un
     return WIRE_NONE;
 }
 
+/* AUDIT[ORANGE] TFORTH-09 (source): BCE only proves one exact two-block countdown shape */
 static bool countdown_bounds(const TfOrigins *origins, unsigned layout, const TfOperation *load) {
     /* Prove the invariant for a two-edge loop with a single body block.
      * The entry passes length as the counter. The back-edge keeps length

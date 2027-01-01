@@ -201,6 +201,7 @@ static void mpl_next(MplLex *lex) {
             if (*p == '_') { p++; continue; }
             int d = mpl_hexval(*p);
             if (d < 0 || d >= base) break;
+            /* AUDIT[ORANGE] PERL-18 (source): uint64 overflow wraps; 010 parsed decimal; no 1e5/bare blocks */
             v = v * base + d;
             any = true;
             p++;
@@ -346,6 +347,7 @@ static MplExpr *mpl_literal(CfStr text, int line) {
 
 /* Split before decoding escapes, so \$ stays literal. These substitutions
  * accept names and named fields, never arbitrary expressions. */
+/* AUDIT[RED] PERL-16 (source): interpolation skips $a[0], $h{k}, @a; "$a[0]" yields $a."[0]" */
 static MplExpr *mpl_string_expr(MplLex *lex) {
     MplTok t = lex->t;
     if (!t.interpolate) {
@@ -626,6 +628,7 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
              MPL_IS(e->text, "shift") || MPL_IS(e->text, "unshift")))) lex->dynamic = true;
         return e;
     }
+    /* AUDIT[BLACK] PERL-06 (verified): [10,20,30] parsed as MPL_E_LIST -> evaluates to scalar 3 */
     if (mpl_is_sym(lex, "(") || mpl_is_sym(lex, "[")) {
         bool square = mpl_is_sym(lex, "[");
         mpl_next(lex);
@@ -841,6 +844,7 @@ static MplExpr *mpl_parse_expr(MplLex *lex) {
 
 static MplStmt *mpl_parse_block(MplLex *lex);
 
+/* AUDIT[RED] PERL-11 (source): my/our/local collapse to decl_my=1; local never binds/restores */
 static CfStr *mpl_var_list(MplLex *lex, unsigned *count, int *decl_my) {
     *count = 0;
     *decl_my = 0;

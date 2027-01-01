@@ -261,6 +261,7 @@ static int qtxt(QParse *p, QTok *t, const char *s) {
 
 /* --- tokenizer ---------------------------------------------------------- */
 
+/* AUDIT[ORANGE] QASM-13 (source): accepts malformed numbers (1.2.3, 1e); lacks QASM3 bases/escapes */
 static void qlex(QParse *p) {
     const char *s = p->src;
     size_t i = 0, n = strlen(s);
@@ -444,6 +445,7 @@ static const char *qexpr_func(const char *name) {
 
 static void qexpr_sum(QParse *p, char *b, int *n, int cap, QSub *sub);
 
+/* AUDIT[RED] QASM-07 (source): omits true/false/shifts/%; outer var shadows for-loop var in angle */
 static void qexpr_atom(QParse *p, char *b, int *n, int cap, QSub *sub) {
     QTok *t = qtok(p);
     if (t->kind == Q_NUM) {
@@ -703,6 +705,7 @@ static double qeval_add(QParse *p) {
     return v;
 }
 
+/* AUDIT[RED] QASM-11 (source): unchecked shift count UB in compiler (e.g. 1 << 70) */
 static double qeval_shift(QParse *p) {
     double v = qeval_add(p);
     for (;;) {
@@ -751,6 +754,7 @@ static QArg qqubit_arg(QParse *p) {
     return (QArg){ r->base, r->size };
 }
 
+/* AUDIT[RED] QASM-08 (source): no duplicate reg check; non-NUL-terminated src passed to %s in qdie */
 static QReg *qdeclare_reg(QParse *p, int is_q, QTok *nm, long long size) {
     if (size < 1) qdie(nm->line, "register '%s' must have at least 1 element",
                        p->src + nm->off);
@@ -1030,6 +1034,7 @@ static void qstab_reject(QParse *p, const char *name, int line) {
     qdie(line, "'%s' is not Clifford (use --qasm-backend=state or dm)", name);
 }
 
+/* AUDIT[ORANGE] QASM-14 (source): stabilizer rejects uncontrolled gphase and negctrl @ x */
 static void qemit_builtin_stab(QParse *p, const char *name, int line,
                                char par[4][QASM_EXPR], int np, long long *qs, int nq,
                                const QControls *ctrl, const char *cond) {
@@ -1225,6 +1230,7 @@ static void qemit_call(QParse *p, const char *name, int line,
     long long qs[8];
     int i, j, w, width = 1;
 
+    /* AUDIT[GREEN] QASM-15 (source): clean broadcasting, aliasing checks, arity & recursion guard */
     if (depth > 40) qdie(line, "'%s' expands too deeply (recursive?)", name);
 
     if (def) {
@@ -1360,6 +1366,7 @@ static void qemit_body(QParse *p, int start, int end, QFrame *frame, QSub *sub,
             qdie(qtok(p)->line, "expected gate name");
         qtok_str(p, qtok(p), name, sizeof name);
         qadvance(p);
+        /* AUDIT[RED] QASM-05 (verified): return; in def does continue instead of break (falls through) */
         if (t->kind == Q_IDENT && qtxt(p, t, "return")) {
             if (qtxt(p, qtok(p), ";")) { qadvance(p); continue; }
             qdie(t->line, "return with a value is not supported by the qasm frontend");
@@ -1443,6 +1450,7 @@ static void qparse_measure_stmt(QParse *p, const char *cond) {
             ci = qexpect_index(p, "classical bit index");
             qexpect(p, "]");
             qexpect(p, ";");
+            /* AUDIT[BLACK] QASM-03 (source): omits ci < 0 check; measure q[0] -> c[-1] writes OOB */
             if (ci >= cr->size)
                 qdie(cid.line, "classical bit index %lld out of range", ci);
             if (a.size != 1)
@@ -1741,6 +1749,7 @@ static void qc_put(QParse *p, char *b, int *n, int cap, const char *s) {
 
 static void qc_or(QParse *p, char *b, int *n, int cap);
 
+/* AUDIT[RED] QASM-06 (source): condition parser omits c[i], const lookup, arithmetic, unary - */
 static void qc_prim(QParse *p, char *b, int *n, int cap) {
     QTok *t = qtok(p);
     if (qtxt(p, t, "(")) {
@@ -1888,6 +1897,7 @@ static void qparse_var_decl_stmt(QParse *p, const char *cond) {
     p->vars[p->nvars].is_bool = is_bool;
     snprintf(p->vars[p->nvars].name, sizeof p->vars[0].name, "%s", name);
     p->nvars++;
+    /* AUDIT[BLACK] QASM-04 (verified): caches mutable var in p->consts and never invalidates on assign */
     if (have_init && qexpr_range_const(p, start, end, &val) && p->nconsts < 64) {
         QConst *c = &p->consts[p->nconsts++];
         snprintf(c->name, sizeof c->name, "%s", name);
@@ -1981,6 +1991,7 @@ static void qparse_while_stmt(QParse *p, const char *cond) {
 
 static void qparse_stmt_cond(QParse *p, const char *cond);
 
+/* AUDIT[BLACK] QASM-02 (verified): prepends if(cond) per stmt, re-evaluating cond mid-block */
 static void qcond_stmt(QParse *p, const char *outer) {
     char expr[QASM_EXPR], cond[QASM_EXPR + 32];
     int n = 0;
@@ -2004,6 +2015,7 @@ static void qcond_stmt(QParse *p, const char *outer) {
     }
 }
 
+/* AUDIT[RED] QASM-10 (source): no else, no for in if, flat global p->vars leaks across blocks */
 static void qparse_stmt_cond(QParse *p, const char *cond) {
     QTok *t = qtok(p);
     if (t->kind == Q_IDENT) {
@@ -2053,6 +2065,7 @@ static void qparse_stmt(QParse *p) {
         qskip_to_semi(p);
         return;
     }
+    /* AUDIT[RED] QASM-09 (source): silently skips multiline/commented include; qx_expand loses line map */
     if (t->kind == Q_IDENT && qtxt(p, t, "include")) {
         qadvance(p);
         qskip_to_semi(p);
@@ -2390,6 +2403,7 @@ static void fb_flush_all(FbOut *o, FbPending *pend, int np, int backend) {
     for (i = 0; i < np; i++) fb_flush_one(o, &pend[i], backend);
 }
 
+/* AUDIT[BLACK] QASM-01 (source): >64 gates calls fb_puts on non-NUL slice (O(N^2) tail duplication) */
 static char *qasm_fuse_body(const char *body, int backend) {
     const char *prefix = backend == QB_DM ? "    cfrt_dm_gate1(__q, "
                                           : "    cfrt_q_gate1(__q, ";
@@ -2580,6 +2594,7 @@ static char *qasm_translate(const char *source, const char *path, int backend,
             qout(&p, "    %s(__q);\n", free_fn);
         } else {
             for (i = 0; i < p.ncreg; i++) {
+                /* AUDIT[ORANGE] QASM-12 (source): unchecked malloc and tmp[2048] qout line cap in multi-shot */
                 qout(&p, "    unsigned long long *__seen_%s = (unsigned long long *)"
                          "malloc(sizeof(unsigned long long) * %lld);\n",
                      p.cregs[i].name, shots);

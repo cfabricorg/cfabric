@@ -948,6 +948,7 @@ static uint16_t coerce_wire(uint16_t w, CType from, CType to) {
     if (cf_type_is_complex(from) || cf_type_is_complex(to)) return complex_coerce(w, from, to);
     if (ty_is_quad(from) || ty_is_quad(to)) return convert_quad(w, from, to);
     if (ty_is_wide_int(from) || ty_is_wide_int(to)) return convert_wide(w, from, to);
+    /* AUDIT[BLACK] C-03 (verified): ptr->narrow-int skips truncation (((uchar)&x)>255==1); ptr<->float unchecked */
     if (from.ptr_depth > 0 || from.is_array) {
         if (to.ptr_depth > 0 || to.is_array) return w;
         if (to.base == TY_BOOL) {
@@ -2060,6 +2061,7 @@ static ConstInt const_binary(uint16_t op, ConstInt lhs, ConstInt rhs, bool evalu
     bool unsigned_op = ty_is_unsigned(type);
     uint64_t l = int_constant(lhs.bits, type).bits;
     uint64_t r = shift ? rhs.bits : int_constant(rhs.bits, type).bits;
+    /* AUDIT[ORANGE] C-15 (source): const_binary div/mod by 0 folds to 0 unless --overflow-checks */
     if (evaluate && s_check_overflow) check_const_arithmetic(op, l, r, type, line);
     uint64_t bits;
     switch (op) {

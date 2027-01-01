@@ -288,6 +288,7 @@ static TsValue operand(TsParser *p, uint8_t expected) {
         TsValue arg = coerce(p, tok.line, TS_TYPE_ANY, expression(p, PREC_UNARY));
         return call_builtin(p, CF_STR_LIT("__cf_ts_typeof"), TS_TYPE_STRING, &arg, 1);
     }
+    /* AUDIT[RED] TS-08 (source): unary +/- and bitwise ops reject string/boolean (+"42", +true) */
     if (take(p, '-') || take(p, '+') || take(p, '!') || take(p, '~')) {
         /* Unary operators bind tighter than every binary operator. */
         TsValue value = expression(p, PREC_UNARY);

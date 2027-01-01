@@ -36,7 +36,9 @@ The README links here instead of inlining the whole table.
 
 For a less formal, animal-based view of the same frontends — chosen from
 their code shape and file layout — see
-[`docs/frontend-zoo.md`](../docs/frontend-zoo.md).
+[`docs/frontend-zoo.md`](../docs/frontend-zoo.md). For the per-frontend
+traffic-light audit and remediation queue, see
+[`docs/audits/frontends/README.md`](../docs/audits/frontends/README.md).
 
 ## Building a single frontend
 

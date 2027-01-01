@@ -6,6 +6,7 @@
 
 /* As with chpl, search beside the input first, then -M directories in order.
  * Only identifier tokens reach this point, never arbitrary path expressions. */
+/* AUDIT[GREEN] CHPL-16 (source): safe-mode aware module loader & SHA-256 verified GPU cache */
 const char *ch_module_source(Parser *p, Lexeme name, Module *module) {
     const char *slash = p->path ? strrchr(p->path, '/') : NULL;
     for (int i = -1; i < p->options->dir_count; i++) {

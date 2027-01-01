@@ -340,6 +340,7 @@ static void propagate(HcLower *p, uint16_t pending) {
 
 /* Literal decimal Print calls need only printf. Keep HolyC-specific
  * formatting on the prelude path, including any dynamic format. */
+/* AUDIT[ORANGE] HOLYC-16 (source): WASM/RV32 decimal_print passes I64 to %d varargs */
 static bool decimal_print(HcObj *fn, HcNode *fmt) {
     if (g_cf.target_arch != ARCH_WASM && g_cf.target_arch != ARCH_RV32) return false;
     if (!fn || !fn->from_prelude || strcmp(fn->name, "Print") || !fmt || fmt->kind != ND_STR) return false;
@@ -549,6 +550,7 @@ static uint16_t value(HcLower *p, HcNode *n) {
     }
 }
 
+/* AUDIT[BLACK] HOLYC-03 (source): class-returning falloff/bare return emits NULL -> SIGSEGV */
 static void emit_return(HcLower *p, HcNode *n) {
     HcType *ret = p->function->ty->base;
     uint16_t v = n ? value(p, n) : ret->kind == HC_VOID ? WIRE_NONE : zero_value(p, ret);

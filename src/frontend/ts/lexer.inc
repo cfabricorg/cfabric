@@ -5,6 +5,7 @@ static bool name_start(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
 }
 
+/* AUDIT[ORANGE] TS-14 (source): console hardcoded as keyword; no string line-continuations; ASCII idents */
 static int keyword(CfStr name) {
     static const struct { CfStr text; int kind; } words[] = {
         {CF_STR_INIT("function"), TS_FUNCTION}, {CF_STR_INIT("export"), TS_EXPORT},

@@ -307,6 +307,7 @@ bool cf_parse_array_dimensions(CType *type, bool parameter) {
                 lengths[count++] = 0;
                 break;
             }
+            /* AUDIT[RED] C-06 (source): blindly casts int64_t bound to uint32_t without range/neg check */
             lengths[count++] = (uint32_t)bound;
         }
         expect_tok(TOK_RBRACK, "']'");
@@ -1161,6 +1162,7 @@ static void parse_struct_body(int sid, bool is_union, DeclAttributes attrs) {
                     if (sd->fields[i].name.len && cf_str_eq(sd->fields[i].name, fname))
                         cf_die((int)cur_line(), "duplicate member '%.*s'", CF_STR_FMT(fname));
             }
+            /* AUDIT[RED] C-07 (source): accepts incomplete and void struct/union members */
             add_record_field(sd, (StructField){
                 .name = fname, .type = ft, .alignment = field.alignment, .packed = field.packed,
                 .bit_size = bit_size,

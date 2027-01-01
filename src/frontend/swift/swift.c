@@ -8,6 +8,7 @@ static void sw_trace_phase(const char *phase) {
 }
 
 static void sw_foundation_field_types(SwiftParser *p, const char *source) {
+    /* AUDIT[RED] SWIFT-11 (source): raw strstr(source) scans comments/strings to inject Foundation types */
     int need_resources = cf_target_darwin() && (strstr(source, "URLResourceKey") ||
         strstr(source, "URLResourceValues") || strstr(source, "resourceValues") ||
         strstr(source, "includingPropertiesForKeys"));

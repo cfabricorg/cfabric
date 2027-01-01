@@ -335,6 +335,7 @@ typedef struct {
     VRecord *record;
 } RecordProbe;
 
+/* AUDIT[ORANGE] VALA-18 (source): hardcoded small native-struct/GTK4 whitelists instead of VAPI CCode */
 const char *vala_native_struct_name(CfStr space, CfStr name) {
     if (cf_str_eq(space, CF_STR_LIT("Gdk"))) {
         if (cf_str_eq(name, CF_STR_LIT("RGBA"))) return "GdkRGBA";

@@ -21,6 +21,7 @@ void vala_branch(VParser *p, uint8_t op, uint16_t condition, uint32_t label) {
     vala_node(p, op, 0, 0, condition, V_NONE, V_NONE, (int32_t)label);
 }
 
+/* AUDIT[BLACK] VALA-03 (source): ignores .nullable; null/T? silently assign to non-null T */
 bool vala_types_equal(VType a, VType b) {
     /* Existing type compatibility compares representation. Checked
      * nullability rules use the qualifier separately. */
@@ -339,6 +340,7 @@ VExpr vala_convert(VParser *p, VExpr value, VType type, bool explicit_cast) {
     value = vala_rvalue(p, value);
     VType from = value.type;
     if (vala_types_equal(from, type) || vala_is_subtype(p, from, type) ||
+        /* AUDIT[RED] VALA-10 (source): unsound implicit Derived[] -> Base[] array covariance */
         (from.array && from.array == type.array &&
          vala_is_subtype(p, vala_array_element(from), vala_array_element(type)))) {
         value.type = type;
@@ -2158,6 +2160,7 @@ static VExpr box_context(VParser *p, VType type, uint16_t entry) {
 
 VExpr vala_box(VParser *p, VType type) { return box_context(p, type, V_NONE); }
 
+/* AUDIT[ORANGE] VALA-12 (source): non-atomic closure/box refcounts on POSIX non-ARM64 */
 static uint16_t change_context_count(VParser *p, uint16_t pointer, int delta) {
     if (g_cf.target_arch == ARCH_ARM64 && !(g_cf.cli_flags & CLI_VERILOG)) {
         uint16_t old = vala_node(p, OP_ATOMIC_RMW, 0, MEM_U32, pointer, vala_int(p, delta),

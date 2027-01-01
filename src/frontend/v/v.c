@@ -63,6 +63,7 @@ enum {
     VT_ARRAY_BASE = UINT16_MAX + 1, VT_THREAD_BASE = 1u << 30,
 };
 enum {
+    /* AUDIT[ORANGE] V-20 (source): fixed static/bitmask frontend caps (cleanly bounds-checked) */
     V_MAX_TYPE_PARAMS = 8, V_MAX_TUPLE_ITEMS = 16, V_MAX_DEPTH = 128, V_MAX_SUM_VARIANTS = 32,
     V_MAX_RECORDS = VT_ALIAS_BASE - VT_RECORD_BASE, V_RECORD_BLOCK = 32,
     /* The public prefix follows builtin.array. CFabric ownership fields follow it. */
@@ -3535,6 +3536,7 @@ static VValue compare_integers(VParser *p, uint8_t cc, VValue a, VValue b) {
     return result;
 }
 
+/* AUDIT[RED] V-12 (verified): int / and % omit divide-by-zero guard (10/0 silently returns 0 on ARM64) */
 static VValue int_op(VParser *p, uint8_t code, VValue a, VValue b) {
     if (a.type == VT_USIZE || unsigned_word(a.type)) {
         if (code == OP_SDIV) code = OP_UDIV;
@@ -5072,6 +5074,7 @@ static VValue array_index_of(VParser *p, VValue value, VValue list) {
     return array_search_index(p, value, list, false, false, line(p));
 }
 
+/* AUDIT[ORANGE] V-15 (source): maps use O(N) linear array search (O(N^2) on large maps) */
 static VValue map_key_index(VParser *p, VValue value, VValue keys) {
     return array_search_index(p, value, keys, false, true, line(p));
 }
@@ -6781,6 +6784,7 @@ static VType declared_c_record_type(VParser *p, VToken name) {
          * against freestanding headers (e.g. Vinix's pthread.h). Lay the
          * record out locally from its V-side field declarations with
          * natural alignment, as native V does, instead of dying. */
+        /* AUDIT[BLACK] V-05 (source): failed C record probe silently falls back to V-side layout */
         uint64_t offset = 0;
         alignment = 1;
         for (uint32_t i = 0; i < count; i++) {
@@ -8023,6 +8027,7 @@ static VValue parse_interface_method(VParser *p, VValue receiver, VToken name) {
     return temporary_sum_receiver(p, result);
 }
 
+/* AUDIT[RED] V-14 (source): skips cross-module pub check when taking private fn as value */
 static VType function_reference_type(VParser *p, int id, VToken name) {
     const VFunction *function = &functions[id];
     if (id == g_cf.main_core_id || function->unsafe_call || has_mutable_parameters(function->shared_params))
@@ -8969,6 +8974,7 @@ static VValue foreign_call(VParser *p, VToken symbol) {
             const VRecord *record = record_of(ptype);
             for (uint32_t chunk = 0; chunk < (record->size + 7) / 8; chunk++) {
                 if (exp_count >= MAX_CALL_ARGS) cf_die(symbol.line, "V: too many C arguments after struct expansion");
+                /* AUDIT[BLACK] V-04 (source): by-value C struct arg loads full 8B chunks (OOB on non-mult-of-8) */
                 VField eightbyte = {.type = VT_I64, .offset = chunk * 8};
                 expanded[exp_count++] = load_field(p, args[i], &eightbyte);
             }
@@ -9798,6 +9804,7 @@ static VValue operand(VParser *p) {
     cf_die(tok.line, "V: expected expression");
 }
 
+/* AUDIT[RED] V-08 (source): bare char* string drops sidecar length in aggregates, truncating NULs */
 static VValue collection_length(VParser *p, VValue value, int at) {
     if (map_type(value.type)) value = load_field(p, value, &record_of(value.type)->fields[0]);
     if (array_type(value.type)) return array_length(p, value);
@@ -16070,6 +16077,7 @@ static void emit_return(VParser *p, VValue value) {
         if (saved == WIRE_NONE) p->return_slot = saved = typed_slot(p, value.type);
         write_slot(p, saved, value);
     }
+    /* AUDIT[RED] V-09 (verified): defer(fn) runs BEFORE inner block defers/unlocks (violates LIFO) */
     if (p->function_defer_base != WIRE_NONE) {
         if (p->return_count == V_MAX_DEPTH) cf_die(line(p), "V: too many return paths with defer(fn)");
         uint32_t resume = label(p);
@@ -17105,6 +17113,7 @@ static bool match_control(VParser *p, VJoin *join) {
                     /* Literal booleans alone make an exhaustive match. */
                     bool_cases |= g_cf.consts[g_cf.nodes[item.wire].imm] ? 1u : 2u;
                 }
+                /* AUDIT[ORANGE] V-16 (source): match skips duplicate cases and ranged enum coverage bits */
                 if (enumeration && g_cf.nodes[item.wire].op == OP_CONST) {
                     int64_t value = g_cf.consts[g_cf.nodes[item.wire].imm];
                     for (size_t i = 0; i < enumeration->enum_count; i++) {
@@ -18479,6 +18488,7 @@ static void asm_statement(VParser *p, VToken at) {
         size_t i = sec_start[sec];
         while (i < sec_end[sec]) {
             if (toks[i].tok.kind == ',') { i++; continue; }
+            /* AUDIT[BLACK] V-03 (source): asm amd64 silently discards all register/memory clobbers */
             if (sec == 3) { /* clobbers: only 'memory' matters */
                 if (cf_str_eq(toks[i].tok.text, CF_STR_LIT("memory"))) memory_clobber = true;
                 i++;
@@ -18881,6 +18891,7 @@ static bool statement(VParser *p) {
         p->unsafe = previous;
         return terminates;
     }
+    /* AUDIT[RED] V-10 (source): goto jumps directly without unwinding defers or releasing rwlocks */
     if (take(p, V_GOTO)) {
         if (!p->unsafe || p->in_defer) cf_die(tok.line, "V: goto requires unsafe outside defer");
         VLabel *target = goto_label(p, expect(p, V_NAME, "a goto label"));

@@ -895,6 +895,7 @@ static CfStr substitute_macro(const MacroDef *m, CfStr body, const CfStr *args, 
                 append_macro_chunk(out, cf_str_between(segment, start), separate);
                 bool paste = next_to_paste(body.ptr, end, start, p);
                 if (stringify) stringify_arg(out, arg);
+                /* AUDIT[RED] C-05 (source): ## token pasting pre-expands function-like args and injects space */
                 else if (paste) {
                     /* Paste operands that are themselves macro invocations
                      * (the two-level __PASTE(__PASTE(...), __COUNTER__)
@@ -1495,6 +1496,7 @@ static bool include_candidate(PpBuffer *path, CfStr dir, CfStr name, struct stat
     pp_reserve(path, 1);
     path->data[path->len] = '\0';
     if (inc_miss_seen(path->data, path->len)) return false;
+    /* AUDIT[ORANGE] C-17 (source): calls stat() before cf_safe_read_allowed(); raw getenv() in 2 sites */
     if (!stat(path->data, st) && S_ISREG(st->st_mode))
         return cf_safe_read_allowed(path->data);
     inc_miss_remember(path->data, path->len);

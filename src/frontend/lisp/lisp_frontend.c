@@ -112,6 +112,7 @@ static unsigned compile_source(const char *source, unsigned **code_out,
             lisp_die(line, "form '%s' %s", snippet, lisp_failed_why);
         if (lisp_failed_form)
             lisp_die(line, "form %u %s", lisp_failed_form, lisp_failed_why);
+        /* AUDIT[ORANGE] LISP-11 (verified): empty source reports misleading bytecode-subset error */
         lisp_die(0, "the program is outside the bytecode subset");
     }
     if (cf_safe_getenv("CF_LISP_DUMP")) {

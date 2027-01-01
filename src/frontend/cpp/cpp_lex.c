@@ -372,6 +372,7 @@ static int64_t pp_parse_arith(PpParser *pp) {
     for (;;) {
         pp_skip(pp);
         char c = *pp->p;
+        /* AUDIT[RED] CPP-09 (verified): #if flattens +/-/*///% and &&/||/&/|/^ to equal precedence */
         if (c != '+' && c != '-' && c != '*' && c != '/' && c != '%') break;
         pp->p++;
         int64_t rhs = pp_parse_primary(pp);
@@ -549,6 +550,7 @@ static void lex_directive(LexFrame *f) {
             }
             break;
         }
+        /* AUDIT[ORANGE] CPP-17 (source): unknown <header> and #pragma once silently ignored */
         if (!quoted && !prelude_matched && hdr[0] != '/') {
             /* angle include from an -I search path */
             char cand[1200];
@@ -950,6 +952,7 @@ static bool lex_try_expand(LexFrame *f, const char *name) {
             bool done = false;
             while (*f->p && !done) {
                 char ch = *f->p;
+                /* AUDIT[RED] CPP-10 (source): macro arg split ignores string/char quotes (FOO("a,b")) */
                 if (depth == 0 && (ch == ',' || ch == ')')) {
                     done = true;
                     break;

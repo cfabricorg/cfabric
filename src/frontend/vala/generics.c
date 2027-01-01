@@ -154,6 +154,7 @@ void vala_store_generic_metadata(VParser *p, uint16_t id, uint16_t instance, con
     vala_branch(p, OP_LABEL, V_NONE, done);
 }
 
+/* AUDIT[ORANGE] VALA-13 (source): generics reject int64/uint64/float/double/nullable/structs */
 bool vala_generic_argument_supported(VParser *p, VType type) {
     return !type.array && !type.boxed_value &&
            (type.base == V_TYPE_PARAMETER || type.base == V_STRING || vala_is_gobject(p, type) ||
