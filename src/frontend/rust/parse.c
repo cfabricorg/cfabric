@@ -25977,6 +25977,29 @@ static void register_prelude_instant(RsModule *mod) {
     sd.derive_copy = true;
     push_struct(mod, sd);
 }
+static void register_prelude_system_time(RsModule *mod) {
+    if (rs_find_struct(mod, "SystemTime", 10) >= 0) return;
+    RsStructDef sd;
+    memset(&sd, 0, sizeof(sd));
+    sd.name = "SystemTime";
+    sd.name_len = 10;
+    sd.field_count = 2;
+    sd.fields = (RsStructField *)rs_alloc(&mod->arena,
+                                          2 * sizeof(RsStructField));
+    memset(sd.fields, 0, 2 * sizeof(RsStructField));
+    sd.fields[0].name = "secs";
+    sd.fields[0].name_len = 4;
+    sd.fields[0].type = RS_TY_U64;
+    sd.fields[0].struct_id = -1;
+    sd.fields[1].name = "nanos";
+    sd.fields[1].name_len = 5;
+    sd.fields[1].type = RS_TY_U32;
+    sd.fields[1].struct_id = -1;
+    sd.derive_default = true;
+    sd.derive_clone = true;
+    sd.derive_copy = true;
+    push_struct(mod, sd);
+}
 static void register_prelude_process(RsModule *mod) {
     /* ExitStatus { code: i32 } */
     if (rs_find_struct(mod, "ExitStatus", 10) < 0) {
@@ -26154,6 +26177,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "RawWakerVTable", 0);
         register_prelude_duration(mod);
         register_prelude_instant(mod);
+        register_prelude_system_time(mod);
         register_prelude_process(mod);
         register_prelude_synthetic_fns(mod);
         register_prelude_struct(mod, "Backtrace", 0);

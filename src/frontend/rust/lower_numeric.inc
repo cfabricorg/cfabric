@@ -3042,6 +3042,14 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
         }
         return default_value(l, expr_type(e));
     }
+    if (t.kind == RS_TY_TUPLE || t.kind == RS_TY_STRUCT ||
+        t.kind == RS_TY_ENUM || t.kind == RS_TY_SLICE ||
+        t.kind == RS_TY_PTR || t.kind == RS_TY_DYN) {
+        /* Non-scalar receiver with no resolved callee (e.g. tuple
+         * Arbitrary::shrink from macro-generated impls): default
+         * result instead of asserting in width(). */
+        return default_value(l, expr_type(e));
+    }
     unsigned bits = wide(t) ? 128 : width(t);
     Wire x = a.w, w;
     if (t.kind == RS_TY_CHAR) {

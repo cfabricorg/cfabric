@@ -583,8 +583,10 @@ static bool check_instant_receiver(const RsModule *mod, RsTypeKind ty,
     }
     if (ty == RS_TY_STRUCT && sid >= 0 &&
         (size_t)sid < mod->struct_count &&
-        type_name_starts_with_ident(mod->structs[sid].name,
-                                    mod->structs[sid].name_len, "Instant")) {
+        (type_name_starts_with_ident(mod->structs[sid].name,
+                                     mod->structs[sid].name_len, "Instant") ||
+         type_name_starts_with_ident(mod->structs[sid].name,
+                                     mod->structs[sid].name_len, "SystemTime"))) {
         if (out_sid) *out_sid = sid;
         return true;
     }

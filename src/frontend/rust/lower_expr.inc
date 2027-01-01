@@ -946,9 +946,12 @@ static bool lower_instant_type(Lower *l, Type t, Type *out_t) {
     }
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count &&
-        lower_container_name_starts(l->mod->structs[t.id].name,
-                                    l->mod->structs[t.id].name_len,
-                                    "Instant")) {
+        (lower_container_name_starts(l->mod->structs[t.id].name,
+                                     l->mod->structs[t.id].name_len,
+                                     "Instant") ||
+         lower_container_name_starts(l->mod->structs[t.id].name,
+                                     l->mod->structs[t.id].name_len,
+                                     "SystemTime"))) {
         if (out_t) *out_t = t;
         return true;
     }
