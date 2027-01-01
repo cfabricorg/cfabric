@@ -276,7 +276,7 @@ All are in shared frontend/runtime semantics, not crate-specific hacks:
 5. **Runtime / FFI audit**
    - Added `cf_rust_cpu_feature`; runtime feature comparisons use `!strcmp` so the FFI audit regex does not mistake feature names for pre-bound libc symbols; whitelisted `cf_rust_cpu_feature`, `cf_rust_panic_msg`, `cf_rust_assert_msg`.
 
-### Current aho-corasick ledger (163 tests: 140 pass / 13 fail / 4 timeout / 6 signal)
+### Current aho-corasick ledger (163 tests: 136 pass / 13 fail / 4 timeout / 10 signal)
 
 Still failing/blocked:
 

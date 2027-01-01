@@ -1582,6 +1582,13 @@ static void subst_expr_types(RsModule *mod, RsExpr *e,
     if (e->kind == RS_EXPR_INT && e->const_param_index > 0 &&
         e->const_param_index <= 8)
         e->u.int_lit.val = s_mono_const_args[e->const_param_index - 1];
+    if (e->array_len_param1 > 0 && e->array_len_param1 <= 8) {
+        size_t clen = s_mono_const_args[e->array_len_param1 - 1];
+        e->array_len = clen;
+        if (e->explicit_type_count > 0 &&
+            e->explicit_types[0] == RS_TY_ARRAY)
+            e->explicit_array_lens[0] = clen;
+    }
 
 
 
@@ -9958,6 +9965,23 @@ static void rewrite_generic_trait_consts_expr(RsModule *mod, RsExpr *e,
 
 
                 }
+                if (tn && tl > 0 && tpl->type_params[pidx].trait_bound) {
+                    RsTypeKind aty = RS_TY_UNKNOWN;
+                    int asid = -1;
+                    bool ok = rs_lookup_impl_assoc_type_trait(
+                            tn, tl, tpl->type_params[pidx].trait_bound,
+                            tpl->type_params[pidx].trait_bound_len,
+                            mem, mlen, &aty, &asid);
+                    if (ok) {
+                        e->kind = RS_EXPR_DEFAULT;
+                        e->type = aty;
+                        e->struct_id = asid;
+                        e->elem_type = RS_TY_INFER;
+                        e->elem_struct_id = -1;
+                        e->array_len = 0;
+                        return;
+                    }
+                }
 
 
 
@@ -10210,6 +10234,36 @@ static void rewrite_generic_trait_consts_expr(RsModule *mod, RsExpr *e,
 
 
     case RS_EXPR_PATH:
+        if (e->from_type_param_call && e->u.path.type_name) {
+            for (size_t k = 0; k < tpl->type_param_count && k < argc; k++) {
+                if (rs_slice_eq(tpl->type_params[k].name,
+                                tpl->type_params[k].len,
+                                e->u.path.type_name,
+                                e->u.path.type_len)) {
+                    RsTypeKind cty = tp_types[k];
+                    int csid = tp_sids[k];
+                    const char *tn = NULL;
+                    size_t tl = 0;
+                    if (cty == RS_TY_STRUCT && csid >= 0 &&
+                        (size_t)csid < mod->struct_count) {
+                        tn = mod->structs[csid].name;
+                        tl = mod->structs[csid].name_len;
+                    } else if (cty == RS_TY_ENUM && csid >= 0 &&
+                               (size_t)csid < mod->enum_count) {
+                        tn = mod->enums[csid].name;
+                        tl = mod->enums[csid].name_len;
+                    } else if (!rs_type_is_unresolved(cty)) {
+                        tn = rs_type_name(cty);
+                        tl = strlen(tn);
+                    }
+                    if (tn && tl) {
+                        e->u.path.type_name = tn;
+                        e->u.path.type_len = tl;
+                    }
+                    break;
+                }
+            }
+        }
 
 
 
@@ -10347,6 +10401,13 @@ static void rewrite_generic_trait_consts_expr(RsModule *mod, RsExpr *e,
 }
 
 
+
+void rs_mono_rewrite_generic_trait_calls(RsModule *mod, RsBlock *b,
+                                         const RsFn *tpl,
+                                         const RsTypeKind *tp_types,
+                                         const int *tp_sids, size_t argc) {
+    rewrite_generic_trait_consts_block(mod, b, tpl, tp_types, tp_sids, argc);
+}
 
 
 

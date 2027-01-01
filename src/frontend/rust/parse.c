@@ -9158,11 +9158,15 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         if (active_tp_prefix) {
             if (cur(p)->kind == RS_TOK_LPAREN) {
                 advance(p);
-                RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
-                ce->u.call.name = "__cf_generic_trait_fn";
-                ce->u.call.name_len = 21;
-                parse_call_args_list(p, &ce->u.call.args);
+                RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
                 ce->struct_id = -1;
+                ce->u.path.type_name = prefix.segs[0];
+                ce->u.path.type_len = prefix.lens[0];
+                ce->u.path.member = path->segs[path->count - 1];
+                ce->u.path.member_len = path->lens[path->count - 1];
+                ce->u.path.is_call = true;
+                ce->from_type_param_call = true;
+                parse_call_args_list(p, &ce->u.path.args);
                 return ce;
             }
             const char *tp_nm = prefix.segs[0];
@@ -10674,6 +10678,7 @@ static RsExpr *parse_primary(RsParser *p) {
         }
         RsTypeKind qkind = parse_type_full_ex(p, &qsid, &qety, &qesid,
                                               &qlen, &qinner);
+        int qlen_param_idx = s_last_array_len_param_idx;
         bool has_as = match(p, RS_TOK_AS);
         MgPath tpath;
         memset(&tpath, 0, sizeof(tpath));
@@ -10804,6 +10809,8 @@ static RsExpr *parse_primary(RsParser *p) {
             e->elem_struct_id = qesid;
             e->array_len = qlen;
             e->array_inner_len = qinner;
+            if (qlen_param_idx >= 0)
+                e->array_len_param1 = (size_t)qlen_param_idx + 1;
         }
         if (cur(p)->kind == RS_TOK_LPAREN) {
             advance(p);
@@ -11302,6 +11309,8 @@ static RsExpr *parse_primary(RsParser *p) {
         e->u.int_lit.val = tok.int_val;
         e->u.int_lit.suffix = tok.suffix_type;
         e->type = tok.suffix_type;
+        e->struct_id = -1;
+        e->elem_struct_id = -1;
         return e;
     }
     if (tok.kind == RS_TOK_FLOAT) {
@@ -11310,6 +11319,8 @@ static RsExpr *parse_primary(RsParser *p) {
         e->u.float_lit.val = tok.float_val;
         e->u.float_lit.suffix = tok.suffix_type ? tok.suffix_type : RS_TY_F64;
         e->type = e->u.float_lit.suffix;
+        e->struct_id = -1;
+        e->elem_struct_id = -1;
         return e;
     }
     if (tok.kind == RS_TOK_TRUE || tok.kind == RS_TOK_FALSE) {
@@ -11317,6 +11328,8 @@ static RsExpr *parse_primary(RsParser *p) {
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
         e->u.bool_val = (tok.kind == RS_TOK_TRUE);
         e->type = RS_TY_BOOL;
+        e->struct_id = -1;
+        e->elem_struct_id = -1;
         return e;
     }
     if (tok.kind == RS_TOK_BSTR) {

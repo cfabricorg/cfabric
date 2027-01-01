@@ -6895,40 +6895,58 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
         if (pi >= fn->param_count) break;
         const RsExpr *arg = args->items[ai];
         if (!arg) continue;
-        /* Patch shallow-unresolved params, and deep-unresolved
-         * ones (e.g. slice with inferred element from mono) when
-         * the argument has the same kind. */
+        /* When a by-value generic parameter (`R`) is bound from a
+         * `&mut R` / `&R` argument, unwrap the pointer to the pointee
+         * type instead of treating the pointer itself as `R`. */
+        RsTypeKind arg_ty9 = arg->type;
+        int arg_sid9 = arg->struct_id;
+        RsTypeKind arg_elem9 = arg->elem_type;
+        int arg_esid9 = arg->elem_struct_id;
+        size_t arg_alen9 = arg->array_len;
+        if (rs_type_is_unresolved(tmp[pi].type) &&
+            !rs_type_is_unresolved(arg_ty9) &&
+            arg_ty9 == RS_TY_PTR && arg_sid9 >= 0 &&
+            (size_t)arg_sid9 < ctx->mod->ptr_count &&
+            !ctx->mod->ptrs[arg_sid9].is_fn &&
+            (ctx->mod->ptrs[arg_sid9].elem_type == RS_TY_STRUCT ||
+             ctx->mod->ptrs[arg_sid9].elem_type == RS_TY_ENUM)) {
+            arg_ty9 = ctx->mod->ptrs[arg_sid9].elem_type;
+            arg_sid9 = ctx->mod->ptrs[arg_sid9].elem_struct_id;
+            arg_elem9 = RS_TY_INFER;
+            arg_esid9 = -1;
+            arg_alen9 = 0;
+        }
         bool callable_param9 =
             tmp[pi].type == RS_TY_DYN &&
-            arg->type == RS_TY_PTR && arg->struct_id >= 0 &&
-            (size_t)arg->struct_id < ctx->mod->ptr_count &&
-            ctx->mod->ptrs[arg->struct_id].is_fn;
+            arg_ty9 == RS_TY_PTR && arg_sid9 >= 0 &&
+            (size_t)arg_sid9 < ctx->mod->ptr_count &&
+            ctx->mod->ptrs[arg_sid9].is_fn;
         if (!callable_param9 &&
             !rs_type_is_unresolved(tmp[pi].type) &&
-            !(tmp[pi].type == arg->type &&
+            !(tmp[pi].type == arg_ty9 &&
               (check_type_has_unresolved(ctx->mod, tmp[pi].type,
                                          tmp[pi].struct_id, 0) ||
                (tmp[pi].type == RS_TY_ARRAY &&
                 rs_type_is_unresolved(tmp[pi].elem_type)))))
             continue;
         if (callable_param9) {
-            tmp[pi].type = arg->type;
-            tmp[pi].struct_id = arg->struct_id;
-            tmp[pi].elem_type = arg->elem_type;
-            tmp[pi].elem_struct_id = arg->elem_struct_id;
-            tmp[pi].array_len = arg->array_len;
+            tmp[pi].type = arg_ty9;
+            tmp[pi].struct_id = arg_sid9;
+            tmp[pi].elem_type = arg_elem9;
+            tmp[pi].elem_struct_id = arg_esid9;
+            tmp[pi].array_len = arg_alen9;
             tmp[pi].is_ref = false;
             tmp[pi].addr_taken = false;
             continue;
         }
-        if (rs_type_is_unresolved(arg->type) || arg->type == RS_TY_VOID)
+        if (rs_type_is_unresolved(arg_ty9) || arg_ty9 == RS_TY_VOID)
             continue;
-        tmp[pi].type = arg->type;
-        if (tmp[pi].is_ref && arg->type == RS_TY_PTR) { tmp[pi].is_ref = false; tmp[pi].addr_taken = false; }
-        tmp[pi].struct_id = arg->struct_id;
-        tmp[pi].elem_type = arg->elem_type;
-        tmp[pi].elem_struct_id = arg->elem_struct_id;
-        tmp[pi].array_len = arg->array_len;
+        tmp[pi].type = arg_ty9;
+        if (tmp[pi].is_ref && arg_ty9 == RS_TY_PTR) { tmp[pi].is_ref = false; tmp[pi].addr_taken = false; }
+        tmp[pi].struct_id = arg_sid9;
+        tmp[pi].elem_type = arg_elem9;
+        tmp[pi].elem_struct_id = arg_esid9;
+        tmp[pi].array_len = arg_alen9;
     }
     char nb[768];
     int nn = snprintf(nb, sizeof(nb), "%.*s__gi",
@@ -7128,6 +7146,9 @@ rs_subst_generic_type(ctx->mod, &cf.ret_type, &cf.ret_struct_id,
         if (has_const_param)
             rs_mono_subst_const_block(ctx->mod, &cf.body, const_args);
     }
+    if (fn->type_param_count > 0 && fn->type_param_count <= 8)
+        rs_mono_rewrite_generic_trait_calls(ctx->mod, &cf.body, fn,
+                                            tpt, tpsid, fn->type_param_count);
     reserve_fn_slots(ctx->mod, 1);
     int idx = (int)ctx->mod->fn_count++;
     ctx->mod->fns[idx] = cf;
@@ -7669,13 +7690,19 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_INT:
         if (e->type == RS_TY_INFER)
             e->type = e->u.int_lit.suffix ? e->u.int_lit.suffix : RS_TY_I64;
+        e->struct_id = -1;
+        e->elem_struct_id = -1;
         break;
     case RS_EXPR_FLOAT:
         if (e->type == RS_TY_INFER)
             e->type = e->u.float_lit.suffix ? e->u.float_lit.suffix : RS_TY_F64;
+        e->struct_id = -1;
+        e->elem_struct_id = -1;
         break;
     case RS_EXPR_BOOL:
         e->type = RS_TY_BOOL;
+        e->struct_id = -1;
+        e->elem_struct_id = -1;
         break;
     case RS_EXPR_STR:
         if (e->u.str_lit.is_cstr) {
@@ -14930,6 +14957,34 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->struct_id = -1;
                     e->span = sp;
                     break;
+                }
+                if (e->from_type_param_call) {
+                    bool is_tp = rs_find_struct(ctx->mod, e->u.path.type_name,
+                                                e->u.path.type_len) < 0 &&
+                                 rs_find_enum(ctx->mod, e->u.path.type_name,
+                                              e->u.path.type_len) < 0 &&
+                                 rs_parse_type_name(e->u.path.type_name,
+                                                    e->u.path.type_len) == RS_TY_INFER;
+                    if (!is_tp && ctx->fn) {
+                        for (size_t tpi = 0; tpi < ctx->fn->type_param_count; tpi++) {
+                            const RsTypeParam *tp = &ctx->fn->type_params[tpi];
+                            if (!tp->is_const &&
+                                rs_slice_eq(tp->name, tp->len,
+                                            e->u.path.type_name,
+                                            e->u.path.type_len)) {
+                                is_tp = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (is_tp) {
+                        for (size_t ai = 0; ai < e->u.path.args.count; ai++)
+                            check_expr(ctx, e->u.path.args.items[ai]);
+                        e->type = RS_TY_UNKNOWN;
+                        e->struct_id = -1;
+                        e->callee = NULL;
+                        break;
+                    }
                 }
                 rs_check_error_at(e->span.line, e->span.col,
                                        "undefined associated function '%.*s::%.*s'",

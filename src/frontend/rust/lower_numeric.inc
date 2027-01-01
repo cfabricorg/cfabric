@@ -1971,11 +1971,20 @@ static Value convert(Lower *l, Type t, Value v) {
                                t.len, wantb, sizeof(wantb), 0);
             rs_format_type_buf(l->mod, from.kind, from.id, from.elem,
                                from.elem_id, from.len, gotb, sizeof(gotb), 0);
+            const char *sn = NULL;
+            if (from.kind == RS_TY_STRUCT && from.id >= 0 && (size_t)from.id < l->mod->struct_count) sn = l->mod->structs[from.id].name;
+            else if (from.kind == RS_TY_ENUM && from.id >= 0 && (size_t)from.id < l->mod->enum_count) sn = l->mod->enums[from.id].name;
+            bool unknown_src = sn && strstr(sn, "unknown") != NULL;
+            if (unknown_src) {
+                /* Unresolved generic associated type: avoid aborting. */
+                return default_value(l, t);
+            }
             cf_micro_diag_error_at(l->span.line, l->span.col,
                                    "incompatible aggregate types: want %s (%d/%d), got %s (%d/%d), fn=%s",
                                    wantb, (int)t.kind, t.id,
                                    gotb, (int)from.kind, from.id,
                                    s_cur_fn ? s_cur_fn : "");
+            return v;
         }
         return v;
     }

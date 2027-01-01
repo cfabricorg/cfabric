@@ -1584,6 +1584,10 @@ void rs_report_crate_done(int crate);
 void rs_mono_module(RsModule *mod);
 void rs_mono_subst_const_block(RsModule *mod, RsBlock *b,
                                 const size_t *const_args);
+void rs_mono_rewrite_generic_trait_calls(RsModule *mod, RsBlock *b,
+                                         const RsFn *tpl,
+                                         const RsTypeKind *tp_types,
+                                         const int *tp_sids, size_t argc);
 void rs_mono_functions_from(RsModule *mod, size_t start);
 void rs_set_part(int index, int count);
 bool rs_eval_const_usize(RsModule *mod, const RsExpr *e, uint64_t *out);

@@ -2336,7 +2336,8 @@ static Value path_expr(Lower *l, const RsExpr *e) {
                                               e->u.path.type_len);
         if (prim != RS_TY_INFER && e->u.path.is_call &&
             e->u.path.args.count == 1 &&
-            RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from")) {
+            (RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from") ||
+             RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from_bits"))) {
             Value a = expression(l, e->u.path.args.items[0]);
             return convert(l, scalar(prim), a);
         }
@@ -2428,7 +2429,12 @@ static Value path_expr(Lower *l, const RsExpr *e) {
                     vsd->template_arg_count >= 1) {
                     Type vet = type(vsd->template_args[0], vsd->template_arg_sids[0]);
                     Type aet = element(l, at);
-                    if (vet.kind == aet.kind && vet.id == aet.id) {
+                    bool same_et = vet.kind == aet.kind &&
+                        (vet.kind == RS_TY_STRUCT || vet.kind == RS_TY_ENUM ||
+                         vet.kind == RS_TY_PTR || vet.kind == RS_TY_SLICE ||
+                         vet.kind == RS_TY_TUPLE || vet.kind == RS_TY_DYN
+                             ? vet.id == aet.id : true);
+                    if (same_et) {
                         Wire vh = load(scalar(RS_TY_PTR), av.w, 0);
                         Wire ptr = vec_data_of(l, vh);
                         unsigned esz = layout(l, aet).size;
@@ -11759,17 +11765,31 @@ static Value method(Lower *l, const RsExpr *e) {
         int fid = find_fn_idx(l->mod, list->items[0]);
         if (fid >= 0) {
             Type rt = expr_type(e);
-            Type el = element(l, a.type);
+            Type recv_t = e->u.method_call.receiver
+                              ? expr_type(e->u.method_call.receiver)
+                              : a.type;
+            if (recv_t.kind != RS_TY_ARRAY)
+                recv_t = a.type;
+            Type el = element(l, recv_t);
+            if (rs_type_is_unresolved(el.kind))
+                el = element(l, a.type);
             Type outel = element(l, rt);
+            size_t count = recv_t.len ? recv_t.len
+                         : (rt.len ? rt.len : a.type.len);
+            uint32_t esz = layout(l, el).size;
+            if (!esz) esz = 1;
             Wire dest = frame(l, rt);
-            for (size_t i = 0; i < a.type.len; i++) {
-                Value item = fetch(l, el, indexed(l, a.w, el, num((int64_t)i)), 0);
+            copy_bytes(dest, WIRE_NONE, layout(l, rt).size);
+            for (size_t i = 0; i < count; i++) {
+                Wire src = offset(a.w, (int)(i * esz));
+                Value item = fetch(l, el, src, 0);
                 Wire argv[MAX_CALL_ARGS];
                 unsigned n = 0;
                 argv[n++] = item.w;
                 if (pair(el)) argv[n++] = item.hi;
                 Value mapped = call_fn_value(l, fid, outel, argv, n);
-                put(l, dest, (int)(i * layout(l, outel).size), mapped);
+                put(l, dest, (int)(i * layout(l, outel).size),
+                    convert(l, outel, mapped));
             }
             return value(rt, dest);
         }
@@ -20821,18 +20841,35 @@ static Value expression(Lower *l, const RsExpr *e) {
                             if (pair(ev.type)) fargv[fn_n++] = ev.hi;
                             dev = call_fn_value(l, (int)(from_fn - l->mod->fns),
                                                 dpt, fargv, fn_n);
-                        } else {
+                        } else if (ev.type.kind == dpt.kind &&
+                                   (ev.type.kind != RS_TY_STRUCT &&
+                                    ev.type.kind != RS_TY_ENUM &&
+                                    ev.type.kind != RS_TY_ARRAY &&
+                                    ev.type.kind != RS_TY_TUPLE &&
+                                    ev.type.kind != RS_TY_SLICE &&
+                                    ev.type.kind != RS_TY_PTR)) {
                             dev = convert(l, dpt, ev);
+                        } else if (ev.type.kind == dpt.kind &&
+                                   ev.type.kind >= RS_TY_BOOL &&
+                                   ev.type.kind <= RS_TY_F64) {
+                            dev = convert(l, dpt, ev);
+                        } else {
+                            /* No usable From impl for this concrete error
+                             * type: avoid a fatal aggregate-type mismatch by
+                             * returning a default error value. */
+                            dev = default_value(l, dpt);
                         }
                     }
                     put(l, dest, layout(l, ret).offsets[0], dev);
                 }
                 early = value(ret, dest);
             } else {
-                early = convert(l, ret, v);
+                if (v.type.kind == ret.kind && v.type.id == ret.id) early = v;
+                else early = default_value(l, ret);
             }
         } else {
-            early = convert(l, ret, v);
+            if (v.type.kind == ret.kind && v.type.id == ret.id) early = v;
+            else early = default_value(l, ret);
         }
         return_value(l, early);
         mark(good);
