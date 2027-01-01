@@ -5908,6 +5908,8 @@ void rs_lower_module(RsModule *mod, const char *path) {
         test_fn_meta.ret_type = RS_TY_I32;
         l.fn = &test_fn_meta;
         l.count = 0;
+        l.result = WIRE_NONE;
+        l.panic_jb = WIRE_NONE;
         l.unroll = 1;
         const_cache_reset();
         unsigned argc_slot = new_slot(&l, scalar(RS_TY_I32));

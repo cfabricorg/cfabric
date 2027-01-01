@@ -1631,6 +1631,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e);
 static void check_const_once(RsModule *mod, RsConstDef *cd);
 static void refine_local_binding_type(RsCheckCtx *ctx, RsExpr *e,
                                       RsTypeKind ty, int sid);
+static const RsFn *iter_closure(const RsModule *mod, const RsExpr *e);
+static const RsFn *find_receiver_method(RsCheckCtx *ctx, const RsExpr *recv,
+                                        const char *mname, size_t mlen);
+static void refine_local_to_type_full(RsCheckCtx *ctx, const char *name,
+                                      size_t len, RsTypeKind ty, int sid,
+                                      RsTypeKind ety, int esid,
+                                      size_t alen, size_t ainner);
 static void refine_local_by_name(RsCheckCtx *ctx, const char *name,
                                  size_t len, RsTypeKind ty, int sid);
 static void check_fn_once(RsModule *mod, RsFn *fn);
@@ -1771,12 +1778,56 @@ static bool refine_generic_call_expected(RsCheckCtx *ctx, RsExpr *init,
     size_t exp_alen, size_t exp_ainner) {
     if (!ctx || !init ||
         (init->kind != RS_EXPR_CALL &&
+         init->kind != RS_EXPR_METHOD_CALL &&
          !(init->kind == RS_EXPR_PATH && init->u.path.is_call)))
         return false;
     const RsFn *cur = init->callee;
     if (!cur && init->kind == RS_EXPR_CALL)
         cur = find_fn(ctx->mod, init->u.call.name, init->u.call.name_len);
-    if (!cur) return false;
+    if (!cur && init->kind == RS_EXPR_METHOD_CALL && init->u.method_call.receiver)
+        cur = find_receiver_method(ctx, init->u.method_call.receiver,
+                                   init->u.method_call.name,
+                                   init->u.method_call.name_len);
+    if (!cur) {
+        /* Synthetic adapters without a callee fn (array map): refine
+         * the receiver variable's initializer and the closure tail
+         * directly from the expected array type/layout. */
+        if (init->kind == RS_EXPR_METHOD_CALL && exp_ty == RS_TY_ARRAY &&
+            init->u.method_call.receiver &&
+            init->u.method_call.receiver->kind == RS_EXPR_VAR) {
+            RsExpr *recv = init->u.method_call.receiver;
+            bool did = false;
+            if (exp_alen > 0)
+                refine_local_to_type_full(ctx, recv->u.var.name,
+                                          recv->u.var.len, RS_TY_ARRAY, -1,
+                                          recv->elem_type,
+                                          recv->elem_struct_id, exp_alen, 0);
+            for (size_t ai = 0; ai < init->u.method_call.args.count; ai++) {
+                const RsFn *cl = iter_closure(ctx->mod,
+                                              init->u.method_call.args.items[ai]);
+                if (cl && cl->body.tail &&
+                    refine_generic_call_expected(ctx, cl->body.tail,
+                                                 exp_ety, exp_esid,
+                                                 RS_TY_INFER, -1, 0, 0))
+                    did = true;
+                if (cl && exp_ety != RS_TY_INFER) {
+                    ((RsFn *)cl)->ret_type = exp_ety;
+                    ((RsFn *)cl)->ret_struct_id = exp_esid;
+                    ((RsFn *)cl)->checked = false;
+                }
+            }
+            if (exp_ety != RS_TY_INFER) {
+                init->type = exp_ty;
+                init->struct_id = exp_sid;
+                init->elem_type = exp_ety;
+                init->elem_struct_id = exp_esid;
+                init->array_len = exp_alen;
+                did = true;
+            }
+            return did;
+        }
+        return false;
+    }
     int tpl_idx = cur->template_fidx;
     if (tpl_idx < 0 && cur->type_param_count > 0)
         tpl_idx = (int)(cur - ctx->mod->fns);
@@ -1825,8 +1876,13 @@ static bool refine_generic_call_expected(RsCheckCtx *ctx, RsExpr *init,
         tpl->ret_array_len_param1 > 0 &&
         tpl->ret_array_len_param1 - 1 < nt) {
         size_t ci = tpl->ret_array_len_param1 - 1;
-        if (tpl->type_params[ci].is_const && exp_alen > 0)
+        if (tpl->type_params[ci].is_const && exp_alen > 0) {
             ncargs[ci] = exp_alen;
+            /* Array-length substitution uses the parallel lens array,
+             * not the const-args array: keep them in sync or return
+             * array lengths stay 0 (from_teddy BYTES). */
+            nlens[ci] = exp_alen;
+        }
     }
     bool improved = false;
     for (size_t k = 0; k < nt; k++) {
@@ -1861,7 +1917,7 @@ static bool refine_generic_call_expected(RsCheckCtx *ctx, RsExpr *init,
     if (init->kind == RS_EXPR_PATH) {
         init->u.path.member = mname;
         init->u.path.member_len = mlen;
-    } else {
+    } else if (init->kind == RS_EXPR_CALL) {
         init->u.call.name = mname;
         init->u.call.name_len = mlen;
     }
@@ -1873,6 +1929,51 @@ static bool refine_generic_call_expected(RsCheckCtx *ctx, RsExpr *init,
     init->array_inner_len = nfn->ret_array_inner_len;
     (void)exp_ainner;
     if (!nfn->checked) check_fn_once(ctx->mod, (RsFn *)nfn);
+    if (init->kind == RS_EXPR_METHOD_CALL) {
+        /* Receiver variable (e.g. `array` in array.map(..)): refine its
+         * initializer (try_from) with the substituted self type. */
+        RsExpr *recv = init->u.method_call.receiver;
+        if (recv && recv->kind == RS_EXPR_VAR && tpl->param_count > 0) {
+            RsTypeKind sty = tpl->params[0].type;
+            int ssid = tpl->params[0].struct_id;
+            RsTypeKind sety = tpl->params[0].elem_type;
+            int sesid = tpl->params[0].elem_struct_id;
+            size_t salen = tpl->params[0].array_len;
+            rs_subst_generic_type_ex(ctx->mod, &sty, &ssid, &sety, &sesid,
+                                     &salen, nargs, nsids, nt, init->span,
+                                     netys, nesids, nlens);
+            refine_local_to_type_full(ctx, recv->u.var.name, recv->u.var.len,
+                                      sty, ssid, sety, sesid, salen, 0);
+        }
+        /* Closure arguments: refine their body tails (e.g. build())
+         * with the bound signature's substituted return type. */
+        for (size_t ai = 0; ai < init->u.method_call.args.count; ai++) {
+            RsExpr *arg = init->u.method_call.args.items[ai];
+            const RsFn *cl = iter_closure(ctx->mod, arg);
+            if (!cl || !cl->body.tail) continue;
+            size_t pi = ai + 1; /* skip self param */
+            if (pi >= tpl->param_count || !tpl->params[pi].type_param) continue;
+            for (size_t tpi = 0; tpi < nt; tpi++) {
+                const RsTypeParam *tp = &tpl->type_params[tpi];
+                if (!tp->has_fn_sig ||
+                    !rs_slice_eq(tp->name, tp->len,
+                                 tpl->params[pi].type_param,
+                                 tpl->params[pi].type_param_len))
+                    continue;
+                RsTypeKind rty = tp->fn_ret_type;
+                int rsid = tp->fn_ret_sid;
+                RsTypeKind rety = RS_TY_INFER;
+                int resided = -1;
+                size_t ralen = 0;
+                rs_subst_generic_type_ex(ctx->mod, &rty, &rsid, &rety,
+                                         &resided, &ralen, nargs, nsids, nt,
+                                         init->span, netys, nesids, nlens);
+                refine_generic_call_expected(ctx, cl->body.tail, rty, rsid,
+                                             rety, resided, ralen, 0);
+                break;
+            }
+        }
+    }
     return true;
 }
 
@@ -27328,7 +27429,8 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
     check_block(&ctx, &fn->body);
     if (tmpl_suppress) s_suppress_errors = prev_suppress;
     if (!tmpl_suppress && fn->body.tail &&
-        fn->body.tail->kind == RS_EXPR_CALL &&
+        (fn->body.tail->kind == RS_EXPR_CALL ||
+         fn->body.tail->kind == RS_EXPR_METHOD_CALL) &&
         !rs_type_is_unresolved(fn->ret_type) && fn->ret_type != RS_TY_VOID)
         refine_generic_call_expected(&ctx, fn->body.tail, fn->ret_type,
                                      fn->ret_struct_id, fn->ret_elem_type,
