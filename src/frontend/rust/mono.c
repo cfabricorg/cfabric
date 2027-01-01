@@ -16548,6 +16548,61 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                 }
+                /* Different closure arguments can share one function-pointer
+                 * signature. Give each closure target its own instance so
+                 * direct closure calls in the body cannot be shared. */
+                if (has_fn_target9 && pmname) {
+                    int bidx9 = find_fn_idx(ctx->mod, pmname, pmlen);
+                    if (bidx9 >= 0) {
+                        RsFn base_fn9 = ctx->mod->fns[bidx9];
+                        char nn9[1024];
+                        int nnl9 = snprintf(nn9, sizeof(nn9), "%.*s",
+                                             (int)pmlen, pmname);
+                        for (size_t i9 = 0; i9 < ptpl->param_count &&
+                                             i9 < 16 && nnl9 > 0 &&
+                                             (size_t)nnl9 < sizeof(nn9) - 8; i9++) {
+                            if (!fn_targets9[i9]) continue;
+                            int add9 = snprintf(nn9 + nnl9,
+                                                 sizeof(nn9) - (size_t)nnl9,
+                                                 "__cl_%.*s",
+                                                 (int)fn_lens9[i9],
+                                                 fn_targets9[i9]);
+                            if (add9 > 0) nnl9 += add9;
+                            else break;
+                        }
+                        if (nnl9 > 0 && (size_t)nnl9 < sizeof(nn9)) {
+                            RsFn cp9 = base_fn9;
+                            char *nm9 = (char *)rs_alloc(&ctx->mod->arena,
+                                                          (size_t)nnl9 + 1);
+                            memcpy(nm9, nn9, (size_t)nnl9 + 1);
+                            cp9.name = nm9;
+                            cp9.name_len = (size_t)nnl9;
+                            cp9.body = (RsBlock){0};
+                            rs_clone_block(&ctx->mod->arena, &base_fn9.body,
+                                            &cp9.body);
+                            if (cp9.param_count) {
+                                cp9.params = (RsParam *)rs_alloc(
+                                    &ctx->mod->arena,
+                                    cp9.param_count * sizeof(RsParam));
+                                memcpy(cp9.params, base_fn9.params,
+                                       cp9.param_count * sizeof(RsParam));
+                            }
+                            if (ctx->mod->fn_count == ctx->mod->fn_cap) {
+                                size_t ncap = ctx->mod->fn_cap
+                                                   ? ctx->mod->fn_cap * 2 : 8;
+                                (void)rs_module_realloc_fns(ctx->mod, ncap);
+                            }
+                            ctx->mod->fns[ctx->mod->fn_count++] = cp9;
+                            pmname = ctx->mod->fns[ctx->mod->fn_count - 1].name;
+                            pmlen = (size_t)nnl9;
+                            ptpl = &ctx->mod->fns[pidx];
+                            e->u.path.type_name = ptpl->name;
+                            e->u.path.type_len = ptpl->name_len;
+                            e->u.path.member = pmname + ptpl->name_len + 2;
+                            e->u.path.member_len = pmlen - ptpl->name_len - 2;
+                        }
+                    }
+                }
 
                     if (has_fn_target9 && pmname) {
 
