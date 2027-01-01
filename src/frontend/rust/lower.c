@@ -3391,14 +3391,71 @@ static void let_statement(Lower *l, const RsStmt *s) {
 static bool fold_integer_range(Lower *l, const RsBlock *body, uint32_t begin, Wire counter,
                                Wire first, Wire last) {
     if (body->count != 1 || body->tail || body->items[0]->kind != RS_STMT_ASSIGN) return false;
-    int acc = cf_ir_range_accumulator(begin, counter);
-    if (acc < 0) return false;
-    Binding b = l->locals[body->items[0]->binding];
-    if (!b.slots || b.value.w != acc || (b.value.type.kind != RS_TY_I64 && b.value.type.kind != RS_TY_U64))
+    if (g_cf.node_count < begin + 3 || g_cf.no_opt || g_cf.cli_no_opt ||
+        (g_cf.cli_flags & (CLI_OVERFLOW | CLI_VERILOG | CLI_CHECKED)) ||
+        g_cf.par_threads || cf_safe_getenv("CF_NO_OPT"))
         return false;
-    Wire result = cf_ir_fold_range_update(begin, acc, counter, first, last, OP_NOP, WIRE_NONE);
-    if (result == WIRE_NONE) return false;
-    write_slot(acc, result);
+    Binding b = l->locals[body->items[0]->binding];
+    if (b.value.type.kind != RS_TY_I64 && b.value.type.kind != RS_TY_U64)
+        return false;
+    int acc = cf_ir_range_accumulator(begin, counter);
+    if (acc >= 0) {
+        if (!b.slots || b.value.w != acc) return false;
+        Wire result = cf_ir_fold_range_update(begin, acc, counter, first, last,
+                                               OP_NOP, WIRE_NONE);
+        if (result == WIRE_NONE) return false;
+        write_slot(acc, result);
+        return true;
+    }
+    /* Mutable Rust locals live in stack memory (OP_MEM_ST) rather than a
+     * flop slot. Fold the same single-assignment loop shape when the
+     * accumulator is stored through a constant address wire. */
+    if (!b.memory || b.value.w == WIRE_NONE) return false;
+    Wire addr = b.value.w;
+    const Node *store = &g_cf.nodes[g_cf.node_count - 1];
+    if (store->op != OP_MEM_ST || store->in0 != addr ||
+        store->in1 != WIRE_NONE)
+        return false;
+    uint32_t update = (uint32_t)(g_cf.node_count - 2);
+    if (store->in2 != update) return false;
+    const Node *arith = &g_cf.nodes[update];
+    if ((arith->op != OP_ADD && arith->op != OP_SUB) ||
+        arith->in0 != update - 1 || arith->in1 >= arith->in0)
+        return false;
+    const Node *ld = &g_cf.nodes[update - 1];
+    if (ld->op != OP_MEM_LD || ld->in0 != addr || ld->imm != store->imm)
+        return false;
+    bool series = false;
+    for (uint32_t z = begin; z < arith->in0; z++) {
+        const Node *n = &g_cf.nodes[z];
+        if ((n->op == OP_MEM_LD || n->op == OP_MEM_ST) && n->in0 == addr)
+            return false;
+        if (n->op == OP_FFLOP_RD && n->imm == (int)counter) {
+            if (z != arith->in1 ||
+                (g_cf.target_arch != ARCH_ARM64 &&
+                 g_cf.target_arch != ARCH_X64 &&
+                 g_cf.target_arch != ARCH_RV64))
+                return false;
+            series = true;
+        }
+        if (n->flags & FLAG_PURE) continue;
+        return false;
+    }
+    uint8_t aop = arith->op;
+    uint16_t left = arith->in0;
+    uint16_t term = arith->in1;
+    uint8_t sflags = store->flags;
+    uint8_t saux = store->aux;
+    int32_t simm = store->imm;
+    uint16_t sbase = store->in0;
+    g_cf.node_count = update;
+    uint16_t delta = cf_ir_integer_range_delta(first, last,
+                                               series ? WIRE_NONE : term);
+    if (g_cf.node_count >= MAX_NODES) cf_die(0, "netlist node limit exceeded");
+    uint16_t newval = cf_ir_append(aop, FLAG_PURE, 0, left, delta,
+                                    WIRE_NONE, 0);
+    if (g_cf.node_count >= MAX_NODES) cf_die(0, "netlist node limit exceeded");
+    (void)cf_ir_append(OP_MEM_ST, sflags, saux, sbase, WIRE_NONE, newval, simm);
     return true;
 }
 
