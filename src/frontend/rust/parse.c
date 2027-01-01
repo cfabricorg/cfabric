@@ -11914,6 +11914,7 @@ bool saved_nobb = s_no_binary_after_block;
                     e->type = RS_TY_VOID;
                     e->u.assert_expr.cond = f;
                     e->u.assert_expr.msg = msg;
+                    e->u.assert_expr.is_panic = true;
                     return e;
                 }
                 bool is_vec = RS_STR_EQ(last_seg, last_len, "vec");
@@ -12596,6 +12597,7 @@ bool saved_nobb = s_no_binary_after_block;
             e->type = RS_TY_VOID;
             e->u.assert_expr.cond = f;
             e->u.assert_expr.msg = msg;
+            e->u.assert_expr.is_panic = true;
             return e;
         }
         if (cur(p)->kind == RS_TOK_BANG &&

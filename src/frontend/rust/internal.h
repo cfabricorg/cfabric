@@ -612,6 +612,7 @@ struct RsExpr {
         struct {
             RsExpr *cond;
             RsExpr *msg; /* optional panic/assert message expression */
+            bool is_panic; /* panic!/todo!/unimplemented! vs assert! */
         } assert_expr;
     } u;
 };

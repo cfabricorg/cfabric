@@ -18694,6 +18694,15 @@ static void emit_assert_panic(Lower *l, const RsExpr *msg, int line,
         call(l, true, id, scalar(RS_TY_VOID), args3, 3);
         return;
     }
+    if (is_assert) {
+        Type parms[3] = { scalar(RS_TY_I32), scalar(RS_TY_PTR),
+                           scalar(RS_TY_USIZE) };
+        Wire args3[3] = { num(line), num(0), num(0) };
+        int id = runtime_cfrt_fn(l, "cf_rust_assert_msg",
+                                  scalar(RS_TY_VOID), parms, 3);
+        call(l, true, id, scalar(RS_TY_VOID), args3, 3);
+        return;
+    }
     Wire ln = num(line);
     call(l, true, runtime("cf_rust_panic", false), scalar(RS_TY_VOID), &ln, 1);
 }
@@ -20631,7 +20640,8 @@ static Value expression(Lower *l, const RsExpr *e) {
             /* panic!/todo!/unimplemented!/assert!(false): unwind to the
              * nearest registered handler (scope cleanup / thread
              * boundary) instead of exiting the process. */
-            emit_assert_panic(l, e->u.assert_expr.msg, e->span.line, false);
+            emit_assert_panic(l, e->u.assert_expr.msg, e->span.line,
+                               !e->u.assert_expr.is_panic);
             unsigned done = label();
             jump(done);
             mark(done);
