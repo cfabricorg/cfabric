@@ -968,6 +968,23 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return call;
     }
     if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "iter") &&
+        RS_STR_EQ(fn_tok.text, fn_tok.text_len, "once") && a) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "once";
+        call->u.call.name_len = 4;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        return call;
+    }
+    if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "iter") &&
+        RS_STR_EQ(fn_tok.text, fn_tok.text_len, "empty") && !a) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "empty";
+        call->u.call.name_len = 5;
+        call->struct_id = -1;
+        return call;
+    }
+    if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "iter") &&
         RS_STR_EQ(fn_tok.text, fn_tok.text_len, "repeat") && a) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
         call->u.call.name = "__cf_repeat";

@@ -5188,6 +5188,7 @@ static bool iter_def_is_concrete(const RsModule *mod, int id) {
     case RS_ITER_CHAR_INDICES:
     case RS_ITER_CHARS:
     case RS_ITER_ONCE:
+    case RS_ITER_EMPTY:
     case RS_ITER_REPEAT:
     case RS_ITER_RANGE:
     case RS_ITER_ENUMERATE:
@@ -6385,6 +6386,8 @@ static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
             ITER_SET(iter_option(l, def->option_enum, true, cur));
         }
         mark(ret);
+    } else if (def->kind == RS_ITER_EMPTY) {
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
     } else if (def->kind == RS_ITER_REPEAT) {
         Type it = type(def->item_type, def->item_sid);
         Value item = iter_load_value(l, iter_base, ITER_OFF_STATE, it);
@@ -7940,6 +7943,15 @@ static Value iter_repeat(Lower *l, const RsExpr *e, Type rt) {
     Value val = expression(l, e->u.call.args.items[0]);
     Type it = type(def->item_type, def->item_sid);
     iter_store_value(l, dest, ITER_OFF_STATE, it, convert(l, it, val));
+    return value(rt, dest);
+}
+
+static Value iter_empty(Lower *l, const RsExpr *e) {
+    Type rt = type(RS_TY_STRUCT, e->struct_id);
+    Wire dest = frame(l, rt);
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
+    int did = l->mod->structs[e->struct_id].iter_def - 1;
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0, num((uint64_t)did + 1));
     return value(rt, dest);
 }
 
@@ -19081,6 +19093,8 @@ static Value expression(Lower *l, const RsExpr *e) {
             ((RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_repeat")) ||
              (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "repeat"))))
             return iter_repeat(l, e, t);
+        if (!e->callee && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "empty") && e->u.call.args.count == 0)
+            return iter_empty(l, e);
         if (!e->callee && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "once") && e->u.call.args.count == 1)
             return iter_once(l, e);
         if (!e->callee &&

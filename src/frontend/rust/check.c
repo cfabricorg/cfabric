@@ -9987,6 +9987,17 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->struct_id = dd->fn_ret_sid;
                 }
             }
+        } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "empty") &&
+                   e->u.call.args.count == 0) {
+            RsIterDef def;
+            memset(&def, 0, sizeof(def));
+            def.kind = RS_ITER_EMPTY;
+            def.item_type = e->explicit_type_count > 0 ? e->explicit_types[0]
+                                                     : RS_TY_INFER;
+            def.item_sid = e->explicit_type_count > 0 ? e->explicit_sids[0] : -1;
+            def.option_enum = iter_option_enum(ctx->mod, def.item_type, def.item_sid);
+            e->type = RS_TY_STRUCT;
+            e->struct_id = push_iter_type(ctx->mod, def);
         } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "once") &&
                    e->u.call.args.count == 1) {
             const RsExpr *arg = e->u.call.args.items[0];
