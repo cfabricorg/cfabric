@@ -9795,6 +9795,66 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
             return nd;
         }
     }
+    /* core/std::iter::{empty,once,repeat,from_fn,repeat_with,successors}
+     * with turbofish (e.g. core::iter::empty::<T>()): generic path
+     * lookup can mis-resolve to a same-named user fn in graph mode.
+     * Mirror try_parse_core_prelude's call-form handling. */
+    if (base->count >= 2 && cur(p)->kind == RS_TOK_LT &&
+        (RS_STR_EQ(base->segs[0], base->lens[0], "core") ||
+         RS_STR_EQ(base->segs[0], base->lens[0], "std") ||
+         RS_STR_EQ(base->segs[0], base->lens[0], "alloc")) &&
+        RS_STR_EQ(base->segs[base->count - 2], base->lens[base->count - 2], "iter") &&
+        ((RS_STR_EQ(base->segs[base->count - 1], base->lens[base->count - 1], "empty")) ||
+         (RS_STR_EQ(base->segs[base->count - 1], base->lens[base->count - 1], "once")) ||
+         (RS_STR_EQ(base->segs[base->count - 1], base->lens[base->count - 1], "repeat")) ||
+         (RS_STR_EQ(base->segs[base->count - 1], base->lens[base->count - 1], "successors")) ||
+         (RS_STR_EQ(base->segs[base->count - 1], base->lens[base->count - 1], "from_fn")) ||
+         (RS_STR_EQ(base->segs[base->count - 1], base->lens[base->count - 1], "repeat_with")))) {
+        const char *mn9 = base->segs[base->count - 1];
+        size_t mnl9 = base->lens[base->count - 1];
+        RsTypeKind targs9[8];
+        int tsids9[8];
+        size_t tc9s[8] = {0};
+        size_t fac9 = parse_type_arg_list(p, targs9, tsids9, tc9s);
+        if (cur(p)->kind == RS_TOK_SHR) {
+            p->lex.cur.kind = RS_TOK_GT;
+            p->lex.cur.text_len = 1;
+            p->lex.cur.span.len = 1;
+            advance(p);
+        }
+        expect(p, RS_TOK_LPAREN);
+        RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+        ce->struct_id = -1;
+        if (RS_STR_EQ(mn9, mnl9, "empty")) {
+            ce->u.call.name = "__cf_iter_empty";
+            ce->u.call.name_len = 15;
+        } else if (RS_STR_EQ(mn9, mnl9, "once")) {
+            ce->u.call.name = "__cf_once";
+            ce->u.call.name_len = 9;
+        } else if (RS_STR_EQ(mn9, mnl9, "repeat")) {
+            ce->u.call.name = "__cf_repeat";
+            ce->u.call.name_len = 11;
+        } else if (RS_STR_EQ(mn9, mnl9, "successors")) {
+            ce->u.call.name = "__cf_successors";
+            ce->u.call.name_len = 15;
+        } else if (RS_STR_EQ(mn9, mnl9, "from_fn")) {
+            ce->u.call.name = "__cf_from_fn";
+            ce->u.call.name_len = 12;
+        } else {
+            ce->u.call.name = "__cf_repeat_with";
+            ce->u.call.name_len = 16;
+        }
+        parse_call_args_list(p, &ce->u.call.args);
+        ce->explicit_type_count = fac9 < 8 ? fac9 : 8;
+        for (size_t ti9 = 0; ti9 < ce->explicit_type_count; ti9++) {
+            ce->explicit_types[ti9] = targs9[ti9];
+            ce->explicit_sids[ti9] = tsids9[ti9];
+            ce->explicit_elem_types[ti9] = s_last_arg_elem_types[ti9];
+            ce->explicit_elem_sids[ti9] = s_last_arg_elem_sids[ti9];
+            ce->explicit_array_lens[ti9] = s_last_arg_arr_lens[ti9];
+        }
+        return ce;
+    }
     char raw[256];
     rs_join_path(raw, sizeof(raw), base->segs, base->lens, base->count);
     RsMgResolved fn_res;
@@ -26182,7 +26242,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_synthetic_fns(mod);
         register_prelude_struct(mod, "Backtrace", 0);
     }
-    if (!strstr(src, "enum Option")) {
+    if (rs_find_enum(mod, "Option", 6) < 0) {
         RsEnumDef opt;
         memset(&opt, 0, sizeof(opt));
         opt.name = "Option";
@@ -26199,7 +26259,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         };
         push_enum(mod, opt);
     }
-    if (!strstr(src, "enum Poll")) {
+    if (rs_find_enum(mod, "Poll", 4) < 0) {
         RsEnumDef pol;
         memset(&pol, 0, sizeof(pol));
         pol.name = "Poll";
@@ -26216,7 +26276,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         };
         push_enum(mod, pol);
     }
-    if (!strstr(src, "enum ErrorKind")) {
+    if (rs_find_enum(mod, "ErrorKind", 9) < 0) {
         static const char *const ek_names[] = {
             "NotFound", "PermissionDenied", "ConnectionRefused", "ConnectionReset",
             "ConnectionAborted", "NotConnected", "AddrInUse", "AddrNotAvailable",
@@ -26241,7 +26301,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         ek.derive_debug = true;
         push_enum(mod, ek);
     }
-    if (!strstr(src, "enum Result")) {
+    if (rs_find_enum(mod, "Result", 6) < 0) {
         RsEnumDef res;
         memset(&res, 0, sizeof(res));
         res.name = "Result";
@@ -26314,7 +26374,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         sd.fields[3].struct_id = rs_intern_ptr(mod, RS_TY_U8, -1, true);
         push_struct(mod, sd);
     }
-    if (!strstr(src, "enum Bound")) {
+    if (rs_find_enum(mod, "Bound", 5) < 0) {
         RsEnumDef bnd;
         memset(&bnd, 0, sizeof(bnd));
         bnd.name = "Bound";
@@ -26334,7 +26394,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         bnd.variants[2] = (RsEnumVariant){ .name = "Unbounded", .name_len = 9 };
         push_enum(mod, bnd);
     }
-    if (!strstr(src, "enum Ordering")) {
+    if (rs_find_enum(mod, "Ordering", 8) < 0) {
         RsEnumDef ord;
         memset(&ord, 0, sizeof(ord));
         ord.name = "Ordering";
@@ -26375,7 +26435,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         fpc.variants[4] = (RsEnumVariant){ .name = "Normal", .name_len = 6 };
         push_enum(mod, fpc);
     }
-    if (!strstr(src, "enum SeekFrom")) {
+    if (rs_find_enum(mod, "SeekFrom", 8) < 0) {
         RsEnumDef sf;
         memset(&sf, 0, sizeof(sf));
         sf.name = "SeekFrom";

@@ -19374,11 +19374,14 @@ static Value expression(Lower *l, const RsExpr *e) {
             ((RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_repeat")) ||
              (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "repeat"))))
             return iter_repeat(l, e, t);
-        if (!e->callee && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "successors") && e->u.call.args.count == 2)
+        if (!e->callee && (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "successors") ||
+             RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_successors")) && e->u.call.args.count == 2)
             return iter_successors(l, e, t);
-        if (!e->callee && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "empty") && e->u.call.args.count == 0)
+        if (!e->callee && (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "empty") ||
+             RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_iter_empty")) && e->u.call.args.count == 0)
             return iter_empty(l, e);
-        if (!e->callee && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "once") && e->u.call.args.count == 1)
+        if (!e->callee && (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "once") ||
+             RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_once")) && e->u.call.args.count == 1)
             return iter_once(l, e);
         if (!e->callee &&
             ((RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_from_fn") ||

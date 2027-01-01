@@ -971,8 +971,8 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "iter") &&
         RS_STR_EQ(fn_tok.text, fn_tok.text_len, "successors") && a && b) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
-        call->u.call.name = "successors";
-        call->u.call.name_len = 10;
+        call->u.call.name = "__cf_successors";
+        call->u.call.name_len = 15;
         call->struct_id = -1;
         rs_expr_list_push(arena, &call->u.call.args, a);
         rs_expr_list_push(arena, &call->u.call.args, b);
@@ -981,8 +981,8 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "iter") &&
         RS_STR_EQ(fn_tok.text, fn_tok.text_len, "once") && a) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
-        call->u.call.name = "once";
-        call->u.call.name_len = 4;
+        call->u.call.name = "__cf_once";
+        call->u.call.name_len = 9;
         call->struct_id = -1;
         rs_expr_list_push(arena, &call->u.call.args, a);
         return call;
@@ -990,8 +990,8 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     if (RS_STR_EQ(mod_tok.text, mod_tok.text_len, "iter") &&
         RS_STR_EQ(fn_tok.text, fn_tok.text_len, "empty") && !a) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
-        call->u.call.name = "empty";
-        call->u.call.name_len = 5;
+        call->u.call.name = "__cf_iter_empty";
+        call->u.call.name_len = 15;
         call->struct_id = -1;
         return call;
     }

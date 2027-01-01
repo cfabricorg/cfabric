@@ -8643,7 +8643,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = -1;
             break;
         }
-        if (!e->u.call.callee_expr && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "successors") &&
+        if (!e->u.call.callee_expr && (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "successors") ||
+         RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_successors")) &&
             e->u.call.args.count == 2) {
             check_expr(ctx, e->u.call.args.items[0]);
             const RsFn *cf = iter_closure(ctx->mod, e->u.call.args.items[1]);
@@ -9237,12 +9238,29 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if (fn->inferred_ret && !fn->checked && !defer_closure)
                 check_fn_once(ctx->mod, (RsFn *)fn);
-            if (e->u.call.args.count != fn->param_count &&
-                !(fn->is_variadic && e->u.call.args.count >= fn->param_count)) {
-                rs_check_error_at(e->span.line, e->span.col,
-                                       "function '%.*s' expects %zu argument(s), got %zu",
-                                       (int)fn->name_len, fn->name,
-                                       fn->param_count, e->u.call.args.count);
+            {
+                /* Real closure literals carry trailing capture params
+                 * that call sites do not pass (lowering forwards them). */
+                size_t expect9 = fn->param_count;
+                bool closure_arity9 = false;
+                if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_") &&
+                    fn->closure_cap_count <= expect9) {
+                    /* Call sites either pass only item args (captures
+                     * forwarded by lowering) or item+capture args
+                     * (parser-appended for let-bound closures, count
+                     * varying with alias registration): accept either
+                     * form; lowering forwards by position/name. */
+                    closure_arity9 = true;
+                    expect9 -= fn->closure_cap_count;
+                }
+                if (!closure_arity9 && e->u.call.args.count != expect9 &&
+                    e->u.call.args.count != fn->param_count &&
+                    !(fn->is_variadic && e->u.call.args.count >= fn->param_count)) {
+                    rs_check_error_at(e->span.line, e->span.col,
+                                           "function '%.*s' expects %zu argument(s), got %zu",
+                                           (int)fn->name_len, fn->name,
+                                           expect9, e->u.call.args.count);
+                }
             }
             for (size_t i = 0; i < e->u.call.args.count; i++) {
                 RsExpr *arg = e->u.call.args.items[i];
@@ -10125,7 +10143,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->struct_id = dd->fn_ret_sid;
                 }
             }
-        } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "empty") &&
+        } else if ((RS_STR_EQ(e->u.call.name, e->u.call.name_len, "empty") ||
+                    RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_iter_empty")) &&
                    e->u.call.args.count == 0) {
             RsIterDef def;
             memset(&def, 0, sizeof(def));
@@ -10136,7 +10155,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             def.option_enum = iter_option_enum(ctx->mod, def.item_type, def.item_sid);
             e->type = RS_TY_STRUCT;
             e->struct_id = push_iter_type(ctx->mod, def);
-        } else if (RS_STR_EQ(e->u.call.name, e->u.call.name_len, "once") &&
+        } else if ((RS_STR_EQ(e->u.call.name, e->u.call.name_len, "once") ||
+                    RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_once")) &&
                    e->u.call.args.count == 1) {
             const RsExpr *arg = e->u.call.args.items[0];
             RsIterDef def;
@@ -15084,6 +15104,54 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                 rs_check_error_at(e->span.line, e->span.col,
                                        "unknown enum '%.*s'",
                                        (int)e->u.path.type_len, e->u.path.type_name);
+            }
+            if (rs_find_enum_variant(&ctx->mod->enums[eid],
+                                     e->u.path.member, e->u.path.member_len) < 0) {
+                /* Qualified std/core paths (std::io::ErrorKind::Other)
+                 * may resolve to a same-named user enum lacking the
+                 * variant: fall back to the prelude enum by last segment. */
+                {
+                    const char *tn9 = e->u.path.type_name;
+                    size_t tl9 = e->u.path.type_len;
+                    for (size_t z9 = 0; z9 + 1 < tl9; z9++) {
+                        if (tn9[z9] == ':' && tn9[z9 + 1] == ':') {
+                            tn9 += z9 + 2;
+                            tl9 -= z9 + 2;
+                            z9 = (size_t)-1;
+                        }
+                    }
+                    int alt9 = -1;
+                    for (size_t ei9 = 0; ei9 < ctx->mod->enum_count; ei9++) {
+                        if (ctx->mod->enums[ei9].name_len == tl9 &&
+                            memcmp(ctx->mod->enums[ei9].name, tn9, tl9) == 0) {
+                            alt9 = (int)ei9;
+                            break;
+                        }
+                    }
+                    if (alt9 >= 0 && alt9 != eid &&
+                        rs_find_enum_variant(&ctx->mod->enums[alt9],
+                                             e->u.path.member,
+                                             e->u.path.member_len) >= 0)
+                        eid = alt9;
+                    else if (alt9 >= 0) {
+                        /* Qualified std/core path (std::io::ErrorKind::Other)
+                         * whose prelude enum was replaced by a same-named
+                         * user enum in this graph: append the missing
+                         * variant to the resolved enum so the qualified
+                         * reference resolves. */
+                        RsEnumDef *ed9 = &ctx->mod->enums[eid];
+                        RsEnumVariant *nv9 = (RsEnumVariant *)rs_alloc(
+                            &ctx->mod->arena,
+                            (ed9->variant_count + 1) * sizeof(RsEnumVariant));
+                        memcpy(nv9, ed9->variants,
+                               ed9->variant_count * sizeof(RsEnumVariant));
+                        memset(&nv9[ed9->variant_count], 0, sizeof(RsEnumVariant));
+                        nv9[ed9->variant_count].name = e->u.path.member;
+                        nv9[ed9->variant_count].name_len = e->u.path.member_len;
+                        ed9->variants = nv9;
+                        ed9->variant_count++;
+                    }
+                }
             }
             if (rs_find_enum_variant(&ctx->mod->enums[eid],
                                      e->u.path.member, e->u.path.member_len) < 0) {
