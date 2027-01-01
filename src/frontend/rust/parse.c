@@ -6679,6 +6679,8 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
     const char *destr_fields[16];
     size_t destr_field_lens[16];
     unsigned destr_ref_depth[16];
+    const char *destr_synths[16]; memset((void*)destr_synths, 0, sizeof(destr_synths));
+    size_t destr_synth_lens[16]; memset(destr_synth_lens, 0, sizeof(destr_synth_lens));
     size_t destr_count = 0;
     const char *destr_synth = NULL;
     size_t destr_synth_len = 0;
@@ -6901,28 +6903,32 @@ for (;;) {
                 if (match(p, RS_TOK_COLON)) {
                     pty = parse_type(p, &psid);
                 }
-                if (ref_depth > 0 && !have_destr) {
+                if (ref_depth > 0) {
                     /* `&name` pattern param: synthetic param + deref binding. */
                     have_destr = true;
-                    destr_count = 1;
-                    destr_names[0] = pname.text;
-                    destr_lens[0] = pname.text_len;
-                    destr_mut[0] = is_mut;
-                    destr_is_field[0] = false;
-                    destr_fields[0] = NULL;
-                    destr_field_lens[0] = 0;
-                    destr_ref_depth[0] = ref_depth;
+                    size_t di = destr_count++;
+                    destr_names[di] = pname.text;
+                    destr_lens[di] = pname.text_len;
+                    destr_mut[di] = is_mut;
+                    destr_is_field[di] = false;
+                    destr_fields[di] = NULL;
+                    destr_field_lens[di] = 0;
+                    destr_ref_depth[di] = ref_depth;
                     char *pn = (char *)rs_alloc(&p->mod->arena, 32);
                     int pnl = snprintf(pn, 32, "_rs_dp_%zu", ++s_closure_seq);
+                    destr_synths[di] = pn;
+                    destr_synth_lens[di] = (size_t)pnl;
                     destr_synth = pn;
                     destr_synth_len = (size_t)pnl;
-                    tmp[pcount++] = (RsParam){
-                        .name = pn,
-                        .name_len = (size_t)pnl,
-                        .type = pty,
-                        .struct_id = psid,
-                        .span = pname.span
-                    };
+                    if (pcount < 16) {
+                        tmp[pcount++] = (RsParam){
+                            .name = pn,
+                            .name_len = (size_t)pnl,
+                            .type = pty,
+                            .struct_id = psid,
+                            .span = pname.span
+                        };
+                    }
                 } else {
                     tmp[pcount++] = (RsParam){
                         .name = pname.text,
@@ -6976,8 +6982,8 @@ for (;;) {
             &p->mod->arena, (destr_count + fn.body.count) * sizeof(RsStmt *));
         for (size_t di = 0; di < destr_count; di++) {
             RsExpr *pref = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, let_tok.span);
-            pref->u.var.name = destr_synth;
-            pref->u.var.len = destr_synth_len;
+            pref->u.var.name = destr_synths[di] ? destr_synths[di] : destr_synth;
+            pref->u.var.len = destr_synths[di] ? destr_synth_lens[di] : destr_synth_len;
             pref->struct_id = -1;
             RsExpr *idx;
             if (destr_ref_depth[di] > 0) {
@@ -10862,6 +10868,8 @@ static RsExpr *parse_primary(RsParser *p) {
         const char *destr_fields[16];
         size_t destr_field_lens[16];
         unsigned destr_ref_depth[16];
+        const char *destr_synths[16]; memset((void*)destr_synths, 0, sizeof(destr_synths));
+        size_t destr_synth_lens[16]; memset(destr_synth_lens, 0, sizeof(destr_synth_lens));
         size_t destr_count = 0;
         const char *destr_synth = NULL;
         size_t destr_synth_len = 0;
@@ -11031,27 +11039,31 @@ static RsExpr *parse_primary(RsParser *p) {
                     if (match(p, RS_TOK_COLON)) {
                         pty = parse_type(p, &psid);
                     }
-                    if (ref_depth > 0 && !have_destr) {
+                    if (ref_depth > 0) {
                         have_destr = true;
-                        destr_count = 1;
-                        destr_names[0] = pname.text;
-                        destr_lens[0] = pname.text_len;
-                        destr_mut[0] = is_mut;
-                        destr_is_field[0] = false;
-                        destr_fields[0] = NULL;
-                        destr_field_lens[0] = 0;
-                        destr_ref_depth[0] = ref_depth;
+                        size_t di = destr_count++;
+                        destr_names[di] = pname.text;
+                        destr_lens[di] = pname.text_len;
+                        destr_mut[di] = is_mut;
+                        destr_is_field[di] = false;
+                        destr_fields[di] = NULL;
+                        destr_field_lens[di] = 0;
+                        destr_ref_depth[di] = ref_depth;
                         char *pn = (char *)rs_alloc(&p->mod->arena, 32);
                         int pnl = snprintf(pn, 32, "_rs_dp_%zu", ++s_closure_seq);
+                        destr_synths[di] = pn;
+                        destr_synth_lens[di] = (size_t)pnl;
                         destr_synth = pn;
                         destr_synth_len = (size_t)pnl;
-                        tmp[pcount++] = (RsParam){
-                            .name = pn,
-                            .name_len = (size_t)pnl,
-                            .type = pty,
-                            .struct_id = psid,
-                            .span = pname.span
-                        };
+                        if (pcount < 16) {
+                            tmp[pcount++] = (RsParam){
+                                .name = pn,
+                                .name_len = (size_t)pnl,
+                                .type = pty,
+                                .struct_id = psid,
+                                .span = pname.span
+                            };
+                        }
                     } else {
                         tmp[pcount++] = (RsParam){
                             .name = pname.text,
