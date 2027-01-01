@@ -22183,6 +22183,8 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
         return NULL;
     }
     if (!ptr_recv && count > 8) return NULL;
+    char *best_iname = NULL;
+    size_t best_len = 0;
     for (size_t ti = 0; ti < s_tuple_impl_count; ti++) {
         RsGenericImplTpl *tpl = &s_tuple_impls[ti];
         if (ptr_recv) {
@@ -22479,8 +22481,16 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
             s_active_tp_count = saved_tp_count;
             s_active_tps = saved_tps;
         }
-        if (out_len) *out_len = (size_t)n;
-        return iname;
+        /* Multiple traits can be implemented for the same concrete tuple
+         * type (e.g. `impl Arbitrary for ()` and `impl Testable for ()`).
+         * Materialize every matching template under the shared concrete
+         * instance name instead of stopping at the first one. */
+        best_iname = iname;
+        best_len = (size_t)n;
+    }
+    if (best_iname) {
+        if (out_len) *out_len = best_len;
+        return best_iname;
     }
     if (ptr_recv) {
         /* No ref impl template matched; still return the conventional

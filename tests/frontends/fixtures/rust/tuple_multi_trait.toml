@@ -1,0 +1,7 @@
+name = "rust-tuple-multi-trait"
+language = "rust"
+mode = "run"
+source = "tuple_multi_trait.rs"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = ["direct=1", "viaresult=1"]
