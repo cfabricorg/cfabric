@@ -1173,6 +1173,11 @@ typedef struct {
     size_t type_len;
     RsTypeKind trait_arg_types[4];
     int trait_arg_sids[4];
+    /* Original single-ident trait argument names, when recorded:
+     * disambiguates erased representations (NonZeroU8 -> u8) in the
+     * duplicate-impl check. */
+    const char *trait_arg_names[4];
+    size_t trait_arg_name_lens[4];
     size_t trait_arg_count;
     bool is_template;
     bool is_unsafe;

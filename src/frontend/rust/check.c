@@ -27551,10 +27551,19 @@ static void check_trait_impl_one(RsModule *mod, size_t i) {
             const RsTraitImpl *other = &mod->trait_impls[j];
             if (other->trait_arg_count != ti->trait_arg_count) continue;
             bool same_args = true;
-            for (size_t k = 0; k < ti->trait_arg_count && k < 4; k++)
+            for (size_t k = 0; k < ti->trait_arg_count && k < 4; k++) {
                 if (other->trait_arg_types[k] != ti->trait_arg_types[k] ||
                     other->trait_arg_sids[k] != ti->trait_arg_sids[k])
                     same_args = false;
+                /* Erased representations (NonZeroU8 -> u8) collide on
+                 * types alone; recorded source names distinguish. */
+                if (other->trait_arg_names[k] && ti->trait_arg_names[k] &&
+                    !rs_slice_eq(other->trait_arg_names[k],
+                                 other->trait_arg_name_lens[k],
+                                 ti->trait_arg_names[k],
+                                 ti->trait_arg_name_lens[k]))
+                    same_args = false;
+            }
             if (same_args && rs_slice_eq(other->trait_name, other->trait_len, ti->trait_name, ti->trait_len) &&
                 rs_slice_eq(other->type_name, other->type_len, ti->type_name, ti->type_len) &&
                 ti->span.pos != other->span.pos &&

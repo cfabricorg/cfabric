@@ -16377,7 +16377,8 @@ static void parse_trait_bound_args(RsParser *p, RsTypeParam *tp) {
     s_parsing_bound_args = saved_pba;
 }
 static size_t parse_trait_header_args(RsParser *p, RsTypeKind out_types[4],
-                                      int out_sids[4]) {
+                                      int out_sids[4],
+                                      const char **out_names, size_t *out_name_lens) {
     size_t count = 0;
     if (cur(p)->kind != RS_TOK_LT) return 0;
     split_shl_to_lt(p);
@@ -16402,11 +16403,24 @@ static size_t parse_trait_header_args(RsParser *p, RsTypeKind out_types[4],
             int sid = -1;
             (void)parse_type_full_ex(p, &sid, NULL, NULL, NULL, NULL);
         } else {
+            const char *aname = NULL;
+            size_t aname_len = 0;
+            if (cur(p)->kind == RS_TOK_ID) {
+                RsLexer lx2 = p->lex;
+                rs_lex_next(&lx2);
+                if (lx2.cur.kind == RS_TOK_COMMA || lx2.cur.kind == RS_TOK_GT ||
+                    lx2.cur.kind == RS_TOK_SHR) {
+                    aname = cur(p)->text;
+                    aname_len = cur(p)->text_len;
+                }
+            }
             int sid = -1;
             RsTypeKind ty = parse_type_full_ex(p, &sid, NULL, NULL, NULL, NULL);
             if (count < 4) {
                 out_types[count] = ty;
                 out_sids[count] = sid;
+                if (out_names) out_names[count] = aname;
+                if (out_name_lens) out_name_lens[count] = aname_len;
                 count++;
             }
         }
@@ -18868,6 +18882,8 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     parse_qualified_name(p, &first_path);
     RsTypeKind trait_hdr_types[4];
     int trait_hdr_sids[4] = {-1, -1, -1, -1};
+    const char *trait_hdr_names[4] = {0};
+    size_t trait_hdr_name_lens[4] = {0};
     size_t trait_hdr_count = 0;
     if (cur(p)->kind == RS_TOK_LT) {
         RsParser saved = *p;
@@ -18899,7 +18915,9 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
             }
             s_impl_header_self_ok = true;
             trait_hdr_count = parse_trait_header_args(&hp, trait_hdr_types,
-                                                      trait_hdr_sids);
+                                                      trait_hdr_sids,
+                                                      trait_hdr_names,
+                                                      trait_hdr_name_lens);
             s_impl_header_self_ok = false;
             s_active_tps = saved_htps;
             s_active_tp_count = saved_htpc;
@@ -19938,6 +19956,8 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
         for (size_t h = 0; h < trait_hdr_count && h < 4; h++) {
             ti.trait_arg_types[h] = trait_hdr_types[h];
             ti.trait_arg_sids[h] = trait_hdr_sids[h];
+            ti.trait_arg_names[h] = trait_hdr_names[h];
+            ti.trait_arg_name_lens[h] = trait_hdr_name_lens[h];
         }
         ti.argument = (trait_hdr_count == 1 &&
                        trait_hdr_types[0] >= RS_TY_BOOL &&
