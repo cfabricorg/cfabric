@@ -44,18 +44,18 @@ Commands: `CFPKG_HOME=/tmp/opencode/cfpkg-home cfpkg check --lib`,
 |---|---:|---:|---|---|
 | `test_book.py` | - | 76/76 pass | 76/76 pass | none |
 | Rust fixtures | - | - | 70/70 pass | none |
-| `test_microrust.py` | - | - | fails at `test_tier21_core_methods` (fixed) then 9 further pre-existing failures | `s.last()` on `&mut [i32]` returned garbage (slice inherent `last` shadowed by `Iterator::last`); remaining failures include 2 SIGSEGV and unresolved closure symbols |
-| cfg-if | ok | ok | 2/2 pass | none |
+| `test_microrust.py` | - | - | 422/430 pass | remaining 8 pre-existing failures: 2 SIGSEGV, 5 semantic/closure-generic, 1 IR dump assertion |
+| cfg-if | ok | ok | 3/3 pass | none (includes integration test `tests/xcrate.rs`) |
 | scopeguard | ok | ok | 4 pass / 4 fail | Drop/catch_unwind/unwind semantics |
-| simdutf8 | ok | ok | 0 run (15 tests exist) | integration tests not built |
+| simdutf8 | ok | ok | 11/11 pass | none (integration tests now built and run) |
 | ryu | ok | fail | - | build script `cpufeatures` fails |
 | log | ok | fail | - | `sval` `struct '_rs_m...__Extract' has no field 'set'` (fn-local types collide) |
 | memchr | ok | fail | - | quickcheck `tester.rs:355` `Result__()__Infallible__result` |
-| regex-syntax | ok | fail | - | `std::thread::Builder::new` unknown path |
-| aho-corasick | ok | ok | 50 pass / 20 fail / 93 timeout (163) | packed search mismatches; NFA search hangs; SIGSEGV |
-| globset | fail | - | - | `non-exhaustive match on enum 'ErrorKind': missing variant 'Other'` |
-| bstr | ok | fail | - | unicode-segmentation `size_hint`; `rand` compiler segfault; quickcheck; `core::ptr::copy_nonoverlapping` |
-| quickcheck | - | fail | - | `tester.rs:355` as above |
+| regex-syntax | ok | fail | - | test build lowers a huge test fn (`parse_set_class_open`) past `MAX_NODES` |
+| aho-corasick | ok | ok | 50 pass / 12 fail / 93 timeout / 8 signal (163) | packed searcher build fails (`panic!("failed to build packed searcher")`); NFA/default search hangs; SIGSEGV |
+| globset | ok | fail | - | test build: `Candidate::new(path)` infers `PathWrapper` for `&str` (`src/lib.rs:1272`) |
+| bstr | ok | fail | - | quickcheck `VecShrinker` generic field type; unicode-segmentation `size_hint`; rand_core assoc type; etc. |
+| quickcheck | - | fail | - | `arbitrary.rs:328` `VecShrinker::next_element` aggregate mismatch (`want Vec<P0>, got &_`) |
 | ripgrep | - | link fail | hangs | `__cf_iter_12__for_byte_line_with_terminator`; search hang; CLI behavior |
 
 Previous performance measurements (to preserve): aho-corasick cold check
@@ -183,6 +183,53 @@ Gate: regex-syntax tests, aho-corasick 163/163, scopeguard 8/8, ripgrep build.
 
 Gate: tier-0/tier-1 crates green; ripgrep builds and its test suite passes;
 performance budgets maintained.
+
+
+## 5. Progress log (implementation)
+
+Completed foundation work so far:
+
+- **Validation harness**: added `tools/run_crate_suite.py` (parallel per-test
+  process runner, timeout, PASS/FAIL/TIMEOUT/SIGNAL ledger, cargo list
+  comparison). `cfpkg test` now discovers/builds integration tests
+  (`tests/*.rs`, `tests/*/main.rs`), runs tests in parallel on POSIX, and only
+  accepts a real non-signal exit for `#[should_panic]`.
+- **Diagnostics**: `assert!`, `assert_eq!`, `assert_ne!`, `panic!`, `todo!`
+  and `unimplemented!` preserve and print formatted messages with line numbers;
+  implicit captures include function parameters; macro hygiene no longer
+  rewrites identifiers inside string literals; folded `assert!(false)` remains
+  distinct from `panic!`.
+- **Name/namespace fixes**: synthetic prelude definitions are no longer
+  overwritten by user types; std/core/alloc-qualified paths prefer the prelude;
+  check no longer mutates user enums to add missing variants; bare-trait type
+  matching is scoped to the current module; fn-local structs get line-aware
+  lookup and distinct storage; proc-macro crate imports live in the macro
+  namespace.
+- **Type/generic fixes**: `std::convert::Infallible` is a prelude enum; all
+  matching tuple trait impls are materialized for a concrete tuple type;
+  `Borrow`/`BorrowMut` bounds are reflexive; `AsRef`/`AsMut` dispatch covers
+  synthetic refs; struct literal inference merges expected annotation args
+  with inferred field types; associated-type substitution has a cycle/depth
+  bound; mutual recursion crash on `rand_core` is gone.
+- **Std/runtime fixes**: slice inherent `first`/`last` beat iterator adapters;
+  `core::ptr::{copy,copy_nonoverlapping,write_bytes}` perform real
+  memcpy/memmove/memset and are not hidden by a same-named value parameter;
+  `std::thread::Builder` new/stack_size/name/spawn is modeled; `Formatter::
+  write_str`/`write_char` work; `Vec<u8>` implements `io::Write`; Debug vs
+  Display formatting is distinguished and derived Debug type names are
+  demangled; function-pointer statics are recorded as symbolic
+  `INIT_CORE`/`INIT_EXTERN` initializers and also stored at main entry for
+  direct JIT.
+- **Current gates**: `tests/frontends/micro/test_microrust.py` 422/430,
+  `tests/frontends/rust/test_book.py` 76/76, Rust fixtures 88/88; cfg-if 3/3,
+  simdutf8 11/11; aho-corasick 50/163; globset and regex-syntax `check --lib`
+  pass. `tools/run_crate_suite.py` records the per-crate ledger.
+
+Next items from Phase 1/2: quickcheck `VecShrinker` generic specialization,
+unicode-segmentation `size_hint`, rand_core associated-type inference,
+`std::thread`/sval/serde_test test-build blockers, aho packed/panic + NFA
+timeouts, scopeguard Drop/catch_unwind, and large-function lowering for
+regex-syntax tests.
 
 ## 4. Guardrails
 
