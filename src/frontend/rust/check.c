@@ -15129,36 +15129,28 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                         }
                     }
                     int alt9 = -1;
+                    int alt_fallback = -1;
                     for (size_t ei9 = 0; ei9 < ctx->mod->enum_count; ei9++) {
-                        if (ctx->mod->enums[ei9].name_len == tl9 &&
-                            memcmp(ctx->mod->enums[ei9].name, tn9, tl9) == 0) {
+                        const RsEnumDef *cand = &ctx->mod->enums[ei9];
+                        if (cand->name_len != tl9 ||
+                            memcmp(cand->name, tn9, tl9) != 0)
+                            continue;
+                        if (alt_fallback < 0) alt_fallback = (int)ei9;
+                        if (rs_find_enum_variant(cand, e->u.path.member,
+                                                 e->u.path.member_len) >= 0) {
                             alt9 = (int)ei9;
-                            break;
+                            if (cand->is_prelude) break;
                         }
                     }
+                    if (alt9 < 0) alt9 = alt_fallback;
+                    /* Select the same-named definition that actually owns
+                     * the variant (prelude included); never mutate an
+                     * unrelated user enum. */
                     if (alt9 >= 0 && alt9 != eid &&
                         rs_find_enum_variant(&ctx->mod->enums[alt9],
                                              e->u.path.member,
                                              e->u.path.member_len) >= 0)
                         eid = alt9;
-                    else if (alt9 >= 0) {
-                        /* Qualified std/core path (std::io::ErrorKind::Other)
-                         * whose prelude enum was replaced by a same-named
-                         * user enum in this graph: append the missing
-                         * variant to the resolved enum so the qualified
-                         * reference resolves. */
-                        RsEnumDef *ed9 = &ctx->mod->enums[eid];
-                        RsEnumVariant *nv9 = (RsEnumVariant *)rs_alloc(
-                            &ctx->mod->arena,
-                            (ed9->variant_count + 1) * sizeof(RsEnumVariant));
-                        memcpy(nv9, ed9->variants,
-                               ed9->variant_count * sizeof(RsEnumVariant));
-                        memset(&nv9[ed9->variant_count], 0, sizeof(RsEnumVariant));
-                        nv9[ed9->variant_count].name = e->u.path.member;
-                        nv9[ed9->variant_count].name_len = e->u.path.member_len;
-                        ed9->variants = nv9;
-                        ed9->variant_count++;
-                    }
                 }
             }
             if (rs_find_enum_variant(&ctx->mod->enums[eid],

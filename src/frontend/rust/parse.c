@@ -5020,7 +5020,8 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                 return RS_TY_PTR;
             }
         }
-        int bsid = rs_find_struct(p->mod, last, last_len);
+        int bsid = rs_find_prelude_struct(p->mod, last, last_len);
+        if (bsid < 0) bsid = rs_find_struct(p->mod, last, last_len);
         if (bsid >= 0) {
             if (p->mod->structs[bsid].type_param_count > 0) {
                 RsTypeKind args[8];
@@ -5045,7 +5046,8 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
             if (out_struct_id) *out_struct_id = bsid;
             return RS_TY_STRUCT;
         }
-        int beid = rs_find_enum(p->mod, last, last_len);
+        int beid = rs_find_prelude_enum(p->mod, last, last_len);
+        if (beid < 0) beid = rs_find_enum(p->mod, last, last_len);
         if (beid >= 0) {
             if (RS_STR_EQ(last, last_len, "Result") &&
                 cur(p)->kind != RS_TOK_LT) {
@@ -5253,9 +5255,20 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                     (RS_STR_EQ(res.mangled, res.mlen, "Context")) ||
                     RS_STR_EQ(res.mangled, res.mlen, "RawWaker") ||
                     RS_STR_EQ(res.mangled, res.mlen, "RawWakerVTable");
+                bool qualified_builtin =
+                    path.count >= 2 &&
+                    (mg_text_eq(path.segs[0], path.lens[0], "core") ||
+                     mg_text_eq(path.segs[0], path.lens[0], "std") ||
+                     mg_text_eq(path.segs[0], path.lens[0], "alloc"));
                 int sid = known_builtin_path
-                              ? rs_find_struct(p->mod, res.mangled, res.mlen)
+                              ? (qualified_builtin
+                                     ? rs_find_prelude_struct(p->mod, res.mangled,
+                                                               res.mlen)
+                                     : rs_find_struct(p->mod, res.mangled,
+                                                      res.mlen))
                               : -1;
+                if (known_builtin_path && qualified_builtin && sid < 0)
+                    sid = rs_find_struct(p->mod, res.mangled, res.mlen);
                 if (sid >= 0) {
                     if (p->mod->structs[sid].type_param_count > 0) {
                         RsTypeKind args[8];
@@ -5275,8 +5288,14 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                     return RS_TY_STRUCT;
                 }
                 int eid = known_builtin_path
-                              ? rs_find_enum(p->mod, res.mangled, res.mlen)
+                              ? (qualified_builtin
+                                     ? rs_find_prelude_enum(p->mod, res.mangled,
+                                                             res.mlen)
+                                     : rs_find_enum(p->mod, res.mangled,
+                                                    res.mlen))
                               : -1;
+                if (known_builtin_path && qualified_builtin && eid < 0)
+                    eid = rs_find_enum(p->mod, res.mangled, res.mlen);
                 if (eid >= 0) {
                     split_shl_to_lt(p);
                     if (RS_STR_EQ(p->mod->enums[eid].name, p->mod->enums[eid].name_len, "Result") &&
@@ -16936,7 +16955,11 @@ static void validate_repr_transparent(unsigned flags, unsigned align,
 }
 static int store_or_replace_struct(RsModule *mod, RsStructDef sd) {
     int existing = rs_find_struct(mod, sd.name, sd.name_len);
-    if (existing >= 0 && !mod->structs[existing].is_instance) {
+    /* Keep synthetic prelude definitions; a user type with the same short
+     * name is added as a separate definition and shadows the prelude during
+     * unqualified lookup. */
+    if (existing >= 0 && !mod->structs[existing].is_instance &&
+        !mod->structs[existing].is_prelude) {
         bool was_prelude_s = mod->structs[existing].is_prelude;
         bool was_parsed_s = !mod->structs[existing].placeholder;
         mod->structs[existing] = sd;
@@ -16998,6 +17021,10 @@ static int store_or_replace_enum(RsModule *mod, RsEnumDef ed) {
          * each definition distinct; lookup is line-aware. */
         existing = -1;
     }
+    /* Keep synthetic prelude definitions; a user enum with the same short
+     * name shadows them only for unqualified lookup. */
+    if (existing >= 0 && mod->enums[existing].is_prelude)
+        existing = -1;
     if (existing >= 0 && !mod->enums[existing].is_instance) {
         bool was_prelude_e = mod->enums[existing].is_prelude;
         bool was_parsed_e = !mod->enums[existing].placeholder;

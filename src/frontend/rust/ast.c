@@ -909,6 +909,29 @@ int rs_find_enum(const RsModule *mod, const char *name, size_t len) {
     return found;
 }
 
+/* Look up a prelude definition by name.  Explicitly std/core/alloc-qualified
+ * paths must resolve to the synthetic prelude type even when a user crate
+ * defines an item with the same short name (e.g. a user `enum ErrorKind`). */
+int rs_find_prelude_enum(const RsModule *mod, const char *name, size_t len) {
+    if (!mod || !name) return -1;
+    for (size_t i = 0; i < mod->enum_count; i++) {
+        const RsEnumDef *ed = &mod->enums[i];
+        if (ed->is_prelude && rs_slice_eq(ed->name, ed->name_len, name, len))
+            return (int)i;
+    }
+    return -1;
+}
+
+int rs_find_prelude_struct(const RsModule *mod, const char *name, size_t len) {
+    if (!mod || !name) return -1;
+    for (size_t i = 0; i < mod->struct_count; i++) {
+        const RsStructDef *sd = &mod->structs[i];
+        if (sd->is_prelude && rs_slice_eq(sd->name, sd->name_len, name, len))
+            return (int)i;
+    }
+    return -1;
+}
+
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len) {
     if (!ed || !ed->variants) return -1;
     for (size_t i = 0; i < ed->variant_count; i++) {

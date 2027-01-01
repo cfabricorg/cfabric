@@ -1342,6 +1342,7 @@ RsTypeKind rs_type_unknown(RsModule *mod, RsSpan span, RsShimId shim,
 RsTypeKind rs_parse_type_name(const char *s, size_t len);
 RsTypeKind rs_parse_c_abi_type_name(const char *s, size_t len);
 int rs_find_struct(const RsModule *mod, const char *name, size_t len);
+int rs_find_prelude_struct(const RsModule *mod, const char *name, size_t len);
 int rs_find_fn_index_ex(const RsModule *mod, const char *name, size_t len,
                         bool include_generic, bool ignore_test);
 void rs_fn_lookup_reset(RsModule *mod);
@@ -1367,6 +1368,7 @@ const char *rs_find_trait_default_fn(const char *inst_name, size_t inst_len,
                                      const char *method, size_t method_len,
                                      size_t *out_len);
 int rs_find_enum(const RsModule *mod, const char *name, size_t len);
+int rs_find_prelude_enum(const RsModule *mod, const char *name, size_t len);
 extern int rs_lookup_line;
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len);
 int rs_find_const(const RsModule *mod, const char *name, size_t len);
