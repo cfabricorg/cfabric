@@ -1,0 +1,7 @@
+name = "rust-nested-generic-closure"
+language = "rust"
+mode = "run"
+source = "nested_generic_closure.rs"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = "sum=22"

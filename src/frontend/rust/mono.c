@@ -15081,7 +15081,45 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                        if (!dup_cap) caps[extra_caps++] = cf->params[ci];
+                        if (!dup_cap) {
+                            caps[extra_caps] = cf->params[ci];
+                            /* Take the capture's concrete type from the
+                             * caller's syms when known: parse-time capture
+                             * types are often placeholders that would
+                             * otherwise poison inference for generic calls
+                             * inside the closure. */
+                            const char *cn9 = caps[extra_caps].name;
+                            size_t cl9 = caps[extra_caps].name_len;
+                            if (cl9 >= 10 && memcmp(cn9, "__cf_cap_", 9) == 0) {
+                                size_t spos9 = 10;
+                                while (spos9 < cl9 && cn9[spos9] >= '0' &&
+                                       cn9[spos9] <= '9') spos9++;
+                                if (spos9 < cl9 && cn9[spos9] == '_') {
+                                    cn9 += spos9 + 1;
+                                    cl9 -= spos9 + 1;
+                                }
+                            }
+                            for (size_t si9 = ctx->sym_count; si9 > 0; si9--) {
+                                const RsMonoSym *sy9 = &ctx->syms[si9 - 1];
+                                if (rs_slice_eq(sy9->name, sy9->len, cn9, cl9) &&
+                                    !rs_type_is_unresolved(sy9->type)) {
+                                    caps[extra_caps].type = sy9->type;
+                                    caps[extra_caps].struct_id = sy9->struct_id;
+                                    caps[extra_caps].elem_type = sy9->elem_type;
+                                    caps[extra_caps].elem_struct_id = sy9->elem_struct_id;
+                                    if (cidx >= 0 && (size_t)cidx < ctx->mod->fn_count &&
+                                        ci < ctx->mod->fns[cidx].param_count) {
+                                        RsParam *mcp = &ctx->mod->fns[cidx].params[ci];
+                                        mcp->type = sy9->type;
+                                        mcp->struct_id = sy9->struct_id;
+                                        mcp->elem_type = sy9->elem_type;
+                                        mcp->elem_struct_id = sy9->elem_struct_id;
+                                    }
+                                    break;
+                                }
+                            }
+                            extra_caps++;
+                        }
 
 
 
@@ -17738,6 +17776,14 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                                     caps[extra_caps].struct_id = sy9->struct_id;
                                     caps[extra_caps].elem_type = sy9->elem_type;
                                     caps[extra_caps].elem_struct_id = sy9->elem_struct_id;
+                                    if (cidx >= 0 && (size_t)cidx < ctx->mod->fn_count &&
+                                        ci < ctx->mod->fns[cidx].param_count) {
+                                        RsParam *mcp = &ctx->mod->fns[cidx].params[ci];
+                                        mcp->type = sy9->type;
+                                        mcp->struct_id = sy9->struct_id;
+                                        mcp->elem_type = sy9->elem_type;
+                                        mcp->elem_struct_id = sy9->elem_struct_id;
+                                    }
                                     break;
                                 }
                             }
@@ -19866,13 +19912,28 @@ void rs_mono_module(RsModule *mod) {
 
     /* First instantiate calls inside concrete functions (and any newly added ones). */
     size_t virt_pass_processed = 1;
+    unsigned char *mono_done = NULL;
+    size_t mono_done_cap = 0;
     for (int vsym_pass = 0;; vsym_pass++) {
     while (!s_virtual_mode || virt_pass_processed > 0) {
     virt_pass_processed = 0;
+    bool any_processed = false;
     for (size_t i = 0; i < mod->fn_count; i++) {
         if (s_virtual_mode &&
             (!mod->fns[i].virtual_reachable || mod->fns[i].virtual_processed))
             continue;
+        if (!s_virtual_mode) {
+            if (mod->fn_count > mono_done_cap) {
+                size_t ncap = mono_done_cap ? mono_done_cap * 2 : 64;
+                while (ncap < mod->fn_count) ncap *= 2;
+                unsigned char *grown = (unsigned char *)realloc(mono_done, ncap);
+                if (!grown) { fprintf(stderr, "cfabric: out of memory\n"); exit(1); }
+                memset(grown + mono_done_cap, 0, ncap - mono_done_cap);
+                mono_done = grown;
+                mono_done_cap = ncap;
+            }
+            if (mono_done[i]) continue;
+        }
 
 
 
@@ -19948,6 +20009,7 @@ void rs_mono_module(RsModule *mod) {
 
 
 
+        if (!s_virtual_mode) { mono_done[i] = 1; any_processed = true; }
         RsMonoCtx ctx;
 
 
@@ -20023,7 +20085,10 @@ void rs_mono_module(RsModule *mod) {
             virt_pass_processed++;
         }
     }
-    if (!s_virtual_mode) break;
+    if (!s_virtual_mode) {
+        if (!any_processed) break;
+        continue;
+    }
     }
     if (!s_virtual_mode || vsym_pass > 0) break;
     if (rs_virtual_resolve_deferred_probes(mod, false) > 0) {
@@ -20032,6 +20097,7 @@ void rs_mono_module(RsModule *mod) {
     }
     break;
     }
+    free(mono_done);
 
 
 
