@@ -19106,6 +19106,46 @@ static void virtual_mark_root(RsModule *mod, int idx, const char *spec) {
             (int)fn->name_len, fn->name);
 }
 
+/* Synthetic impl-Fn type parameters (__impl_fn_<n>) are inferred from
+ * the closure argument at call sites, never named in probe specs:
+ * count only real type parameters, and expand probe args with INFER
+ * placeholders at synthetic positions for instantiation. */
+static bool probe_tp_is_synthetic_impl_fn(const RsTypeParam *tp) {
+    return tp->name && tp->len >= 10 &&
+           memcmp(tp->name, "__impl_fn_", 10) == 0;
+}
+static size_t probe_effective_tp_count(const RsFn *fn) {
+    size_t n = 0;
+    for (size_t i = 0; i < fn->type_param_count; i++)
+        if (!probe_tp_is_synthetic_impl_fn(&fn->type_params[i])) n++;
+    return n;
+}
+static void probe_expand_args(const RsFn *fn,
+                              const RsTypeKind *margs, const int *msids,
+                              const RsTypeKind *melems, const int *mesids,
+                              const size_t *mlens,
+                              RsTypeKind *eargs, int *esids,
+                              RsTypeKind *eelems, int *eesids,
+                              size_t *elens) {
+    size_t next = 0;
+    for (size_t i = 0; i < fn->type_param_count && i < 8; i++) {
+        if (probe_tp_is_synthetic_impl_fn(&fn->type_params[i])) {
+            eargs[i] = RS_TY_INFER;
+            esids[i] = -1;
+            eelems[i] = RS_TY_INFER;
+            eesids[i] = -1;
+            elens[i] = 0;
+        } else {
+            eargs[i] = margs[next];
+            esids[i] = msids[next];
+            eelems[i] = melems[next];
+            eesids[i] = mesids[next];
+            elens[i] = mlens[next];
+            next++;
+        }
+    }
+}
+
 /* Resolve one probe and mark its root function/instance reachable. Returns
  * true on success; emits a fatal diagnostic when the probe cannot be
  * resolved. */
@@ -19398,7 +19438,7 @@ static bool virtual_resolve_probe(RsModule *mod, const char *spec) {
             }
             if (!impl_ok) continue;
             if (fn->type_param_count > 0) {
-                if (mcount != fn->type_param_count) {
+                if (mcount != probe_effective_tp_count(fn)) {
                     if (mcount == 0)
                         cf_micro_diag_error_at(1, 1,
                             "virtual probe '%s': method '%.*s' is generic; specify method type args "
@@ -19406,10 +19446,14 @@ static bool virtual_resolve_probe(RsModule *mod, const char *spec) {
                             spec, (int)flen, final_buf, spec);
                     continue;
                 }
+                RsTypeKind eargs[8]; int esids2[8];
+                RsTypeKind eelems[8]; int eesids2[8]; size_t elens2[8];
+                probe_expand_args(fn, margs, msids, melems, mesids, mlens,
+                                  eargs, esids2, eelems, eesids2, elens2);
                 size_t mlen = 0;
                 const char *mname = mono_instantiate(
-                    mod, fn->module_id, (int)i, margs, msids, melems, mesids,
-                    mlens, NULL, &mlen);
+                    mod, fn->module_id, (int)i, eargs, esids2, eelems, eesids2,
+                    elens2, NULL, &mlen);
                 int midx = rs_find_fn_index_ex(mod, mname, mlen, false, true);
                 if (midx >= 0) { found = midx; break; }
                 continue;
@@ -19423,15 +19467,19 @@ static bool virtual_resolve_probe(RsModule *mod, const char *spec) {
                 spec, (int)flen, final_buf, (int)target_len, target_name);
         if (mod->fns[found].type_param_count > 0) {
             RsFn *found_fn = &mod->fns[found];
-            if (mcount != found_fn->type_param_count)
+            if (mcount != probe_effective_tp_count(found_fn))
                 cf_micro_diag_error_at(1, 1,
                     "virtual probe '%s': method '%.*s' is generic; specify method type args "
                     "(e.g. %s::<T>)",
                     spec, (int)flen, final_buf, spec);
+            RsTypeKind eargs[8]; int esids2[8];
+            RsTypeKind eelems[8]; int eesids2[8]; size_t elens2[8];
+            probe_expand_args(found_fn, margs, msids, melems, mesids, mlens,
+                              eargs, esids2, eelems, eesids2, elens2);
             size_t mlen = 0;
             const char *mname = mono_instantiate(
-                mod, found_fn->module_id, found, margs, msids, melems, mesids,
-                mlens, NULL, &mlen);
+                mod, found_fn->module_id, found, eargs, esids2, eelems, eesids2,
+                elens2, NULL, &mlen);
             int midx = rs_find_fn_index_ex(mod, mname, mlen, false, true);
             if (midx < 0)
                 cf_micro_diag_error_at(1, 1,

@@ -1928,6 +1928,44 @@ static Value convert(Lower *l, Type t, Value v) {
                     return value(t, dest);
                 }
             }
+            /* Same-template aggregates whose type arguments differ only
+             * by an unresolved placeholder (e.g. [Mask<P1>; 0] produced
+             * by a generic helper whose V could not be inferred from
+             * its arguments, used where [Mask<__m128i>; 0] is expected):
+             * with equal layout sizes the frame representation is
+             * identical, so retype instead of rejecting. */
+            {
+                bool compat9 = false;
+                if (t.kind == RS_TY_ARRAY && from.kind == RS_TY_ARRAY &&
+                    t.len == from.len && t.elem == from.elem &&
+                    layout(l, t).size == layout(l, from).size) {
+                    if (t.elem == RS_TY_STRUCT && t.elem_id >= 0 &&
+                        (size_t)t.elem_id < l->mod->struct_count &&
+                        from.elem_id >= 0 &&
+                        (size_t)from.elem_id < l->mod->struct_count) {
+                        int ts9 = l->mod->structs[t.elem_id].template_sid;
+                        int fs9 = l->mod->structs[from.elem_id].template_sid;
+                        compat9 = (ts9 >= 0 && ts9 == fs9) ||
+                                  ts9 == from.elem_id || fs9 == t.elem_id;
+                    } else if (t.elem_id == from.elem_id) {
+                        compat9 = true;
+                    }
+                } else if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_STRUCT &&
+                           t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
+                           from.id >= 0 &&
+                           (size_t)from.id < l->mod->struct_count &&
+                           layout(l, t).size == layout(l, from).size) {
+                    int ts9 = l->mod->structs[t.id].template_sid;
+                    int fs9 = l->mod->structs[from.id].template_sid;
+                    compat9 = (ts9 >= 0 && ts9 == fs9) ||
+                              ts9 == from.id || fs9 == t.id;
+                }
+                if (compat9) {
+                    Value r9 = v;
+                    r9.type = t;
+                    return r9;
+                }
+            }
             char wantb[256], gotb[256];
             rs_format_type_buf(l->mod, t.kind, t.id, t.elem, t.elem_id,
                                t.len, wantb, sizeof(wantb), 0);

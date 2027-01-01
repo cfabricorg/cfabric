@@ -1765,9 +1765,12 @@ static void refine_block_refs(RsCheckCtx *ctx, const RsBlock *blk,
 static bool refine_generic_call_expected(RsCheckCtx *ctx, RsExpr *init,
     RsTypeKind exp_ty, int exp_sid, RsTypeKind exp_ety, int exp_esid,
     size_t exp_alen, size_t exp_ainner) {
-    if (!ctx || !init || init->kind != RS_EXPR_CALL) return false;
+    if (!ctx || !init ||
+        (init->kind != RS_EXPR_CALL &&
+         !(init->kind == RS_EXPR_PATH && init->u.path.is_call)))
+        return false;
     const RsFn *cur = init->callee;
-    if (!cur)
+    if (!cur && init->kind == RS_EXPR_CALL)
         cur = find_fn(ctx->mod, init->u.call.name, init->u.call.name_len);
     if (!cur) return false;
     int tpl_idx = cur->template_fidx;
@@ -1851,8 +1854,13 @@ static bool refine_generic_call_expected(RsCheckCtx *ctx, RsExpr *init,
     const RsFn *nfn = find_fn(ctx->mod, mname, mlen);
     if (!nfn) return false;
     init->callee = nfn;
-    init->u.call.name = mname;
-    init->u.call.name_len = mlen;
+    if (init->kind == RS_EXPR_PATH) {
+        init->u.path.member = mname;
+        init->u.path.member_len = mlen;
+    } else {
+        init->u.call.name = mname;
+        init->u.call.name_len = mlen;
+    }
     init->type = nfn->ret_type;
     init->struct_id = nfn->ret_struct_id;
     init->elem_type = nfn->ret_elem_type;
@@ -18348,6 +18356,20 @@ static bool check_builtin_method(RsCheckCtx *ctx, RsExpr *e) {
                          * params to be poisoned by body inference). */
                         const RsFn *cl9 = iter_closure(
                             ctx->mod, e->u.method_call.args.items[ai]);
+                        if (cl9 && p->type == RS_TY_DYN && p->struct_id >= 0 &&
+                            (size_t)p->struct_id < ctx->mod->dyn_count) {
+                            /* impl Fn/FnMut/FnOnce parameters parse to a
+                             * dyn type carrying the signature (no named
+                             * type param to recover it from). */
+                            const RsDynDef *dd9 = &ctx->mod->dyns[p->struct_id];
+                            if (dd9->is_fn) {
+                                for (size_t pi9 = 0; pi9 < dd9->fn_arg_count; pi9++)
+                                    patch_closure_item_type(
+                                        ctx->mod, (RsFn *)cl9, pi9,
+                                        dd9->fn_arg_types[pi9],
+                                        dd9->fn_arg_sids[pi9]);
+                            }
+                        }
                         if (cl9 && p->type_param) {
                             for (size_t tpi9 = 0;
                                  tpi9 < cfn->type_param_count; tpi9++) {

@@ -23905,6 +23905,18 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                             itp.fn_arg_count, itp.fn_ret_type, itp.fn_ret_sid);
                         pty = RS_TY_DYN;
                         psid = did;
+                        /* Also register the synthetic type param (with
+                         * its fn signature) so closure arguments can be
+                         * seeded/specialized like explicit <F: FnMut>
+                         * parameters; the dyn type alone drops the
+                         * capture slot at call sites. */
+                        if (tp_count < 8) {
+                            tps[tp_count++] = itp;
+                            s_active_fn_tps = tps;
+                            s_active_fn_tp_count = tp_count;
+                        }
+                        ptp = synth;
+                        ptp_len = (size_t)synlen;
                     } else {
                         if (tp_count >= 8) {
                             cf_micro_diag_error_at(cur(p)->span.line,
