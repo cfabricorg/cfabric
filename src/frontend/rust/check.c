@@ -15498,6 +15498,35 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (!has_wild && !saw_foreign_path) {
                 for (size_t vi = 0; vi < ed->variant_count && vi < 64; vi++) {
                     if (!covered[vi]) {
+                        /* Variants carrying an uninhabited payload
+                         * (e.g. Result<T, Infallible>::Err) can never be
+                         * constructed, so matching the rest is exhaustive.
+                         * Payload enums with zero variants qualify; the
+                         * std Infallible type is modeled as an opaque
+                         * struct, so also match it by name. */
+                        const RsEnumVariant *mv = &ed->variants[vi];
+                        bool uninhabited = false;
+                        if (mv->has_payload && mv->payload_struct_id >= 0) {
+                            const char *pn = NULL;
+                            size_t pl = 0;
+                            if (mv->payload_type == RS_TY_ENUM &&
+                                (size_t)mv->payload_struct_id < ctx->mod->enum_count) {
+                                const RsEnumDef *ped = &ctx->mod->enums[mv->payload_struct_id];
+                                pn = ped->name;
+                                pl = ped->name_len;
+                                uninhabited = ped->variant_count == 0;
+                            } else if (mv->payload_type == RS_TY_STRUCT &&
+                                       (size_t)mv->payload_struct_id < ctx->mod->struct_count) {
+                                const RsStructDef *psd = &ctx->mod->structs[mv->payload_struct_id];
+                                pn = psd->name;
+                                pl = psd->name_len;
+                            }
+                            if (!uninhabited && pn && pl >= 10 &&
+                                memcmp(pn + pl - 10, "Infallible", 10) == 0)
+                                uninhabited = true;
+                        }
+                        if (uninhabited)
+                            continue;
                         rs_check_error_at(e->span.line, e->span.col,
                                                "non-exhaustive match on enum '%.*s': missing variant '%.*s'",
                                                (int)ed->name_len, ed->name,
