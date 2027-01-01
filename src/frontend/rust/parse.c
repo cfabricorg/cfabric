@@ -20864,6 +20864,10 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
             (size_t)arg_sid < mod->ptr_count &&
             mod->ptrs[arg_sid].elem_type == RS_TY_VOID)
             return false;
+        /* core's blanket reflexive impls: Borrow<T> for T and
+         * BorrowMut<T> for T hold for every concrete type. */
+        if (RS_STR_EQ(tb, tbl, "Borrow") || RS_STR_EQ(tb, tbl, "BorrowMut"))
+            return true;
         if (arg == RS_TY_SLICE || arg == RS_TY_ARRAY || arg == RS_TY_PTR ||
             (arg >= RS_TY_BOOL && arg <= RS_TY_F64) ||
             arg == RS_TY_I128 || arg == RS_TY_U128)

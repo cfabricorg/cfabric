@@ -6471,6 +6471,10 @@ static bool type_has_trait_for_dispatch(const RsModule *mod,
                                         const char *type_name, size_t type_len,
                                         int depth) {
     if (depth > 4 || !trait || !type_name) return false;
+    /* Reflexive core blanket impls. */
+    if (RS_STR_EQ(trait, trait_len, "Borrow") ||
+        RS_STR_EQ(trait, trait_len, "BorrowMut"))
+        return true;
     for (size_t ti = 0; ti < mod->trait_impl_count; ti++) {
         const RsTraitImpl *impl = &mod->trait_impls[ti];
         if (impl->is_template) continue;
