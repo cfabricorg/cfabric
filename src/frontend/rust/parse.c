@@ -6581,6 +6581,8 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
     case RS_EXPR_ASSERT:
         collect_captures(e->u.assert_expr.cond, params, pcount,
                          cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        collect_captures(e->u.assert_expr.msg, params, pcount,
+                         cap_names, cap_lens, cap_types, cap_sids, cap_count);
         break;
     case RS_EXPR_PRINTLN:
         for (size_t i = 0; i < e->u.println.args.count; i++)
@@ -7227,8 +7229,6 @@ static RsExpr *parse_tuple_struct_lit_body(RsParser *p, int sid,
     size_t tmp_cap = 0;
     size_t count = 0;
     size_t written = 0;
-    const RsStructDef *sd = (sid >= 0 && (size_t)sid < p->mod->struct_count)
-                                ? &p->mod->structs[sid] : NULL;
     while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
         bool is_rest = s_parsing_pattern &&
                        cur(p)->kind == RS_TOK_DOTDOT;
@@ -7244,6 +7244,10 @@ static RsExpr *parse_tuple_struct_lit_body(RsParser *p, int sid,
             wild->struct_id = -1;
             val = wild;
         }
+        /* parse_expr can grow mod->structs (generic instantiation), so
+         * never keep a RsStructDef pointer across it. */
+        const RsStructDef *sd = (sid >= 0 && (size_t)sid < p->mod->struct_count)
+                                    ? &p->mod->structs[sid] : NULL;
         const char *fname = NULL;
         size_t flen = 0;
         if (sd && count < sd->field_count) {
@@ -10438,6 +10442,11 @@ static RsExpr *parse_format_body_inline(RsParser *p, RsTok tok, bool is_format) 
                 if (s_parse_locals[li].len == nl &&
                     memcmp(s_parse_locals[li].name, fs + ns, nl) == 0)
                     is_local = true;
+            if (!is_local)
+                for (size_t pi = 0; pi < s_fn_param_count; pi++)
+                    if (s_fn_params[pi].len == nl &&
+                        memcmp(s_fn_params[pi].name, fs + ns, nl) == 0)
+                        is_local = true;
             if (!is_local) continue;
             if (e->u.println.named_count >= 8) continue;
             RsExpr *ve = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
@@ -31413,6 +31422,7 @@ static void resolve_deferred_expr_lengths(RsModule *mod, RsExpr *e) {
         break;
     case RS_EXPR_ASSERT:
         resolve_deferred_expr_lengths(mod, e->u.assert_expr.cond);
+        resolve_deferred_expr_lengths(mod, e->u.assert_expr.msg);
         break;
     case RS_EXPR_RANGE:
         resolve_deferred_expr_lengths(mod, e->u.range_expr.lo);
