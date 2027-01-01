@@ -2621,7 +2621,40 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
 
         }
 
-        if (found <= 0) return found;
+        if (found <= 0) {
+            /* Same-named inline modules from distinct macro expansions
+             * (signed_shrinker vs unsigned_shrinker): retry in sibling
+             * modules (same parent, name or name$<n>). */
+            if (found == 0 && idx > 0 && module >= 0 &&
+                module < s_mg.module_count) {
+                int par = s_mg.modules[module].parent;
+                const char *mn = s_mg.modules[module].name;
+                size_t ml = s_mg.modules[module].name_len;
+                size_t base_len = ml;
+                for (size_t z = 0; z < ml; z++)
+                    if (mn && mn[z] == '$') { base_len = z; break; }
+                for (int cand = 0; cand < s_mg.module_count && found <= 0; cand++) {
+                    if (cand == module || s_mg.modules[cand].parent != par)
+                        continue;
+                    const char *cn = s_mg.modules[cand].name;
+                    size_t cl = s_mg.modules[cand].name_len;
+                    if (!cn || cl < base_len || memcmp(cn, mn, base_len) != 0)
+                        continue;
+                    if (cl != base_len && cn[base_len] != '$') continue;
+                    RsMgResolved item2;
+                    int f2 = mg_lookup_scope_ns_ex(from_module, cand, segs[idx],
+                                                   lens[idx],
+                                                   idx + 1 == count ? (want == 2 ? 4 : want) : 2,
+                                                   &item2, err, errsz, false);
+                    if (f2 > 0) {
+                        item = item2;
+                        module = cand;
+                        found = f2;
+                    }
+                }
+            }
+            if (found <= 0) return found;
+        }
         if (idx + 1 == count && item.kind == RS_MG_ITEM_MODULE) {
 
             RsMgResolved tres;

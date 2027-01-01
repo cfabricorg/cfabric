@@ -14461,16 +14461,33 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             RsTok mname = expect(p, RS_TOK_ID);
             int child = mg_find_child_module(s_parse_module_id, mname.text,
                                              mname.text_len);
-            if (child < 0) {
+            bool distinct_mod = child >= 0 && s_mg.modules[child].parsed &&
+                                cur(p)->kind == RS_TOK_LBRACE;
+            if (child < 0 || distinct_mod) {
                 /* Inline/file module produced by nested macro expansion
                  * (e.g. unsigned_shrinker! inside a fn body) was not
-                 * present for the module scan: register it now. */
+                 * present for the module scan: register it now. A
+                 * repeated expansion of a same-named inline module
+                 * gets a unique internal name (shrinker$<n>) so its
+                 * items do not collide with the first expansion;
+                 * path lookup falls back across same-name siblings. */
+                RsTok uname = mname;
+                if (distinct_mod) {
+                    char *ubuf = (char *)rs_alloc(&p->mod->arena,
+                                                  mname.text_len + 24);
+                    size_t ulen = (size_t)snprintf(ubuf, mname.text_len + 24,
+                                                   "%.*s$%zu",
+                                                   (int)mname.text_len,
+                                                   mname.text, ++s_closure_seq);
+                    uname.text = ubuf;
+                    uname.text_len = ulen;
+                }
                 RsLexer mlx = p->lex;
                 mg_scan_handle_mod(p->mod, &mlx, s_parse_module_id,
-                                   RS_MG_VIS_PRIVATE, mname, NULL, 0);
+                                   RS_MG_VIS_PRIVATE, uname, NULL, 0);
                 p->lex = mlx;
-                child = mg_find_child_module(s_parse_module_id, mname.text,
-                                             mname.text_len);
+                child = mg_find_child_module(s_parse_module_id, uname.text,
+                                             uname.text_len);
                 if (child < 0) {
                     cf_micro_diag_error_at(mname.span.line, mname.span.col,
                                            "internal error: module '%.*s' was not loaded",
@@ -25561,16 +25578,33 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             RsTok mname = expect(p, RS_TOK_ID);
             int child = mg_find_child_module(s_parse_module_id, mname.text,
                                              mname.text_len);
-            if (child < 0) {
+            bool distinct_mod = child >= 0 && s_mg.modules[child].parsed &&
+                                cur(p)->kind == RS_TOK_LBRACE;
+            if (child < 0 || distinct_mod) {
                 /* Inline/file module produced by nested macro expansion
                  * (e.g. unsigned_shrinker! inside a fn body) was not
-                 * present for the module scan: register it now. */
+                 * present for the module scan: register it now. A
+                 * repeated expansion of a same-named inline module
+                 * gets a unique internal name (shrinker$<n>) so its
+                 * items do not collide with the first expansion;
+                 * path lookup falls back across same-name siblings. */
+                RsTok uname = mname;
+                if (distinct_mod) {
+                    char *ubuf = (char *)rs_alloc(&p->mod->arena,
+                                                  mname.text_len + 24);
+                    size_t ulen = (size_t)snprintf(ubuf, mname.text_len + 24,
+                                                   "%.*s$%zu",
+                                                   (int)mname.text_len,
+                                                   mname.text, ++s_closure_seq);
+                    uname.text = ubuf;
+                    uname.text_len = ulen;
+                }
                 RsLexer mlx = p->lex;
                 mg_scan_handle_mod(p->mod, &mlx, s_parse_module_id,
-                                   RS_MG_VIS_PRIVATE, mname, NULL, 0);
+                                   RS_MG_VIS_PRIVATE, uname, NULL, 0);
                 p->lex = mlx;
-                child = mg_find_child_module(s_parse_module_id, mname.text,
-                                             mname.text_len);
+                child = mg_find_child_module(s_parse_module_id, uname.text,
+                                             uname.text_len);
                 if (child < 0) {
                     cf_micro_diag_error_at(mname.span.line, mname.span.col,
                                            "internal error: module '%.*s' was not loaded",
