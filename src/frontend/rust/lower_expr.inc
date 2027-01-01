@@ -1491,6 +1491,27 @@ static Value lower_fs_canonicalize_result(Lower *l, Type rt, Wire data, Wire len
 
 static Value path_expr(Lower *l, const RsExpr *e) {
     if (e->u.path.is_call && e->u.path.args.count == 1 &&
+        (RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from_le_bytes") ||
+         RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from_be_bytes") ||
+         RS_STR_EQ(e->u.path.member, e->u.path.member_len, "from_ne_bytes"))) {
+        /* Assemble integer from byte array (NE == LE on this host). */
+        Type rt = expr_type(e);
+        if (rt.kind >= RS_TY_I8 && rt.kind <= RS_TY_U128) {
+            Value av = expression(l, e->u.path.args.items[0]);
+            unsigned sz = width(rt) / 8;
+            bool be = RS_STR_EQ(e->u.path.member, e->u.path.member_len,
+                                "from_be_bytes");
+            Wire res = num(0);
+            for (unsigned i = 0; i < sz; i++) {
+                Wire byte = load(scalar(RS_TY_U8), av.w, (int)i);
+                unsigned shift = be ? (sz - 1 - i) * 8 : i * 8;
+                Wire part = shift ? op2(OP_SHL, byte, num(shift)) : byte;
+                res = op2(OP_OR, res, part);
+            }
+            return value(rt, narrow(rt, res));
+        }
+    }
+    if (e->u.path.is_call && e->u.path.args.count == 1 &&
         RS_STR_EQ(e->u.path.member, e->u.path.member_len, "new") &&
         (lower_path_is_ident(e->u.path.type_name, e->u.path.type_len, "BufReader") ||
          lower_path_is_ident(e->u.path.type_name, e->u.path.type_len, "BufWriter"))) {
