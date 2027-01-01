@@ -26345,6 +26345,17 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         ek.derive_debug = true;
         push_enum(mod, ek);
     }
+    if (rs_find_enum(mod, "Infallible", 10) < 0) {
+        RsEnumDef inf;
+        memset(&inf, 0, sizeof(inf));
+        inf.name = "Infallible";
+        inf.name_len = 10;
+        inf.variant_count = 0;
+        inf.derive_copy = true;
+        inf.derive_clone = true;
+        inf.derive_debug = true;
+        push_enum(mod, inf);
+    }
     if (rs_find_enum(mod, "Result", 6) < 0) {
         RsEnumDef res;
         memset(&res, 0, sizeof(res));
