@@ -10298,6 +10298,7 @@ static bool parse_io_trait_method_call(const RsParser *p, const MgPath *path) {
            RS_STR_EQ(tn, tl, "BufRead") || RS_STR_EQ(tn, tl, "Seek");
 }
 
+static void parse_extern_block_items(RsParser *p, const char *abi, size_t abi_len, bool block_unsafe);
 static RsExpr *parse_primary(RsParser *p) {
     if (cur(p)) rs_lookup_line = cur(p)->span.line;
     if (cur(p)->kind == RS_TOK_SHL) split_shl_to_lt(p);
@@ -11711,6 +11712,29 @@ bool saved_nobb = s_no_binary_after_block;
                 blk->type = RS_TY_INFER;
                 return blk;
             }
+        }
+        if ((RS_STR_EQ(tok.text, tok.text_len, "unsafe") &&
+             cur(p)->kind == RS_TOK_ID &&
+             RS_STR_EQ(cur(p)->text, cur(p)->text_len, "extern")) ||
+            RS_STR_EQ(tok.text, tok.text_len, "extern")) {
+            /* Fn-local extern block: unsafe extern "C" { ... } */
+            RsLexer saved_lx = p->lex;
+            bool blk_unsafe = RS_STR_EQ(tok.text, tok.text_len, "unsafe");
+            if (blk_unsafe) advance(p); /* extern */
+            const char *abi = "C";
+            size_t abi_len = 1;
+            if (cur(p)->kind == RS_TOK_STR) {
+                abi = cur(p)->text;
+                abi_len = cur(p)->text_len;
+                advance(p);
+            }
+            if (cur(p)->kind == RS_TOK_LBRACE) {
+                parse_extern_block_items(p, abi, abi_len, blk_unsafe);
+                RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
+                blk->type = RS_TY_INFER;
+                return blk;
+            }
+            p->lex = saved_lx;
         }
         if (RS_STR_EQ(tok.text, tok.text_len, "unsafe") &&
             cur(p)->kind == RS_TOK_LBRACE) {

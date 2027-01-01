@@ -565,6 +565,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         bool is_nd = (RS_STR_EQ(fn_tok.text, fn_tok.text_len, "needs_drop"));
         if (is_sz || is_al || is_nd) {
             advance(p); /* :: */
+            split_shl_to_lt(p); /* size_of::<<T as Trait>::Assoc>() */
             expect(p, RS_TOK_LT);
             int tsid = -1, tesid = -1;
             RsTypeKind tety = RS_TY_INFER;
