@@ -1,0 +1,8 @@
+name = "rust-bare-trait-suffix-crate"
+language = "rust"
+mode = "run"
+source = "bare_trait_suffix_crate/app.rs"
+crate_graph = "bare_trait_suffix_crate/graph.txt"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = "7"

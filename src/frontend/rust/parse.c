@@ -5794,6 +5794,11 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
          * body) used as a bare type: dyn trait object. */
         for (size_t ti9 = 0; ti9 < p->mod->trait_count; ti9++) {
             const RsTraitDef *td9 = &p->mod->traits[ti9];
+            /* A bare trait object may only name a trait visible in this
+             * module. Global suffix matching let an unrelated crate's
+             * mangled trait (e.g. serde_core::de::Error) capture ordinary
+             * types such as globset::Error. */
+            if (td9->module_id != s_parse_module_id) continue;
             bool match9 = rs_slice_eq(td9->name, td9->name_len, resolved_name, resolved_len);
             if (!match9 && td9->name_len > resolved_len + 2 &&
                 memcmp(td9->name + td9->name_len - resolved_len,

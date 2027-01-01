@@ -1,0 +1,4 @@
+root app
+crate app bare_trait_suffix_crate/app.rs
+crate dep bare_trait_suffix_crate/dep.rs
+dep app dep
