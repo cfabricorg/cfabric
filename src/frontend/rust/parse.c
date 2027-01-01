@@ -322,6 +322,80 @@ typedef struct {
 } RsImplInstKey;
 static RsImplInstKey s_impl_inst_keys[32768];
 static size_t s_impl_inst_key_count = 0;
+
+/* Hash index over s_impl_inst_keys. The instantiation dedup check in
+ * instantiate_generic_impls used to linearly scan every key recorded
+ * so far (up to 32768) for every candidate template on every
+ * activation — quadratic on large graphs. Slots store key index + 1. */
+#define RS_IMPL_INST_KEY_SLOTS 65536
+static int32_t s_impl_inst_key_slots[RS_IMPL_INST_KEY_SLOTS];
+
+static uint64_t impl_inst_key_hash(size_t tpl_index, const RsGenericImplTpl *tpl,
+                                   size_t nfull, const RsTypeKind *types,
+                                   const int *sids, const size_t *consts) {
+    uint64_t h = 1469598103934665603ULL;
+    h ^= (uint64_t)(tpl_index + 1) * 1099511628211ULL;
+    h ^= (uint64_t)(nfull + 1) * 1099511628211ULL;
+    for (size_t ai = 0; ai < nfull && ai < 8; ai++) {
+        if (tpl->tps[ai].is_const) {
+            h ^= (uint64_t)consts[ai] + 0x9e3779b97f4a7c15ULL;
+        } else {
+            h ^= (uint64_t)(uint32_t)types[ai] + 0x9e3779b97f4a7c15ULL;
+            h *= 1099511628211ULL;
+            h ^= (uint64_t)(uint32_t)sids[ai] + 0x9e3779b97f4a7c15ULL;
+        }
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static bool impl_inst_key_same(const RsImplInstKey *k, size_t tpl_index,
+                               const RsGenericImplTpl *tpl, size_t nfull,
+                               const RsTypeKind *types, const int *sids,
+                               const size_t *consts) {
+    if (k->tpl_index != tpl_index || k->arg_count != nfull) return false;
+    for (size_t ai = 0; ai < nfull; ai++) {
+        if (tpl->tps[ai].is_const) {
+            if (k->consts[ai] != consts[ai]) return false;
+        } else if (k->types[ai] != types[ai] || k->sids[ai] != sids[ai]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool impl_inst_key_lookup(size_t tpl_index, const RsGenericImplTpl *tpl,
+                                 size_t nfull, const RsTypeKind *types,
+                                 const int *sids, const size_t *consts) {
+    static int use_hash = -1;
+    if (use_hash < 0) {
+        const char *env = getenv("CF_RUST_NO_INSTKEY_HASH");
+        use_hash = !(env && *env && strcmp(env, "0") != 0);
+    }
+    if (!use_hash) return false;
+    size_t slot = (size_t)impl_inst_key_hash(tpl_index, tpl, nfull, types, sids,
+                                             consts) &
+                  (RS_IMPL_INST_KEY_SLOTS - 1);
+    for (size_t probe = 0; probe < RS_IMPL_INST_KEY_SLOTS; probe++) {
+        int32_t entry = s_impl_inst_key_slots[slot];
+        if (entry == 0) return false;
+        if (impl_inst_key_same(&s_impl_inst_keys[entry - 1], tpl_index, tpl,
+                               nfull, types, sids, consts))
+            return true;
+        slot = (slot + 1) & (RS_IMPL_INST_KEY_SLOTS - 1);
+    }
+    return false;
+}
+
+static void impl_inst_key_insert(size_t key_index, const RsGenericImplTpl *tpl) {
+    const RsImplInstKey *k = &s_impl_inst_keys[key_index];
+    size_t slot = (size_t)impl_inst_key_hash(k->tpl_index, tpl, k->arg_count,
+                                             k->types, k->sids, k->consts) &
+                  (RS_IMPL_INST_KEY_SLOTS - 1);
+    while (s_impl_inst_key_slots[slot] != 0)
+        slot = (slot + 1) & (RS_IMPL_INST_KEY_SLOTS - 1);
+    s_impl_inst_key_slots[slot] = (int32_t)(key_index + 1);
+}
 typedef struct {
     const char *trait_name;
     size_t trait_len;
@@ -428,7 +502,83 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
                                       const size_t *const_args,
                                       size_t arg_count);
 static void instantiate_generic_impls_for_existing(RsModule *mod, int gsid);
+/* Per-template enum-instance index: activation used to scan every
+ * enum in the module on each call. Instances are append-only, so a
+ * watermark-extended index (template_eid -> instance list) reduces
+ * each scan to the instances of that template. */
+typedef struct {
+    int32_t enum_idx;
+    int32_t next;
+} EnumTplReg;
+static EnumTplReg *s_enum_tpl_regs;
+static size_t s_enum_tpl_reg_count, s_enum_tpl_reg_cap;
+static int32_t *s_enum_tpl_heads;
+static size_t s_enum_tpl_heads_cap;
+static size_t s_enum_tpl_indexed;
+static RsModule *s_enum_tpl_index_mod;
+
+static void enum_tpl_index_add(RsModule *mod, size_t idx) {
+    const RsEnumDef *ed = &mod->enums[idx];
+    if (!ed->is_instance || ed->template_eid < 0) return;
+    if (s_enum_tpl_index_mod != mod) {
+        if (s_enum_tpl_heads)
+            memset(s_enum_tpl_heads, 0, s_enum_tpl_heads_cap * sizeof(int32_t));
+        s_enum_tpl_reg_count = 0;
+        s_enum_tpl_indexed = 0;
+        s_enum_tpl_index_mod = mod;
+    }
+    size_t tid = (size_t)ed->template_eid;
+    if (tid >= s_enum_tpl_heads_cap) {
+        size_t cap = s_enum_tpl_heads_cap ? s_enum_tpl_heads_cap : 1024;
+        while (cap <= tid) cap *= 2;
+        int32_t *grown = (int32_t *)realloc(s_enum_tpl_heads, cap * sizeof(int32_t));
+        if (!grown) return;
+        memset(grown + s_enum_tpl_heads_cap, 0,
+               (cap - s_enum_tpl_heads_cap) * sizeof(int32_t));
+        s_enum_tpl_heads = grown;
+        s_enum_tpl_heads_cap = cap;
+    }
+    if (s_enum_tpl_reg_count == s_enum_tpl_reg_cap) {
+        size_t cap = s_enum_tpl_reg_cap ? s_enum_tpl_reg_cap * 2 : 1024;
+        EnumTplReg *grown = (EnumTplReg *)realloc(s_enum_tpl_regs, cap * sizeof(*grown));
+        if (!grown) return;
+        s_enum_tpl_regs = grown;
+        s_enum_tpl_reg_cap = cap;
+    }
+    EnumTplReg *r = &s_enum_tpl_regs[s_enum_tpl_reg_count++];
+    r->enum_idx = (int32_t)idx;
+    r->next = s_enum_tpl_heads[tid];
+    s_enum_tpl_heads[tid] = (int32_t)s_enum_tpl_reg_count;
+}
+
+static void enum_tpl_index_ensure(RsModule *mod, int geid) {
+    if (s_enum_tpl_index_mod != mod) {
+        if (s_enum_tpl_heads)
+            memset(s_enum_tpl_heads, 0, s_enum_tpl_heads_cap * sizeof(int32_t));
+        s_enum_tpl_reg_count = 0;
+        s_enum_tpl_indexed = 0;
+        s_enum_tpl_index_mod = mod;
+    }
+    if (geid >= 0 && (size_t)geid >= s_enum_tpl_heads_cap) {
+        size_t cap = s_enum_tpl_heads_cap ? s_enum_tpl_heads_cap : 1024;
+        while (cap <= (size_t)geid) cap *= 2;
+        int32_t *grown = (int32_t *)realloc(s_enum_tpl_heads, cap * sizeof(int32_t));
+        if (!grown) return;
+        memset(grown + s_enum_tpl_heads_cap, 0,
+               (cap - s_enum_tpl_heads_cap) * sizeof(int32_t));
+        s_enum_tpl_heads = grown;
+        s_enum_tpl_heads_cap = cap;
+    }
+    while (s_enum_tpl_indexed < mod->enum_count) {
+        size_t idx = s_enum_tpl_indexed++;
+        const RsEnumDef *ed = &mod->enums[idx];
+        if (!ed->is_instance || ed->template_eid < 0) continue;
+        enum_tpl_index_add(mod, idx);
+    }
+}
+
 static void instantiate_generic_impls_for_existing_enums(RsModule *mod, int geid, bool force);
+static void blanket_index_add_fn(RsModule *mod, size_t fn_idx);
 static void activate_struct_instance(RsModule *mod, int sid);
 static void activate_type_tree(RsModule *mod, RsTypeKind ty, int sid,
                                RsTypeKind ety, int esid, size_t alen,
@@ -3056,6 +3206,9 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
         inst.name = mod->enums[existing].name;
         inst.name_len = mod->enums[existing].name_len;
         mod->enums[existing] = inst;
+        /* A placeholder refined in place may already be behind the
+         * registration watermark; register it explicitly. */
+        enum_tpl_index_add(mod, (size_t)idx);
     } else {
         idx = (int)mod->enum_count;
         push_enum(mod, inst);
@@ -19389,6 +19542,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
                                     target_path.lens[0]);
                     for (size_t fi2 = fn_before2; fi2 < p->mod->fn_count; fi2++) {
                         p->mod->fns[fi2].generic_impl_body = true;
+                        blanket_index_add_fn(p->mod, fi2);
                         if (impl_tp_count > 0 && impl_tp_count <= 8 &&
                             p->mod->fns[fi2].type_param_count == 0) {
                             memcpy(p->mod->fns[fi2].type_params, impl_tps,
@@ -19712,8 +19866,10 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     s_parse_impl_slice_sid = saved_impl_slice_sid;
     s_parse_impl_ref_mut = saved_impl_ref_mut;
     if (impl_tp_count > 0) {
-        for (size_t fi = fn_before; fi < p->mod->fn_count; fi++)
+        for (size_t fi = fn_before; fi < p->mod->fn_count; fi++) {
             p->mod->fns[fi].generic_impl_body = true;
+            blanket_index_add_fn(p->mod, fi);
+        }
     }
     if (is_trait_impl && !external_trait_impl) {
         instantiate_trait_default_methods(p->mod, trait_name, trait_len,
@@ -19998,10 +20154,115 @@ static bool bound_is_ref_like_trait(const char *tb, size_t tbl) {
     return RS_STR_EQ(tb, tbl, "AsRef") || RS_STR_EQ(tb, tbl, "AsMut") ||
            RS_STR_EQ(tb, tbl, "Borrow") || RS_STR_EQ(tb, tbl, "BorrowMut");
 }
+/* Blanket-impl fn index by impl trait name (full + last __ segment),
+ * watermark-extended over mod->fns. The unrestricted-blanket scan used
+ * to walk every function for every bound check. */
+static uint64_t trait_name_hash(const char *s, size_t n);
+#define RS_BLANKET_FN_SLOTS 65536
+typedef struct {
+    int32_t fn_idx;
+    int32_t next;
+} BlanketFnReg;
+static BlanketFnReg *s_blanket_regs;
+static size_t s_blanket_reg_count, s_blanket_reg_cap;
+static int32_t s_blanket_heads[RS_BLANKET_FN_SLOTS];
+static size_t s_blanket_indexed;
+static RsModule *s_blanket_index_mod;
+
+static void blanket_index_add(size_t fn_idx, const char *name, size_t len) {
+    if (!name || !len) return;
+    if (s_blanket_reg_count == s_blanket_reg_cap) {
+        size_t cap = s_blanket_reg_cap ? s_blanket_reg_cap * 2 : 1024;
+        BlanketFnReg *grown = (BlanketFnReg *)realloc(s_blanket_regs, cap * sizeof(*grown));
+        if (!grown) return;
+        s_blanket_regs = grown;
+        s_blanket_reg_cap = cap;
+    }
+    size_t slot = (size_t)trait_name_hash(name, len) & (RS_BLANKET_FN_SLOTS - 1);
+    BlanketFnReg *r = &s_blanket_regs[s_blanket_reg_count++];
+    r->fn_idx = (int32_t)fn_idx;
+    r->next = s_blanket_heads[slot];
+    s_blanket_heads[slot] = (int32_t)s_blanket_reg_count;
+}
+
+static void blanket_index_add_fn(RsModule *mod, size_t fn_idx) {
+    if (s_blanket_index_mod != mod) {
+        memset(s_blanket_heads, 0, sizeof(s_blanket_heads));
+        s_blanket_reg_count = 0;
+        s_blanket_index_mod = mod;
+    }
+    const RsFn *cf = &mod->fns[fn_idx];
+    if (!cf->generic_impl_body || !cf->impl_trait_name ||
+        cf->impl_trait_len == 0)
+        return;
+    blanket_index_add(fn_idx, cf->impl_trait_name, cf->impl_trait_len);
+    size_t off = 0;
+    for (size_t k = 0; k + 1 < cf->impl_trait_len; k++)
+        if (cf->impl_trait_name[k] == '_' && cf->impl_trait_name[k + 1] == '_')
+            off = k + 2;
+    if (off > 0)
+        blanket_index_add(fn_idx, cf->impl_trait_name + off,
+                          cf->impl_trait_len - off);
+}
+
+static void blanket_index_ensure(RsModule *mod) {
+    if (s_blanket_index_mod != mod) {
+        memset(s_blanket_heads, 0, sizeof(s_blanket_heads));
+        s_blanket_reg_count = 0;
+        s_blanket_indexed = 0;
+        s_blanket_index_mod = mod;
+    }
+    /* Watermark pass registers flagged fns appended since the last
+     * ensure (e.g. trait-default copies whose generic_impl_body flag
+     * was copied rather than set at a flag site). Fns appended before
+     * their flag was set are registered at the flag sites themselves
+     * (blanket_index_add_fn); duplicate registrations are harmless. */
+    while (s_blanket_indexed < mod->fn_count) {
+        size_t idx = s_blanket_indexed++;
+        if (mod->fns[idx].generic_impl_body)
+            blanket_index_add_fn(mod, idx);
+    }
+}
+
 static bool has_unrestricted_blanket_impl(RsModule *mod,
                                           const char *tb, size_t tbl) {
     if (!mod || !tb || !tbl) return false;
-    for (size_t fi = 0; fi < mod->fn_count; fi++) {
+    static int use_index = -1;
+    if (use_index < 0) {
+        const char *env = getenv("CF_RUST_NO_BLANKET_INDEX");
+        use_index = !(env && *env && strcmp(env, "0") != 0);
+    }
+    size_t tb_off = 0;
+    int32_t reg = 0;
+    int32_t suffix_reg = 0;
+    size_t linear_next = 0;
+    if (use_index) {
+        blanket_index_ensure(mod);
+        for (size_t k = 0; k + 1 < tbl; k++)
+            if (tb[k] == '_' && tb[k + 1] == '_') tb_off = k + 2;
+        reg = s_blanket_heads[(size_t)trait_name_hash(tb, tbl) &
+                              (RS_BLANKET_FN_SLOTS - 1)];
+        suffix_reg = tb_off > 0
+            ? s_blanket_heads[(size_t)trait_name_hash(tb + tb_off, tbl - tb_off) &
+                              (RS_BLANKET_FN_SLOTS - 1)]
+            : 0;
+    }
+    bool indexed_found = false;
+    for (;;) {
+        size_t fi;
+        if (!use_index) {
+            if (linear_next >= mod->fn_count) break;
+            fi = linear_next++;
+        } else {
+            if (reg == 0 && suffix_reg != 0) {
+                reg = suffix_reg;
+                suffix_reg = 0;
+            }
+            if (reg == 0) break;
+            int32_t next_reg = s_blanket_regs[reg - 1].next;
+            fi = (size_t)s_blanket_regs[reg - 1].fn_idx;
+            reg = next_reg;
+        }
         const RsFn *cf = &mod->fns[fi];
         if (!cf->generic_impl_body || !cf->impl_trait_name ||
             cf->impl_trait_len == 0)
@@ -20021,12 +20282,166 @@ static bool has_unrestricted_blanket_impl(RsModule *mod,
                              cf->type_params[ti].len, cf->name, plen))
                 continue;
             if (!cf->type_params[ti].trait_bound ||
-                cf->type_params[ti].trait_bound_len == 0)
-                return true;
+                cf->type_params[ti].trait_bound_len == 0) {
+                indexed_found = true;
+                break;
+            }
             break;
         }
+        if (indexed_found) break;
+    }
+    if (indexed_found) return true;
+    if (use_index) {
+        /* The index can miss fns whose impl_trait_name was assigned
+         * after the registration watermark passed them (mono clones).
+         * Fall back to the linear scan on a negative result. */
+        for (size_t fi = 0; fi < mod->fn_count; fi++) {
+            const RsFn *cf = &mod->fns[fi];
+            if (!cf->generic_impl_body || !cf->impl_trait_name ||
+                cf->impl_trait_len == 0)
+                continue;
+            if (!trait_bound_name_matches(tb, tbl, cf->impl_trait_name,
+                                          cf->impl_trait_len))
+                continue;
+            size_t plen = 0;
+            while (plen + 1 < cf->name_len) {
+                if (cf->name[plen] == '_' && cf->name[plen + 1] == '_') break;
+                plen++;
+            }
+            if (plen == 0 || plen + 1 >= cf->name_len) continue;
+            for (size_t ti = 0; ti < cf->type_param_count && ti < 8; ti++) {
+                if (cf->type_params[ti].is_const) continue;
+                if (!rs_slice_eq(cf->type_params[ti].name,
+                                 cf->type_params[ti].len, cf->name, plen))
+                    continue;
+                if (!cf->type_params[ti].trait_bound ||
+                    cf->type_params[ti].trait_bound_len == 0)
+                    return true;
+                break;
+            }
+        }
+        return false;
     }
     return false;
+}
+
+/* Trait-impl index by trait-name segment. Bound checks used to scan
+ * every trait impl per candidate; impls are append-only, so a
+ * watermark-extended hash index (full name + last __ segment) reduces
+ * each scan to the impls that can match the bound trait. Registration
+ * is a superset of both trait-matching predicates; callers keep their
+ * exact predicate checks. */
+#define RS_TRAIT_IMPL_SLOTS 65536
+typedef struct {
+    int32_t impl_idx;
+    int32_t next; /* next registration in bucket, 1-based, 0 = end */
+} TraitImplReg;
+static TraitImplReg *s_trait_impl_regs;
+static size_t s_trait_impl_reg_count, s_trait_impl_reg_cap;
+static int32_t s_trait_impl_heads[RS_TRAIT_IMPL_SLOTS];
+static size_t s_trait_impl_indexed;
+static RsModule *s_trait_impl_index_mod;
+
+static uint64_t trait_name_hash(const char *s, size_t n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (unsigned char)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static void trait_impl_index_add(RsModule *mod, size_t idx,
+                                 const char *name, size_t len) {
+    if (!name || !len) return;
+    if (s_trait_impl_reg_count == s_trait_impl_reg_cap) {
+        size_t cap = s_trait_impl_reg_cap ? s_trait_impl_reg_cap * 2 : 1024;
+        TraitImplReg *grown = (TraitImplReg *)realloc(s_trait_impl_regs, cap * sizeof(*grown));
+        if (!grown) return;
+        s_trait_impl_regs = grown;
+        s_trait_impl_reg_cap = cap;
+    }
+    size_t slot = (size_t)trait_name_hash(name, len) & (RS_TRAIT_IMPL_SLOTS - 1);
+    TraitImplReg *r = &s_trait_impl_regs[s_trait_impl_reg_count++];
+    r->impl_idx = (int32_t)idx;
+    r->next = s_trait_impl_heads[slot];
+    s_trait_impl_heads[slot] = (int32_t)s_trait_impl_reg_count;
+    (void)mod;
+}
+
+static void trait_impl_index_ensure(RsModule *mod) {
+    if (s_trait_impl_index_mod != mod) {
+        memset(s_trait_impl_heads, 0, sizeof(s_trait_impl_heads));
+    if (s_enum_tpl_heads)
+        memset(s_enum_tpl_heads, 0, s_enum_tpl_heads_cap * sizeof(int32_t));
+    s_enum_tpl_reg_count = 0;
+    s_enum_tpl_indexed = 0;
+    s_enum_tpl_index_mod = NULL;
+        s_trait_impl_reg_count = 0;
+        s_trait_impl_indexed = 0;
+        s_trait_impl_index_mod = mod;
+    }
+    while (s_trait_impl_indexed < mod->trait_impl_count) {
+        size_t idx = s_trait_impl_indexed++;
+        const RsTraitImpl *ti = &mod->trait_impls[idx];
+        trait_impl_index_add(mod, idx, ti->trait_name, ti->trait_len);
+        /* Also register under the last __ segment so that qualified
+         * impl names match plain bound names and vice versa. */
+        size_t off = 0;
+        for (size_t k = 0; k + 1 < ti->trait_len; k++)
+            if (ti->trait_name[k] == '_' && ti->trait_name[k + 1] == '_')
+                off = k + 2;
+        if (off > 0)
+            trait_impl_index_add(mod, idx, ti->trait_name + off,
+                                 ti->trait_len - off);
+    }
+}
+
+typedef struct {
+    int32_t reg;
+    int32_t suffix_reg;
+    size_t linear_next;
+    size_t linear_count;
+    bool linear;
+} BoundImplIter;
+
+static void bound_impl_iter_init(RsModule *mod, const char *tb, size_t tbl,
+                                 BoundImplIter *it) {
+    static int use_index = -1;
+    if (use_index < 0) {
+        const char *env = getenv("CF_RUST_NO_TRAIT_INDEX");
+        use_index = !(env && *env && strcmp(env, "0") != 0);
+    }
+    it->linear = !use_index;
+    it->linear_next = 0;
+    it->linear_count = mod->trait_impl_count;
+    it->reg = 0;
+    it->suffix_reg = 0;
+    if (it->linear) return;
+    trait_impl_index_ensure(mod);
+    it->reg = s_trait_impl_heads[(size_t)trait_name_hash(tb, tbl) &
+                                 (RS_TRAIT_IMPL_SLOTS - 1)];
+    size_t off = 0;
+    for (size_t k = 0; k + 1 < tbl; k++)
+        if (tb[k] == '_' && tb[k + 1] == '_') off = k + 2;
+    it->suffix_reg = off > 0
+        ? s_trait_impl_heads[(size_t)trait_name_hash(tb + off, tbl - off) &
+                             (RS_TRAIT_IMPL_SLOTS - 1)]
+        : 0;
+}
+
+static int bound_impl_iter_next(BoundImplIter *it) {
+    if (it->linear)
+        return it->linear_next < it->linear_count ? (int)it->linear_next++ : -1;
+    if (it->reg == 0 && it->suffix_reg != 0) {
+        it->reg = it->suffix_reg;
+        it->suffix_reg = 0;
+    }
+    if (it->reg == 0) return -1;
+    TraitImplReg *r = &s_trait_impl_regs[it->reg - 1];
+    int idx = r->impl_idx;
+    it->reg = r->next;
+    return idx;
 }
 
 static bool generic_impl_bound_satisfied(RsModule *mod,
@@ -20095,15 +20510,21 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
                 return true;
             const char *tn = sd->name;
             size_t tnl = sd->name_len;
-            for (size_t i = 0; i < mod->trait_impl_count; i++) {
-                const RsTraitImpl *ti = &mod->trait_impls[i];
+            {
+            BoundImplIter bit_;
+            bound_impl_iter_init(mod, tb, tbl, &bit_);
+            for (int iidx_ = bound_impl_iter_next(&bit_); iidx_ >= 0;
+                 iidx_ = bound_impl_iter_next(&bit_)) {
+                const RsTraitImpl *ti = &mod->trait_impls[iidx_];
                 if (trait_bound_name_matches(tb, tbl, ti->trait_name, ti->trait_len) &&
                     rs_slice_eq(ti->type_name, ti->type_len, tn, tnl))
                     return true;
             }
+            }
             /* Prelude Clone/Copy impls for named structs (String)
              * live as generic impl templates, not trait_impl records. */
-            for (size_t gi = 0; gi < s_generic_impl_count; gi++) {
+            for (int gi = rs_gimpl_chain_head(arg_sid, false); gi >= 0;
+                 gi = s_gimpl_next[gi]) {
                 const RsGenericImplTpl *gt = &s_generic_impls[gi];
                 if (!gt->is_enum && gt->struct_id == arg_sid &&
                     gt->trait_name &&
@@ -20122,13 +20543,19 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
                 return true;
             const char *tn = ed->name;
             size_t tnl = ed->name_len;
-            for (size_t i = 0; i < mod->trait_impl_count; i++) {
-                const RsTraitImpl *ti = &mod->trait_impls[i];
+            {
+            BoundImplIter bit_;
+            bound_impl_iter_init(mod, tb, tbl, &bit_);
+            for (int iidx_ = bound_impl_iter_next(&bit_); iidx_ >= 0;
+                 iidx_ = bound_impl_iter_next(&bit_)) {
+                const RsTraitImpl *ti = &mod->trait_impls[iidx_];
                 if (trait_bound_name_matches(tb, tbl, ti->trait_name, ti->trait_len) &&
                     rs_slice_eq(ti->type_name, ti->type_len, tn, tnl))
                     return true;
             }
-            for (size_t gi = 0; gi < s_generic_impl_count; gi++) {
+            }
+            for (int gi = rs_gimpl_chain_head(arg_sid, true); gi >= 0;
+                 gi = s_gimpl_next[gi]) {
                 const RsGenericImplTpl *gt = &s_generic_impls[gi];
                 if (gt->is_enum && gt->struct_id == arg_sid &&
                     gt->trait_name &&
@@ -20155,12 +20582,17 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
                 return true;
         } else {
             bool any_impl = false;
-            for (size_t i = 0; i < mod->trait_impl_count; i++) {
-                const RsTraitImpl *ti = &mod->trait_impls[i];
+            {
+            BoundImplIter bit_;
+            bound_impl_iter_init(mod, tb, tbl, &bit_);
+            for (int iidx_ = bound_impl_iter_next(&bit_); iidx_ >= 0;
+                 iidx_ = bound_impl_iter_next(&bit_)) {
+                const RsTraitImpl *ti = &mod->trait_impls[iidx_];
                 if (trait_bound_name_matches(tb, tbl, ti->trait_name, ti->trait_len)) {
                     any_impl = true;
                     break;
                 }
+            }
             }
             if (!any_impl) return true;
         }
@@ -20174,20 +20606,30 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
         size_t rl = 0;
         const char *rn = rs_tuple_impl_inst_name(mod, arg, arg_sid, &rl);
         if (!rn || !rl) return false;
-        for (size_t i = 0; i < mod->trait_impl_count; i++) {
-            const RsTraitImpl *ti = &mod->trait_impls[i];
+        {
+        BoundImplIter bit_;
+        bound_impl_iter_init(mod, tb, tbl, &bit_);
+        for (int iidx_ = bound_impl_iter_next(&bit_); iidx_ >= 0;
+             iidx_ = bound_impl_iter_next(&bit_)) {
+            const RsTraitImpl *ti = &mod->trait_impls[iidx_];
             if (trait_bound_name_matches(tb, tbl, ti->trait_name, ti->trait_len) &&
                 rs_slice_eq(ti->type_name, ti->type_len, rn, rl))
                 return true;
         }
+        }
         return false;
     }
     if (arg == RS_TY_VOID) {
-        for (size_t i = 0; i < mod->trait_impl_count; i++) {
-            const RsTraitImpl *ti = &mod->trait_impls[i];
+        {
+        BoundImplIter bit_;
+        bound_impl_iter_init(mod, tb, tbl, &bit_);
+        for (int iidx_ = bound_impl_iter_next(&bit_); iidx_ >= 0;
+             iidx_ = bound_impl_iter_next(&bit_)) {
+            const RsTraitImpl *ti = &mod->trait_impls[iidx_];
             if (trait_bound_name_matches(tb, tbl, ti->trait_name, ti->trait_len) &&
                 RS_STR_EQ(ti->type_name, ti->type_len, "()"))
                 return true;
+        }
         }
         return false;
     }
@@ -20216,20 +20658,29 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
         char sbuf[128];
         int sl = en ? snprintf(sbuf, sizeof(sbuf), "[%s]", en) : -1;
         if (sl > 0) {
-            for (size_t i = 0; i < mod->trait_impl_count; i++) {
-                const RsTraitImpl *ti = &mod->trait_impls[i];
+            {
+            BoundImplIter bit_;
+            bound_impl_iter_init(mod, tb, tbl, &bit_);
+            for (int iidx_ = bound_impl_iter_next(&bit_); iidx_ >= 0;
+                 iidx_ = bound_impl_iter_next(&bit_)) {
+                const RsTraitImpl *ti = &mod->trait_impls[iidx_];
                 if (ti->is_template) continue;
                 if (trait_names_match(tb, tbl, ti->trait_name, ti->trait_len) &&
                     rs_slice_eq(ti->type_name, ti->type_len, sbuf, (size_t)sl))
                     return true;
+            }
             }
         }
         return false;
     } else {
         return false;
     }
-    for (size_t i = 0; i < mod->trait_impl_count; i++) {
-        const RsTraitImpl *ti = &mod->trait_impls[i];
+    {
+    BoundImplIter bit_;
+    bound_impl_iter_init(mod, tb, tbl, &bit_);
+    for (int iidx_ = bound_impl_iter_next(&bit_); iidx_ >= 0;
+         iidx_ = bound_impl_iter_next(&bit_)) {
+        const RsTraitImpl *ti = &mod->trait_impls[iidx_];
         if (!trait_bound_name_matches(tb, tbl, ti->trait_name, ti->trait_len))
             continue;
         if (rs_slice_eq(ti->type_name, ti->type_len, tn, tnl))
@@ -20253,8 +20704,10 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
             tn[ti->type_len] == '_' && tn[ti->type_len + 1] == '_')
             return true;
     }
+    }
     return false;
 }
+
 static bool type_has_symbolic_params(const RsModule *mod, RsTypeKind ty,
                                      int sid, int depth) {
     if (depth > 8) return false;
@@ -20750,6 +21203,11 @@ void rs_infer_assoc_bound_params(RsModule *mod, const RsTypeParam *tps,
             sids[i] = fsids[i];
         }
 }
+static int cmp_int32_asc(const void *a, const void *b) {
+    int32_t x = *(const int32_t *)a, y = *(const int32_t *)b;
+    return (x > y) - (x < y);
+}
+
 static void infer_extra_impl_params(RsModule *mod, const RsGenericImplTpl *tpl,
                                     size_t nfull, RsTypeKind *fargs,
                                     int *fsids, bool *fmapped) {
@@ -20801,8 +21259,33 @@ static void infer_extra_impl_params(RsModule *mod, const RsGenericImplTpl *tpl,
                 mnlen = mod->enums[fsids[m]].name_len;
             }
             if (!mname) continue;
-            for (size_t ti = 0; ti < mod->trait_impl_count; ti++) {
-                const RsTraitImpl *impl = &mod->trait_impls[ti];
+            {
+            /* Collect index candidates and visit them in trait-impl
+             * index order, matching the linear scan's first-match
+             * inference semantics exactly. */
+            static int32_t *cand_buf = NULL;
+            static size_t cand_cap = 0;
+            size_t cand_n = 0;
+            {
+                BoundImplIter bit_;
+                bound_impl_iter_init(mod, tp->trait_bound, tp->trait_bound_len, &bit_);
+                int ci_;
+                while ((ci_ = bound_impl_iter_next(&bit_)) >= 0) {
+                    if (cand_n == cand_cap) {
+                        size_t ncap = cand_cap ? cand_cap * 2 : 256;
+                        int32_t *grown = (int32_t *)realloc(cand_buf, ncap * sizeof(int32_t));
+                        if (!grown) break;
+                        cand_buf = grown;
+                        cand_cap = ncap;
+                    }
+                    cand_buf[cand_n++] = ci_;
+                }
+            }
+            if (cand_n > 1) qsort(cand_buf, cand_n, sizeof(int32_t), cmp_int32_asc);
+            for (size_t cand_i = 0; cand_i < cand_n; cand_i++) {
+                int iidx_ = cand_buf[cand_i];
+                if (cand_i > 0 && iidx_ == cand_buf[cand_i - 1]) continue;
+                const RsTraitImpl *impl = &mod->trait_impls[iidx_];
                 if (!trait_names_match(tp->trait_bound, tp->trait_bound_len,
                                        impl->trait_name, impl->trait_len))
                     continue;
@@ -20859,6 +21342,7 @@ static void infer_extra_impl_params(RsModule *mod, const RsGenericImplTpl *tpl,
                     }
                 }
                 break;
+            }
             }
         }
         if (!changed) break;
@@ -20987,29 +21471,8 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
                 fmapped[k] = true;
             }
         }
-        bool already_inst = false;
-        for (size_t ki = 0; ki < s_impl_inst_key_count; ki++) {
-            const RsImplInstKey *k = &s_impl_inst_keys[ki];
-            if (k->tpl_index != i || k->arg_count != nfull) continue;
-            bool same = true;
-            for (size_t ai = 0; ai < nfull; ai++) {
-                bool is_const = tpl->tps[ai].is_const;
-                if (is_const) {
-                    if (k->consts[ai] != fconsts[ai]) {
-                        same = false;
-                        break;
-                    }
-                } else if (k->types[ai] != fargs[ai] ||
-                           k->sids[ai] != fsids[ai]) {
-                    same = false;
-                    break;
-                }
-            }
-            if (same) {
-                already_inst = true;
-                break;
-            }
-        }
+        bool already_inst = impl_inst_key_lookup(i, tpl, nfull, fargs, fsids,
+                                                 fconsts);
         if (already_inst) {
             mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, tpl, "skip",
                            "already instantiated", NULL, 0, 0,
@@ -21091,6 +21554,7 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
                 k->sids[ai] = fsids[ai];
                 k->consts[ai] = fconsts[ai];
             }
+            impl_inst_key_insert(s_impl_inst_key_count - 1, tpl);
         }
         mg_trace_gimpl(mod, tpl_sid, inst_name, inst_len, tpl, "instantiate",
                        "accepted", NULL, 0, 0, arg_count, cand_total);
@@ -21719,8 +22183,25 @@ static void instantiate_generic_impls_for_existing(RsModule *mod, int gsid) {
 }
 static void instantiate_generic_impls_for_existing_enums(RsModule *mod, int geid,
                                                          bool force) {
-    size_t count = mod->enum_count;
-    for (size_t i = 0; i < count; i++) {
+    enum_tpl_index_ensure(mod, geid);
+    static int use_enum_index = -1;
+    if (use_enum_index < 0) {
+        const char *env = getenv("CF_RUST_NO_ENUM_INDEX");
+        use_enum_index = !(env && *env && strcmp(env, "0") != 0);
+    }
+    size_t enum_count_snap = mod->enum_count;
+    size_t enum_linear_pos = 0;
+    for (int32_t reg = (geid >= 0 && (size_t)geid < s_enum_tpl_heads_cap)
+                           ? s_enum_tpl_heads[geid] : 0;
+         use_enum_index ? (reg != 0) : (enum_linear_pos < enum_count_snap);) {
+        size_t i;
+        if (use_enum_index) {
+            int32_t next_reg = s_enum_tpl_regs[reg - 1].next;
+            i = (size_t)s_enum_tpl_regs[reg - 1].enum_idx;
+            reg = next_reg;
+        } else {
+            i = enum_linear_pos++;
+        }
         if (!mod->enums[i].is_instance || mod->enums[i].template_eid != geid)
             continue;
         if (!force && mod->enums[i].impls_activated) continue;
@@ -29977,6 +30458,15 @@ static void reset_parse_state(void) {
     s_impl_self_len = 0;
     s_generic_impl_count = 0;
     s_impl_inst_key_count = 0;
+    memset(s_impl_inst_key_slots, 0, sizeof(s_impl_inst_key_slots));
+    memset(s_trait_impl_heads, 0, sizeof(s_trait_impl_heads));
+    s_trait_impl_reg_count = 0;
+    s_trait_impl_indexed = 0;
+    s_trait_impl_index_mod = NULL;
+    memset(s_blanket_heads, 0, sizeof(s_blanket_heads));
+    s_blanket_reg_count = 0;
+    s_blanket_indexed = 0;
+    s_blanket_index_mod = NULL;
     s_gimpl_indexed = (size_t)-1;
     s_active_subst = false;
     s_parse_import_scope = 0;

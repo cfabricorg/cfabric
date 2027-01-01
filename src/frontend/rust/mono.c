@@ -20038,7 +20038,9 @@ void rs_mono_module(RsModule *mod) {
     for (size_t i = 0; i < old_fn_count; i++) {
         if (!keep[i] && mod->fns[i].type_param_count == 0 &&
             (!rs_module_has_lower_crate() ||
-             rs_module_crate_active(mod->fns[i].module_id))) {
+             rs_module_crate_active(mod->fns[i].module_id) ||
+             RS_STR_PREFIX(mod->fns[i].name, mod->fns[i].name_len,
+                            "_rs_closure_"))) {
             has_unkept_concrete = true;
             break;
         }
@@ -20048,14 +20050,23 @@ void rs_mono_module(RsModule *mod) {
         changed = false;
         for (size_t i = 0; i < old_fn_count; i++) {
             if (keep[i] || mod->fns[i].type_param_count != 0) continue;
+            /* Closure fns of dependency generic templates must be kept
+             * when a kept template references them: clones instantiated
+             * by this crate resolve the closure by name at check time. */
             if (rs_module_has_lower_crate() &&
-                !rs_module_crate_active(mod->fns[i].module_id))
+                !rs_module_crate_active(mod->fns[i].module_id) &&
+                !RS_STR_PREFIX(mod->fns[i].name, mod->fns[i].name_len,
+                               "_rs_closure_"))
                 continue;
             bool referenced = false;
             for (size_t j = 0; j < old_fn_count; j++) {
                 if (j == i || !keep[j]) continue;
+                /* Generic templates in dependency crates may still be
+                 * instantiated by this crate during checking; their
+                 * references must propagate keep status. */
                 if (rs_module_has_lower_crate() &&
-                    !rs_module_crate_active(mod->fns[j].module_id))
+                    !rs_module_crate_active(mod->fns[j].module_id) &&
+                    mod->fns[j].type_param_count == 0)
                     continue;
                 if (block_uses_var(&mod->fns[j].body,
                                    mod->fns[i].name, mod->fns[i].name_len)) {
@@ -20158,14 +20169,12 @@ void rs_mono_module(RsModule *mod) {
 
 
             if (unresolved) {
-                if (rs_module_has_lower_crate() &&
-                    !rs_module_crate_active(fn->module_id))
-                    continue;
                 bool referenced = false;
                 for (size_t j = 0; j < mod->fn_count; j++) {
                     if (j == i) continue;
                     if (rs_module_has_lower_crate() &&
-                        !rs_module_crate_active(mod->fns[j].module_id))
+                        !rs_module_crate_active(mod->fns[j].module_id) &&
+                        mod->fns[j].type_param_count == 0)
                         continue;
                     if (block_uses_var(&mod->fns[j].body, fn->name,
                                        fn->name_len)) {
