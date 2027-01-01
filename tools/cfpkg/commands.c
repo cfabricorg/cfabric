@@ -2544,10 +2544,10 @@ static int sha_hash_file(CfPkgSha256 *ctx, const char *path, char *error,
 
 /* The watch loop shares the cache's input traversal, but hashes metadata
  * instead of reading every source file at every poll. */
-static void sha_hash_stat(CfPkgSha256 *ctx, const struct stat *st) {
-    char buf[192];
+static void format_stat_fingerprint(const struct stat *st, char *buf,
+                                    size_t buf_size) {
 #ifdef _WIN32
-    snprintf(buf, sizeof(buf), "%lld:%lld:%lld:%lld:%ld:%lld:%ld",
+    snprintf(buf, buf_size, "%lld:%lld:%lld:%lld:%ld:%lld:%ld",
              (long long)st->st_dev, (long long)st->st_ino, (long long)st->st_size,
              (long long)st->st_mtime, 0L, (long long)st->st_ctime, 0L);
 #else
@@ -2556,11 +2556,16 @@ static void sha_hash_stat(CfPkgSha256 *ctx, const struct stat *st) {
 #else
     const struct timespec mt = st->st_mtim, ct = st->st_ctim;
 #endif
-    snprintf(buf, sizeof(buf), "%lld:%lld:%lld:%lld:%ld:%lld:%ld",
+    snprintf(buf, buf_size, "%lld:%lld:%lld:%lld:%ld:%lld:%ld",
              (long long)st->st_dev, (long long)st->st_ino,
              (long long)st->st_size, (long long)mt.tv_sec, mt.tv_nsec,
              (long long)ct.tv_sec, ct.tv_nsec);
 #endif
+}
+
+static void sha_hash_stat(CfPkgSha256 *ctx, const struct stat *st) {
+    char buf[192];
+    format_stat_fingerprint(st, buf, sizeof(buf));
     sha_update_text(ctx, buf);
 }
 
@@ -4239,6 +4244,75 @@ static char *cfpkg_cache_path(const char *subdir, const char *key,
     free(cache_root);
     free(dir);
     return file;
+}
+
+/* Content digest of the cfabric executable.  Hashing the ~17MB binary on
+ * every cfpkg invocation dominated warm no-op time, so cache the digest keyed
+ * by the executable's absolute path and stat fingerprint (dev/inode/size/
+ * mtime/ctime).  Any rebuild changes the fingerprint and forces a rehash. */
+static int cfabric_content_id(const char *path, char out[65], char *error,
+                               size_t error_size) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        snprintf(error, error_size, "cannot read '%s': %s", path,
+                 strerror(errno));
+        return -1;
+    }
+    char fp[192];
+    format_stat_fingerprint(&st, fp, sizeof(fp));
+    char *cache_path = NULL;
+    if (!cfpkg_cache_disabled()) {
+        CfPkgSha256 kctx;
+        cfpkg_sha256_init(&kctx);
+        sha_update_text(&kctx, path);
+        unsigned char kdigest[32];
+        cfpkg_sha256_final(&kctx, kdigest);
+        char key[65];
+        cfpkg_sha256_hex(kdigest, key);
+        char cerr[160];
+        cache_path = cfpkg_cache_path("cfabric-id", key, cerr, sizeof(cerr));
+        if (cache_path) {
+            char *data = NULL;
+            size_t length = 0;
+            char rerr[160];
+            if (cfpkg_read_file(cache_path, &data, &length, rerr,
+                                 sizeof(rerr)) == 0) {
+                /* "<stat-fingerprint> <sha256-hex>\n" */
+                size_t fplen = strlen(fp);
+                if (data && length == fplen + 1 + 64 + 1 &&
+                    memcmp(data, fp, fplen) == 0 && data[fplen] == ' ') {
+                    memcpy(out, data + fplen + 1, 64);
+                    out[64] = '\0';
+                    int hex_ok = 1;
+                    for (int i = 0; i < 64; i++)
+                        if (!((out[i] >= '0' && out[i] <= '9') ||
+                              (out[i] >= 'a' && out[i] <= 'f')))
+                            hex_ok = 0;
+                    free(data);
+                    if (hex_ok) {
+                        free(cache_path);
+                        return 0;
+                    }
+                } else {
+                    free(data);
+                }
+            }
+        }
+    }
+    if (hash_file_hex(path, out, error, error_size) != 0) {
+        free(cache_path);
+        return -1;
+    }
+    if (cache_path) {
+        char line[512];
+        int n = snprintf(line, sizeof(line), "%s %s\n", fp, out);
+        char werr[160];
+        if (n > 0)
+            (void)cfpkg_write_file_atomic(cache_path, line, (size_t)n, werr,
+                                           sizeof(werr));
+        free(cache_path);
+    }
+    return 0;
 }
 
 static void cache_hash_kv(CfPkgSha256 *ctx, const char *key, const char *value) {
@@ -6196,7 +6270,7 @@ static int do_build(LoadedPackage *pkg,
     /* An executable may be runnable but unreadable. In that case rebuild
      * without trusting or publishing compiler-dependent cache entries. */
     char cfabric_id[65];
-    if (hash_file_hex(cfabric_path, cfabric_id, error, sizeof(error)) != 0) {
+    if (cfabric_content_id(cfabric_path, cfabric_id, error, sizeof(error)) != 0) {
         cfabric_id[0] = 0;
         error[0] = 0;
     }
