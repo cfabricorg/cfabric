@@ -1,0 +1,7 @@
+name = "rust-local-struct-shadow"
+language = "rust"
+mode = "run"
+source = "local_struct_shadow.rs"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = "1 2"

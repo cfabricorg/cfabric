@@ -970,6 +970,8 @@ static RsFnLookup *rs_struct_lookup_sync(const RsModule *mod) {
 int rs_find_struct(const RsModule *mod, const char *name, size_t len) {
     if (!mod || !name || !mod->struct_count) return -1;
     int found = -1;
+    int best = -1, best_line = -1;
+    int first_after = -1, first_after_line = 0;
     RsFnLookup *idx = rs_struct_lookup_sync(mod);
     if (idx && idx->buckets && idx->bucket_count) {
         unsigned long long h = rs_fn_hash_name(name, len);
@@ -978,22 +980,62 @@ int rs_find_struct(const RsModule *mod, const char *name, size_t len) {
             if ((size_t)i >= mod->struct_count) continue;
             if (idx->entries[i].hash != h) continue;
             const RsStructDef *sd = &mod->structs[i];
-            if (rs_slice_eq(sd->name, sd->name_len, name, len)) {
-                if (!sd->is_prelude) return i;
+            if (!rs_slice_eq(sd->name, sd->name_len, name, len)) continue;
+            if (sd->is_prelude) {
                 if (found < 0) found = i;
+                continue;
+            }
+            if (sd->placeholder) {
+                if (found < 0) found = i;
+                continue;
+            }
+            if (sd->span.line > 0 && rs_lookup_line > 0) {
+                if (sd->span.line <= rs_lookup_line) {
+                    if (sd->span.line >= best_line) {
+                        best = i;
+                        best_line = sd->span.line;
+                    }
+                } else if (first_after < 0 ||
+                           sd->span.line < first_after_line) {
+                    first_after = i;
+                    first_after_line = sd->span.line;
+                }
+            } else if (found < 0 || mod->structs[found].is_prelude) {
+                found = i;
             }
         }
+        if (best >= 0) return best;
+        if (first_after >= 0) return first_after;
         return found;
     }
     for (size_t i = 0; i < mod->struct_count; i++) {
         const RsStructDef *sd = &mod->structs[i];
-        if (rs_slice_eq(sd->name, sd->name_len, name, len)) {
-            /* User definitions shadow prelude ones of the same name
-             * (e.g. a user `struct Box<T>` vs the prelude Box). */
-            if (!sd->is_prelude) return (int)i;
+        if (!rs_slice_eq(sd->name, sd->name_len, name, len)) continue;
+        if (sd->is_prelude) {
             if (found < 0) found = (int)i;
+            continue;
+        }
+        if (sd->placeholder) {
+            if (found < 0) found = (int)i;
+            continue;
+        }
+        if (sd->span.line > 0 && rs_lookup_line > 0) {
+            if (sd->span.line <= rs_lookup_line) {
+                if (sd->span.line >= best_line) {
+                    best = (int)i;
+                    best_line = sd->span.line;
+                }
+            } else if (first_after < 0 ||
+                       sd->span.line < first_after_line) {
+                first_after = (int)i;
+                first_after_line = sd->span.line;
+            }
+        } else if (found < 0 || mod->structs[found].is_prelude) {
+            found = (int)i;
         }
     }
+    if (best >= 0) return best;
+    if (first_after >= 0) return first_after;
     return found;
 }
 

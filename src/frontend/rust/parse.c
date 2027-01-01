@@ -16963,6 +16963,14 @@ static void validate_repr_transparent(unsigned flags, unsigned align,
 }
 static int store_or_replace_struct(RsModule *mod, RsStructDef sd) {
     int existing = rs_find_struct(mod, sd.name, sd.name_len);
+    if (existing >= 0 && !mod->structs[existing].is_instance &&
+        !mod->structs[existing].placeholder && sd.span.line > 0 &&
+        mod->structs[existing].span.line > 0 &&
+        mod->structs[existing].span.line != sd.span.line) {
+        /* Same source name can recur as fn-local struct definitions. Keep
+         * each definition distinct; lookup is line-aware. */
+        existing = -1;
+    }
     /* Keep synthetic prelude definitions; a user type with the same short
      * name is added as a separate definition and shadows the prelude during
      * unqualified lookup. */
