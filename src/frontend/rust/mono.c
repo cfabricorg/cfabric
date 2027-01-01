@@ -15173,6 +15173,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                         inst.params[i] = tpl->params[i];
+                        bool param_specialized = false;
 
 
 
@@ -15201,6 +15202,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                                     inst.params[i].type_param_len = 0;
+                                    param_specialized = true;
 
 
 
@@ -15220,7 +15222,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                        rs_subst_generic_type(ctx->mod, &inst.params[i].type,
+                        if (!param_specialized) rs_subst_generic_type(ctx->mod, &inst.params[i].type,
 
 
 
@@ -15265,6 +15267,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                     inst.ret_type = tpl->ret_type;
+                    bool ret_direct = false;
 
 
 
@@ -15288,7 +15291,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                                inst.ret_struct_id = tp_sids[k];
+                                inst.ret_struct_id = tp_sids[k]; ret_direct = true;
 
 
 
@@ -15308,7 +15311,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    rs_subst_generic_type(ctx->mod, &inst.ret_type,
+                    if (!ret_direct) rs_subst_generic_type(ctx->mod, &inst.ret_type,
 
 
 
@@ -17813,6 +17816,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                         inst.params[i] = tpl->params[i];
+                        bool param_specialized = false;
 
 
 
@@ -17841,6 +17845,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                                     inst.params[i].type_param_len = 0;
+                                    param_specialized = true;
 
 
 
@@ -17860,7 +17865,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                        rs_subst_generic_type(ctx->mod, &inst.params[i].type,
+                        if (!param_specialized) rs_subst_generic_type(ctx->mod, &inst.params[i].type,
 
 
 
@@ -17905,6 +17910,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                     inst.ret_type = tpl->ret_type;
+                    bool ret_direct = false;
 
 
 
@@ -17928,7 +17934,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                                inst.ret_struct_id = tp_sids[k];
+                                inst.ret_struct_id = tp_sids[k]; ret_direct = true;
 
 
 
@@ -17948,7 +17954,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    rs_subst_generic_type(ctx->mod, &inst.ret_type,
+                    if (!ret_direct) rs_subst_generic_type(ctx->mod, &inst.ret_type,
 
 
 
