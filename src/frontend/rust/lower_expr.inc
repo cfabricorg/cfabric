@@ -1037,11 +1037,26 @@ static void str_ptr_len(Lower *l, const RsExpr *e, Value v,
 
         (size_t)v.type.id < l->mod->struct_count &&
 
-        lower_struct_is_string_like(&l->mod->structs[v.type.id])) {
+        (lower_struct_is_string_like(&l->mod->structs[v.type.id]) ||
 
-        data = load(scalar(RS_TY_PTR), v.w, 0);
+         (lower_container_name_starts(l->mod->structs[v.type.id].name,
 
-len = load(scalar(RS_TY_USIZE), v.w, 8);
+                                     l->mod->structs[v.type.id].name_len, "Box") &&
+
+          l->mod->structs[v.type.id].template_arg_count >= 1 &&
+
+          l->mod->structs[v.type.id].template_args[0] == RS_TY_SLICE))) {
+
+        if (lower_container_name_starts(l->mod->structs[v.type.id].name,
+
+                                        l->mod->structs[v.type.id].name_len, "Box")) {
+            Wire _bp = load(scalar(RS_TY_PTR), v.w, 0);
+            data = load(scalar(RS_TY_PTR), _bp, 0);
+            len = load(scalar(RS_TY_USIZE), _bp, 8);
+        } else {
+            data = load(scalar(RS_TY_PTR), v.w, 0);
+            len = load(scalar(RS_TY_USIZE), v.w, 8);
+        }
 
     } else if (v.type.kind == RS_TY_ARRAY) {
 
@@ -12922,6 +12937,7 @@ static Value method(Lower *l, const RsExpr *e) {
         if (container) {
             const char *mn = e->u.method_call.name;
             size_t ml = e->u.method_call.name_len;
+
             bool map_container =
                 lower_container_name_starts(csd->name, csd->name_len, "HashMap") ||
                 lower_container_name_starts(csd->name, csd->name_len, "BTreeMap");
@@ -13275,11 +13291,19 @@ static Value method(Lower *l, const RsExpr *e) {
                             lower_map_key_is_byte_vec(l, kt9) ||
                             (kv9.type.kind == RS_TY_STRUCT && kv9.type.id >= 0 &&
                              (size_t)kv9.type.id < l->mod->struct_count &&
-                             lower_struct_is_string_like(&l->mod->structs[kv9.type.id])) ||
+                             (lower_struct_is_string_like(&l->mod->structs[kv9.type.id]) ||
+                              (lower_container_name_starts(l->mod->structs[kv9.type.id].name,
+                                                          l->mod->structs[kv9.type.id].name_len, "Box") &&
+                               l->mod->structs[kv9.type.id].template_arg_count >= 1 &&
+                               l->mod->structs[kv9.type.id].template_args[0] == RS_TY_SLICE))) ||
                             kt9.kind == RS_TY_SLICE ||
                             (kt9.kind == RS_TY_STRUCT && kt9.id >= 0 &&
                              (size_t)kt9.id < l->mod->struct_count &&
-                             lower_struct_is_string_like(&l->mod->structs[kt9.id])) ||
+                             (lower_struct_is_string_like(&l->mod->structs[kt9.id]) ||
+                              (lower_container_name_starts(l->mod->structs[kt9.id].name,
+                                                          l->mod->structs[kt9.id].name_len, "Box") &&
+                               l->mod->structs[kt9.id].template_arg_count >= 1 &&
+                               l->mod->structs[kt9.id].template_args[0] == RS_TY_SLICE))) ||
                             (kt9.kind == RS_TY_PTR && kt9.id >= 0 &&
                              (size_t)kt9.id < l->mod->ptr_count &&
                              (l->mod->ptrs[kt9.id].elem_type == RS_TY_U8 ||
