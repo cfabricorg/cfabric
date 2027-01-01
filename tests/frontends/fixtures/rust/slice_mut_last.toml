@@ -1,0 +1,7 @@
+name = "rust-slice-mut-last"
+language = "rust"
+mode = "run"
+source = "slice_mut_last.rs"
+expect_build_exit = 0
+expect_exit = 0
+stdout_contains = ["42", "32 10"]

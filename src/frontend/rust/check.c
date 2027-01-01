@@ -4725,6 +4725,14 @@ static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
     const char *mn = e->u.method_call.name;
     size_t ml = e->u.method_call.name_len;
     size_t ac = e->u.method_call.args.count;
+    /* Inherent slice methods take precedence over Iterator adapters.
+     * `&mut [T]` is not itself an Iterator, and its iterator's Item is
+     * `&mut T`, so letting Iterator::last capture `slice.last()` produced
+     * Option<&mut T> instead of the by-value slice method result. */
+    if (recv->type == RS_TY_SLICE && recv->struct_id >= 0 &&
+        (size_t)recv->struct_id < mod->slice_count && ac == 0 &&
+        (RS_STR_EQ(mn, ml, "first") || RS_STR_EQ(mn, ml, "last")))
+        return false;
     if (ctx->fn && recv->type == RS_TY_INFER && ac == 0 &&
         recv->kind == RS_EXPR_VAR &&
         (RS_STR_EQ(mn, ml, "into_iter") || RS_STR_EQ(mn, ml, "iter") ||
