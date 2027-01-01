@@ -8029,6 +8029,27 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
     if (path->count == 1) {
         const char *name = path->segs[0];
         size_t len = path->lens[0];
+        if (RS_STR_EQ(name, len, "UNIX_EPOCH") &&
+            !parse_local_shadowed(name, len)) {
+            /* Bare UNIX_EPOCH imported from std::time: epoch value,
+             * unless a user const of the same name is in scope. */
+            RsMgResolved lr9;
+            char lerr9[64];
+            lerr9[0] = '\0';
+            int lrc9 = mg_lookup_path_ns(s_parse_module_id, path->segs,
+                                         path->lens, 1, 1, &lr9,
+                                         lerr9, sizeof(lerr9));
+            if (!(lrc9 > 0 && lr9.kind == RS_MG_ITEM_CONST)) {
+                int ssid = rs_find_struct(p->mod, "SystemTime", 10);
+                if (ssid < 0)
+                    ssid = rs_intern_opaque_builtin_struct(p->mod,
+                                                           "SystemTime", 10, 0);
+                RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+                e->type = RS_TY_STRUCT;
+                e->struct_id = ssid;
+                return e;
+            }
+        }
         for (size_t ti = 0; s_active_tps && ti < s_active_tp_count; ti++) {
             if (s_active_tps[ti].is_const &&
                 rs_slice_eq(s_active_tps[ti].name, s_active_tps[ti].len, name, len)) {
@@ -9361,6 +9382,31 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 e->u.float_lit.suffix = pty;
                 return e;
             }
+            if (RS_STR_EQ(mn, mnl, "UNIX_EPOCH") &&
+                RS_STR_EQ(tn, tnl, "time")) {
+                int ssid = rs_find_struct(p->mod, "SystemTime", 10);
+                if (ssid < 0)
+                    ssid = rs_intern_opaque_builtin_struct(p->mod,
+                                                           "SystemTime", 10, 0);
+                RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+                e->type = RS_TY_STRUCT;
+                e->struct_id = ssid;
+                return e;
+            }
+        }
+        if (path->count == 1 &&
+            RS_STR_EQ(path->segs[0], path->lens[0], "UNIX_EPOCH") &&
+            !parse_local_shadowed(path->segs[0], path->lens[0]) &&
+            !(rc > 0 && full.kind == RS_MG_ITEM_CONST)) {
+            /* Bare UNIX_EPOCH imported from std::time: the epoch value. */
+            int ssid = rs_find_struct(p->mod, "SystemTime", 10);
+            if (ssid < 0)
+                ssid = rs_intern_opaque_builtin_struct(p->mod,
+                                                       "SystemTime", 10, 0);
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+            e->type = RS_TY_STRUCT;
+            e->struct_id = ssid;
+            return e;
         }
         if (path->count >= 3 &&
             (mg_text_eq(path->segs[0], path->lens[0], "core") ||
