@@ -954,7 +954,8 @@ static bool lower_name_base_is(const char *name, size_t len,
 static bool lower_name_is_string_like(const char *name, size_t len) {
     return lower_name_base_is(name, len, "String") ||
            lower_name_base_is(name, len, "OsString") ||
-           lower_name_base_is(name, len, "PathBuf");
+           lower_name_base_is(name, len, "PathBuf") ||
+           lower_name_base_is(name, len, "CString");
 }
 static bool lower_struct_is_string_like(const RsStructDef *sd) {
     return sd && lower_name_is_string_like(sd->name, sd->name_len);

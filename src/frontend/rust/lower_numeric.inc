@@ -2631,6 +2631,17 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
             return value(scalar(RS_TY_BOOL), cond);
         }
     }
+    if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
+        (a.type.kind == RS_TY_VOID || b.type.kind == RS_TY_VOID) &&
+        a.type.kind != b.type.kind) {
+        /* One side erased to a void DEFAULT (unresolved accessor in
+         * graph mode, e.g. PathBuf::as_os_str): compare as empty. */
+        Value ov = a.type.kind == RS_TY_VOID ? b : a;
+        Wire eq = ov.hi != WIRE_NONE ? cmp(CC_EQ, ov.hi, num(0))
+                                     : cmp(CC_EQ, ov.w, num(0));
+        if (op == RS_BIN_NEQ) eq = op1(OP_LNOT, eq);
+        return value(scalar(RS_TY_BOOL), eq);
+    }
     if (record(l, t)) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
         return default_value(l, t);

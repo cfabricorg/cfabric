@@ -15077,6 +15077,24 @@ if (!list->count &&
         if (list->count == 0 && named(fmn, fml, "fill"))
             return value(scalar(RS_TY_CHAR), num(' '));
     }
+    if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+        (size_t)a.type.id < l->mod->struct_count &&
+        (named(e->u.method_call.name, e->u.method_call.name_len, "clone") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "to_owned") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "to_string")) &&
+        l->mod->structs[a.type.id].name_len >= 7 &&
+        memcmp(l->mod->structs[a.type.id].name +
+               l->mod->structs[a.type.id].name_len - 7, "CString", 7) == 0) {
+        /* CString is an opaque single-handle struct in the prelude;
+         * clone/to_owned/to_string copy the frame. */
+        Type et = expr_type(e);
+        if (rs_type_is_unresolved(et.kind) || et.kind == RS_TY_VOID)
+            et = a.type;
+        Wire dest = frame(l, et);
+        Layout el = layout(l, et);
+        copy_bytes(dest, a.w, el.size ? el.size : 8);
+        return value(et, dest);
+    }
     if (a.type.kind == RS_TY_STRUCT) {
         cf_micro_diag_error_at(e->span.line, e->span.col,
                                "unsupported method '%.*s' on struct '%.*s' (id=%d)",
