@@ -150,7 +150,6 @@ typedef struct {
     CfPkgTomlError *error;
     int failed;
     int decimals;
-    int forbid_newlines;
     int depth;
 } Parser;
 
@@ -220,15 +219,10 @@ static void skip_comment(Parser *p) {
     while (!parser_eof(p) && parser_peek(p) != '\n') parser_advance(p);
 }
 
-static int skip_ws_newlines_comments(Parser *p) {
+static void skip_ws_newlines_comments(Parser *p) {
     for (;;) {
         skip_ws(p);
         if (at_newline(p)) {
-            if (p->forbid_newlines) {
-                parser_error(p, p->line, p->column,
-                             "newlines are not allowed inside inline tables");
-                return 0;
-            }
             consume_newline(p);
             continue;
         }
@@ -236,7 +230,7 @@ static int skip_ws_newlines_comments(Parser *p) {
             skip_comment(p);
             continue;
         }
-        return 1;
+        return;
     }
 }
 
@@ -782,10 +776,7 @@ static CfPkgTomlValue *parse_array(Parser *p) {
         return NULL;
     }
     for (;;) {
-        if (!skip_ws_newlines_comments(p)) {
-            cfpkg_toml_free(array);
-            return NULL;
-        }
+        skip_ws_newlines_comments(p);
         if (parser_peek(p) == ']') {
             parser_advance(p);
             return array;
@@ -804,10 +795,7 @@ static CfPkgTomlValue *parse_array(Parser *p) {
             cfpkg_toml_free(array);
             return NULL;
         }
-        if (!skip_ws_newlines_comments(p)) {
-            cfpkg_toml_free(array);
-            return NULL;
-        }
+        skip_ws_newlines_comments(p);
         int c = parser_peek(p);
         if (c == ',') {
             parser_advance(p);
@@ -838,13 +826,11 @@ static CfPkgTomlValue *parse_inline_table(Parser *p) {
         return NULL;
     }
     table->flags = CFPKG_TOML_FLAG_INLINE | CFPKG_TOML_FLAG_DECLARED;
-    p->forbid_newlines++;
     for (;;) {
         skip_ws(p);
         if (at_newline(p)) {
             parser_error(p, p->line, p->column,
                          "newlines are not allowed inside inline tables");
-            p->forbid_newlines--;
             cfpkg_toml_free(table);
             return NULL;
         }
@@ -854,12 +840,10 @@ static CfPkgTomlValue *parse_inline_table(Parser *p) {
         }
         if (parser_eof(p)) {
             parser_error(p, line, column, "unterminated inline table");
-            p->forbid_newlines--;
             cfpkg_toml_free(table);
             return NULL;
         }
         if (!parse_keyval(p, table)) {
-            p->forbid_newlines--;
             cfpkg_toml_free(table);
             return NULL;
         }
@@ -871,7 +855,6 @@ static CfPkgTomlValue *parse_inline_table(Parser *p) {
             if (parser_peek(p) == '}') {
                 parser_error(p, p->line, p->column,
                              "trailing comma is not allowed in inline tables");
-                p->forbid_newlines--;
                 cfpkg_toml_free(table);
                 return NULL;
             }
@@ -883,7 +866,6 @@ static CfPkgTomlValue *parse_inline_table(Parser *p) {
         }
         if (parser_eof(p)) {
             parser_error(p, line, column, "unterminated inline table");
-            p->forbid_newlines--;
             cfpkg_toml_free(table);
             return NULL;
         }
@@ -893,11 +875,9 @@ static CfPkgTomlValue *parse_inline_table(Parser *p) {
         else
             parser_error(p, p->line, p->column,
                          "expected ',' or '}' in inline table");
-        p->forbid_newlines--;
         cfpkg_toml_free(table);
         return NULL;
     }
-    p->forbid_newlines--;
     return table;
 }
 
@@ -1368,7 +1348,7 @@ static int parse_document(const char *source, size_t length, CfPkgTomlValue **ou
     p.root->flags = CFPKG_TOML_FLAG_DECLARED;
     CfPkgTomlValue *current = p.root;
     while (!p.failed) {
-        if (!skip_ws_newlines_comments(&p)) break;
+        skip_ws_newlines_comments(&p);
         if (parser_eof(&p)) break;
         if (parser_peek(&p) == '[') {
             if (!parse_header(&p, &current)) break;

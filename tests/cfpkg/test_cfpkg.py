@@ -5863,6 +5863,36 @@ def test_import_cargo_basic():
         assert "could not find Cargo.toml" in res.stderr
 
 
+def test_import_cargo_inherited_options():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "src").mkdir()
+        (tmp / "child/src").mkdir(parents=True)
+        (tmp / "child/src/lib.rs").touch()
+        (tmp / "child/Cargo.toml").write_text('[package]\nname = "child"\nversion = "0.1.0"\n')
+        (tmp / "src/lib.rs").touch()
+        (tmp / "Cargo.toml").write_text("""
+[package]
+name = "app"
+version = "0.1.0"
+[workspace]
+members = ["child"]
+[workspace.dependencies]
+foo = "1"
+bar = { version = "2", default-features = false, features = [
+    "a", # inherited
+] }
+[dependencies]
+foo = { workspace = true, optional = true }
+bar = { workspace = true, features = ["a", "b"] }
+""")
+        res = run(["import", "cargo", "--workspace"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        manifest = (tmp / "cfpkg.toml").read_text()
+        assert 'foo = { version = "1", optional = true }' in manifest
+        assert 'bar = { version = "2", default-features = false, features = ["a", "b"] }' in manifest
+
+
 def test_import_cargo_workspace():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -7752,6 +7782,7 @@ def main():
         test_build_script_cache_and_rerun_directives,
         test_env_macro_and_rustc_env,
         test_import_cargo_basic,
+        test_import_cargo_inherited_options,
         test_import_cargo_workspace,
         test_import_cargo_unsupported_and_best_effort,
         test_import_cargo_multiple_and_mixed_targets,

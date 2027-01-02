@@ -753,6 +753,16 @@ static void comment_dep_line(IStr *sec, const CfPkgTomlEntry *entry,
     istr_free(&key);
 }
 
+static void emit_dep_features(IStr *sec, const DirList *features) {
+    if (!features->count) return;
+    istr_puts(sec, ", features = [");
+    for (size_t i = 0; i < features->count; i++) {
+        if (i) istr_puts(sec, ", ");
+        istr_quote(sec, features->items[i], strlen(features->items[i]));
+    }
+    istr_puts(sec, "]");
+}
+
 static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
                                      const CfPkgTomlEntry *entry,
                                      const char *file, int from_workspace_dep,
@@ -794,8 +804,9 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
             }
             for (size_t i = 0; i < value->as.table.count; i++) {
                 const CfPkgTomlEntry *field = &value->as.table.entries[i];
-                if (field->key_len == 9 &&
-                    !memcmp(field->key, "workspace", 9))
+                if (field == tfind(value, "workspace") ||
+                    field == tfind(value, "optional") ||
+                    field == tfind(value, "features"))
                     continue;
                 diag_issue(conv, file, field->line, field->column, 1,
                            "dependency '%s': field '%.*s' together with workspace = true is not supported yet",
@@ -816,25 +827,20 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
             free((char *)name);
             return;
         }
-        IStr key;
-        istr_init(&key);
-        istr_key(&key, name);
-        istr_add(sec, key.data ? key.data : name, key.length);
-        istr_puts(sec, " = { version = ");
-        istr_quote(sec, effective->as.string.data, effective->as.string.length);
-        istr_puts(sec, " }\n");
-        if (emitted_deps) dirlist_add(emitted_deps, name);
-        istr_free(&key);
-        free((char *)name);
-        return;
     }
 
     const CfPkgTomlValue *dep = effective;
     const CfPkgTomlEntry *path_entry = tfind(dep, "path");
-    const CfPkgTomlEntry *version_entry = tfind(dep, "version");
+    const CfPkgTomlEntry *version_entry =
+        table_form ? tfind(dep, "version") : effective_entry;
     const CfPkgTomlEntry *git_entry = tfind(dep, "git");
     const CfPkgTomlEntry *optional_entry = tfind(dep, "optional");
-    const CfPkgTomlEntry *features_entry = tfind(dep, "features");
+    const CfPkgTomlValue *member = effective != value ? value : NULL;
+    if (tfind(member, "optional")) optional_entry = tfind(member, "optional");
+    const CfPkgTomlEntry *feature_sets[] = {
+        tfind(dep, "features"), tfind(member, "features")
+    };
+    DirList features = {0};
     const CfPkgTomlEntry *default_features_entry =
         tfind(dep, "default-features");
     const CfPkgTomlEntry *package_entry = tfind(dep, "package");
@@ -884,7 +890,9 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
             optional = optional_entry->value->as.boolean;
         }
     }
-    if (features_entry) {
+    for (size_t i = 0; i < sizeof(feature_sets) / sizeof(*feature_sets); i++) {
+        const CfPkgTomlEntry *features_entry = feature_sets[i];
+        if (!features_entry) continue;
         if (features_entry->value->kind != CFPKG_TOML_ARRAY) {
             diag_issue(conv, file, features_entry->line,
                        features_entry->column, 1,
@@ -899,6 +907,12 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
                     diag_issue(conv, file, item->line, item->column, 1,
                                "dependency '%s': features must contain only strings",
                                name);
+                    skip = 1;
+                    break;
+                }
+                const char *feature = item->as.string.data;
+                if (dirlist_add(&features, feature) != 0) {
+                    diag_error(conv, file, item->line, item->column, "out of memory");
                     skip = 1;
                     break;
                 }
@@ -926,9 +940,7 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
         char *raw_path = tget_string(conv, file, path_entry->value,
                                      "dependency path", 1);
         if (!raw_path) {
-            free(package_name);
-            free((char *)name);
-            return;
+            goto cleanup;
         }
         char *path = raw_path;
         if (effective_from_workspace) {
@@ -940,9 +952,7 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
                        path_entry->value->column,
                        "dependency '%s' has an invalid path", name);
             free(path);
-            free(package_name);
-            free((char *)name);
-            return;
+            goto cleanup;
         }
         IStr key;
         istr_init(&key);
@@ -957,19 +967,7 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
         if (optional) istr_puts(sec, ", optional = true");
         if (!default_features)
             istr_puts(sec, ", default-features = false");
-        if (features_entry && features_entry->value->kind == CFPKG_TOML_ARRAY &&
-            features_entry->value->as.array.count > 0) {
-            istr_puts(sec, ", features = [");
-            for (size_t fi = 0; fi < features_entry->value->as.array.count;
-                 fi++) {
-                const CfPkgTomlValue *item =
-                    features_entry->value->as.array.items[fi];
-                if (fi) istr_puts(sec, ", ");
-                istr_quote(sec, item->as.string.data,
-                           item->as.string.length);
-            }
-            istr_puts(sec, "]");
-        }
+        emit_dep_features(sec, &features);
         istr_puts(sec, " }\n");
         if (emitted_deps) dirlist_add(emitted_deps, name);
         istr_free(&key);
@@ -1043,20 +1041,7 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
             istr_puts(sec, "default-features = false");
             wrote = 1;
         }
-        if (features_entry && features_entry->value->kind == CFPKG_TOML_ARRAY &&
-            features_entry->value->as.array.count > 0) {
-            if (wrote) istr_puts(sec, ", ");
-            istr_puts(sec, "features = [");
-            for (size_t fi = 0; fi < features_entry->value->as.array.count;
-                 fi++) {
-                const CfPkgTomlValue *item =
-                    features_entry->value->as.array.items[fi];
-                if (fi) istr_puts(sec, ", ");
-                istr_quote(sec, item->as.string.data,
-                           item->as.string.length);
-            }
-            istr_puts(sec, "]");
-        }
+        emit_dep_features(sec, &features);
         istr_puts(sec, " }\n");
         if (emitted_deps) dirlist_add(emitted_deps, name);
         istr_free(&key);
@@ -1071,6 +1056,8 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
         comment_dep_line(sec, entry,
                          "dependency uses fields not supported by cfpkg");
     }
+cleanup:
+    dirlist_free(&features);
     free(package_name);
     free((char *)name);
 }
