@@ -697,7 +697,7 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
 static MplExpr *mpl_parse_unary(MplLex *lex) {
     int line = lex->t.line;
     if (mpl_is_sym(lex, "-") && lex->end - lex->next >= 2 &&
-        strchr("dflBs", lex->next[0]) && isspace((unsigned char)lex->next[1])) {
+        strchr("dflBsp", lex->next[0]) && isspace((unsigned char)lex->next[1])) {
         MplExpr *e = mpl_expr(MPL_E_UNARY, line);
         e->text = cf_str(lex->t.text.ptr, 2);
         lex->next++;

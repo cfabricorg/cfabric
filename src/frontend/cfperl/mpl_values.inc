@@ -238,6 +238,12 @@ static V substring(Str *s, double offset, double length) {
     if (end < start) end = start;
     return copy_bytes(s->ptr + (size_t)start, (size_t)end - (size_t)start);
 }
+static V find_from(Str *s, Str *t, double from) {
+    size_t off = !(from > 0) ? 0 : from >= s->len ? s->len : (size_t)from;
+    if (!t->len) return integer(off);
+    const char *p = find_bytes(s->ptr+off, s->len-off, t->ptr, t->len);
+    return integer(p ? p-s->ptr : -1);
+}
 static V find_text(Str *s, Str *t) {
     if (!t->len) return integer(0);
     const char *p = find_bytes(s->ptr, s->len, t->ptr, t->len);
@@ -2800,8 +2806,16 @@ static V binary_stream(FILE *fp) {
 }
 static MPL_TLS unsigned last_mode;
 static V mode_test(int test) {
+    if (test == 'p') return integer(S_ISFIFO(last_mode));
     if (test == 'l') return integer(S_ISLNK(last_mode));
     return integer(test == 'f' ? S_ISREG(last_mode) : S_ISDIR(last_mode));
+}
+static V stdin_test(int test) {
+    struct stat st;
+    last_mode = 0;
+    if (fstat(fileno(stdin), &st)) return 0;
+    last_mode = st.st_mode;
+    return mode_test(test);
 }
 static V file_test(V path, int test) {
     struct stat st;

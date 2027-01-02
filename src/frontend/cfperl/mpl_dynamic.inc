@@ -495,6 +495,9 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
     if (MPL_IS(f, "substr") && (e->nargs == 2 || e->nargs == 3))
         return mpl_fmt("substring(%s,number(%s),%s)", mpl_bytes(d, a),
             mpl_value(d, e->args[1]), e->nargs == 3 ? mpl_fmt("number(%s)", mpl_value(d, e->args[2])) : "1e30");
+    if (MPL_IS(f, "index") && e->nargs == 3)
+        return mpl_fmt("find_from(%s,%s,number(%s))", mpl_bytes(d, a),
+            mpl_bytes(d, e->args[1]), mpl_value(d, e->args[2]));
     if (MPL_IS(f, "index") && e->nargs == 2)
         return mpl_fmt("find_text(%s,%s)", mpl_bytes(d, a), mpl_bytes(d, e->args[1]));
     if (MPL_IS(f, "bless") && e->nargs == 2) {
@@ -728,6 +731,9 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
             d->file_tests = true;
             if (e == d->entry_test)
                 return mpl_fmt("entry_link(&%s,%s)", d->entry_dir, mpl_value(d, e->a));
+            if (e->a->kind == MPL_E_VAR && MPL_IS(e->a->text, "STDIN") &&
+                (op.ptr[1] == 'p' || op.ptr[1] == 'f'))
+                return mpl_fmt("stdin_test('%c')", op.ptr[1]);
             if (op.ptr[1] == 'B' && e->a->kind == MPL_E_VAR && e->a->text.ptr[0] != '$' &&
                 !MPL_IS(e->a->text, "_"))
                 return mpl_fmt("binary_stream(%s)", mpl_dyn_stream(e->a->text));

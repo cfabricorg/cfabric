@@ -749,6 +749,21 @@ def check(tmp):
         close INPUT;
         print $n;
     ''', "1000")
+    run("index_from", r"""
+        my $s = "ababc";
+        print index($s, "ab", 1), index($s, "b", -1), index($s, "", 10);
+        print index($s, "b", 4);
+    """, "215-1")
+    stdin_type = write(tmp, "stdin_type.pl", r"""
+        if (-p STDIN) { print "pipe"; }
+        if (-f STDIN) { print "file"; }
+    """)
+    result = subprocess.run([CFABRIC, stdin_type], input=b"hello", capture_output=True, check=True)
+    assert result.stdout == b"pipe", result
+    with open(stdin_type, "rb") as regular:
+        result = subprocess.run([CFABRIC, stdin_type], stdin=regular, capture_output=True, check=True)
+        assert result.stdout == b"file", result
+    count += 2
     run("span_priority", r"""
         my $end = 0;
         my @patterns = ("foo|foobar", "foobar|foo", "a|bar");
