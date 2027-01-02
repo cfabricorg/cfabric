@@ -4377,11 +4377,16 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
              (cur(p)->text_len == 5 && memcmp(cur(p)->text, "OsStr", 5) == 0) ||
              (cur(p)->text_len == 4 && memcmp(cur(p)->text, "Path", 4) == 0) ||
              (cur(p)->text_len == 5 && memcmp(cur(p)->text, "&Path", 5) == 0))) {
-            advance(p);
-            if (out_elem_type) *out_elem_type = RS_TY_U8;
-            if (out_elem_sid) *out_elem_sid = -1;
-            if (out_struct_id) *out_struct_id = rs_intern_str_slice(p->mod, is_mut_slice);
-            return RS_TY_SLICE;
+            /* A generic Path<'a> can be a user type, e.g. a recursive enum. */
+            RsLexer look = p->lex;
+            rs_lex_next(&look);
+            if (look.cur.kind != RS_TOK_LT) {
+                advance(p);
+                if (out_elem_type) *out_elem_type = RS_TY_U8;
+                if (out_elem_sid) *out_elem_sid = -1;
+                if (out_struct_id) *out_struct_id = rs_intern_str_slice(p->mod, is_mut_slice);
+                return RS_TY_SLICE;
+            }
         }
         if (match(p, RS_TOK_LBRACKET)) {
             int esid = -1;
@@ -5750,7 +5755,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         if (out_struct_id) *out_struct_id = -1;
         return RS_TY_INFER;
     }
-    if (!is_self_type && resolved_name &&
+    if (!is_self_type && resolved_name && cur(p)->kind != RS_TOK_LT &&
         (RS_STR_EQ(resolved_name, resolved_len, "Path") ||
          RS_STR_EQ(resolved_name, resolved_len, "OsStr"))) {
         if (out_struct_id)

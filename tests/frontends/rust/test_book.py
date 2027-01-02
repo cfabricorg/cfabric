@@ -591,6 +591,11 @@ fn accept(_f: &dyn for<'a, 'b> Fn(&'a str, &'b str)) {}
 fn main() {}
 """)
 
+case("ch06_user_path_enum", "Ch06", """
+enum Path<'a> { Root, Seq { parent: &'a Path<'a>, index: usize } }
+fn main() {}
+""")
+
 case("ch06_recursive_enum_self", "Ch06", """
 enum Expr<T> { Leaf(T), Branch { child: Box<Self> }, Unary(Box<Self>) }
 fn main() {}
