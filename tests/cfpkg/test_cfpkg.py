@@ -2153,6 +2153,21 @@ def test_rust_macro_crate_origin():
         assert result.returncode == 0, result
 
 
+def test_large_dependency_feature_table():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        features = "".join(f"tick_{i} = []\n" for i in range(200))
+        write_lib(tmp / "timer", "timer",
+                  '#[cfg(feature = "tick_199")] pub fn rate() -> i32 { 199 }\n',
+                  deps="\n[features]\n" + features)
+        write_app(tmp / "app", "app",
+                  'fn main() -> i32 { println!("{}", timer::rate()); 0 }\n',
+                  deps='\n[dependencies]\ntimer = { path = "../timer", features = ["tick_199"] }\n')
+        res = run(["run"], cwd=tmp / "app")
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "199\n", res.stdout
+
+
 def test_multiple_dependency_versions():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -7757,6 +7772,7 @@ def main():
         test_external_toolchains,
         test_rust_source_sysroot,
         test_rust_macro_crate_origin,
+        test_large_dependency_feature_table,
         test_multiple_dependency_versions,
         test_path_dependencies_and_crate_namespaces,
         test_feature_query,

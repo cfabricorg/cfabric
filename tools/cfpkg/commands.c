@@ -1180,7 +1180,6 @@ static char *crate_ident_dup(const char *package_name) {
     return ident;
 }
 
-#define CFPKG_ACT_TABLE_FEATURES 128
 #define CFPKG_ACT_FEATURES 256
 #define CFPKG_ACT_DEPENDENCIES 128
 #define CFPKG_ACT_DEP_SPECS 128
@@ -1197,10 +1196,10 @@ typedef struct {
 typedef struct {
     const CfPkgManifest *manifest;
     PackageActivation *out;
-    unsigned char feature_enabled[CFPKG_ACT_TABLE_FEATURES];
+    unsigned char feature_enabled[CFPKG_ACT_FEATURES];
     unsigned char optional_active[CFPKG_ACT_DEPENDENCIES];
     unsigned char implicit_feature[CFPKG_ACT_DEPENDENCIES];
-    int queue[CFPKG_ACT_TABLE_FEATURES];
+    int queue[CFPKG_ACT_FEATURES];
     size_t qhead;
     size_t qtail;
     char *error;
@@ -1365,9 +1364,9 @@ static int expand_package_activation(const CfPkgManifest *manifest,
                                       PackageActivation *out, char *error,
                                       size_t error_size) {
     memset(out, 0, sizeof(*out));
-    if (manifest->feature_count > CFPKG_ACT_TABLE_FEATURES) {
+    if (manifest->feature_count > CFPKG_ACT_FEATURES) {
         snprintf(error, error_size, "too many features (max %d)",
-                 CFPKG_ACT_TABLE_FEATURES);
+                 CFPKG_ACT_FEATURES);
         return -1;
     }
     if (manifest->dependency_count > CFPKG_ACT_DEPENDENCIES) {
