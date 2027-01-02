@@ -103,7 +103,7 @@ typedef struct {
  * CF_RE_BYTES accepts embedded NUL in the pattern as well. */
 enum {
     CF_RE_JS = 1, CF_RE_SWIFT = 2,
-    CF_RE_START = 4, CF_RE_END = 8, CF_RE_BYTES = 16
+    CF_RE_START = 4, CF_RE_END = 8, CF_RE_BYTES = 16, CF_RE_KEEP = 32
 };
 
 typedef struct {
@@ -875,7 +875,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
             uint64_t hits = states[s] & columns[k];
             for (unsigned i = 0; hits; i++, hits >>= 1)
                 if (hits & 1) next |= r.follow[i];
-            if (!d->end && (next & accept)) {
+            if (!d->end && !(options & CF_RE_KEEP) && (next & accept)) {
                 d->next[s * d->width + k] = 128;
                 continue;
             }

@@ -669,6 +669,101 @@ static int search_pattern(Pattern *cache, V pattern, Str *s, int fold) {
 }
 );
 
+/* Position-sensitive searches use an anchored DFA. Keep the earliest
+ * start for each live state, in start order, so a failed long prefix
+ * never forces a rescan of the entire subject. */
+static const char mpl_spans[] = MPL_C(
+static int word_byte(unsigned char c) {
+    return cf_re_ascii_letter(c) || (c >= '0' && c <= '9') || c == '_';
+}
+static V match_position(Pattern *cache, Str *s, V pattern, V from, V flags, V *stop) {
+    double offset = number(from);
+    if (!(offset >= 0 && offset <= s->len)) return integer(-1);
+    size_t i = (size_t)offset, n = s->len;
+    double options = number(flags);
+    if (!(options >= 0 && options <= 6) || options == 3 || options != (int)options)
+        return integer(-1);
+    int mode = (int)options;
+    const char *p = s->ptr;
+    Str *pat = bytes(pattern);
+    if (!cache->pattern || cache->mode != mode || !equal((Str *)cache->pattern, pat)) {
+        if (mode & MATCH_FIXED) {
+            prepare_pattern(cache, pattern, MATCH_FIXED, 0);
+        } else {
+            if (pat->ptr == line_buf) pat = (Str *)copy_bytes(pat->ptr, pat->len);
+            cache->literal = !(mode & MATCH_FOLD) && cf_re_literal(&cache->lit, pat->ptr, pat->len);
+            if (!cache->literal) {
+                if (!cache->d) cache->d = take(sizeof(CfReDfa));
+                const char *err = cf_re_compile_plan(cache->d, pat->ptr, pat->len,
+                    mode & MATCH_FOLD, CF_RE_BYTES | CF_RE_START | CF_RE_KEEP, 0);
+                if (err) { fprintf(stderr, "invalid regex: %s\n", err); exit(2); }
+                cf_re_expand(cache->d);
+            }
+            cache->pattern = (V)pat;
+        }
+        cache->mode = mode;
+    }
+    int word = mode & 4;
+    if (cache->literal) {
+        CfReLiteral *l = &cache->lit;
+        if (!l->len || l->len > n-i) return integer(-1);
+        if (l->end) i = n-l->len;
+        while (i <= n-l->len) {
+            if (l->anchored && i) break;
+            if (l->anchored || l->end) {
+                if (memcmp(p+i,l->text,l->len)) break;
+            } else {
+                const char *hit = find_probed(p+i,n-i,l->text,l->len,l->probe_a,l->probe_b);
+                if (!hit) break;
+                i = hit-p;
+            }
+            size_t end = i+l->len;
+            if (!word || ((!i || !word_byte(p[i-1])) && (end == n || !word_byte(p[end])))) {
+                *stop = integer(end);
+                return integer(i);
+            }
+            i++;
+        }
+        return integer(-1);
+    }
+    CfReDfa *d = cache->d;
+    int anchored = pat->len && pat->ptr[0] == '^';
+    size_t starts[128], best = n;
+    unsigned char states[128], used[128] = {0};
+    unsigned active = 0;
+    for (; i < n; i++) {
+        if (!active && best != n) break;
+        if (!active && d->first_byte && !anchored) {
+            const char *hit = memchr(p+i,d->first_byte,n-i);
+            if (!hit) break;
+            i = hit-p;
+        }
+        if (best == n && (!anchored || !i) && (!word || !i || !word_byte(p[i-1]))) {
+            starts[active] = i;
+            states[active++] = d->initial & 127;
+        }
+        unsigned live = 0;
+        for (unsigned j = 0; j < active; j++) {
+            unsigned next = d->next[(states[j]<<8) + (unsigned char)p[i]];
+            if (!next || starts[j] > best) continue;
+            if (next >= 128 && (!d->end || i+1 == n) && (!word || i+1 == n || !word_byte(p[i+1]))) {
+                best = starts[j];
+                *stop = integer(i+1);
+            }
+            next &= 127;
+            if (!next || used[next]) continue;
+            used[next] = 1;
+            starts[live] = starts[j];
+            states[live++] = next;
+        }
+        active = live;
+        for (unsigned j = 0; j < live; j++) used[states[j]] = 0;
+        if (!live && anchored) break;
+    }
+    return best == n ? integer(-1) : integer(best);
+}
+);
+
 /* Only a newly opened, private descriptor can consume its binary probe.
  * Preserve the stream test's behavior on pipes, where pread cannot probe.
  * For small files, EOF during the probe also completes the first block. */

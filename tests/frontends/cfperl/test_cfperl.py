@@ -749,6 +749,15 @@ def check(tmp):
         close INPUT;
         print $n;
     ''', "1000")
+    run("match_span", r"""
+        my $end = 0;
+        my $s = "word Word42 AA";
+        my $start = cf_match_span($s, "word[0-9]+", 0, 1, $end);
+        print $start, ":", $end, " ";
+        print cf_match_span($s, "A+", $end, 0, $end);
+        print ":", $end, " ", cf_match_span($s, "word", 1, 5, $end);
+        print " ", cf_match_span($s, "42", 0, 2, $end);
+    """, "5:11 12:14 -1 9")
     run("scalar_regex", r"""
         my @patterns = ("foo", "^foo", "a[0-9]+$", "(x|foo)", "foo");
         for my $p (@patterns) {

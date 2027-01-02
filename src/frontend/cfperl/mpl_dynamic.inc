@@ -26,7 +26,7 @@ typedef struct {
     MplRegex *regexes;
     bool binary_io, file_tests, runtime_regex, command_lines, count_lines, count_pattern, count_files;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub, collect_lines;
-    bool format_lines, buffered, append, parallel_lines;
+    bool spans, format_lines, buffered, append, parallel_lines;
     MplExpr *joined;
     MplExpr *entry_test, *borrowed_read;
     const char *entry_dir;
@@ -483,6 +483,14 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
         unsigned width = fmt.ptr[i] == 'C' ? 1 : fmt.ptr[i] == 'n' ? 2 : 4;
         d->binary_io = true;
         return mpl_fmt("unpack_uint(%s,%u,%u)", mpl_value(d, e->args[1]), offset, width);
+    }
+    if (MPL_IS(f, "cf_match_span") && e->nargs == 5) {
+        d->spans = d->runtime_regex = true;
+        unsigned id = d->serial++;
+        mpl_add(&d->globals, mpl_fmt("static MPL_TLS Pattern span%u;\n", id));
+        return mpl_fmt("match_position(&span%u,%s,%s,%s,%s,&%s)", id, mpl_bytes(d, a),
+            mpl_value(d, e->args[1]), mpl_value(d, e->args[2]), mpl_value(d, e->args[3]),
+            mpl_access(d, e->args[4], true));
     }
     if (MPL_IS(f, "substr") && (e->nargs == 2 || e->nargs == 3))
         return mpl_fmt("substring(%s,number(%s),%s)", mpl_bytes(d, a),
@@ -1674,6 +1682,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.file_tests) mpl_add(&code, mpl_file_tests);
     if (d.entry_test) mpl_add(&code, mpl_entry_link);
     if (d.runtime_regex) mpl_add(&code, mpl_runtime_regex);
+    if (d.spans) mpl_add(&code, mpl_spans);
     if (d.count_files) {
         /* Inlined syscalls return -1 without setting errno. */
         mpl_add(&code, g_cf.inline_syscalls ? "#define MPL_INTERRUPTED 0\n" :

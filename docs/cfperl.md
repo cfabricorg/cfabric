@@ -132,6 +132,19 @@ while (<STDIN>) {
 }
 ```
 
+Use `substr($text, $offset[, $length])` for byte slices, including
+negative offsets and lengths. The file test `-s $path` returns the size
+in bytes or undef when stat fails.
+
+The native extension `cf_match_span($text, $pattern, $from, $flags, $end)`
+returns the zero-based start of the leftmost longest nonempty match at
+or after byte offset `$from`. It sets the scalar `$end` to the exclusive
+end offset on success and returns -1 on failure. Flags are 0 for regex,
+1 for ASCII case folding or 2 for fixed strings. Add 4 to require ASCII
+word boundaries on both sides. Anchors refer to the full input string.
+The scanner caches the pattern per call site and tracks at most one start
+per live DFA state. Use an ordinary regex test for boolean searches.
+
 The dynamic runtime uses `memmem` for literal searches. Anchored literals such as `/^warn:/`,
 `/\.c$/` and `/^OK$/` use direct comparisons. On hosted builds with the C
 frontend, CFPerl compiles more complex patterns to byte-based deterministic
