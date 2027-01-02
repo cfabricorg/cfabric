@@ -998,15 +998,26 @@ def check(tmp):
             print $n, " ";
         }
     """)
+    def check_words(name, records, words):
+        data = write(tmp, name, records)
+        for script, initial, flags in [(short_words, 0, 0), (alternatives, 2, re.I)]:
+            expected = "".join(str(initial + sum(bool(re.search(word, line, flags))
+                               for line in records.splitlines())) + " " for word in words)
+            streams(script, "", expected, "", args=[data, *words])
+
     words = ["abc", "retUrn", "abcdefgH", "ab@d"]
     records = "".join("x" * i + word[:-1] + "! " + word + word + "\n" +
                       word.upper() + "\n" for word in words for i in range(64))
     records += "ab`d\n" + "abc\n" * 17000 + "retUrn"
-    data = write(tmp, "short_words.txt", records)
-    for script, initial, flags in [(short_words, 0, 0), (alternatives, 2, re.I)]:
-        expected = "".join(str(initial + sum(bool(re.search(word, line, flags))
-                           for line in records.splitlines())) + " " for word in words)
-        streams(script, "", expected, "", args=[data, *words])
+    check_words("short_words.txt", records, words)
+
+    # The last candidate in a batch can extend past its end. Check a
+    # full batch of nonempty masks, a long matching line, the first
+    # following line and both sides of the 64-byte newline probe.
+    records = ("x" * 8191 + "abcdefgh" * 2100 + "\nabcdefgh\n"
+               + "".join("abc" + "x" * i + "\nabc\n" for i in [0, 63, 64, 65])
+               + "abc" * 3000 + "\n" + "abc\n" * 2300 + "x" * 63 + "abc")
+    check_words("word_batches.txt", records, ["abc", "abcdefgh", "ABCdefgh", "abz"])
 
     # A serial worker probes and scans the same buffer. Cover early EOF,
     # binary rejection, a split record, wide-file rewind and a pipe.

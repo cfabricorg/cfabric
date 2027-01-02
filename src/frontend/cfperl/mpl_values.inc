@@ -2001,9 +2001,47 @@ static V count_short_anchored(const char *p, const char *end, CfReLiteral *lit, 
     hits += count_anchored(p, end, lit->text, len, lit->anchored, lit->end, 0);
     return invert ? lines-hits : hits;
 }
-/* Probe at candidate starts so the same loads give
- * the LF mask. Only verified words can select a line. Keep the
- * last seven bytes readable for unaligned eight-byte comparisons. */
+/* Save only blocks with candidate starts. Storing before advancing
+ * avoids a branch on each mask. Keep this pass free of calls so the
+ * compiler can hoist the NEON keys out of both loops. */
+typedef struct { const char *base; uint64_t bits; } WordBlock;
+enum { WORD_BLOCKS = 128 };
+static __attribute__((noinline)) size_t word_masks(const char *p, const char *stop,
+        WordBlock *blocks, Pattern *cache, int fold) {
+    CfReLiteral *lit = &cache->lit;
+    size_t left = lit->probe_a, right = lit->probe_b;
+    unsigned x = fold ? cache->mask_a : 255, y = fold ? cache->mask_b : 255;
+    unsigned a = (unsigned char)lit->text[left] & x;
+    unsigned b = (unsigned char)lit->text[right] & y;
+    size_t used = 0;
+    if (fold) {
+        for (; p < stop; p += 64) {
+            uint64_t bits = __builtin_cf_pair_mask64(p+left, p+right, a, b, x, y);
+            blocks[used].bits = bits;
+            blocks[used].base = p;
+            used += bits != 0;
+        }
+    } else {
+        for (; p < stop; p += 64) {
+            uint64_t bits = __builtin_cf_pair_mask64(p+left, p+right, a, b);
+            blocks[used].bits = bits;
+            blocks[used].base = p;
+            used += bits != 0;
+        }
+    }
+    return used;
+}
+/* One vector mask covers the next 64 bytes on typical source lines.
+ * Only longer records and short tails need a call to memchr. */
+static const char *after_word(const char *p, const char *end) {
+    if (end-p >= 64) {
+        uint64_t lf = __builtin_cf_range_mask64(p, 10, 0);
+        if (lf) return p + __builtin_ctzll(lf) + 1;
+        p += 64;
+    }
+    const char *sep = memchr(p, 10, end-p);
+    return sep ? sep+1 : end;
+}
 static V count_short(const char *p, const char *end, Pattern *cache, int invert) {
     CfReLiteral *lit = &cache->lit;
     int fold = cache->mode == MATCH_FOLD;
@@ -2023,33 +2061,39 @@ static V count_short(const char *p, const char *end, Pattern *cache, int invert)
     } else memcpy(&expected, lit->text, len);
     uint64_t valid = UINT64_MAX >> 1, pending = 0, flip = -(uint64_t)invert;
     V hits = 0;
-    /* Sparse, non-inverted counts need LF only after a verified hit.
-     * Use both selective probes and consume every candidate in one mask.
-     * The last seven bytes keep the verification load in bounds. */
+    /* The masks represent possible starts. Seven bytes of lookahead
+     * make the final 8-byte verification load safe even in lane 63. */
     if (!invert && len > 2) {
-        size_t left = lit->probe_a;
-        unsigned mx = fold ? cache->mask_a : 255;
-        unsigned key = (unsigned char)lit->text[left] & mx;
-        const char *start = p;
+        WordBlock blocks[WORD_BLOCKS];
+        size_t width = WORD_BLOCKS * 64;
         while (end-p >= 71) {
-            uint64_t bits = fold ? __builtin_cf_pair_mask64(p+left, p+right, key, b, mx, y)
-                                 : __builtin_cf_pair_mask64(p+left, p+right, key, b);
-            const char *next = p+64;
-            while (bits) {
-                const char *hit = p+__builtin_ctzll(bits);
-                uint64_t word;
-                memcpy(&word, hit, 8);
-                bits &= bits-1;
-                if ((word & mask) != expected) continue;
-                hits++;
-                const char *after = finish_match(0, p, hit+len, end);
-                if (after >= next) { next = after; break; }
-                bits &= UINT64_MAX << (after-p);
+            size_t bytes = (end-p-7) & ~(size_t)63;
+            if (bytes > width) bytes = width;
+            const char *stop = p+bytes;
+            size_t used = word_masks(p, stop, blocks, cache, fold);
+            const char *after = p;
+            V before = hits;
+            for (size_t i = 0; i < used; i++) {
+                const char *cur = blocks[i].base;
+                if (cur+64 <= after) continue;
+                uint64_t bits = blocks[i].bits;
+                while (bits) {
+                    const char *hit = cur + __builtin_ctzll(bits);
+                    bits &= bits-1;
+                    uint64_t word;
+                    memcpy(&word, hit, 8);
+                    if (hit < after || (word & mask) != expected) continue;
+                    hits++;
+                    after = after_word(hit+len, end);
+                    if (bits && after >= cur+64) break;
+                }
             }
-            p = next;
-            /* On dense records amortize newline detection across all
-             * matches. No selected line extends beyond next. */
-            if (hits >= 8 && (size_t)(p-start)/64 < (size_t)hits) break;
+            p = stop > after ? stop : after;
+            /* Dense hits favor the line-mask loop below. Many candidate
+             * blocks per matching line favor skipping ahead on each hit. */
+            size_t found = hits-before, scanned = bytes/64;
+            if (found >= 8 && found > scanned) break;
+            width = found && used > scanned/2 && after > stop ? 64 : WORD_BLOCKS * 64;
         }
     }
     while (end-p >= 71) {
