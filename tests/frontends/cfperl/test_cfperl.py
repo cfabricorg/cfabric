@@ -760,6 +760,11 @@ def check(tmp):
         print "l" if -l "{link}";
     ''', "dfbl")
 
+    run("file_size", f'''
+        my $file = "{binary}";
+        print -s $file;
+        print "bad" if defined(-s "{tmp}/missing");
+    ''', "11")
     run("binary_handle", f'''
         open DATAFILE, "<", "{binary}" or die "open";
         print "b" if -B DATAFILE;

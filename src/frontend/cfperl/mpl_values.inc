@@ -2684,8 +2684,9 @@ static V file_test(V path, int test) {
         fclose(fp);
         return integer(memchr(buf, 0, n) != 0);
     }
-    if (test == 'l' ? lstat(p, &st) : stat(p, &st)) return integer(0);
+    if (test == 'l' ? lstat(p, &st) : stat(p, &st)) return test == 's' ? 0 : integer(0);
     last_mode = st.st_mode;
+    if (test == 's') return numeric(st.st_size);
     return mode_test(test);
 }
 );
