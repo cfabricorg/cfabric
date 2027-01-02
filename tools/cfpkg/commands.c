@@ -12,6 +12,7 @@
 #include "graph.h"
 #include "source.h"
 #include "provider.h"
+#include "provider_rust.h"
 #include "sha256.h"
 #include "util.h"
 
@@ -5177,7 +5178,47 @@ static int update_check_cache_from_status(const CfPkgPackageGraph *graph,
     free(data);
     return status;}
 
-static int collect_build_script_cfgs(const CfPkgPackageGraph *graph, char root_checksum[65],
+/* A build script is a separate host binary. Borrow the package metadata,
+ * but never link its target library or activate target-only dependencies. */
+static int compile_host_script(const CfPkgPackageNode *node, const char *workspace,
+                               const char *compiler, char *script, char *binary,
+                               const char *cache_dir) {
+    const CfPkgManifest *m = node->manifest;
+    if (!m->build_dependency_count) {
+        char *args[] = {(char *)compiler, "-o", binary, script, NULL};
+        return cfpkg_run_process(args);
+    }
+    CfPkgManifest host = *m;
+    host.has_lib = 0;
+    host.dependencies = m->build_dependencies;
+    host.dependency_count = m->build_dependency_count;
+    host.feature_count = 0;
+    LoadedPackage pkg = {0};
+    pkg.root = (char *)node->root;
+    pkg.workspace_root = (char *)workspace;
+    pkg.manifest = &host;
+    const char *source = m->build_script_path ? m->build_script_path : "build.rs";
+    int status = build_package_graph(&pkg, 0, 0, "build_script_build", source, NULL, 0);
+    if (!status) {
+        char *path = join_path(cache_dir, "host-crates.txt");
+        CfPkgBuildRequest request = {0};
+        char detail[512] = {0};
+        if (!path || cfpkg_rust_write_crate_graph(&pkg.graph, &request, NULL, path,
+                                                   detail, sizeof(detail))) {
+            errorf("cannot write host graph: %s", path ? detail : "out of memory");
+            status = 1;
+        } else {
+            char *args[] = {(char *)compiler, "--grow-buffers", "--crate-graph",
+                            path, "-o", binary, script, NULL};
+            status = cfpkg_run_process(args);
+        }
+        free(path);
+    }
+    reset_package_graph(&pkg);
+    return status;
+}
+
+static int collect_build_script_cfgs(const char *workspace, const CfPkgPackageGraph *graph, char root_checksum[65],
                                      const CfPkgProfile *profile,
                                      const CfPkgTarget *target,
                                      const char *target_dir,
@@ -5302,7 +5343,8 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph, char root_c
 
         BuildScriptState state;
         int have_state = build_state_load(state_path, &state) == 0;
-        int need_compile = !*cfabric_id || !have_state ||
+        /* The script-only cache does not track transitive host sources. */
+        int need_compile = manifest->build_dependency_count || !*cfabric_id || !have_state ||
                            strcmp(state.compile_fp, compile_fp) != 0 ||
                            !cfpkg_is_regular_file(bin_path) ||
                            access(bin_path, X_OK) != 0;
@@ -5477,9 +5519,8 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph, char root_c
         unsetenv("CFABRIC_AS_RUSTC");
         if (need_compile) {
             unlink(bin_path);
-            char *compile_argv[] = {(char *)cfabric_path, (char *)"-o",
-                                    bin_path, script_abs, NULL};
-            int rc = cfpkg_run_process(compile_argv);
+            int rc = compile_host_script(node, workspace, cfabric_path, script_abs,
+                                         bin_path, cache_dir);
             if (rc != 0 || !cfpkg_is_regular_file(bin_path)) {
                 restore_build_script_env(&saved_env);
                 snprintf(error, error_size,
@@ -6336,7 +6377,8 @@ static int do_build(LoadedPackage *pkg,
     memset(&build_cfgs, 0, sizeof(build_cfgs));
     ScriptEnvList build_envs;
     memset(&build_envs, 0, sizeof(build_envs));
-    if (collect_build_script_cfgs(graph, pkg->root_checksum, profile, target, target_dir,
+    if (collect_build_script_cfgs(pkg->workspace_root ? pkg->workspace_root : pkg->root,
+                                  graph, pkg->root_checksum, profile, target, target_dir,
                                   cfabric_path, cfabric_id, &build_cfgs, &build_envs,
                                   error, sizeof(error)) != 0) {
         errorf("%s", error);

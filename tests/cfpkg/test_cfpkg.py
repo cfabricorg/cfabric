@@ -4682,6 +4682,27 @@ def test_rust_library_metadata_artifacts():
         assert obj2.is_file() and (obj2.parent / "mathlib.o.cfrmeta").is_file()
 
 
+def test_host_build_dependencies():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        helper = tmp / "helper"
+        write_lib(helper, "helper", '#[cfg(feature="generate")] pub fn value() -> i32 { 42 }\n',
+                  deps='\n[features]\ngenerate = []\n')
+        write_app(app, "app", '#[cfg(generated)] fn main() -> i32 { 0 }\n',
+                  deps='\n[build-dependencies]\nhelper = { path = "../helper", features = ["generate"] }\n')
+        (app / "build.rs").write_text(
+            'fn main() { if helper::value() == 42 { println!("cargo:rustc-cfg=generated"); } }\n')
+        res = run(["build", "--target", "esp32c6"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        cfg = app / "target/cfg"
+        assert "crate helper " not in (cfg / "rust-crates.txt").read_text()
+        assert "crate helper " in next(cfg.glob("build/*/host-crates.txt")).read_text()
+        (helper / "src/lib.rs").write_text("pub fn value() -> i32 { 0 }\n")
+        res = run(["build", "--target", "esp32c6"], cwd=app)
+        assert res.returncode != 0, res.stderr
+
+
 def test_build_scripts():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -6070,12 +6091,14 @@ def test_import_cargo_unsupported_and_best_effort():
             'tokio = "1"\n'
             "\n"
             "[build-dependencies]\n"
+            'helper = "1"\n'
+            "[target.'cfg(unix)'.build-dependencies]\n"
             'cc = "1"\n'
         )
         cargo_before = (tmp / "Cargo.toml").read_text()
         res = run(["import", "cargo"], cwd=tmp)
         assert res.returncode != 0
-        assert "build-dependencies are not supported" in res.stderr
+        assert "target-specific build-dependencies" in res.stderr
         assert "crates.io dependency" not in res.stderr
         assert "git dependencies are not supported" not in res.stderr
         assert not (tmp / "cfpkg.toml").exists()
@@ -6086,7 +6109,7 @@ def test_import_cargo_unsupported_and_best_effort():
         assert 'gitdep = { git = "https://example.com/gitdep.git", rev = "abc123" }' in res.stdout
         assert 'local = { path = "../local" }' in res.stdout
         assert 'tokio = { version = "1" }' in res.stdout
-        assert "# TODO: build-dependencies are not supported yet" in res.stdout
+        assert 'helper = { version = "1" }' in res.stdout
         assert "warning:" in res.stderr
         assert not (tmp / "cfpkg.toml").exists()
 
@@ -7862,6 +7885,7 @@ def main():
         test_install_command,
         test_install_workspace_and_archive,
         test_rust_library_metadata_artifacts,
+        test_host_build_dependencies,
         test_build_scripts,
         test_build_script_cache_and_rerun_directives,
         test_env_macro_and_rustc_env,

@@ -161,7 +161,7 @@ static int append_sysroot(TextBuf *buf, const CfPkgPackageGraph *graph,
     return 0;
 }
 
-static int write_crate_graph(const CfPkgPackageGraph *graph,
+int cfpkg_rust_write_crate_graph(const CfPkgPackageGraph *graph,
                              const CfPkgBuildRequest *request,
                              const char *lower_crate, const char *path,
                              char *error, size_t error_size) {
@@ -1496,7 +1496,7 @@ static int rust_try_single_pass_crates(const CfPkgBuildRequest *request,
     if ((size_t)snprintf(whole_graph, sizeof(whole_graph), "%s/.whole.graph",
                          ctx->objects_dir) >= sizeof(whole_graph))
         goto cleanup;
-    if (write_crate_graph(graph, request, NULL, whole_graph, gerr, sizeof(gerr)) != 0)
+    if (cfpkg_rust_write_crate_graph(graph, request, NULL, whole_graph, gerr, sizeof(gerr)) != 0)
         goto cleanup;
 
     size_t argv_cap = 80 + ctx->profile->flag_count +
@@ -1668,7 +1668,7 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
                 result = 1;
                 break;
             }
-            if (write_crate_graph(graph, request, node->crate_name, graph_path,
+            if (cfpkg_rust_write_crate_graph(graph, request, node->crate_name, graph_path,
                                   error, error_size) != 0) {
                 result = 1;
                 break;
@@ -1760,7 +1760,7 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
                             aborted = 1;
                             break;
                         }
-                        if (write_crate_graph(graph, request, node->crate_name,
+                        if (cfpkg_rust_write_crate_graph(graph, request, node->crate_name,
                                               graph_path, error, error_size) != 0) {
                             result = 1;
                             aborted = 1;
@@ -1969,7 +1969,7 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
         if (cfpkg_mkdir_p(cfg_dir, error, error_size) != 0) return 1;
         if (request->check_status_path && request->check_status_path[0])
             remove(request->check_status_path);
-        if (write_crate_graph(graph, request, NULL, graph_path, error, error_size) != 0)
+        if (cfpkg_rust_write_crate_graph(graph, request, NULL, graph_path, error, error_size) != 0)
             return 1;
     }
 

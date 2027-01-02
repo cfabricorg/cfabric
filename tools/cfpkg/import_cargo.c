@@ -1103,7 +1103,7 @@ static void convert_dependency_section(Conv *conv, ConvertCtx *ctx, IStr *out,
         }
     }
     const CfPkgTomlEntry *target = tfind(doc, "target");
-    if (target && target->value->kind == CFPKG_TOML_TABLE) {
+    if (strcmp(section, "build-dependencies") && target && target->value->kind == CFPKG_TOML_TABLE) {
         for (size_t i = 0; i < target->value->as.table.count; i++) {
             const CfPkgTomlEntry *tentry =
                 &target->value->as.table.entries[i];
@@ -1848,29 +1848,8 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
     convert_dependency_section(conv, ctx, out, doc, "dev-dependencies",
                                src_file, NULL);
 
-    const CfPkgTomlEntry *build_deps = tfind(doc, "build-dependencies");
-    if (build_deps) {
-        if (build_deps->value->kind != CFPKG_TOML_TABLE) {
-            diag_error(conv, src_file, build_deps->line, build_deps->column,
-                       "[build-dependencies] must be a table");
-        } else if (build_deps->value->as.table.count > 0) {
-            diag_issue(conv, src_file, build_deps->line, build_deps->column,
-                       1, "build-dependencies are not supported yet");
-            if (conv->best_effort) {
-                istr_puts(out, "\n# TODO: build-dependencies are not supported yet:\n");
-                for (size_t i = 0; i < build_deps->value->as.table.count; i++) {
-                    const CfPkgTomlEntry *dep =
-                        &build_deps->value->as.table.entries[i];
-                    IStr line;
-                    istr_init(&line);
-                    comment_dep_line(&line, dep,
-                                     "build-dependencies are not supported yet");
-                    istr_add(out, line.data, line.length);
-                    istr_free(&line);
-                }
-            }
-        }
-    }
+    convert_dependency_section(conv, ctx, out, doc, "build-dependencies",
+                               src_file, NULL);
 
     convert_features(conv, ctx, out, doc, src_file, &emitted_deps);
     dirlist_free(&emitted_deps);

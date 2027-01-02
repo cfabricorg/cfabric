@@ -2535,6 +2535,14 @@ static int parse_cargo_manifest_source(const char *root, const char *source,
             m->lib_name = ln;
         }
     }
+    /* Keep host tools out of the target dependency graph. */
+    const CfPkgTomlValue *build_deps = cfpkg_toml_table_get(doc, "build-dependencies");
+    if (append_cargo_dep_table(m, build_deps, 0, error, error_size) != 0)
+        goto fail;
+    m->build_dependencies = m->dependencies;
+    m->build_dependency_count = m->dependency_count;
+    m->dependencies = NULL;
+    m->dependency_count = 0;
     const CfPkgTomlValue *deps = cfpkg_toml_table_get(doc, "dependencies");
     if (append_cargo_dep_table(m, deps, 0, error, error_size) != 0)
         goto fail;

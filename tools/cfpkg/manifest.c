@@ -1547,7 +1547,7 @@ int cfpkg_manifest_parse(const char *source, size_t length,
     static const char *native_keys[] = {"include", "build", "group", "file", "task",
         "rule", "platform", "arch", "toolchain", "vars", "probe", "install", NULL};
     static const char *allowed_root[] = {"package", "bin", "lib",
-                                         "dependencies", "dev-dependencies",
+                                         "dependencies", "dev-dependencies", "build-dependencies",
                                          "features", "profile", "target", "fmt",
                                          "workspace", NULL};
     for (size_t i = 0; i < root->as.table.count && !ctx.failed; i++) {
@@ -1588,6 +1588,10 @@ int cfpkg_manifest_parse(const char *source, size_t length,
             validate_dependencies(&ctx, root, "dev-dependencies",
                                   &manifest->dev_dependencies,
                                   &manifest->dev_dependency_count);
+        if (!ctx.failed)
+            validate_dependencies(&ctx, root, "build-dependencies",
+                                  &manifest->build_dependencies,
+                                  &manifest->build_dependency_count);
         if (!ctx.failed)
             validate_features(&ctx, root, manifest);
         if (!ctx.failed)
@@ -1650,6 +1654,9 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     for (size_t i = 0; i < manifest->dev_dependency_count; i++)
         free_dependency_fields(&manifest->dev_dependencies[i]);
     free(manifest->dev_dependencies);
+    for (size_t i = 0; i < manifest->build_dependency_count; i++)
+        free_dependency_fields(&manifest->build_dependencies[i]);
+    free(manifest->build_dependencies);
     for (size_t i = 0; i < manifest->feature_count; i++) {
         CfPkgFeature *feature = &manifest->features[i];
         free(feature->name);

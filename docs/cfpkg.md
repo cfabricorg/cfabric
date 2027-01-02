@@ -1248,7 +1248,9 @@ Supported conversions:
 - profiles' `debug` settings
 - build scripts (`build.rs`, custom `package.build`, `build = false`)
 
-Build-dependencies and target-specific build-dependencies remain unsupported
+Build dependencies are resolved separately for the host script. Scripts with
+build dependencies recompile on each build. Nested host build scripts and
+target-specific build-dependencies remain unsupported
 and fail by default. `--best-effort` turns skippable errors into warnings and
 comments out unrepresentable dependency entries where possible.
 

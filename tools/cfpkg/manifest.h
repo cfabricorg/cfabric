@@ -100,6 +100,8 @@ typedef struct CfPkgManifest {
     int has_lib;
     CfPkgDependency *dependencies;
     size_t dependency_count;
+    CfPkgDependency *build_dependencies;
+    size_t build_dependency_count;
     CfPkgDependency *dev_dependencies;
     size_t dev_dependency_count;
     CfPkgFeature *features;
