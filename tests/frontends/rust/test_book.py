@@ -591,6 +591,15 @@ fn accept(_f: &dyn for<'a, 'b> Fn(&'a str, &'b str)) {}
 fn main() {}
 """)
 
+case("ch10_generic_slice_tail", "Ch10", """
+struct Bucket<K,V> { k: K, v: V }
+#[repr(transparent)]
+struct Slice<K,V> { entries: [Bucket<K,V>], }
+struct Elements<T> { values: [T] }
+struct Buffer<T, const N: usize> { values: [T; N] }
+fn main() {}
+""")
+
 case("ch10_impl_trait_slice", "Ch10", """
 fn accept(_xs: &[impl AsRef<str>]) {}
 fn main() {}

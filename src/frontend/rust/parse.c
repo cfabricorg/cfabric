@@ -17902,17 +17902,24 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
             } else {
                 fety = parse_type(p, &fesid);
             }
-            expect(p, RS_TOK_SEMI);
-            if (cur(p)->kind == RS_TOK_ID &&
-                is_const_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
-                falp = cur(p)->text;
-                falp_len = cur(p)->text_len;
-                advance(p);
-            } else if (!parse_array_len_value(p, &falen)) {
-                RsTok len_tok = expect(p, RS_TOK_INT);
-                falen = (size_t)len_tok.int_val;
+            if (match(p, RS_TOK_RBRACKET)) {
+                /* A generic struct can end in an unsized slice, e.g.
+                 * repr(transparent) wrappers around [Bucket<K, V>]. */
+                fty = RS_TY_SLICE;
+                fsid = rs_intern_slice(p->mod, fety, fesid, false);
+            } else {
+                expect(p, RS_TOK_SEMI);
+                if (cur(p)->kind == RS_TOK_ID &&
+                    is_const_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
+                    falp = cur(p)->text;
+                    falp_len = cur(p)->text_len;
+                    advance(p);
+                } else if (!parse_array_len_value(p, &falen)) {
+                    RsTok len_tok = expect(p, RS_TOK_INT);
+                    falen = (size_t)len_tok.int_val;
+                }
+                expect(p, RS_TOK_RBRACKET);
             }
-            expect(p, RS_TOK_RBRACKET);
         } else if (cur(p)->kind == RS_TOK_ID &&
                    is_type_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len) &&
                    (p->lex.cur.kind != RS_TOK_ID ? 0 :
