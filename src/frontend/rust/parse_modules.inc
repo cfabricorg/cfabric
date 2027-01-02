@@ -52,6 +52,7 @@ typedef struct {
 typedef struct {
     int module;
     unsigned pub_vis;
+    int vis_target_module;
     int is_glob;
     const char *segs[RS_MG_MAX_PATH];
     size_t lens[RS_MG_MAX_PATH];
@@ -768,6 +769,7 @@ static void mg_record_use(RsModule *mod, int module, unsigned pub_vis,
     memset(use, 0, sizeof(*use));
     use->module = module;
     use->pub_vis = pub_vis;
+    use->vis_target_module = pub_vis == RS_MG_VIS_RESTRICTED ? s_mg_vis_target_module : -1;
     use->is_glob = is_glob;
     use->seg_count = count;
     for (size_t i = 0; i < count; i++) {
@@ -2323,6 +2325,9 @@ static int mg_lookup_scope_depth_ns(int from_module, int module, const char *nam
         if (use->pub_vis == RS_MG_VIS_PRIVATE &&
             !mg_is_descendant(from_module, module))
             continue;
+        if (use->pub_vis == RS_MG_VIS_RESTRICTED &&
+            (use->vis_target_module < 0 || !mg_is_descendant(from_module, use->vis_target_module)))
+            continue;
         if (use->builtin_glob) {
             /* A builtin glob (`use core::arch::*`, `use std::*`) must not
              * mask a real imported item in the value namespace: value
@@ -2706,6 +2711,11 @@ static int mg_lookup_path(int from_module, const char *const *segs,
     return mg_lookup_path_ns(from_module, segs, lens, count, 0, out, err, errsz);
 }
 
+static void mg_import_visibility(RsMgItem *item, const RsMgUse *use) {
+    item->vis = use->pub_vis ? use->pub_vis : RS_MG_VIS_PRIVATE;
+    item->vis_target_module = use->vis_target_module;
+}
+
 static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
                                 const RsMgResolved *target,
                                 const char *alias, size_t alias_len) {
@@ -2727,7 +2737,7 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
                  item->target_module == target->target_module);
             if (same_target) {
                 if (use->pub_vis && use->pub_vis != RS_MG_VIS_PRIVATE)
-                    item->vis = use->pub_vis;
+                    mg_import_visibility(item, use);
                 return;
             }
             int item_ns = item->kind == RS_MG_ITEM_MACRO ? 2 :
@@ -2764,7 +2774,7 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
                               : -1;
     item->home_module = use->module;
     item->origin = 1;
-    item->vis = use->pub_vis ? use->pub_vis : RS_MG_VIS_PRIVATE;
+    mg_import_visibility(item, use);
     item->line = use->line;
     item->col = use->col;
     /* Variant imports resolved via the scan registry also need a
@@ -2862,7 +2872,7 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use,
             item->mangled = env_fns[fi].synth;
             item->mlen = env_fns[fi].slen;
             item->kind = RS_MG_ITEM_BUILTIN;
-            item->vis = use->pub_vis ? use->pub_vis : RS_MG_VIS_PRIVATE;
+            mg_import_visibility(item, use);
             item->home_module = use->module;
             item->origin = 1;
             item->target_module = -1;
@@ -2930,7 +2940,7 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use,
             item->kind == kind && item->mlen == mlen &&
             item->mangled && memcmp(item->mangled, mangled, mlen) == 0) {
             if (use->pub_vis && use->pub_vis != RS_MG_VIS_PRIVATE)
-                item->vis = use->pub_vis;
+                mg_import_visibility(item, use);
             return;
         }
     }
@@ -2944,7 +2954,7 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use,
     item->mangled = mangled;
     item->mlen = mlen;
     item->kind = kind;
-    item->vis = use->pub_vis ? use->pub_vis : RS_MG_VIS_PRIVATE;
+    mg_import_visibility(item, use);
     item->home_module = use->module;
     item->origin = 1;
     item->target_module = -1;
@@ -3072,7 +3082,7 @@ static void mg_resolve_imports_pass(RsModule *mod, bool allow_unresolved) {
                         item->mangled = use->segs[0];
                         item->mlen = use->lens[0];
                         item->kind = RS_MG_ITEM_PRIMITIVE;
-                        item->vis = use->pub_vis ? use->pub_vis : RS_MG_VIS_PRIVATE;
+                        mg_import_visibility(item, use);
                         item->home_module = use->module;
                         item->origin = 1;
                         item->target_module = -1;

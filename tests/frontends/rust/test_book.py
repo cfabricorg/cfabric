@@ -236,6 +236,16 @@ use a::hidden;
 fn main() { let _ = hidden(); }
 """, mode="compile-fail", fail_contains="private")
 
+case("ch07_restricted_reexport", "Ch7", """
+mod outer {
+    pub mod group {
+        mod inner { pub(crate) const VALUE: i32 = 42; }
+        pub(super) use self::inner::VALUE;
+    }
+}
+fn main() -> i32 { outer::group::VALUE }
+""", mode="compile-fail", fail_contains="private")
+
 case("ch07_pub_use_reexport", "Ch7", """
 mod front_of_house {
     pub mod hosting { pub fn add() -> i32 { 5 } }
