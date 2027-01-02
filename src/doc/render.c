@@ -355,7 +355,8 @@ void render_html(FILE *out, Module *modules, const char *title, bool custom) {
             fputs("</strong><code>", out);
             escape(out, s->signature);
             fputs("</code>", out);
-            if (*s->comment) {
+            if (s->pod) pod_body(out, s, false);
+            else if (*s->comment) {
                 fputs("<p>", out);
                 escape(out, s->comment);
                 fputs("</p>", out);

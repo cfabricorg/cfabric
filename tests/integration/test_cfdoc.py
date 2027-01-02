@@ -343,9 +343,17 @@ More.
     for fmt, ext in [("html", "html"), ("markdown", "md"), ("info", "info")]:
         run("-f", fmt, "-o", out, project)
         text = (out / ("index." + ext)).read_text()
-        assert "EXIT STATUS" in text and "Return 0 on success" in text
+        assert "EXIT STATUS" in text
         if fmt == "html":
-            assert "&amp; &lt;failure&gt;" in text and "<failure>" not in text
+            assert "Return <code>0</code> on <b>success</b> &amp; &lt;failure&gt;" in text
+            assert "<dl><dt><b>-n</b> <i>COUNT</i></dt><dd><p>Print a number.</p></dd></dl>" in text
+            assert "<pre>  say &quot;C&lt;literal&gt;&quot;;" in text
+            pack(text, project / "single", single=True)
+            page = (project / "single/index.html").read_text()
+            chunks = json.loads(re.search(r"const inlineParts = (.*);", page)[1])
+            assert b"<dt><b>--next</b></dt>" in gzip.decompress(base64.b64decode(chunks[0]))
+        else:
+            assert "Return 0 on success" in text
     run("--format", "man", "-o", out, project)
     assert sorted(p.name for p in out.glob("*.3")) == ["Demo::One.3", "Demo::Three.3"]
     man = (out / "podtest.1").read_text()

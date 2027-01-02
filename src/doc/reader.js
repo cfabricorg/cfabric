@@ -61,7 +61,7 @@ function ref(text, id) {
 // Search original source, including function bodies, without numbering or
 // highlighting every file. Expanded listings already have line anchors.
 function sourceText(section) {
-    const pre = section.querySelector('pre');
+    const pre = section.querySelector('details > pre');
     if (pre.hasAttribute('data-raw')) return pre.textContent;
     return Array.from(pre.children, line =>
         line.textContent.slice(line.firstElementChild.textContent.length)).join('\n');

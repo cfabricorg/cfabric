@@ -40,15 +40,17 @@ def indexed_module(module, body):
         return [offset, units(value)]
 
     articles = re.findall(r"<article [^>]+><a href='#m\d+L(\d+)'>[^<]+</a><em>(\w+)</em> "
-                          r"<strong>(.*?)</strong><code>(.*?)</code>(?:<p>(.*?)</p>)?</article>", api, re.S)
+                          r"<strong>(.*?)</strong><code>(.*?)</code>(?:<p>(.*?)</p>|(<div class='pod'>.*?</div>))?</article>", api, re.S)
     if len(articles) != api.count("<article "):
         raise ValueError(f"Missing declarations for {module}")
     symbols, records = [], []
-    for line, kind, name, signature, comment in articles:
+    for line, kind, name, signature, comment, pod in articles:
         symbols.append([kind, html.unescape(name)])
         start = lines[int(line) - 1]
         record = [int(line), span(signature, start)]
-        if comment:
+        if pod:
+            record.append({"pod": pod})
+        elif comment:
             record.append(span(comment, start))
         records.append(record)
     language = api.split("<small>", 1)[1].split("</small>", 1)[0]

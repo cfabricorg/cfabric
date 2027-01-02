@@ -263,7 +263,7 @@ function group(name, entries, open = false, context = false) {
                 body.append(child);
                 continue;
             }
-            const link = label('a', entry.name);
+            const link = label('a', !context && !entry.kind ? entry.name.split('/').pop() : entry.name);
             link.href = '#' + entry.id;
             const kind = entry.kind || 'file';
             markSymbol(link, kind);
@@ -335,7 +335,10 @@ function restoreModule([id, language, records, text]) {
         article.id = symbol.id;
         article.append(ref('L' + line + ' ↗', id + 'L' + line), label('em', symbol.kind), ' ',
             label('strong', symbol.name), label('code', value(signature)));
-        if (comment) article.append(label('p', value(comment)));
+        if (symbol.kind === 'section' && comment?.pod) {
+            // The packer retains only the escaped markup emitted by CFDoc.
+            article.insertAdjacentHTML('beforeend', comment.pod);
+        } else if (comment) article.append(label('p', value(comment)));
         section.append(article);
     });
     const details = document.createElement('details');
@@ -423,7 +426,7 @@ async function show(section, line) {
     browse.append(local);
     reader.hidden = true;
     section.hidden = false;
-    for (const code of section.querySelectorAll('article code')) highlight(code);
+    for (const code of section.querySelectorAll('article > code')) highlight(code);
     for (const entry of file.symbols) {
         const article = document.getElementById(entry.id);
         if (entry.kind === 'function') {

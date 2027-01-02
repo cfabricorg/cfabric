@@ -206,3 +206,7 @@ when available. Modules use section 3 and their path under `lib/`,
 so `lib/Demo/One.pm` produces `doc/Demo::One.3`. CFDoc prints each output
 path and reports an error if no file contains POD. Preview a page with
 `man ./doc/cfgrep.1` or `mandoc doc/cfgrep.1` for a target named `cfgrep`.
+
+HTML and man output preserve option lists, inline emphasis and verbatim
+examples. In the HTML navigation tree, files inside a folder show their
+basename. The tooltip and the Files list retain the full relative path.
