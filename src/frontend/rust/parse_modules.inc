@@ -64,6 +64,8 @@ typedef struct {
     int resolved;
     int target_module;
     int builtin_glob;
+    const char *enum_glob;
+    size_t enum_glob_len;
 } RsMgUse;
 
 typedef struct {
@@ -1866,6 +1868,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                         RsTok nx = *mcur(&lex);
                         if (nx.kind == RS_TOK_LPAREN ||
                             nx.kind == RS_TOK_LBRACE ||
+                            nx.kind == RS_TOK_RBRACE ||
                             nx.kind == RS_TOK_COMMA ||
                             nx.kind == RS_TOK_EQ) {
                             if (s_mg_variant_count < 8192) {
@@ -2346,19 +2349,23 @@ static int mg_lookup_scope_depth_ns(int from_module, int module, const char *nam
             return 1;
         }
         if (use->target_module < 0) continue;
-        int found = mg_lookup_scope_depth_ns(from_module, use->target_module, name,
+        /* An enum glob exposes only that enum's variants, never unrelated
+         * items or variants of other enums in its containing module. */
+        int found = use->enum_glob ? 0 :
+            mg_lookup_scope_depth_ns(from_module, use->target_module, name,
                                              len, out, depth + 1, want, err, errsz,
                                              false);
         if (found > 0) return 1;
         if (found < 0) glob_private = 1;
         /* Glob re-exports of enum variants (`pub use Bar::*`). */
-        if (found == 0 && want != 2 && want != 4) {
+        if (use->enum_glob && want != 2 && want != 4) {
             for (size_t vi9 = 0; vi9 < s_mg_variant_count; vi9++) {
                 const RsMgVariant *vr = &s_mg_variants[vi9];
                 if (!rs_slice_eq(vr->var_name, vr->var_len, name, len))
                     continue;
-                if (vr->module != use->target_module &&
-                    vr->module != module)
+                if (vr->module != use->target_module ||
+                    !rs_slice_eq(vr->enum_name, vr->enum_len,
+                                 use->enum_glob, use->enum_glob_len))
                     continue;
                 if (vr->vis != RS_MG_VIS_PUB &&
                     vr->module != from_module &&
@@ -3109,6 +3116,9 @@ static void mg_resolve_imports_pass(RsModule *mod, bool allow_unresolved) {
             }
             if (use->is_glob) {
                 if (target.kind == RS_MG_ITEM_ENUM) {
+                    use->target_module = target.home_module;
+                    use->enum_glob = use->segs[use->seg_count - 1];
+                    use->enum_glob_len = use->lens[use->seg_count - 1];
                     int geid = rs_find_enum(mod, target.mangled, target.mlen);
                     if (geid >= 0) {
                         const RsEnumDef *ged = &mod->enums[geid];

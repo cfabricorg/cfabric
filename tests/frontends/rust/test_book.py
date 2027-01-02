@@ -246,6 +246,20 @@ mod outer {
 fn main() -> i32 { outer::group::VALUE }
 """, mode="compile-fail", fail_contains="private")
 
+case("ch07_enum_glob_reexport", "Ch7", """
+mod a { use crate::ALIAS; pub fn run() -> u32 { ALIAS as u32 } }
+mod types { #[repr(u32)] pub enum Event { ONE = 1, TWO = 2, ALIAS = 5, } }
+pub use crate::types::{Event::*};
+fn main() -> i32 { println!("{}", a::run()); 0 }
+""", expect_out="5\n")
+
+case("ch07_enum_glob_is_scoped", "Ch7", """
+mod types { pub enum A { First } pub enum B { Second } }
+pub use types::A::*;
+mod client { use crate::Second; }
+fn main() {}
+""", mode="compile-fail")
+
 case("ch07_pub_use_reexport", "Ch7", """
 mod front_of_house {
     pub mod hosting { pub fn add() -> i32 { 5 } }
