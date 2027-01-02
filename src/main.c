@@ -12,6 +12,7 @@
  *   --bare-metal      Emit bootable bare-metal kernel (-o kernel.bin / kernel.elf)
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "arch/xtensa_layout.h"
 #include "rt_caps.h"
 #include "rt_core.h"
 #include "runtime/pyhost/pyhost_core.h"
@@ -367,7 +368,8 @@ static void print_usage(void) {
         "  --os=windows|linux|macos|freebsd|netbsd|openbsd|dragonfly|dos|zos\n"
         "                            Target the named operating system ABI\n"
         "  --print-target            Print the resolved architecture and OS\n"
-        "  --arch=xtensa           ESP32/S2/S3 (Xtensa LX6/LX7); requires --bare-metal\n"
+        "  --target=xtensa-esp32[s2|s3]-none-elf  ESP32 RAM ELF (call0)\n"
+        "  --arch=xtensa           Xtensa QEMU sim; requires --bare-metal\n"
         "  --arch=z80              Zilog Z80 (CP/M .COM, ZX Spectrum .SNA, MSX1 .ROM)\n"
         "  --cpc                   Amstrad CPC 464/664 (.SNA snapshot or .DSK disk)\n"
         "  --msx2                  MSX2/V9938 (.ROM cartridge or .DSK MSX-DOS disk)\n"
@@ -1436,6 +1438,16 @@ static void select_arch(int arch, int cpu) {
 }
 
 static void apply_target_triple(const char *triple) {
+    if (!strcmp(triple, "xtensa-esp32-none-elf") ||
+        !strcmp(triple, "xtensa-esp32s2-none-elf") ||
+        !strcmp(triple, "xtensa-esp32s3-none-elf")) {
+        g_cf.target_arch = ARCH_XTENSA;
+        g_cf.target_cpu = !strcmp(triple, "xtensa-esp32-none-elf") ? CF_CPU_ESP32 :
+                          !strcmp(triple, "xtensa-esp32s2-none-elf") ? CF_CPU_ESP32S2 : CF_CPU_ESP32S3;
+        g_cf.target_os = CF_OS_NONE;
+        g_cf.cli_flags |= CLI_BARE_METAL;
+        return;
+    }
     if (!strcmp(triple, "riscv32imc-unknown-none-elf") ||
         !strcmp(triple, "riscv32imac-unknown-none-elf")) {
         g_cf.target_arch = ARCH_RV32;
@@ -6404,6 +6416,8 @@ static int run_cli(int argc, char **argv) {
         cf_die(0, "--density is not meaningful for GPU, Verilog or Lean output");
     /* The Xtensa backend currently emits a bare-metal image only; there is no
      * hosted/object path and no in-process execution on a non-Xtensa host. */
+    if (g_cf.target_arch == ARCH_XTENSA && (g_cf.cli_flags & CLI_HOSTED_OBJ))
+        cf_die(0, "Xtensa supports whole-program ELF builds only");
     if (g_cf.target_arch == ARCH_XTENSA && !(g_cf.cli_flags & CLI_BARE_METAL))
         cf_die(0, "Xtensa requires --bare-metal -o <output.elf> (ESP32 image)");
     if (elf32_arch() && !(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)) &&

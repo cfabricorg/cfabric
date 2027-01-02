@@ -19,6 +19,7 @@
 #include "cfabric_ir.h"
 #include "util.h"
 #include "xtensa_enc.h"
+#include "xtensa_layout.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -53,8 +54,6 @@ typedef struct {
 
 #define SEG_ROM_FILE   0x1000u
 #define SEG_CODE_FILE  0x2000u
-#define SEG_STR_FILE   0x3000u
-#define SEG_DATA_FILE  0x4000u
 
 static void put32le(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -66,6 +65,8 @@ static void put32le(uint8_t *p, uint32_t v) {
 void cf_bm_xtensa_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
                             uint32_t entry_off, uint32_t init_off, bool has_init,
                             const uint8_t *str_pool, uint32_t str_len, uint32_t data_used) {
+    const XtLayout layout = xt_layout();
+    const bool sim = layout.entry == BM_XTENSA_CODE_BASE;
     (void)init_off;
     if (has_init)
         cf_die(0, "Xtensa: global initializers are not implemented yet");
@@ -83,7 +84,7 @@ void cf_bm_xtensa_write_elf(const char *out_path, const uint8_t *code, uint32_t 
         uint32_t p = 0;
         xt_put24(rom, &p, xt_j(1));          /* target = 0xFE000008 */
         p = 3;
-        put32le(rom + 4, (uint32_t)BM_XTENSA_CODE_BASE);
+        put32le(rom + 4, (uint32_t)layout.entry);
         p = 8;
         xt_put24(rom, &p, xt_l32r(2, -1));   /* literal at 0xFE000004 */
         xt_put24(rom, &p, xt_jx(2));
@@ -105,34 +106,40 @@ void cf_bm_xtensa_write_elf(const char *out_path, const uint8_t *code, uint32_t 
     uint8_t entry[32];
     memset(entry, 0, sizeof(entry));
     {
-        uint32_t main_addr = (uint32_t)BM_XTENSA_CODE_START + entry_off;
+        uint32_t main_addr = (uint32_t)(layout.entry + 32u) + entry_off;
         uint32_t p = 0;
         xt_put24(entry, &p, xt_j(2));        /* target = 0xD000100C */
         p = 4;
         put32le(entry + 4, main_addr);
-        put32le(entry + 8, (uint32_t)BM_XTENSA_STACK_TOP);
+        put32le(entry + 8, (uint32_t)layout.stack);
         p = 0x0C;
         xt_put24(entry, &p, xt_l32r(1, -1)); /* literal at 0xD0001008 */
         xt_put24(entry, &p, xt_l32r(2, -3)); /* literal at 0xD0001004 */
         xt_put24(entry, &p, xt_callx0(2));
-        xt_put24(entry, &p, xt_mov(3, 2));
-        xt_put24(entry, &p, xt_movi(2, 1));
-        xt_put24(entry, &p, xt_simcall());
+        if (!sim) {
+            /* No semihosting on the device. Park if main returns. */
+            xt_put24(entry, &p, xt_j(-1));
+        } else {
+            xt_put24(entry, &p, xt_mov(3, 2));
+            xt_put24(entry, &p, xt_movi(2, 1));
+            xt_put24(entry, &p, xt_simcall());
+        }
         xt_put16(entry, &p, xt_nop_n());
-        if (p != sizeof(entry))
+        if (p > sizeof(entry))
             cf_die(0, "Xtensa: entry stub is %u bytes, expected %u", p, (unsigned)sizeof(entry));
     }
 
     uint32_t code_sz = (uint32_t)sizeof(entry) + code_len;
-    if (code_sz > (uint32_t)(BM_XTENSA_STR_BASE - BM_XTENSA_CODE_BASE))
-        cf_die(0, "Xtensa: code (%u B) overruns the string pool at 0x%llx", code_sz,
-               (unsigned long long)BM_XTENSA_STR_BASE);
-    if (str_len > (uint32_t)(BM_XTENSA_DATA_BASE - BM_XTENSA_STR_BASE))
+    if (code_sz > (uint32_t)(layout.code_limit - layout.entry))
+        cf_die(0, "Xtensa: code (%u B) exceeds the code limit at 0x%llx", code_sz,
+               (unsigned long long)layout.code_limit);
+    if (str_len > (uint32_t)(layout.data - layout.strings))
         cf_die(0, "Xtensa: string pool (%u B) overruns the data arena", str_len);
-    if ((uint64_t)data_used > BM_XTENSA_STACK_TOP - BM_XTENSA_DATA_BASE)
+    if ((uint64_t)data_used > layout.stack - layout.data - 8192u)
         cf_die(0, "Xtensa: data arena (%u B) overruns the stack", data_used);
 
-    uint16_t phnum = 2;
+    uint32_t str_off = (SEG_CODE_FILE + code_sz + 4095u) & ~4095u;
+    uint16_t phnum = sim ? 2 : 1;
     if (str_len)   phnum++;
     if (data_used) phnum++;
 
@@ -145,7 +152,7 @@ void cf_bm_xtensa_write_elf(const char *out_path, const uint8_t *code, uint32_t 
     eh.e_type      = 2;   /* ET_EXEC */
     eh.e_machine   = 94;  /* EM_XTENSA */
     eh.e_version   = 1;
-    eh.e_entry     = (uint32_t)BM_XTENSA_ROM_BASE;
+    eh.e_entry     = sim ? (uint32_t)BM_XTENSA_ROM_BASE : layout.entry;
     eh.e_phoff     = sizeof(Elf32Ehdr);
     eh.e_flags     = 0x300; /* matches xtensa-esp-elf for the call0 profile */
     eh.e_ehsize    = sizeof(Elf32Ehdr);
@@ -161,23 +168,23 @@ void cf_bm_xtensa_write_elf(const char *out_path, const uint8_t *code, uint32_t 
     ph[0].p_align = 0x1000;
 
     ph[1].p_type = 1; ph[1].p_offset = SEG_CODE_FILE;
-    ph[1].p_vaddr = ph[1].p_paddr = (uint32_t)BM_XTENSA_CODE_BASE;
+    ph[1].p_vaddr = ph[1].p_paddr = (uint32_t)layout.entry;
     ph[1].p_filesz = ph[1].p_memsz = code_sz;
     ph[1].p_flags = 7;   /* R|W|X */
     ph[1].p_align = 0x1000;
 
     int idx = 2;
     if (str_len) {
-        ph[idx].p_type = 1; ph[idx].p_offset = SEG_STR_FILE;
-        ph[idx].p_vaddr = ph[idx].p_paddr = (uint32_t)BM_XTENSA_STR_BASE;
+        ph[idx].p_type = 1; ph[idx].p_offset = str_off;
+        ph[idx].p_vaddr = ph[idx].p_paddr = (uint32_t)layout.strings;
         ph[idx].p_filesz = ph[idx].p_memsz = str_len;
         ph[idx].p_flags = 4; /* R */
         ph[idx].p_align = 0x1000;
         idx++;
     }
     if (data_used) {
-        ph[idx].p_type = 1; ph[idx].p_offset = SEG_DATA_FILE;
-        ph[idx].p_vaddr = ph[idx].p_paddr = (uint32_t)BM_XTENSA_DATA_BASE;
+        ph[idx].p_type = 1; ph[idx].p_offset = 0;
+        ph[idx].p_vaddr = ph[idx].p_paddr = (uint32_t)layout.data;
         ph[idx].p_filesz = 0;
         ph[idx].p_memsz = data_used;
         ph[idx].p_flags = 6; /* R|W */
@@ -189,18 +196,18 @@ void cf_bm_xtensa_write_elf(const char *out_path, const uint8_t *code, uint32_t 
     if (!fp) cf_die(0, "cannot open output file '%s'", out_path);
 
     fwrite(&eh, 1, sizeof(eh), fp);
-    fwrite(ph, sizeof(ph[0]), phnum, fp);
+    fwrite(ph + (sim ? 0 : 1), sizeof(ph[0]), phnum, fp);
 
     cf_write_zeros(fp, SEG_ROM_FILE - (sizeof(eh) + phnum * sizeof(ph[0])));
-    fwrite(rom, 1, sizeof(rom), fp);
-    cf_write_zeros(fp, SEG_CODE_FILE - (SEG_ROM_FILE + sizeof(rom)));
+    if (sim) fwrite(rom, 1, sizeof(rom), fp);
+    cf_write_zeros(fp, SEG_CODE_FILE - (SEG_ROM_FILE + (sim ? sizeof(rom) : 0)));
     fwrite(entry, 1, sizeof(entry), fp);
-    if (CF_DEBUG) cf_debug_image(fp, BM_XTENSA_CODE_START);
+    if (CF_DEBUG) cf_debug_image(fp, (layout.entry + 32u));
     if (code_len) fwrite(code, 1, code_len, fp);
 
     if (str_len) {
         uint32_t code_end = SEG_CODE_FILE + code_sz;
-        if (code_end < SEG_STR_FILE) cf_write_zeros(fp, SEG_STR_FILE - code_end);
+        if (code_end < str_off) cf_write_zeros(fp, str_off - code_end);
         fwrite(str_pool, 1, str_len, fp);
     }
     fclose(fp);

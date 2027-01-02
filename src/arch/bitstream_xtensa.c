@@ -14,6 +14,7 @@
 #include "cfabric_ir.h"
 #include "policy.h"
 #include "xtensa_enc.h"
+#include "xtensa_layout.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -570,13 +571,13 @@ static void emit_core_code(IPCore *core) {
         }
         case OP_GLOB_ADDR: {
             uint32_t rd = dst_int_reg(n, XT_T0);
-            emit_li32(rd, (uint32_t)(BM_XTENSA_DATA_BASE + (uint64_t)(uint32_t)n->imm));
+            emit_li32(rd, (uint32_t)(xt_layout().data + (uint64_t)(uint32_t)n->imm));
             store_int_dst(n, rd);
             break;
         }
         case OP_STR_ADDR: {
             uint32_t rd = dst_int_reg(n, XT_T0);
-            emit_li32(rd, (uint32_t)(BM_XTENSA_STR_BASE + (uint64_t)(uint32_t)n->imm));
+            emit_li32(rd, (uint32_t)(xt_layout().strings + (uint64_t)(uint32_t)n->imm));
             store_int_dst(n, rd);
             break;
         }
@@ -584,7 +585,7 @@ static void emit_core_code(IPCore *core) {
             if (n->aux == 1)
                 cf_die(0, "Xtensa: external function addresses are not available in bare-metal images");
             uint32_t rd = dst_int_reg(n, XT_T0);
-            emit_li32(rd, (uint32_t)(BM_XTENSA_CODE_START +
+            emit_li32(rd, (uint32_t)(xt_layout().entry + 32u +
                                      (uint64_t)g_cf.cores[n->imm].jit_offset));
             store_int_dst(n, rd);
             break;
