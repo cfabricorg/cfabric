@@ -1358,6 +1358,7 @@ typedef struct {
     unsigned count;
     MplLib *libs;
     MplExports *exports;
+    bool find_bin;
 } MplModules;
 
 /* Only accept literal arguments to compile-time directives. In particular,
@@ -1399,6 +1400,27 @@ static void mpl_prepend_lib(MplModules *modules, CfStr dir) {
 
 static void mpl_use_lib(MplLex *lex, MplModules *modules) {
     mpl_next(lex);
+    /* Resolve FindBin against the entry script, including in nested
+     * modules. Only a literal suffix is allowed, never arbitrary Perl. */
+    const char prefix[] = "$FindBin::Bin";
+    size_t n = sizeof(prefix)-1;
+    CfStr arg = lex->t.text;
+    if (modules->find_bin && lex->t.kind == MPL_T_STR && lex->t.interpolate &&
+        arg.len >= n && !memcmp(arg.ptr, prefix, n) && (arg.len == n || arg.ptr[n] == '/')) {
+        for (size_t i = n; i < arg.len; i++)
+            if (!arg.ptr[i] || strchr("$@\\", arg.ptr[i]))
+                mpl_die(lex->t.line, "expected literal FindBin path suffix");
+        const char *entry = modules->files[0]->path;
+        const char *slash = strrchr(entry, '/');
+        size_t base = slash ? (size_t)(slash-entry) : 1;
+        char *dir = mpl_alloc(base + arg.len - n + 1);
+        memcpy(dir, slash ? entry : ".", base);
+        memcpy(dir+base, arg.ptr+n, arg.len-n);
+        mpl_prepend_lib(modules, cf_str(dir, base + arg.len - n));
+        mpl_next(lex);
+        mpl_expect_sym(lex, ";");
+        return;
+    }
     MplExpr *dirs = mpl_literals(lex);
     if (!dirs->nargs) mpl_die(dirs->line, "use lib expects a directory");
     /* Each directive prepends its directories, preserving list order. */
@@ -1597,6 +1619,11 @@ static void mpl_directive(MplLex *lex, MplProgram *out, MplModules *modules,
                    memchr(token.text.ptr, 0, token.text.len)))
         mpl_die(token.line, "require expects a module name or constant file path");
     mpl_next(lex);
+    if (use && MPL_IS(token.text, "FindBin")) {
+        mpl_expect_sym(lex, ";");
+        modules->find_bin = true;
+        return;
+    }
     /* Accept common module boilerplate without loading Perl pragmas. */
     if (use && (MPL_IS(token.text, "strict") || MPL_IS(token.text, "warnings"))) {
         mpl_expect_sym(lex, ";");

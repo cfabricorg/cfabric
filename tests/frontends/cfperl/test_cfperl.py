@@ -61,6 +61,9 @@ def check_modules(tmp):
     script('use lib "lib"; use lib ("other", "lib"); require Test::Pick; '
            'print Test::Pick::id();', "other 8")
     script(f"use lib '{lib}'; require Test::Pick;", "lib ")
+    script('use FindBin; use lib "$FindBin::Bin/../lib"; use Test::Pick (); print Test::Pick::id();', "lib 7")
+    script('use FindBin; use lib "$FindBin::Bin/$other";', error="literal FindBin")
+    script('use lib "$FindBin::Bin/lib";', error="literal string")
     script('require Test::Pick;', error="cannot load module")
     script('use lib $path;', error="literal string")
     script('use lib "$base/lib";', error="literal string")

@@ -513,6 +513,10 @@ added by `use lib`, then `-I` directories in command-line order, then beside the
 prepend their directories. Paths must be literal and relative paths start
 at the compiler's working directory. A quoted `require "./Value.pm";` still
 resolves relative to the file containing the directive.
+For a path relative to the entry script, write
+`use FindBin; use lib "$FindBin::Bin/lib";`. CFPerl resolves this prefix at
+compile time in a single double-quoted library path with a literal suffix.
+Other FindBin variables and runtime interpolation are unsupported.
 
 For example, put this in `lib/Local/Log.pm`.
 
