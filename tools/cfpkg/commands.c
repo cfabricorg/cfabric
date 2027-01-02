@@ -1530,19 +1530,22 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         free(lib_ident);
     }
     int include_all = 0;
-    /* Give a second version a distinct graph identity while keeping the
+    /* Give a second package or version a distinct graph identity while keeping the
      * source spelling for imports from its direct dependents. */
     size_t import_len = 0;
     for (size_t i = 0; is_lib && !is_root && i < gs->node_count; i++) {
         const CfPkgPackageNode *other = &gs->nodes[i];
         if (strcmp(other->crate_name, crate_name) || !other->is_lib ||
-            strcmp(other->package_name, manifest->name) ||
             !manifest->version || !other->version ||
-            !strcmp(other->version, manifest->version) ||
+            (!strcmp(other->package_name, manifest->name) &&
+             !strcmp(other->version, manifest->version)) ||
             strcmp(manifest->language, "rust")) continue;
         import_len = strlen(crate_name);
         char id[64];
-        int n = snprintf(id, sizeof(id), "%s__v%s", crate_name, manifest->version);
+        int n = !strcmp(other->package_name, manifest->name)
+                    ? snprintf(id, sizeof(id), "%s__v%s", crate_name, manifest->version)
+                    : snprintf(id, sizeof(id), "%s__%s_v%s", crate_name,
+                               manifest->name, manifest->version);
         if (n < 0 || (size_t)n >= sizeof(id)) {
             errorf("versioned crate name too long for '%s'", crate_name);
             free(crate_name);

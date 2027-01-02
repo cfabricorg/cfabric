@@ -2168,6 +2168,24 @@ def test_large_dependency_feature_table():
         assert res.stdout == "199\n", res.stdout
 
 
+def test_scoped_dependency_aliases():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        for i in (1, 2):
+            base = tmp / f"base{i}"
+            write_lib(base, f"base{i}", f"pub fn val() -> i32 {{ {i} }}\n")
+            write_lib(tmp / f"util{i}", f"util{i}",
+                      "use base::val; pub fn get() -> i32 { val() }\n",
+                      deps=f'\n[dependencies]\nbase = {{ package = "base{i}", path = "../base{i}" }}\n')
+        write_app(tmp / "app", "app",
+                  'fn main() -> i32 { println!("{}", util1::get()*10 + util2::get()); 0 }\n',
+                  deps='\n[dependencies]\nutil1 = { path = "../util1" }\nutil2 = { path = "../util2" }\n')
+        for _ in range(2):
+            res = run(["run"], cwd=tmp / "app")
+            assert res.returncode == 0, res.stderr
+            assert res.stdout == "12\n", res.stdout
+
+
 def test_multiple_dependency_versions():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -7773,6 +7791,7 @@ def main():
         test_rust_source_sysroot,
         test_rust_macro_crate_origin,
         test_large_dependency_feature_table,
+        test_scoped_dependency_aliases,
         test_multiple_dependency_versions,
         test_path_dependencies_and_crate_namespaces,
         test_feature_query,
