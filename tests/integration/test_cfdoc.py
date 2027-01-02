@@ -148,6 +148,7 @@ export const enum Flag { Read = 1, Write = 1 << 1, }
     run("--deps", "--format", "info", "-o", out, app)
     assert "Node: Module 1" in (out / "index.info").read_text()
     run("--format", "invalid", app, ok=False)
+    run("-fman", "-o", out, app, ok=False)
     run("--css", root / "absent", app, ok=False)
     run(root, ok=False)
 print("CFDoc package boundaries, queries, source links and output formats OK")
@@ -301,6 +302,20 @@ Print a number.
 
 =back
 
+=head2 Details
+
+.so untouched
+'quoted
+\\fB literal
+
+=over
+
+=item B<--next>
+
+More.
+
+=back
+
 =cut
 """)
     lib = project / "lib/Demo"
@@ -316,7 +331,7 @@ Print a number.
     assert functions[0]["comment"] == "First line\nC<literal> & text"
     assert functions[1]["comment"] == ""
     sections = [s for s in json.loads(run("-fjson", project)) if s["kind"] == "section"]
-    assert [s["name"] for s in sections] == ["First", "POD", "EXIT STATUS"]
+    assert [s["name"] for s in sections] == ["First", "POD", "EXIT STATUS", "Details"]
     assert sections[0]["comment"] == "One." and sections[1]["comment"] == "Three."
     assert sections[2]["line"] == 16
     body = sections[2]["comment"]
@@ -331,4 +346,11 @@ Print a number.
         assert "EXIT STATUS" in text and "Return 0 on success" in text
         if fmt == "html":
             assert "&amp; &lt;failure&gt;" in text and "<failure>" not in text
+    run("--format", "man", "-o", out, project)
+    assert sorted(p.name for p in out.glob("*.3")) == ["Demo::One.3", "Demo::Three.3"]
+    man = (out / "podtest.1").read_text()
+    assert man.startswith('.TH "PODTEST" 1 ') and '.SH "EXIT STATUS"' in man and '.SS "Details"' in man
+    assert ".TP\n" + r"\fB\-n\fR \fICOUNT\fR" in man and ".nf\n" in man and ".fi\n" in man
+    assert r"\&.so untouched" in man and r"\&'quoted" in man and r"\efB literal" in man
+    assert "sub hidden" not in man and "use Demo" not in man
 print("CFDoc Perl POD and transitive local imports OK")

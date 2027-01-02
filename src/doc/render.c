@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "render.h"
 #include <string.h>
+#include <stdlib.h>
+#include <ctype.h>
+#include <time.h>
 
 static void field(FILE *out, const char *key, const char *value) {
     fprintf(out, ",\"%s\":", key);
@@ -68,6 +71,135 @@ static void escape(FILE *out, const char *p) {
         default:
             fputc(*p, out);
         }
+    }
+}
+
+/* Never pass source text through as roff instructions or escape sequences. */
+static void man_char(FILE *out, char c) {
+    switch (c) {
+    case '\\': fputs("\\e", out); break;
+    case '-': fputs("\\-", out); break;
+    case '"': fputs("\\(dq", out); break;
+    default: fputc(c, out);
+    }
+}
+
+static void man_arg(FILE *out, const char *s) {
+    fputc('"', out);
+    for (; *s; s++) man_char(out, *s);
+    fputc('"', out);
+}
+
+static void pod_inline(FILE *out, const char *p, bool man, bool literal) {
+    const char *tags[] = {"b", "code", "i", "i", "code", "span", "u"};
+    const char *fonts[] = {"B", "B", "I", "I", "B", "R", "I"};
+    const char *codes = "BCFILSU";
+    unsigned stack[32], depth = 0;
+    if (man && (*p == '.' || *p == '\'')) fputs("\\&", out);
+    while (*p) {
+        const char *code = strchr(codes, *p);
+        if (!literal && code && p[1] == '<' && p[2] != '<' && depth < 32) {
+            unsigned i = code - codes;
+            stack[depth++] = i;
+            fprintf(out, man ? "\\f%s" : "<%s>", man ? fonts[i] : tags[i]);
+            p += 2;
+        } else if (*p == '>' && depth) {
+            unsigned i = stack[--depth];
+            if (man) fprintf(out, "\\f%s", depth ? fonts[stack[depth - 1]] : "R");
+            else fprintf(out, "</%s>", tags[i]);
+            p++;
+        } else {
+            char c = *p;
+            if (!literal && (!strncmp(p, "E<lt>", 5) || !strncmp(p, "E<gt>", 5))) {
+                c = p[2] == 'l' ? '<' : '>';
+                p += 5;
+            } else p++;
+            if (man) man_char(out, c);
+            else escape(out, (char[]){c, 0});
+        }
+    }
+    if (man && depth) fputs("\\fR", out);
+    if (!man) while (depth) fprintf(out, "</%s>", tags[stack[--depth]]);
+}
+
+/* Keep ordinary paragraphs reflowable, with separate blocks for samples and terms. */
+static void pod_body(FILE *out, const Symbol *s, bool man) {
+    char *copy = strdup(s->pod), *line = copy;
+    bool item = false, paragraph = false, example = false, first = true;
+    if (!man) fputs("<div class='pod'>", out);
+    while (line) {
+        char *next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        bool term = !strncmp(line, "=item ", 6) || !strcmp(line, "=item");
+        bool back = !strcmp(line, "=back");
+        bool verbatim = *line == ' ' || *line == '\t';
+        if (paragraph && (!*line || verbatim || term || back)) {
+            if (!man) fputs("</p>", out);
+            paragraph = false;
+        }
+        if (example && !verbatim) {
+            fputs(man ? ".fi\n" : "</pre>", out);
+            example = false;
+        }
+        if (term || back) {
+            if (item && !man) fputs("</dd>", out);
+            if (term) {
+                if (!item && !man) fputs("<dl>", out);
+                fputs(man ? ".TP\n" : "<dt>", out);
+                pod_inline(out, line[5] ? line + 6 : "*", man, false);
+                fputs(man ? "\n" : "</dt><dd>", out);
+            } else if (item && !man) fputs("</dl>", out);
+            item = term;
+            first = term;
+        } else if (verbatim) {
+            if (!example) {
+                if (man && !first) fputs(item ? ".sp\n" : ".PP\n", out);
+                fputs(man ? ".nf\n" : "<pre>", out);
+                first = false;
+            }
+            pod_inline(out, line, man, true);
+            fputc('\n', out);
+            example = true;
+        } else if (*line) {
+            if (!paragraph) {
+                if (!man) fputs("<p>", out);
+                else if (!first) fputs(item ? ".sp\n" : ".PP\n", out);
+                first = false;
+            } else if (!man) fputc(' ', out);
+            pod_inline(out, line, man, false);
+            if (man) fputc('\n', out);
+            paragraph = true;
+        }
+        line = next;
+    }
+    if (example) fputs(man ? ".fi\n" : "</pre>", out);
+    if (!man) {
+        if (paragraph) fputs("</p>", out);
+        if (item) fputs("</dd></dl>", out);
+        fputs("</div>", out);
+    }
+    free(copy);
+}
+
+void render_man(FILE *out, Module *module, const char *name, int section) {
+    char date[32] = "";
+    time_t now = time(NULL);
+    struct tm *tm = gmtime(&now);
+    if (tm) strftime(date, sizeof date, "%Y-%m-%d", tm);
+    char *title = strdup(name);
+    for (char *p = title; *p; p++) *p = toupper((unsigned char)*p);
+    fputs(".TH ", out);
+    man_arg(out, title);
+    free(title);
+    fprintf(out, " %d \"%s\" ", section, date);
+    man_arg(out, module->version);
+    fputc('\n', out);
+    for (Symbol *s = module->symbols; s; s = s->next) {
+        if (!s->pod) continue;
+        fputs(s->heading > 1 ? ".SS " : ".SH ", out);
+        man_arg(out, s->name);
+        fputc('\n', out);
+        pod_body(out, s, true);
     }
 }
 

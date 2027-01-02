@@ -7,7 +7,7 @@
 #include <unistd.h>
 
 static int usage(FILE *out) {
-    fputs("Usage: cfdoc [-drO0] [-f html|markdown|info|json] [-o DIR] [-c FILE] [PROJECT]\n"
+    fputs("Usage: cfdoc [-drO0] [-f html|markdown|info|man|json] [-o DIR] [-c FILE] [PROJECT]\n"
           "       cfdoc [-drO0] query "
           "modules|functions|classes|structs|enums|unions|methods|fields|members [TYPE] [PROJECT]\n"
           "  -r, --recursive   Scan beyond root files, src, include and targets.\n"
@@ -15,6 +15,7 @@ static int usage(FILE *out) {
           "  -0, --files0      Read NUL-separated paths from stdin instead of scanning.\n"
           "  -O, --outline     Extract C declarations without compiling translation units.\n"
           "  -f, --format FMT  Select the output format (default html).\n"
+          "                    man writes a .1 or .3 page per documented Perl file.\n"
           "  -o, --output DIR  Write documentation to DIR.\n"
           "  -c, --css FILE    Add a custom HTML stylesheet.\n"
           "  -q, query         Query symbols or modules as JSON.\n"
@@ -48,6 +49,71 @@ static bool finish(FILE *out, char *path) {
     if (ok && !rename(path, dest)) return true;
     unlink(path);
     return false;
+}
+
+/* Prefer the installed command name over the entry script's filename. */
+static char *command_name(Json *j, const Module *m) {
+    size_t packages = json_get(j, 1, "packages");
+    for (size_t p = json_first(j, packages); p; p = json_next(j, packages, p)) {
+        char *name = json_string(j, json_get(j, p, "name"));
+        bool match = name && !strcmp(name, m->package);
+        free(name);
+        if (!match) continue;
+        size_t targets = json_get(j, p, "targets");
+        for (size_t t = json_first(j, targets); t; t = json_next(j, targets, t)) {
+            char *path = json_string(j, json_get(j, t, "src_path"));
+            size_t len = path ? strlen(path) : 0, n = strlen(m->path);
+            match = len > n && path[len - n - 1] == '/' && !strcmp(path + len - n, m->path);
+            free(path);
+            if (match) return json_string(j, json_get(j, t, "name"));
+        }
+    }
+    return NULL;
+}
+
+static bool manuals(Json *j, Module *modules, const char *dir) {
+    bool found = false;
+    for (Module *m = modules; m; m = m->next) {
+        Symbol *s = m->symbols;
+        while (s && !s->pod) s = s->next;
+        if (!s) continue;
+        const char *ext = strrchr(m->path, '.');
+        int section = ext && !strcmp(ext, ".pm") ? 3 : 1;
+        char *name = section == 1 ? command_name(j, m) : NULL;
+        if (!name) {
+            /* Preserve namespaces so lib/A/Util.pm and lib/B/Util.pm stay distinct. */
+            const char *base = m->path;
+            if (section == 3 && !strncmp(base, "lib/", 4)) base += 4;
+            size_t len = ext && ext > base ? (size_t)(ext - base) : strlen(base);
+            name = malloc(2 * len + 1);
+            if (!name) return false;
+            char *dst = name;
+            for (size_t i = 0; i < len; i++) {
+                if (base[i] == '/') {
+                    *dst++ = ':';
+                    *dst++ = ':';
+                } else *dst++ = base[i];
+            }
+            *dst = 0;
+        }
+        char file[PATH_MAX], path[PATH_MAX];
+        if (!*name || strpbrk(name, "/\r\n") || snprintf(file, sizeof file, "%s.%d", name, section) >= PATH_MAX) {
+            free(name);
+            fputs("cfdoc: invalid manual name\n", stderr);
+            return false;
+        }
+        FILE *out = output(dir, file, path);
+        if (out) render_man(out, m, name, section);
+        free(name);
+        if (!out || !finish(out, path)) {
+            perror(dir);
+            return false;
+        }
+        printf("%s/%s\n", dir, file);
+        found = true;
+    }
+    if (!found) fputs("cfdoc: no Perl POD found\n", stderr);
+    return found;
 }
 
 int main(int argc, char **argv) {
@@ -97,8 +163,8 @@ int main(int argc, char **argv) {
         }
     }
     bool html = !strcmp(format, "html"), info = !strcmp(format, "info"),
-         json = query || !strcmp(format, "json");
-    if ((files && (deps || recursive)) || (!html && !info && !json && strcmp(format, "markdown")) ||
+         man = !strcmp(format, "man"), json = query || !strcmp(format, "json");
+    if ((files && (deps || recursive)) || (!html && !info && !man && !json && strcmp(format, "markdown")) ||
         (css && (!html || json)))
         return usage(stderr);
     CfProject project;
@@ -122,6 +188,7 @@ int main(int argc, char **argv) {
     Json *j = &project.project;
     char *name = json_string(j, json_get(j, json_first(j, json_get(j, 1, "packages")), "name"));
     if (name && !json_is(j, json_get(j, json_get(j, 1, "resolve"), "root"), 'n')) title = name;
+    bool ok = true;
     if (json) {
         render_json(stdout, modules, query, owner);
         if (fflush(stdout) || ferror(stdout)) return 1;
@@ -149,24 +216,28 @@ int main(int argc, char **argv) {
                 return 1;
             }
         }
-        const char *file = html ? "index.html" : info ? "index.info" : "index.md";
-        FILE *out = output(dir, file, path);
-        if (!out) {
-            perror(dir);
-            return 1;
+        if (man) {
+            ok = manuals(j, modules, dir);
+        } else {
+            const char *file = html ? "index.html" : info ? "index.info" : "index.md";
+            FILE *out = output(dir, file, path);
+            if (!out) {
+                perror(dir);
+                return 1;
+            }
+            if (html)
+                render_html(out, modules, title, css != NULL);
+            else
+                render_text(out, modules, title, info);
+            if (!finish(out, path)) {
+                perror(dir);
+                return 1;
+            }
+            printf("%s/%s\n", dir, file);
         }
-        if (html)
-            render_html(out, modules, title, css != NULL);
-        else
-            render_text(out, modules, title, info);
-        if (!finish(out, path)) {
-            perror(dir);
-            return 1;
-        }
-        printf("%s/%s\n", dir, file);
     }
     free(name);
     cf_catalog_free(modules);
     cf_project_free(&project);
-    return 0;
+    return ok ? 0 : 1;
 }

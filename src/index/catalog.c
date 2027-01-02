@@ -811,10 +811,33 @@ static Symbol *perl_statement(Package *pkg, Module *m, Symbol **tail, char *p, u
     return NULL;
 }
 
+static void pod_text(char *text);
+
 static void finish_perl_comment(Symbol *section, char *body, size_t used) {
     if (!section) return;
     while (used && isspace((unsigned char)body[used - 1])) used--;
-    section->comment = strndup(body, used);
+    body[used] = 0;
+    if (!strcmp(section->kind, "section")) {
+        /* Retain formatting for HTML and man while keeping the plain API stable. */
+        section->pod = strdup(body);
+        char *out = body;
+        for (char *line = body; line;) {
+            char *next = strchr(line, '\n');
+            if (next) *next++ = 0;
+            if (strcmp(line, "=back")) {
+                if (!strncmp(line, "=item ", 6)) line += 6;
+                if (!isspace((unsigned char)*line)) pod_text(line);
+                size_t len = strlen(line);
+                memmove(out, line, len);
+                out += len;
+                if (next) *out++ = '\n';
+            }
+            line = next;
+        }
+        while (out > body && isspace((unsigned char)out[-1])) out--;
+        *out = 0;
+    }
+    section->comment = strdup(body);
 }
 
 /* Flatten common POD formatting codes. Verbatim lines bypass this step. */
@@ -881,12 +904,17 @@ static void perl_pod(Package *pkg, Module *m) {
                 if (*tail) tail = &(*tail)->next;
                 pod_text(arg);
                 Symbol *s = add(tail, "section", arg, "", n);
+                s->heading = line[5] - '0';
                 s->signature = strdup("");
                 used = 0;
                 continue;
             }
-            if (strcmp(line, "=item")) continue;
-            line = arg;
+            if (!strcmp(line, "=item")) {
+                if (*arg) {
+                    memmove(line + 6, arg, strlen(arg) + 1);
+                    line[5] = ' ';
+                }
+            } else if (strcmp(line, "=back") || !*tail) continue;
         }
         if (!active) {
             char *p = trim(line);
@@ -912,7 +940,6 @@ static void perl_pod(Package *pkg, Module *m) {
                 s->signature = strdup("");
                 used = 0;
             }
-            if (!isspace((unsigned char)*line)) pod_text(line);
         }
         size_t len = strlen(line);
         memcpy(body + used, line, len);
@@ -1085,6 +1112,7 @@ void cf_catalog_free(Module *m) {
             free(s->owner);
             free(s->signature);
             free(s->comment);
+            free(s->pod);
             free(s);
         }
         Module *next = m->next;

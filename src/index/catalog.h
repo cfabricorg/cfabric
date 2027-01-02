@@ -3,7 +3,8 @@
 #include "index.h"
 
 typedef struct Symbol {
-    char *name, *owner, *signature, *comment;
+    char *name, *owner, *signature, *comment, *pod;
+    unsigned heading;
     const char *kind;
     unsigned line;
     struct Symbol *next;

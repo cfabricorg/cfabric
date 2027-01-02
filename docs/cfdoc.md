@@ -197,3 +197,12 @@ and the importing file's directory. Quoted relative `.pm` paths resolve
 beside the importer. This line-based scan does not run Perl, evaluate
 dynamic paths or search system libraries. Use `--recursive` for other
 source directories or `--files0` for an explicit list.
+
+### Manual pages
+
+Run `cfdoc -f man -o doc .` to write roff manuals for the Perl files
+that contain POD. Scripts use section 1 and the manifest target name
+when available. Modules use section 3 and their path under `lib/`,
+so `lib/Demo/One.pm` produces `doc/Demo::One.3`. CFDoc prints each output
+path and reports an error if no file contains POD. Preview a page with
+`man ./doc/cfgrep.1` or `mandoc doc/cfgrep.1` for a target named `cfgrep`.
