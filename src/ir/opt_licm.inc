@@ -867,7 +867,7 @@ static bool pass_licm(IPCore *core) {
 
     if (n_hoists == 0) return false;
     uint32_t est = (end - start) + (uint32_t)n_hoists * 12 + 32;
-    if (est >= INLINE_BUF_CAP || g_cf.node_count + est >= MAX_NODES) return false;
+    if (est >= INLINE_BUF_CAP) return false;
 
     uint32_t out_cnt = 0;
     for (uint32_t i = start; i < end; i++) {
@@ -979,8 +979,14 @@ static bool pass_licm(IPCore *core) {
         }
     }
 
-    if (g_cf.node_count + out_cnt >= MAX_NODES) return false;
+    /* A large unit can fill the node arena before later loops get a
+     * preheader. All inputs and debug locations are now in scratch,
+     * so dead slots in this body can pay for its own rewrite. */
     uint32_t base = g_cf.node_count;
+    if (base + out_cnt >= MAX_NODES) {
+        if (out_cnt > end - start) return false;
+        base = start;
+    }
     if (CF_DEBUG) commit_debug_lines(base, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
         Node cn = s_inl_buf[k];
@@ -989,7 +995,7 @@ static bool pass_licm(IPCore *core) {
         if (cn.in2 != WIRE_NONE) cn.in2 = (uint16_t)(cn.in2 + base);
         g_cf.nodes[base + k] = cn;
     }
-    g_cf.node_count  = base + out_cnt;
+    if (base == g_cf.node_count) g_cf.node_count += out_cnt;
     core->start_node = base;
     core->end_node   = base + out_cnt;
     return true;

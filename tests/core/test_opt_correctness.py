@@ -271,6 +271,28 @@ def main():
                 sys.exit(1)
             print(f"[PASS] {name}: -O0 == -O2 ({out2.strip()})")
 
+        # Earlier rewrites fill the 16-bit node arena. The last function
+        # still has room in its own dead slots for a preheader.
+        src = os.path.join(tmp, "licm_pressure.c")
+        with open(src, "w") as f:
+            for i in range(450):
+                f.write(f"""
+__attribute__((noinline)) int filter{i}(int *a, int m, int n) {{
+    int unused1 = n + 1, unused2 = m + 1;
+    int sum = 0;
+    for (int j = 0; j < n; j++) sum += a[j] ^ (m & 255);
+    return sum;
+}}
+""")
+            f.write("int main(void) { int a[] = {1,2,3,4}; return filter449(a,2,4) != 10; }\n")
+        report = subprocess.run([CFABRIC, "--arch=arm64", "--netlist", "--emit-only", src],
+                                capture_output=True, text=True, timeout=30, check=True).stderr
+        body = report.split("IP Core: filter449 ", 1)[1].split("=== IP Core:", 1)[0]
+        assert body.index("AND_IMM") < body.index("LABEL"), "mask remained inside loop"
+        rc, _, _ = compile_and_run(src, os.path.join(tmp, "pressure"), "-g")
+        assert rc == 0, "incorrect result after in-place loop optimization"
+        print("[PASS] LICM under node pressure")
+
         # Performance comparison on representative loop/LICM/DSP workload
         bsrc = os.path.join(tmp, "bench.c")
         bb0 = os.path.join(tmp, "bench_O0")
