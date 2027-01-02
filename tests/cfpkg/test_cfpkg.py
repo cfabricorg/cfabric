@@ -3292,6 +3292,25 @@ fn adds() { assert_eq!(add(2, 3), 5); }
         assert "1 passed; 0 failed" in res.stdout
 
 
+def test_embedded_rust_targets():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        write_lib(tmp / "util", "util", "pub fn answer() -> i32 { 42 }\n")
+        app = tmp / "probe"
+        write_app(app, "probe", "fn main() -> i32 { util::answer() }\n",
+                  deps='\n[dependencies]\nutil = { path = "../util" }\n')
+        for cpu in ("riscv32imc-unknown", "riscv32imac-unknown",
+                    "xtensa-esp32", "xtensa-esp32s2", "xtensa-esp32s3"):
+            target = cpu + "-none-elf"
+            res = run(["build", "--release", "--target", target], cwd=app)
+            assert res.returncode == 0, res.stderr
+            data = (app / "target" / target / "release/bin/probe.elf").read_bytes()
+            assert data[:6] == b"\x7fELF\x01\x01"
+            assert int.from_bytes(data[18:20], "little") == (94 if cpu.startswith("xtensa") else 243)
+        res = run(["run", "--target", target], cwd=app)
+        assert res.returncode != 0 and "runner" in res.stderr, res.stderr
+
+
 def test_targets_wasm_and_verilog():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -7808,6 +7827,7 @@ def main():
         test_python_test_discovery,
         test_large_test_listing,
         test_test_harness,
+        test_embedded_rust_targets,
         test_targets_wasm_and_verilog,
         test_declared_inputs,
         test_ignored_build_outputs,

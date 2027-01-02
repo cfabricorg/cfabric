@@ -3391,6 +3391,26 @@ static const CfPkgTarget *resolve_target(const CfPkgManifest *manifest,
     const CfPkgTarget *configured = cfpkg_manifest_find_target(manifest, name);
     if (configured) return configured;
     if (!strcmp(name, "host")) return &k_host_target;
+    /* These targets compile a whole Rust graph into a freestanding ELF.
+     * The host object linker must not be used for multi-crate images. */
+    if (!strcmp(manifest->language, "rust")) {
+        static char *flags[][1] = {
+            {"--target=riscv32imc-unknown-none-elf"},
+            {"--target=riscv32imac-unknown-none-elf"},
+            {"--target=xtensa-esp32-none-elf"},
+            {"--target=xtensa-esp32s2-none-elf"},
+            {"--target=xtensa-esp32s3-none-elf"},
+        };
+        static const CfPkgTarget targets[] = {
+            {"riscv32imc-unknown-none-elf", "bare", flags[0], 1, NULL, 0},
+            {"riscv32imac-unknown-none-elf", "bare", flags[1], 1, NULL, 0},
+            {"xtensa-esp32-none-elf", "bare", flags[2], 1, NULL, 0},
+            {"xtensa-esp32s2-none-elf", "bare", flags[3], 1, NULL, 0},
+            {"xtensa-esp32s3-none-elf", "bare", flags[4], 1, NULL, 0},
+        };
+        for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
+            if (!strcmp(name, targets[i].name)) return &targets[i];
+    }
     /* Native Objective-C packages can target either Mac ABI without an SDK.
      * Keep explicit manifest targets authoritative, including Clang builds. */
     if (!strcmp(manifest->language, "objc")) {
@@ -6250,7 +6270,12 @@ static int do_build(LoadedPackage *pkg,
     }
     const char *backend = target->backend ? target->backend : "native";
     int library_object = spec->is_lib && !test_mode && !check_only;
-    if (library_object && (!provider->native_lib_object || strcmp(backend, "native"))) {
+    if (library_object && !strcmp(backend, "bare") && !strncmp(target->name, "xtensa-", 7)) {
+        errorf("Xtensa supports whole-program ELF builds only");
+        return 1;
+    }
+    if (library_object && (!provider->native_lib_object ||
+                           (strcmp(backend, "native") && strcmp(backend, "bare")))) {
         /* Backends without a library artifact can still validate the graph. */
         library_object = 0;
         check_only = 1;
@@ -6374,6 +6399,8 @@ static int do_build(LoadedPackage *pkg,
             snprintf(artifact, name_len, "%s/%s-test", out_dir, base_name);
         else if (library_object)
             snprintf(artifact, name_len, "%s/lib%s.o", out_dir, spec->name);
+        else if (!strcmp(backend, "bare"))
+            snprintf(artifact, name_len, "%s/%s.elf", out_dir, base_name);
         else if (!strcmp(backend, "wasm"))
             snprintf(artifact, name_len, "%s/%s.wasm", out_dir, base_name);
         else if (!strcmp(backend, "verilog"))
@@ -7173,6 +7200,13 @@ static int single_run(int argc, char **argv, const BuildOptions *opts,
         free(cfabric_path);
         free_loaded(&pkg);
         return status;
+    }
+    if (!strcmp(backend, "bare")) {
+        errorf("target '%s' needs a device or emulator runner", target->name);
+        free(artifact);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
     }
     if (!strcmp(backend, "verilog")) {
         errorf("target '%s' produces Verilog RTL and cannot be run directly",
