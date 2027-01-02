@@ -14,6 +14,7 @@ struct CfPkgProfile;
 struct CfPkgTarget;
 
 typedef struct CfPkgPackageNode {
+    size_t import_len; /* nonzero for versioned IDs: source name prefix length */
     const char *crate_name;    /* normalized Rust identifier (dash -> underscore) */
     const char *package_name;
     const char *version;

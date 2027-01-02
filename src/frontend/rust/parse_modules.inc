@@ -85,6 +85,7 @@ typedef struct {
     const char *name;
     size_t name_len;
     int root_module;
+    const char *import_name;
     unsigned long deps_mask;
     int trusted;
     bool no_core, no_std, no_implicit_prelude, coherence_core;
@@ -368,6 +369,19 @@ static int mg_find_crate(const char *name, size_t len) {
             return i;
     }
     return -1;
+}
+
+/* A versioned graph ID can have the same Rust spelling as another
+ * crate. Resolve that spelling only within the caller's dependency set. */
+static int mg_find_import(int owner, const char *name, size_t len) {
+    if (owner >= 0 && owner < s_mg.crate_count) {
+        for (int i = 0; i < s_mg.crate_count; i++) {
+            const char *alias = s_mg.crates[i].import_name;
+            if (alias && (s_mg.crates[owner].deps_mask & (1UL << i)) &&
+                rs_slice_eq(alias, strlen(alias), name, len)) return i;
+        }
+    }
+    return mg_find_crate(name, len);
 }
 
 static int mg_module_crate(int module) {
@@ -2077,7 +2091,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                     mg_macro_only_crate_name(cname.text, cname.text_len);
                 if (!is_core && !is_alloc && !is_std && !is_self &&
                     !is_macro_only &&
-                    mg_find_crate(cname.text, cname.text_len) < 0) {
+                    mg_find_import(mg_module_crate(module_id), cname.text, cname.text_len) < 0) {
                     cf_micro_diag_error_at(cname.span.line, cname.span.col,
                                            "unknown extern crate '%.*s'",
                                            (int)cname.text_len, cname.text);
@@ -2110,7 +2124,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                                     RS_MG_ITEM_BUILTIN, vis, cname.span.line,
                                     cname.span.col, -1);
                 } else {
-                    int ci = mg_find_crate(cname.text, cname.text_len);
+                    int ci = mg_find_import(mg_module_crate(module_id), cname.text, cname.text_len);
                     if (ci >= 0) {
                         mg_add_decl(mod, module_id, bind_name, bind_len,
                                     RS_MG_ITEM_MODULE, vis, cname.span.line,
@@ -2465,7 +2479,7 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
         if (found > 0 && count > 1 && first.kind == RS_MG_ITEM_MODULE &&
             first.home_module != from_module &&
             mg_is_descendant(from_module, first.home_module)) {
-            int dep_ci = mg_find_crate(segs[0], lens[0]);
+            int dep_ci = mg_find_import(crate, segs[0], lens[0]);
             if (dep_ci >= 0 && dep_ci != crate &&
                 (s_mg.crates[crate].deps_mask & (1UL << dep_ci)))
                 found = 0;
@@ -2567,13 +2581,7 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
             module = first.target_module;
             idx = 1;
         } else {
-            int ci = -1;
-            for (int i = 0; i < s_mg.crate_count; i++) {
-                if (rs_slice_eq(s_mg.crates[i].name, s_mg.crates[i].name_len, segs[0], lens[0])) {
-                    ci = i;
-                    break;
-                }
-            }
+            int ci = mg_find_import(crate, segs[0], lens[0]);
             if (ci < 0) {
                 if (mg_text_eq(segs[0], lens[0], "core") ||
                     mg_text_eq(segs[0], lens[0], "std") ||
@@ -4251,6 +4259,18 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
             snprintf(s_mg.proc_macro_names[s_mg.proc_macro_count], 64, "%s",
                      name);
             s_mg.proc_macro_count++;
+            continue;
+        }
+        if (!strcmp(keyword, "import-name")) {
+            char *id = mg_next_word(&cursor);
+            char *alias = mg_next_word(&cursor);
+            int i = 0;
+            while (id && i < crate_lines && strcmp(crates[i].name, id)) i++;
+            if (!id || !alias || i == crate_lines || mg_next_word(&cursor)) {
+                fclose(file);
+                cf_micro_diag_error_at(1, 1, "invalid import-name in crate graph");
+            }
+            s_mg.crates[i].import_name = mg_arena_copy(&mod->arena, alias, strlen(alias));
             continue;
         }
         if (!strcmp(keyword, "crate")) {

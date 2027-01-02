@@ -1531,6 +1531,34 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         free(lib_ident);
     }
     int include_all = 0;
+    /* Give a second version a distinct graph identity while keeping the
+     * source spelling for imports from its direct dependents. */
+    size_t import_len = 0;
+    for (size_t i = 0; is_lib && !is_root && i < gs->node_count; i++) {
+        const CfPkgPackageNode *other = &gs->nodes[i];
+        if (strcmp(other->crate_name, crate_name) || !other->is_lib ||
+            strcmp(other->package_name, manifest->name) ||
+            !manifest->version || !other->version ||
+            !strcmp(other->version, manifest->version) ||
+            strcmp(manifest->language, "rust")) continue;
+        import_len = strlen(crate_name);
+        char id[64];
+        int n = snprintf(id, sizeof(id), "%s__v%s", crate_name, manifest->version);
+        if (n < 0 || (size_t)n >= sizeof(id)) {
+            errorf("versioned crate name too long for '%s'", crate_name);
+            free(crate_name);
+            return 1;
+        }
+        for (char *c = id + import_len; *c; c++)
+            if (*c == '.' || *c == '-' || *c == '+') *c = '_';
+        free(crate_name);
+        crate_name = dup_text(id, (size_t)n);
+        if (!crate_name) {
+            errorf("out of memory");
+            return 1;
+        }
+        break;
+    }
     int existing = -1;
     for (size_t i = 0; i < gs->node_count; i++) {
         if (!strcmp(gs->nodes[i].root, root_abs) &&
@@ -1722,6 +1750,7 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
     index = (int)gs->node_count++;
     node = &gs->nodes[index];
     memset(node, 0, sizeof(*node));
+    node->import_len = import_len;
     node->crate_name = crate_name;
     node->package_name = manifest->name;
     node->version = manifest->version;
@@ -4541,7 +4570,7 @@ static int save_graph_cache(const char *path, const CfPkgPackageGraph *graph,
                             char *error, size_t error_size) {
     CmdText buf;
     memset(&buf, 0, sizeof(buf));
-    if (cmd_text_append(&buf, "CFPKG_GRAPH_CACHE 2\n") != 0 ||
+    if (cmd_text_append(&buf, "CFPKG_GRAPH_CACHE 3\n") != 0 ||
         cmd_text_append(&buf, "%s\n", CFPKG_VERSION) != 0) {
         free(buf.data);
         snprintf(error, error_size, "out of memory");
@@ -4556,6 +4585,7 @@ static int save_graph_cache(const char *path, const CfPkgPackageGraph *graph,
         const CfPkgPackageNode *n = &graph->nodes[i];
         cmd_text_append(&buf, "node\n");
         cache_text_escaped(&buf, n->crate_name);
+        cmd_text_append(&buf, "%zu\n", n->import_len);
         cache_text_escaped(&buf, n->package_name);
         cache_text_escaped(&buf, n->version);
         cache_text_escaped(&buf, n->language);
@@ -4620,7 +4650,7 @@ static int load_graph_cache(const char *path, GraphStorage *gs,
     r.end = data + length;
     r.failed = 0;
     char *hdr = cache_read_line_raw(&r, NULL);
-    if (!hdr || strcmp(hdr, "CFPKG_GRAPH_CACHE 2") != 0) {
+    if (!hdr || strcmp(hdr, "CFPKG_GRAPH_CACHE 3") != 0) {
         free(hdr);
         free(data);
         return 0;
@@ -4676,6 +4706,8 @@ static int load_graph_cache(const char *path, GraphStorage *gs,
         if (cache_read_expect(&r, "node") != 0) { ok = 0; break; }
         CfPkgPackageNode *n = &nodes[i];
         char *crate_name = cache_read_text_value(&r, NULL);
+        if (cache_read_size(&r, &n->import_len) != 0 || !crate_name ||
+            n->import_len > strlen(crate_name)) r.failed = 1;
         char *package_name = cache_read_text_value(&r, NULL);
         char *version = cache_read_text_value(&r, NULL);
         char *language = cache_read_text_value(&r, NULL);

@@ -192,6 +192,9 @@ static int write_crate_graph(const CfPkgPackageGraph *graph,
     for (size_t i = 0; i < graph->node_count && !buf.failed; i++) {
         const CfPkgPackageNode *node = &graph->nodes[i];
         text_append(&buf, "crate %s %s\n", node->crate_name, node->source_path);
+        if (node->import_len)
+            text_append(&buf, "import-name %s %.*s\n", node->crate_name,
+                        (int)node->import_len, node->crate_name);
     }
     for (size_t i = 0; i < graph->proc_macro_count && !buf.failed; i++)
         text_append(&buf, "proc-macro %s\n", graph->proc_macro_names[i]);
