@@ -1251,20 +1251,26 @@ static void add_hits(V *counter, V hits) {
         (*counter >> 1) <= 1073741823 - hits) *counter = integer((*counter >> 1) + hits);
     else while (hits > 0) { change(counter, 1, 0); hits--; }
 }
-static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char *,const char *,int,Collector *),
-                       void *ctx, int invert, V *counter, Collector *out) {
+static void reserve_lines(void) {
     if (line_cap < 65536) {
         line_cap = 65536;
         line_buf = realloc(line_buf, line_cap);
         if (!line_buf) exit(1);
     }
-    size_t cap = line_cap, used = 0;
+}
+static int count_lines_buffered(size_t initial, FILE *fp, int fd, int probe,
+                                V (*scan)(void *,const char *,const char *,int,Collector *),
+                                void *ctx, int invert, V *counter, Collector *out) {
+    size_t cap = line_cap, used = initial;
     char *buf = line_buf;
     V hits = 0;
     for (;;) {
         int more;
 ) "#ifdef MPL_INTERRUPTED\n" MPL_C(
-        if (!fp) {
+        if (initial) {
+            more = 1;
+            initial = 0;
+        } else if (!fp) {
             more = read_block(fd, buf, cap, &used, probe);
             if (more < 0) return 1;
             probe = 0;
@@ -1300,6 +1306,11 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
     }
     add_hits(counter, hits);
     return 0;
+}
+static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char *,const char *,int,Collector *),
+                       void *ctx, int invert, V *counter, Collector *out) {
+    reserve_lines();
+    return count_lines_buffered(0, fp, fd, probe, scan, ctx, invert, counter, out);
 }
 );
 
@@ -2379,7 +2390,23 @@ static int parallel_lines(V limit, int fd, int probe,
     struct stat st;
     double requested = number(limit);
     int serial = !(requested >= 2);
-    if ((serial && (!probe || out)) || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 2097152)
+    if (serial) {
+        if (!probe || out) return count_lines(0, fd, probe, scan, ctx, invert, counter, out);
+        /* A worker counting one file at a time only needs file metadata
+         * for wide records. Reuse its first read for the binary test and
+         * consume it exactly once, including on non-seekable streams. */
+        reserve_lines();
+        size_t used = 0;
+        int more = read_block(fd, line_buf, line_cap, &used, 1);
+        if (more < 0) return 1;
+        if (!more) {
+            if (used) add_hits(counter, scan(ctx, line_buf, line_buf+used, invert, 0));
+            return 0;
+        }
+        if (memchr(line_buf, 10, 512) || fstat(fd, &st) || !S_ISREG(st.st_mode) ||
+            st.st_size < 2097152 || lseek(fd, 0, SEEK_SET) < 0)
+            return count_lines_buffered(used, 0, fd, 0, scan, ctx, invert, counter, 0);
+    } else if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 2097152)
         return count_lines(0, fd, probe, scan, ctx, invert, counter, out);
     /* Share read-only pages across workers. Keep the buffered path for
      * filesystems that cannot map regular files. */

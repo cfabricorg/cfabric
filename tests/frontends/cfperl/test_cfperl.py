@@ -1008,6 +1008,29 @@ def check(tmp):
                            for line in records.splitlines())) + " " for word in words)
         streams(script, "", expected, "", args=[data, *words])
 
+    # A serial worker probes and scans the same buffer. Cover early EOF,
+    # binary rejection, a split record, wide-file rewind and a pipe.
+    probe_counts = write(tmp, "probe_counts.pl", r"""
+        use threads;
+        my $jobs = 1;
+        my $pat = "abc";
+        for my $file (@ARGV) {
+            # cfperl: parallel $jobs
+            open INPUT, "<", $file or die "open";
+            if (-B INPUT) { close INPUT; next; }
+            my $n = 0;
+            while (my $s = <INPUT>) { if ($s =~ /$pat/i) { $n++; } }
+            close INPUT;
+            print $n, " ";
+        }
+    """)
+    samples = ["", "abc\nABC", "abc\0abc", "ABC\n" + "x" * 65531 + "aBc\nabc",
+               "x" * 9000 + "abc", "abc" + "x" * 2100000 + "\nabc"]
+    paths = [write(tmp, f"sample{i}", text) for i, text in enumerate(samples)]
+    streams(probe_counts, "", "0 2 3 1 2 ", "", args=paths)
+    if os.path.exists("/dev/stdin"):
+        streams(probe_counts, "x" * 17000 + "abc\nabc", "2 ", "", args=["/dev/stdin"])
+
     # A partial read makes the file position observable and must keep stdio.
     partial = write(tmp, "partial.pl", r"""
         my $file = shift @ARGV;
