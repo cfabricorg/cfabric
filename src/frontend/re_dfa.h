@@ -339,7 +339,8 @@ static inline void cf_re_add_filter(CfReFilter *f, const CfReParser *r, uint64_t
             for (; next; next &= next-1) after |= r->follow[__builtin_ctzll(next)];
             next = after;
         }
-        if (!next || (next & ~literal)) return;
+        /* Every successor must have exactly one possible byte. */
+        if (!next || (next & literal) != next) return;
         for (; next; next &= next-1) {
             unsigned char a = value[pos], b = value[__builtin_ctzll(next)];
             unsigned k = 0;

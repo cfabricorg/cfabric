@@ -737,6 +737,18 @@ def check(tmp):
         print substr($s, -8, 4), substr($s, 5, 10);
         print "bad" if defined(substr($s, 7));
     """, "cdefbcefbcdabf")
+    # Trigger filter sampling (>8 KiB) with a wildcard between literals.
+    # A wildcard is not a fixed probe byte even when the pair is dense.
+    dense = Path(tmp) / "wildcard.txt"
+    dense.write_bytes(b"if (x && y) {\n" * 1000)
+    run("wildcard_filter", f'''
+        my $pattern = "if.*(&&|xx)";
+        open INPUT, "<", "{dense}" or die "open";
+        my $n = 0;
+        while (my $line = <INPUT>) {{ if ($line =~ /$pattern/) {{ $n++; }} }}
+        close INPUT;
+        print $n;
+    ''', "1000")
     run("scalar_regex", r"""
         my @patterns = ("foo", "^foo", "a[0-9]+$", "(x|foo)", "foo");
         for my $p (@patterns) {
