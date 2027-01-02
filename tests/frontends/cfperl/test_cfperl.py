@@ -985,6 +985,29 @@ def check(tmp):
                                   for line in records.splitlines(True))) + " " for pat in patterns)
     streams(alternatives, "", expected, "", args=[write(tmp, "records", records), *patterns])
 
+    # Verify multiple candidates per mask, repeats on the same line,
+    # masked punctuation, dense fallback and every possible starting lane.
+    short_words = write(tmp, "short_words.pl", r"""
+        my $file = shift @ARGV;
+        my $fixed = 1;
+        for my $pat (@ARGV) {
+            open my $fh, "<", $file or die "open";
+            my $n = 0;
+            while (my $s = <$fh>) { if ($fixed ? index($s, $pat) >= 0 : $s =~ /$pat/) { $n++; } }
+            close $fh;
+            print $n, " ";
+        }
+    """)
+    words = ["abc", "retUrn", "abcdefgH", "ab@d"]
+    records = "".join("x" * i + word[:-1] + "! " + word + word + "\n" +
+                      word.upper() + "\n" for word in words for i in range(64))
+    records += "ab`d\n" + "abc\n" * 17000 + "retUrn"
+    data = write(tmp, "short_words.txt", records)
+    for script, initial, flags in [(short_words, 0, 0), (alternatives, 2, re.I)]:
+        expected = "".join(str(initial + sum(bool(re.search(word, line, flags))
+                           for line in records.splitlines())) + " " for word in words)
+        streams(script, "", expected, "", args=[data, *words])
+
     # A partial read makes the file position observable and must keep stdio.
     partial = write(tmp, "partial.pl", r"""
         my $file = shift @ARGV;

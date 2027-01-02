@@ -2012,6 +2012,35 @@ static V count_short(const char *p, const char *end, Pattern *cache, int invert)
     } else memcpy(&expected, lit->text, len);
     uint64_t valid = UINT64_MAX >> 1, pending = 0, flip = -(uint64_t)invert;
     V hits = 0;
+    /* Sparse, non-inverted counts need LF only after a verified hit.
+     * Use both selective probes and consume every candidate in one mask.
+     * The last seven bytes keep the verification load in bounds. */
+    if (!invert && len > 2) {
+        size_t left = lit->probe_a;
+        unsigned mx = fold ? cache->mask_a : 255;
+        unsigned key = (unsigned char)lit->text[left] & mx;
+        const char *start = p;
+        while (end-p >= 71) {
+            uint64_t bits = fold ? __builtin_cf_pair_mask64(p+left, p+right, key, b, mx, y)
+                                 : __builtin_cf_pair_mask64(p+left, p+right, key, b);
+            const char *next = p+64;
+            while (bits) {
+                const char *hit = p+__builtin_ctzll(bits);
+                uint64_t word;
+                memcpy(&word, hit, 8);
+                bits &= bits-1;
+                if ((word & mask) != expected) continue;
+                hits++;
+                const char *after = finish_match(0, p, hit+len, end);
+                if (after >= next) { next = after; break; }
+                bits &= UINT64_MAX << (after-p);
+            }
+            p = next;
+            /* On dense records amortize newline detection across all
+             * matches. No selected line extends beyond next. */
+            if (hits >= 8 && (size_t)(p-start)/64 < (size_t)hits) break;
+        }
+    }
     while (end-p >= 71) {
         uint64_t lf;
         uint64_t candidates = fold ? __builtin_cf_masked_pair_lines64(p, p+right, a, b, x, y, &lf)
@@ -2100,10 +2129,7 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     }
     if (cache->literal && !lit->anchored && !lit->end) {
         if (invert && lit->len == 1) return count_class(p, end, (unsigned char)*lit->text, 0, 0, 0, 1, out);
-        /* Longer folded searches can use two interior probes when
-         * they do not need a line count for inversion. */
-        if (!out && lit->len >= 2 && lit->len <= 8 &&
-            (cache->mode != MATCH_FOLD || lit->len == 2 || invert))
+        if (!out && lit->len >= 2 && lit->len <= 8)
             return count_short(p, end, cache, invert);
     }
 ) "#endif\n" MPL_C(
