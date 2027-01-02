@@ -92,6 +92,10 @@ def pack(page, destination, single=False):
         symbols = re.findall(r"<em>([a-z]+)</em> <strong>(.*?)</strong>", api)
         if len(symbols) != api.count("<article "):
             raise ValueError(f"Missing symbol metadata for {module}")
+        if any(" " in name for _, name in symbols):
+            pairs = [(kind, html.unescape(name)) for kind, name in symbols]
+            search = html.escape(json.dumps(pairs, ensure_ascii=False))
+            return f"<section id='{module}' data-part='{part}' data-symbols='{search}'></section>"
         names = " ".join(name if kind == "function" else f"{kind}:{name}"
                          for kind, name in symbols)
         search = html.escape(html.unescape(names), quote=True)

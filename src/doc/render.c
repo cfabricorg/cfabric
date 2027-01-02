@@ -114,16 +114,19 @@ void render_text(FILE *out, Module *modules, const char *title, bool info) {
                 fputc('.', out);
             }
             plain(out, s->name, info);
-            fprintf(out, " · %s · L%u\n\n    ", s->kind, s->line);
-            if (info)
-                plain(out, s->signature, true);
-            else {
-                for (const char *c = s->signature; *c; c++) {
-                    fputc(*c, out);
-                    if (*c == '\n') fputs("    ", out);
+            fprintf(out, " · %s · L%u\n\n", s->kind, s->line);
+            if (*s->signature) {
+                fputs("    ", out);
+                if (info)
+                    plain(out, s->signature, true);
+                else {
+                    for (const char *c = s->signature; *c; c++) {
+                        fputc(*c, out);
+                        if (*c == '\n') fputs("    ", out);
+                    }
                 }
+                fputs("\n\n", out);
             }
-            fputs("\n\n", out);
             if (*s->comment) {
                 plain(out, s->comment, info);
                 fputs("\n\n", out);

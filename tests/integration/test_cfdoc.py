@@ -266,3 +266,69 @@ assert.equal(functionBody('def f(x: int):\n    if x:\n        go()\n\ndef g(): p
 assert.equal(functionBody('    def f(self): return 1', 1, 'f', true), 'return 1');
 """, text=True, check=True)
     print("CFDoc reference matching and inline bodies OK")
+
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    (project / "cfabric.toml").write_text(
+        '[package]\nname = "podtest"\nversion = "0.1.0"\nlanguage = "cfperl"\n'
+        '[[bin]]\nname = "podtest"\npath = "main.pl"\n')
+    (project / "main.pl").write_text("""use Demo::One;
+=begin cfabric
+
+sub hidden {}
+use Demo::Unused;
+
+=end cfabric
+
+=cut
+# Detached comment
+
+sub visible {}
+__END__
+use Demo::Unused;
+
+=head1 EXIT STATUS
+
+Return C<0> on B<success> & E<lt>failureE<gt>.
+
+  say "C<literal>";
+
+=over 4
+
+=item B<-n> I<COUNT>
+
+Print a number.
+
+=back
+
+=cut
+""")
+    lib = project / "lib/Demo"
+    lib.mkdir(parents=True)
+    (lib / "One.pm").write_text("require Demo::Two;\n=head2 First\n\nOne.\n=cut\n")
+    (lib / "Two.pm").write_text("use Demo::One;\nrequire 'Three.pm';\n# First line\n  # C<literal> & text\nsub two {}\n")
+    (lib / "Three.pm").write_text("=pod\n\nThree.\n=cut\n")
+    (lib / "Unused.pm").write_text("sub unused {}\n")
+    assert [m["path"] for m in json.loads(run("query", "modules", project))] == [
+        "lib/Demo/One.pm", "lib/Demo/Three.pm", "lib/Demo/Two.pm", "main.pl"]
+    functions = json.loads(run("query", "functions", project))
+    assert [s["name"] for s in functions] == ["two", "visible"]
+    assert functions[0]["comment"] == "First line\nC<literal> & text"
+    assert functions[1]["comment"] == ""
+    sections = [s for s in json.loads(run("-fjson", project)) if s["kind"] == "section"]
+    assert [s["name"] for s in sections] == ["First", "POD", "EXIT STATUS"]
+    assert sections[0]["comment"] == "One." and sections[1]["comment"] == "Three."
+    assert sections[2]["line"] == 16
+    body = sections[2]["comment"]
+    assert 'Return 0 on success & <failure>.\n\n  say "C<literal>";' in body
+    assert "-n COUNT\n\nPrint a number." in body
+    selected = subprocess.check_output([DOC, "-0", "query", "modules", project], input=b"main.pl\0")
+    assert [m["path"] for m in json.loads(selected)] == ["main.pl"]
+    out = project / "doc"
+    for fmt, ext in [("html", "html"), ("markdown", "md"), ("info", "info")]:
+        run("-f", fmt, "-o", out, project)
+        text = (out / ("index." + ext)).read_text()
+        assert "EXIT STATUS" in text and "Return 0 on success" in text
+        if fmt == "html":
+            assert "&amp; &lt;failure&gt;" in text and "<failure>" not in text
+print("CFDoc Perl POD and transitive local imports OK")

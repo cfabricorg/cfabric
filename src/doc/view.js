@@ -27,10 +27,10 @@ document.addEventListener('keydown', event => {
 });
 const groups = {
     Packages: [], Modules: [], Classes: [], Interfaces: [], Structs: [], Unions: [],
-    Enums: [], Functions: [], Methods: [], Fields: [], Properties: [], Files: []
+    Enums: [], Sections: [], Functions: [], Methods: [], Fields: [], Properties: [], Files: []
 };
 const categories = {class: 'Classes', interface: 'Interfaces', struct: 'Structs',
-    union: 'Unions', enum: 'Enums', function: 'Functions', method: 'Methods', field: 'Fields', property: 'Properties'};
+    union: 'Unions', enum: 'Enums', section: 'Sections', function: 'Functions', method: 'Methods', field: 'Fields', property: 'Properties'};
 const modules = new Map();
 const bySection = new Map();
 let pkg;

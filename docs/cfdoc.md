@@ -180,3 +180,20 @@ ordinary typedefs. Macro-generated names and complex declarators can be missed.
 - **failed** keeps the C source visible when isolated analysis fails.
 
 Run `make test-cfdoc test-lsp` to check both consumers.
+
+## Perl documentation
+
+Run `cfdoc -f markdown .` to extract POD from Perl scripts and modules.
+HTML lists headings under **Sections**. In `cfdoc -f json .`, each section
+has kind `section`, the heading as its name and the body in `comment`.
+The outline recognizes `=head1` through `=head4`, list items, verbatim
+lines and common inline formatting. It skips format-specific blocks such
+as `=begin cfabric`. Named `sub` declarations appear in `query functions`
+with the contiguous block of `#` comments immediately above each one.
+
+The default scan follows static `use` and `require` imports transitively.
+It looks for named modules under the package's `lib/`, the package root
+and the importing file's directory. Quoted relative `.pm` paths resolve
+beside the importer. This line-based scan does not run Perl, evaluate
+dynamic paths or search system libraries. Use `--recursive` for other
+source directories or `--files0` for an explicit list.

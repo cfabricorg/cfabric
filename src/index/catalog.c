@@ -741,8 +741,188 @@ typedef struct {
     CfProject *project;
     Module **head;
     char *root, *name, *version;
-    bool outline_only;
+    bool outline_only, follow;
+    struct PerlImport *imports;
 } Package;
+
+typedef struct PerlImport {
+    char *path;
+    struct PerlImport *next;
+} PerlImport;
+
+/* Resolve static imports locally, without running Perl or consulting system @INC. */
+static void perl_import(Package *pkg, const Module *m, char *name) {
+    char file[PATH_MAX], path[PATH_MAX], resolved[PATH_MAX];
+    size_t len = 0;
+    bool quoted = *name == '\'' || *name == '"';
+    if (quoted) {
+        char quote = *name++;
+        char *end = strchr(name, quote);
+        if (!end || end - name < 4 || end - name >= PATH_MAX || strncmp(end - 3, ".pm", 3)) return;
+        *end = 0;
+        if (!strncmp(name, "./", 2)) name += 2;
+        if (*name == '/' || strstr(name, "../")) return;
+        strcpy(file, name);
+    } else {
+        for (;;) {
+            if (!isalpha((unsigned char)*name) && *name != '_') return;
+            while (isalnum((unsigned char)*name) || *name == '_') {
+                if (len >= sizeof file - 4) return;
+                file[len++] = *name++;
+            }
+            if (strncmp(name, "::", 2)) break;
+            file[len++] = '/';
+            name += 2;
+        }
+        if (*name && !isspace((unsigned char)*name) && *name != ';' && *name != '(') return;
+        strcpy(file + len, ".pm");
+    }
+    const char *slash = strrchr(m->path, '/');
+    int dir = slash ? (int)(slash - m->path + 1) : 0;
+    const char *dirs[] = {"lib/", "", m->path};
+    for (int i = quoted ? 2 : 0; i < 3; i++) {
+        int n = i == 2 ? dir : (int)strlen(dirs[i]);
+        if (snprintf(path, sizeof path, "%s/%.*s%s", pkg->root, n, dirs[i], file) >= PATH_MAX ||
+            !realpath(path, resolved) || strcmp(path, resolved)) continue;
+        PerlImport *entry = allocate(sizeof(*entry));
+        entry->path = strdup(path);
+        entry->next = pkg->imports;
+        pkg->imports = entry;
+        break;
+    }
+}
+
+static Symbol *perl_statement(Package *pkg, Module *m, Symbol **tail, char *p, unsigned line) {
+    size_t word = strcspn(p, " \t");
+    if (!p[word]) return NULL;
+    char *name = trim(p + word);
+    if ((word == 3 && !strncmp(p, "use", word)) || (word == 7 && !strncmp(p, "require", word))) {
+        if (pkg->follow) perl_import(pkg, m, name);
+    } else if (word == 3 && !strncmp(p, "sub", word)) {
+        size_t len = strcspn(name, " \t({;");
+        if (!len) return NULL;
+        char *id = strndup(name, len);
+        Symbol *s = add(tail, "function", id, "", line);
+        free(id);
+        s->signature = strndup(p, strcspn(p, "{;"));
+        trim(s->signature);
+        return s;
+    }
+    return NULL;
+}
+
+static void finish_perl_comment(Symbol *section, char *body, size_t used) {
+    if (!section) return;
+    while (used && isspace((unsigned char)body[used - 1])) used--;
+    section->comment = strndup(body, used);
+}
+
+/* Flatten common POD formatting codes. Verbatim lines bypass this step. */
+static void pod_text(char *text) {
+    char *out = text;
+    unsigned depth = 0;
+    for (char *p = text; *p; p++) {
+        if (strchr("BCFILSU", *p) && p[1] == '<' && p[2] != '<') {
+            depth++;
+            p++;
+        } else if (*p == '>' && depth) {
+            depth--;
+        } else if (!strncmp(p, "E<lt>", 5) || !strncmp(p, "E<gt>", 5)) {
+            *out++ = p[2] == 'l' ? '<' : '>';
+            p += 4;
+        } else {
+            *out++ = *p;
+        }
+    }
+    *out = 0;
+}
+
+static void perl_pod(Package *pkg, Module *m) {
+    char *copy = strdup(m->source), *cursor = copy;
+    /* Each output line fits in its original source line plus a newline. */
+    char *body = allocate(strlen(copy) + 2);
+    size_t used = 0;
+    unsigned n = 0, hidden = 0;
+    bool data = false, active = false, skip = false;
+    Symbol **tail = &m->symbols;
+    while (cursor && *cursor) {
+        char *line = cursor;
+        cursor = strchr(line, '\n');
+        if (cursor) *cursor++ = 0;
+        n++;
+        line[strcspn(line, "\r")] = 0;
+        bool command = *line == '=' && isalpha((unsigned char)line[1]);
+        if (command) {
+            if (!active) used = 0;
+            char *arg = line + strcspn(line, " \t");
+            if (*arg) *arg++ = 0;
+            arg = trim(arg);
+            skip = false;
+            if (!strcmp(line, "=cut")) {
+                active = false;
+                hidden = 0;
+                finish_perl_comment(*tail, body, used);
+                used = 0;
+                if (*tail) tail = &(*tail)->next;
+                continue;
+            }
+            active = true;
+            if (!strcmp(line, "=begin")) hidden++;
+            if (hidden) {
+                if (!strcmp(line, "=end")) hidden--;
+                continue;
+            }
+            if (!strcmp(line, "=for") || !strcmp(line, "=encoding")) {
+                skip = true;
+                continue;
+            }
+            if (!strncmp(line, "=head", 5) && line[5] >= '1' && line[5] <= '4' && !line[6]) {
+                finish_perl_comment(*tail, body, used);
+                if (*tail) tail = &(*tail)->next;
+                pod_text(arg);
+                Symbol *s = add(tail, "section", arg, "", n);
+                s->signature = strdup("");
+                used = 0;
+                continue;
+            }
+            if (strcmp(line, "=item")) continue;
+            line = arg;
+        }
+        if (!active) {
+            char *p = trim(line);
+            if (!strcmp(p, "__END__") || !strcmp(p, "__DATA__")) data = true;
+            if (data) continue;
+            if (*p != '#' || (n == 1 && p[1] == '!')) {
+                Symbol *sub = perl_statement(pkg, m, tail, p, n);
+                if (sub) {
+                    finish_perl_comment(sub, body, used);
+                    tail = &sub->next;
+                }
+                used = 0;
+                continue;
+            }
+            line = trim(p + 1);
+        }
+        if (active) {
+            if (hidden) continue;
+            if (!*line) skip = false;
+            if (skip || (!used && !*line)) continue;
+            if (!*tail) {
+                Symbol *s = add(tail, "section", "POD", "", n);
+                s->signature = strdup("");
+                used = 0;
+            }
+            if (!isspace((unsigned char)*line)) pod_text(line);
+        }
+        size_t len = strlen(line);
+        memcpy(body + used, line, len);
+        used += len;
+        body[used++] = '\n';
+    }
+    finish_perl_comment(*tail, body, used);
+    free(body);
+    free(copy);
+}
 
 enum ScanMode { ROOT, TREE, FILE_ONLY, TARGET };
 
@@ -811,7 +991,8 @@ static void scan(Package *pkg, const char *path, enum ScanMode mode) {
     bool c_text = lang == CF_LANG_C && (fragment || pkg->outline_only);
     if (lang == CF_LANG_C && !c_text && cf_analysis_supported(lang))
         m->analysis = functions(pkg->project, m, path) ? "compiler" : "failed";
-    describe(m, lang, c_text, header);
+    if (lang == CF_LANG_CFPERL) perl_pod(pkg, m);
+    else describe(m, lang, c_text, header);
     if (m->symbols) {
         Symbol *fn = m->symbols;
         while (fn && strcmp(fn->kind, "function"))
@@ -843,7 +1024,7 @@ Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outl
                        json_string(j, json_get(j, p, "manifest_path")),
                        json_string(j, json_get(j, p, "name")),
                        json_string(j, json_get(j, p, "version")),
-                       outline_only};
+                       outline_only, !files && !recursive, NULL};
         char *slash = pkg.root ? strrchr(pkg.root, '/') : NULL;
         if (slash && pkg.name && pkg.version && (dependencies || workspace_member(j, p))) {
             *slash = 0;
@@ -878,6 +1059,13 @@ Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outl
                         !strncmp(path, pkg.root, strlen(pkg.root)) && path[strlen(pkg.root)] == '/')
                         scan(&pkg, path, TARGET);
                     free(path);
+                }
+                while (pkg.imports) {
+                    PerlImport *entry = pkg.imports;
+                    pkg.imports = entry->next;
+                    scan(&pkg, entry->path, FILE_ONLY);
+                    free(entry->path);
+                    free(entry);
                 }
             }
         }

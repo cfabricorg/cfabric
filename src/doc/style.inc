@@ -9,6 +9,7 @@
 "[hidden]{display:none}main{min-width:0;padding:40px clamp(24px,4vw,80px) 60vh}header{padding-bottom:20px;border-bottom:1px solid var(--line);color:var(--muted)}"
 "h1{margin:4px 0 12px;color:var(--ink);font-size:clamp(28px,4vw,36px);line-height:1.1;letter-spacing:-.5px}"
 "section{padding:30px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}h2{font-size:22px;margin:2px 0 14px;letter-spacing:-.6px}"
+"article code:empty{display:none}article code:empty+p{white-space:pre-wrap;overflow-wrap:anywhere}"
 "article{padding:18px;border:1px solid var(--line);border-radius:4px;margin:10px 0}strong{margin-left:7px}p{margin:10px 0 0}"
 "pre,code{font:14px/1.7 ui-monospace,monospace;border-radius:4px;overflow:auto}code{display:block;padding:10px 14px;margin-top:12px;background:var(--soft);color:var(--ink)}"
 "summary{font-size:14px;font-weight:600;margin-top:12px}pre{background:#151b23;color:#e6edf3;padding:14px 0}pre>span>a{display:inline-block;width:4em;text-align:right;padding-right:1.4em;color:#91bfff}pre>span:target{background:#21446d}"
