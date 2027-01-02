@@ -6003,6 +6003,10 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
     }
     int eid = rs_find_enum(p->mod, resolved_name, resolved_len);
     if (eid >= 0) {
+        if (is_self_type) {
+            if (out_struct_id) *out_struct_id = eid;
+            return RS_TY_ENUM;
+        }
         split_shl_to_lt(p);
         if (RS_STR_EQ(p->mod->enums[eid].name, p->mod->enums[eid].name_len, "Result") &&
             cur(p)->kind != RS_TOK_LT) {
@@ -18142,6 +18146,14 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
     size_t tp_count = parse_type_param_list(p, tps);
     skip_where_clause(p);
     EXPECT_LBRACE_T(p, "orig15394");
+    RsEnumDef ed;
+    memset(&ed, 0, sizeof(ed));
+    ed.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text, name.text_len,
+                             &ed.name_len);
+    const char *saved_self_name = s_impl_self_name;
+    size_t saved_self_len = s_impl_self_len;
+    s_impl_self_name = ed.name;
+    s_impl_self_len = ed.name_len;
     RsEnumVariant tmp[64];
     size_t count = 0;
     const RsTypeParam *saved_tps = s_active_tps;
@@ -18356,10 +18368,8 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
     expect(p, RS_TOK_RBRACE);
     s_active_tps = saved_tps;
     s_active_tp_count = saved_tp_count;
-    RsEnumDef ed;
-    memset(&ed, 0, sizeof(ed));
-    ed.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text, name.text_len,
-                             &ed.name_len);
+    s_impl_self_name = saved_self_name;
+    s_impl_self_len = saved_self_len;
     memcpy(ed.type_params, tps, tp_count * sizeof(RsTypeParam));
     ed.type_param_count = tp_count;
     ed.variant_count = count;

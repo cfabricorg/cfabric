@@ -591,6 +591,11 @@ fn accept(_f: &dyn for<'a, 'b> Fn(&'a str, &'b str)) {}
 fn main() {}
 """)
 
+case("ch06_recursive_enum_self", "Ch06", """
+enum Expr<T> { Leaf(T), Branch { child: Box<Self> }, Unary(Box<Self>) }
+fn main() {}
+""")
+
 case("ch10_generic_slice_tail", "Ch10", """
 struct Bucket<K,V> { k: K, v: V }
 #[repr(transparent)]
