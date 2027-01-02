@@ -487,7 +487,7 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
     if (MPL_IS(f, "cf_match_span") && e->nargs == 5) {
         d->spans = d->runtime_regex = true;
         unsigned id = d->serial++;
-        mpl_add(&d->globals, mpl_fmt("static MPL_TLS Pattern span%u;\n", id));
+        mpl_add(&d->globals, mpl_fmt("static MPL_TLS SpanPattern span%u;\n", id));
         return mpl_fmt("match_position(&span%u,%s,%s,%s,%s,&%s)", id, mpl_bytes(d, a),
             mpl_value(d, e->args[1]), mpl_value(d, e->args[2]), mpl_value(d, e->args[3]),
             mpl_access(d, e->args[4], true));

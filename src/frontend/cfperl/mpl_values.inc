@@ -676,7 +676,21 @@ static const char mpl_spans[] = MPL_C(
 static int word_byte(unsigned char c) {
     return cf_re_ascii_letter(c) || (c >= '0' && c <= '9') || c == '_';
 }
-static V match_position(Pattern *cache, Str *s, V pattern, V from, V flags, V *stop) {
+typedef struct {
+    Pattern pattern;
+    int alternatives;
+} SpanPattern;
+static int plain_choices(Str *pat) {
+    int choices = 0;
+    for (size_t i = 0; i < pat->len; i++) {
+        unsigned char c = pat->ptr[i];
+        if (c == '|') choices = 1;
+        else if (!c || strchr("\\.^$*+?()[]{}", c)) return 0;
+    }
+    return choices;
+}
+static V match_position(SpanPattern *span, Str *s, V pattern, V from, V flags, V *stop) {
+    Pattern *cache = &span->pattern;
     double offset = number(from);
     if (!(offset >= 0 && offset <= s->len)) return integer(-1);
     size_t i = (size_t)offset, n = s->len;
@@ -693,6 +707,7 @@ static V match_position(Pattern *cache, Str *s, V pattern, V from, V flags, V *s
             if (pat->ptr == line_buf) pat = (Str *)copy_bytes(pat->ptr, pat->len);
             cache->literal = !(mode & MATCH_FOLD) && cf_re_literal(&cache->lit, pat->ptr, pat->len);
             if (!cache->literal) {
+                span->alternatives = plain_choices(pat);
                 if (!cache->d) cache->d = take(sizeof(CfReDfa));
                 const char *err = cf_re_compile_plan(cache->d, pat->ptr, pat->len,
                     mode & MATCH_FOLD, CF_RE_BYTES | CF_RE_START | CF_RE_KEEP, 0);
@@ -760,7 +775,28 @@ static V match_position(Pattern *cache, Str *s, V pattern, V from, V flags, V *s
         for (unsigned j = 0; j < live; j++) used[states[j]] = 0;
         if (!live && anchored) break;
     }
-    return best == n ? integer(-1) : integer(best);
+    if (best == n) return integer(-1);
+    /* DFA states merge competing branches. For plain alternatives
+     * only the earliest start needs a priority check, never the rest
+     * of the input. Stop at the first qualifying literal. */
+    if (span->alternatives) {
+        size_t start = 0;
+        for (size_t j = 0; j <= pat->len; j++) {
+            if (j < pat->len && pat->ptr[j] != '|') continue;
+            size_t len = j-start;
+            const char *branch = pat->ptr + start;
+            start = j+1;
+            if (!len || len > n-best || (word && best+len < n && word_byte(p[best+len]))) continue;
+            size_t k = 0;
+            while (k < len) {
+                unsigned char x = branch[k], y = p[best+k];
+                if (x != y && (!(mode & MATCH_FOLD) || !cf_re_ascii_letter(x) || (x^y) != 32)) break;
+                k++;
+            }
+            if (k == len) { *stop = integer(best+len); break; }
+        }
+    }
+    return integer(best);
 }
 );
 

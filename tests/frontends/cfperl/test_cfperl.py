@@ -749,6 +749,14 @@ def check(tmp):
         close INPUT;
         print $n;
     ''', "1000")
+    run("span_priority", r"""
+        my $end = 0;
+        my @patterns = ("foo|foobar", "foobar|foo", "a|bar");
+        for my $p (@patterns) {
+            my $start = cf_match_span("FOOBAR", $p, 0, 1, $end);
+            print $start, ":", $end, " ";
+        }
+    """, "0:3 0:6 3:6 ")
     run("match_span", r"""
         my $end = 0;
         my $s = "word Word42 AA";
