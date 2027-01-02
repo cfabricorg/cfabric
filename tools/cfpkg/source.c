@@ -673,9 +673,17 @@ static void scan_candidates(const char *root, int depth, BestCandidate *best,
     if (depth < 0 || !src_is_dir_nolink(root)) return;
     DIR *dir = opendir(root);
     if (!dir) return;
+    /* Cargo extracts registry archives as <index>/<name>-<version>.
+     * Avoid opening every unrelated Cargo.toml for each graph edge.
+     * Vendor trees and git checkouts may use arbitrary directory names. */
+    size_t name_len = strlen(pkg_name);
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        if (require_cargo_ok && depth == 1 &&
+            (strncmp(ent->d_name, pkg_name, name_len) ||
+             ent->d_name[name_len] != '-'))
             continue;
         char *child = src_join(root, ent->d_name);
         if (!child) continue;
