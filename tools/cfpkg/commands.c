@@ -3370,6 +3370,19 @@ static int resolve_profile(const CfPkgManifest *manifest, const char *name,
     return 0;
 }
 
+/* File-scope compound literals keep each flag array alive for the build. */
+#define RUST_BARE(t) {t, "bare", (char *[]){"--target=" t}, 1, NULL, 0}
+static const CfPkgTarget rust_bare_targets[] = {
+    RUST_BARE("riscv32imc-unknown-none-elf"),
+    RUST_BARE("riscv32imac-unknown-none-elf"),
+    RUST_BARE("xtensa-esp32-none-elf"),
+    RUST_BARE("xtensa-esp32s2-none-elf"),
+    RUST_BARE("xtensa-esp32s3-none-elf"),
+    RUST_BARE("esp32c2"), RUST_BARE("esp32c3"), RUST_BARE("esp32c5"),
+    RUST_BARE("esp32c6"), RUST_BARE("esp32c61"), RUST_BARE("bl616"),
+};
+#undef RUST_BARE
+
 static const CfPkgTarget k_host_target = {"host", "native", NULL, 0, NULL, 0};
 
 typedef struct {
@@ -3394,22 +3407,8 @@ static const CfPkgTarget *resolve_target(const CfPkgManifest *manifest,
     /* These targets compile a whole Rust graph into a freestanding ELF.
      * The host object linker must not be used for multi-crate images. */
     if (!strcmp(manifest->language, "rust")) {
-        static char *flags[][1] = {
-            {"--target=riscv32imc-unknown-none-elf"},
-            {"--target=riscv32imac-unknown-none-elf"},
-            {"--target=xtensa-esp32-none-elf"},
-            {"--target=xtensa-esp32s2-none-elf"},
-            {"--target=xtensa-esp32s3-none-elf"},
-        };
-        static const CfPkgTarget targets[] = {
-            {"riscv32imc-unknown-none-elf", "bare", flags[0], 1, NULL, 0},
-            {"riscv32imac-unknown-none-elf", "bare", flags[1], 1, NULL, 0},
-            {"xtensa-esp32-none-elf", "bare", flags[2], 1, NULL, 0},
-            {"xtensa-esp32s2-none-elf", "bare", flags[3], 1, NULL, 0},
-            {"xtensa-esp32s3-none-elf", "bare", flags[4], 1, NULL, 0},
-        };
-        for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
-            if (!strcmp(name, targets[i].name)) return &targets[i];
+        for (size_t i = 0; i < sizeof(rust_bare_targets) / sizeof(rust_bare_targets[0]); i++)
+            if (!strcmp(name, rust_bare_targets[i].name)) return &rust_bare_targets[i];
     }
     /* Native Objective-C packages can target either Mac ABI without an SDK.
      * Keep explicit manifest targets authoritative, including Clang builds. */

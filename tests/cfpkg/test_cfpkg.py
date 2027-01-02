@@ -3307,6 +3307,14 @@ def test_embedded_rust_targets():
             data = (app / "target" / target / "release/bin/probe.elf").read_bytes()
             assert data[:6] == b"\x7fELF\x01\x01"
             assert int.from_bytes(data[18:20], "little") == (94 if cpu.startswith("xtensa") else 243)
+        for chip, entry in (("esp32c2", 0x40380000), ("esp32c3", 0x40380000),
+                            ("esp32c5", 0x40800000), ("esp32c6", 0x40800000),
+                            ("esp32c61", 0x40800000), ("bl616", 0x62fc1000)):
+            res = run(["build", "--release", "--target", chip], cwd=app)
+            assert res.returncode == 0, res.stderr
+            data = (app / "target" / chip / "release/bin/probe.elf").read_bytes()
+            assert int.from_bytes(data[24:28], "little") == entry
+            assert int.from_bytes(data[60:64], "little") == entry
         res = run(["run", "--target", target], cwd=app)
         assert res.returncode != 0 and "runner" in res.stderr, res.stderr
 
