@@ -484,6 +484,9 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
         d->binary_io = true;
         return mpl_fmt("unpack_uint(%s,%u,%u)", mpl_value(d, e->args[1]), offset, width);
     }
+    if (MPL_IS(f, "substr") && (e->nargs == 2 || e->nargs == 3))
+        return mpl_fmt("substring(%s,number(%s),%s)", mpl_bytes(d, a),
+            mpl_value(d, e->args[1]), e->nargs == 3 ? mpl_fmt("number(%s)", mpl_value(d, e->args[2])) : "1e30");
     if (MPL_IS(f, "index") && e->nargs == 2)
         return mpl_fmt("find_text(%s,%s)", mpl_bytes(d, a), mpl_bytes(d, e->args[1]));
     if (MPL_IS(f, "bless") && e->nargs == 2) {

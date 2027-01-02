@@ -731,6 +731,12 @@ def check(tmp):
                     ROOT / "src/frontend/record_ranges.h"], check=True)
     assert generated.read_bytes() == (ROOT / "src/frontend/cfperl/mpl_record_ranges.inc").read_bytes()
     count += 1
+    run("substring", r"""
+        my $s = "abcdef";
+        print substr($s, 2), substr($s, 1, 2), substr($s, -2), substr($s, 1, -2);
+        print substr($s, -8, 4), substr($s, 5, 10);
+        print "bad" if defined(substr($s, 7));
+    """, "cdefbcefbcdabf")
     run("scalar_regex", r"""
         my @patterns = ("foo", "^foo", "a[0-9]+$", "(x|foo)", "foo");
         for my $p (@patterns) {

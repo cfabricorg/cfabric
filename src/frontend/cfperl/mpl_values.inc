@@ -225,6 +225,19 @@ static const char *find_probed(const char *p, size_t n, const char *text, size_t
 static const char *find_bytes(const char *p, size_t n, const char *text, size_t len) {
     return find_probed(p, n, text, len, 0, len ? len-1 : 0);
 }
+static V substring(Str *s, double offset, double length) {
+    /* Truncate fractional byte positions before resolving negative indices. */
+    if (offset > -2147483648.0 && offset < 2147483648.0) offset = (int)offset;
+    if (length > -2147483648.0 && length < 2147483648.0) length = (int)length;
+    double n = s->len;
+    double start = offset < 0 ? n + offset : offset;
+    double end = length < 0 ? n + length : start + length;
+    if (!(start <= n) || !(end >= 0)) return 0;
+    if (start < 0) start = 0;
+    if (end > n) end = n;
+    if (end < start) end = start;
+    return copy_bytes(s->ptr + (size_t)start, (size_t)end - (size_t)start);
+}
 static V find_text(Str *s, Str *t) {
     if (!t->len) return integer(0);
     const char *p = find_bytes(s->ptr, s->len, t->ptr, t->len);
