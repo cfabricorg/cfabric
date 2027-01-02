@@ -4,16 +4,9 @@
  * Bootable under QEMU's RISC-V "virt" machine:
  *   qemu-system-riscv32 -M virt -bios none -nographic -kernel out.elf
  *
- * Memory map (QEMU virt DRAM @ 0x80000000):
- *   0x80000000 : 256-byte M-mode boot stub (park secondary harts, enable the
- *                FPU, set sp=0x81000000, zero the data arena, call init + main,
- *                then power off through the SiFive test finisher)
- *   0x80000100 : compiled RV32IMAFD machine code + literal pool
- *   0x80180000 : string literal pool (BM_RV32_STR_BASE)
- *   0x80200000 : zero-initialised global/static data arena (BM_RV32_DATA_BASE)
- *
- * The stub slot is fixed at 256 bytes so the code starts at BM_RV32_CODE_BASE.
- * ============================================================================ */
+ * QEMU virt starts at 0x80000000. Board profiles override the load and
+ * stack addresses. A 256-byte boot stub precedes text, strings and BSS.
+ */
 #include "cfabric_ir.h"
 #include "util.h"
 
@@ -100,7 +93,7 @@ static void stub_li(uint8_t *out, uint32_t *p, uint32_t rd, uint32_t val) {
 
 static uint32_t emit_boot_stub(uint8_t *buf, uint32_t cap,
                                uint32_t entry_off, uint32_t init_off, bool has_init,
-                               uint32_t data_used) {
+                               uint32_t data_addr, uint32_t data_used, uint32_t stack) {
     uint32_t p = 0;
     memset(buf, 0, cap);
 
@@ -122,13 +115,13 @@ static uint32_t emit_boot_stub(uint8_t *buf, uint32_t cap,
         stub_li(buf, &p, X_T1, 0x6000u);
         put32(buf, &p, e_i(0x300, X_T1, 2, X_ZERO, 0x73)); /* csrs mstatus, t1 */
     }
-    stub_li(buf, &p, X_SP, BM_RV32_STACK_TOP);
+    stub_li(buf, &p, X_SP, stack);
     put32(buf, &p, 0x0FF0000Fu);                                /* fence */
 
     /* 3. Zero the global data arena. */
     if (data_used > 0u) {
         uint32_t dsz = (data_used + 3u) & ~3u;
-        stub_li(buf, &p, X_T0, BM_RV32_DATA_BASE);
+        stub_li(buf, &p, X_T0, data_addr);
         stub_li(buf, &p, X_T1, dsz);
         put32(buf, &p, (X_T1 << 20) | (X_T0 << 15) | (X_T1 << 7) | 0x33u); /* add t1, t0, t1 */
         uint32_t zloop = p;
@@ -152,10 +145,12 @@ static uint32_t emit_boot_stub(uint8_t *buf, uint32_t cap,
         memcpy(buf + at, &w, 4);
     }
 
-    /* 5. Power off through the SiFive test finisher. */
-    stub_li(buf, &p, X_T0, 0x100000u);
-    stub_li(buf, &p, X_T1, 0x5555u);
-    put32(buf, &p, e_s(0, X_T1, X_T0, 2, 0x23));                /* sw t1, 0(t0) */
+    if (!g_cf.rv32_ram_base) {
+        /* Only virt provides the SiFive test finisher. */
+        stub_li(buf, &p, X_T0, 0x100000u);
+        stub_li(buf, &p, X_T1, 0x5555u);
+        put32(buf, &p, e_s(0, X_T1, X_T0, 2, 0x23));
+    }
     put32(buf, &p, e_j(0, X_ZERO));                             /* j . */
 
     if (p > cap) cf_die(0, "RV32 boot stub overflows its %u-byte slot (%u bytes used)",
@@ -167,16 +162,21 @@ void cf_bm_rv32_write_elf(const char *out_path, const uint8_t *code, uint32_t co
                          uint32_t entry_off, uint32_t init_off, bool has_init,
                          const uint8_t *str_pool, uint32_t str_len, uint32_t data_used) {
     uint8_t stub[256];
-    uint32_t stub_len = emit_boot_stub(stub, sizeof(stub), entry_off, init_off, has_init, data_used);
+    uint32_t stub_len = sizeof(stub);
+    uint32_t base = g_cf.rv32_ram_base ? g_cf.rv32_ram_base : BM_RV32_BASE;
+    uint32_t dram = g_cf.rv32_dram_base ? g_cf.rv32_dram_base : base;
+    uint32_t stack = g_cf.rv32_stack_top ? g_cf.rv32_stack_top : BM_RV32_STACK_TOP;
 
     uint32_t code_sz = stub_len + code_len;
     uint32_t str_base = code_sz;
     uint32_t data_base = (str_base + str_len + 7u) & ~7u;   /* 64-bit globals need 8-byte alignment */
     uint32_t image_sz = data_base + ((data_used + 3u) & ~3u);
 
-    if ((uint64_t)BM_RV32_BASE + image_sz > BM_RV32_STACK_TOP)
+    if ((uint64_t)dram + image_sz + 8192u > stack)
         cf_die(0, "RV32: image (%u B) overruns the stack at 0x%x", image_sz,
-               BM_RV32_STACK_TOP);
+               stack);
+    emit_boot_stub(stub, stub_len, entry_off, init_off, has_init,
+                   dram + data_base, data_used, stack);
 
     Elf32Ehdr eh;
     memset(&eh, 0, sizeof(eh));
@@ -187,7 +187,7 @@ void cf_bm_rv32_write_elf(const char *out_path, const uint8_t *code, uint32_t co
     eh.e_type      = 2;   /* ET_EXEC */
     eh.e_machine   = 243; /* EM_RISCV */
     eh.e_version   = 1;
-    eh.e_entry     = BM_RV32_BASE;
+    eh.e_entry     = base;
     eh.e_phoff     = sizeof(Elf32Ehdr);
     eh.e_flags     = cf_rv32_integer() ? 0u : 4u; /* ILP32 vs ILP32D */
     if (g_cf.cli_flags & CLI_DENSITY)
@@ -200,7 +200,7 @@ void cf_bm_rv32_write_elf(const char *out_path, const uint8_t *code, uint32_t co
     memset(&ph, 0, sizeof(ph));
     ph.p_type   = 1; /* PT_LOAD */
     ph.p_offset = RV32_SEG_FILE;
-    ph.p_vaddr  = ph.p_paddr = BM_RV32_BASE;
+    ph.p_vaddr  = ph.p_paddr = base;
     ph.p_filesz = code_sz + str_len;
     ph.p_memsz  = image_sz;
     ph.p_flags  = 7; /* R|W|X */
@@ -212,7 +212,7 @@ void cf_bm_rv32_write_elf(const char *out_path, const uint8_t *code, uint32_t co
     fwrite(&ph, 1, sizeof(ph), fp);
     cf_write_zeros(fp, RV32_SEG_FILE - (sizeof(eh) + sizeof(ph)));
     fwrite(stub, 1, stub_len, fp);
-    if (CF_DEBUG) cf_debug_image(fp, BM_RV32_CODE_BASE);
+    if (CF_DEBUG) cf_debug_image(fp, base + stub_len);
     if (code_len) fwrite(code, 1, code_len, fp);
     if (str_len)  fwrite(str_pool, 1, str_len, fp);
     fclose(fp);

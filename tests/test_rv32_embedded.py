@@ -35,3 +35,20 @@ fn main() -> i32 {{ 42 }}
         c.write_text('double scale(double x) { return x * 2.0; }\n')
         result = subprocess.run(cmd + ['-c', c, '-o', root / 'fp.o'], capture_output=True)
         assert result.returncode and b'floating-point' in result.stderr, result.stderr
+
+    # Decode the BSS clear address from the startup LUI/ADDI. C2/C3
+    # access data through a different alias from the ELF load address.
+    c.write_text('int n; int main(void) { n=9; return n; }\n')
+    for chip, entry, dram in [('esp32c2', 0x40380000, 0x3fca0000),
+                              ('esp32c3', 0x40380000, 0x3fc80000),
+                              ('esp32c5', 0x40800000, 0x40800000),
+                              ('esp32c6', 0x40800000, 0x40800000),
+                              ('esp32c61', 0x40800000, 0x40800000),
+                              ('bl616', 0x62fc1000, 0x62fc1000)]:
+        subprocess.run([CF, '--target=' + chip, c, '-o', out], check=True)
+        data = out.read_bytes()
+        assert struct.unpack_from('<I', data, 24)[0] == entry
+        _, off, addr, _, filesz, memsz, _, _ = struct.unpack_from('<8I', data, 52)
+        assert addr == entry and memsz > filesz
+        hi, lo = struct.unpack_from('<Ii', data, off + 24)
+        assert (hi & ~4095) + (lo >> 20) == dram + ((filesz + 7) & ~7)

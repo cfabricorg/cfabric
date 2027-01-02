@@ -1379,6 +1379,9 @@ typedef struct {
     bool      no_free;          /* --no-free: elide direct libc free calls */
     const char *structured_grid_body; /* Optional structured grid body, borrowed during codegen. */
     int       target_arch;
+    uint32_t  rv32_ram_base;   /* instruction bus; zero selects QEMU virt */
+    uint32_t  rv32_dram_base;  /* same RAM on the data bus */
+    uint32_t  rv32_stack_top;
     int       target_cpu;      /* ISA level within target_arch (CF_CPU_*) */
     int       target_os;       /* enum CfTargetOs; defaults to the host OS */
     const char *target_platform; /* Explicit platform selection for frontend conditions */

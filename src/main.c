@@ -382,6 +382,7 @@ static void print_usage(void) {
         "  --arch=pdp11            Digital PDP-11 raw image (DL11 console, 01000)\n"
         "  --arch=arm32            ARM 32-bit (ARMv7-A A32, AAPCS); requires --bare-metal\n"
         "  --arch=loongarch64      LA64 LP64D (QEMU virt ELF64, -c or --target=loongarch64-linux)\n"
+        "  --target=esp32c2|esp32c3|esp32c5|esp32c6|esp32c61|bl616  RV32 RAM ELF\n"
         "  --target=riscv32im{c,ac}-unknown-none-elf  Integer ILP32 objects or QEMU virt ELF\n"
         "  --arch=rv32             RISC-V 32-bit (RV32IMAFD, ILP32); requires --bare-metal\n"
         "  --arch=ppc32            PowerPC 32-bit (big-endian ILP32); requires --bare-metal\n"
@@ -1445,6 +1446,32 @@ static void apply_target_triple(const char *triple) {
         g_cf.target_cpu = !strcmp(triple, "xtensa-esp32-none-elf") ? CF_CPU_ESP32 :
                           !strcmp(triple, "xtensa-esp32s2-none-elf") ? CF_CPU_ESP32S2 : CF_CPU_ESP32S3;
         g_cf.target_os = CF_OS_NONE;
+        g_cf.cli_flags |= CLI_BARE_METAL;
+        return;
+    }
+    /* RAM probes loaded directly by a debugger. The two IMC parts have
+     * separate instruction and data aliases for the same SRAM. */
+    static const struct {
+        const char *chip;
+        uint32_t iram, dram, stack;
+        int cpu;
+    } rv_boards[] = {
+        {"esp32c2",  0x40380000, 0x3fca0000, 0x3fcce000, CF_CPU_RV32IMC},
+        {"esp32c3",  0x40380000, 0x3fc80000, 0x3fcce000, CF_CPU_RV32IMC},
+        {"esp32c5",  0x40800000, 0x40800000, 0x4085e000, CF_CPU_RV32IMAC},
+        {"esp32c6",  0x40800000, 0x40800000, 0x4087e000, CF_CPU_RV32IMAC},
+        {"esp32c61", 0x40800000, 0x40800000, 0x4084e000, CF_CPU_RV32IMAC},
+        {"bl616",    0x62fc1000, 0x62fc1000, 0x63010000, CF_CPU_RV32IMAC},
+    };
+    g_cf.rv32_ram_base = g_cf.rv32_dram_base = g_cf.rv32_stack_top = 0;
+    for (size_t i = 0; i < sizeof(rv_boards) / sizeof(rv_boards[0]); i++) {
+        if (strcmp(triple, rv_boards[i].chip)) continue;
+        g_cf.target_arch = ARCH_RV32;
+        g_cf.target_cpu = rv_boards[i].cpu;
+        g_cf.target_os = CF_OS_NONE;
+        g_cf.rv32_ram_base = rv_boards[i].iram;
+        g_cf.rv32_dram_base = rv_boards[i].dram;
+        g_cf.rv32_stack_top = rv_boards[i].stack;
         g_cf.cli_flags |= CLI_BARE_METAL;
         return;
     }

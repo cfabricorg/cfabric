@@ -1997,7 +1997,9 @@ void cf_bitstream_emit_rv32(void) {
     }
 
     g_cf.jit_len = s_off;
-    uint32_t str_base  = g_cf.jit_len;
+    /* The code is PC-relative. Point string and global accesses at the
+     * data-bus alias of the bytes following the text. */
+    uint32_t str_base = g_cf.jit_len + (g_cf.rv32_dram_base - g_cf.rv32_ram_base);
     uint32_t glob_base = (str_base + g_cf.str_used + 7u) & ~7u;   /* match the image: 64-bit globals are 8-byte aligned */
 
     for (uint32_t fi = 0; fi < s_fix_cnt; fi++) {
