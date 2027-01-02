@@ -6906,9 +6906,12 @@ static int ensure_target_graph(LoadedPackage *pkg, const BuildSpec *spec,
 
 static int external_toolchain(const CfPkgManifest *manifest);
 
-static int load_build_package(LoadedPackage *pkg) {
+static int load_build_package(LoadedPackage *pkg, int allow_cargo) {
     if (load_package(pkg) != 0) return 1;
-    if (external_toolchain(pkg->manifest)) return 0;
+    /* Cargo resolves its own workspace and lockfile, including target-only
+     * dependencies unavailable to the native provider. */
+    if (external_toolchain(pkg->manifest) || (allow_cargo && pkg->manifest->use_cargo))
+        return 0;
     char error[512];
     if (build_lock_graph(pkg, 1) != 0) {
         free_loaded(pkg);
@@ -8083,7 +8086,7 @@ static int install_package(const BuildOptions *opts, const char *argv0,
 static int dispatch_single(CmdKind kind, int argc, char **argv,
                            const BuildOptions *opts, const char *argv0) {
     LoadedPackage pkg;
-    if (load_build_package(&pkg) != 0) return 1;
+    if (load_build_package(&pkg, !opts->cfabric) != 0) return 1;
     if (kind == CMD_INSTALL) return install_package(opts, argv0, pkg);
     if (external_toolchain(pkg.manifest)) {
         if (opts->cfabric) {
@@ -12952,7 +12955,7 @@ static int fetch_update_common(int argc, char **argv, int update) {
     int saved_suppress = g_suppress_lockfile;
     if (dry_run || locked) g_suppress_lockfile = 1;
     LoadedPackage pkg;
-    int status = load_build_package(&pkg);
+    int status = load_build_package(&pkg, 0);
     if (status == 0) {
         printf("%s %s v%s\n",
                update ? (dry_run ? "Would update" : "Updated") :

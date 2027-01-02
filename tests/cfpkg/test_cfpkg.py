@@ -1942,6 +1942,7 @@ def test_cargo_toolchain():
             res = run([cmd, "--release", "--lib", "--features", "a,b"], cwd=tmp / "src", env=env)
             assert res.returncode == 0, res.stderr
             assert res.stdout.splitlines() == [cmd, *common, "--release", "--lib", "--features", "a,b"]
+        assert not (tmp / "cfpkg.lock").exists()
         triple = "riscv32imac-unknown-none-elf"
         for cmd in ("build", "check"):
             res = run([cmd, "--target", triple, "--release"], cwd=tmp, env=env)
