@@ -561,6 +561,12 @@ fn main() {
 # ---------------------------------------------------------------------------
 # Chapter 13: Iterators and Closures
 # ---------------------------------------------------------------------------
+case("ch10_impl_trait_slice", "Ch10", """
+fn accept(_xs: &[impl AsRef<str>]) {}
+fn main() {}
+""")
+
+
 case("ch13_closures_and_custom_iterator", "Ch13", """
 fn apply<F: FnOnce() -> i32>(f: F) -> i32 { f() }
 struct Counter { n: i32 }

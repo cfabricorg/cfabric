@@ -4017,6 +4017,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                cur(p)->kind != RS_TOK_LBRACE &&
                cur(p)->kind != RS_TOK_SEMI &&
                cur(p)->kind != RS_TOK_COMMA &&
+               cur(p)->kind != RS_TOK_RBRACKET &&
                cur(p)->kind != RS_TOK_RPAREN &&
                cur(p)->kind != RS_TOK_GT &&
                cur(p)->kind != RS_TOK_SHR &&
