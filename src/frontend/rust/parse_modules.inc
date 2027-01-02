@@ -3645,6 +3645,8 @@ static char *mg_inc_eval_path(const char **cpp, const char *end,
     return NULL;
 }
 
+static int mb_preceding_cfg_enabled(const char *src, const char *before);
+
 static char *mg_expand_includes(RsArena *arena, const char *src,
                                 const char *path, const char *crate_name,
                                 int depth) {
@@ -3675,6 +3677,14 @@ static char *mg_expand_includes(RsArena *arena, const char *src,
         }
         bool valid_start = (hit == src) ||
             !(isalnum((unsigned char)hit[-1]) || hit[-1] == '_');
+        /* A disabled include must not read its file or splice unguarded
+         * items after the first declaration. Leave it for cfg stripping. */
+        if (valid_start) {
+            int saved = s_cfg_active_crate;
+            if (crate_name) s_cfg_active_crate = mg_find_crate(crate_name, strlen(crate_name));
+            valid_start = mb_preceding_cfg_enabled(src, hit);
+            s_cfg_active_crate = saved;
+        }
         const char *q = hit + 8;
         while (*q == ' ' || *q == '\t') q++;
         if (valid_start && *q == '(') {

@@ -4682,6 +4682,25 @@ def test_rust_library_metadata_artifacts():
         assert obj2.is_file() and (obj2.parent / "mathlib.o.cfrmeta").is_file()
 
 
+def test_cfg_include_dependency():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        lib = tmp / "board"
+        write_lib(lib, "board",
+                  '#[cfg(feature="a")] include!("a.rs");\n'
+                  '#[cfg(feature="b")] include!("b.rs");\n',
+                  deps='\n[features]\na = []\nb = []\n')
+        for index, name in enumerate(("a", "b")):
+            (lib / "src" / (name + ".rs")).write_text(
+                "pub fn first() -> i32 { 9 }\n" +
+                f"pub fn second() -> i32 {{ {index} }}\n")
+        write_app(tmp / "app", "app",
+                  'fn main() -> i32 { println!("{}", board::second()); 0 }\n',
+                  deps='\n[dependencies]\nboard = { path = "../board", features = ["b"] }\n')
+        res = run(["run"], cwd=tmp / "app")
+        assert res.returncode == 0 and res.stdout == "1\n", res.stderr
+
+
 def test_host_build_dependencies():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -7885,6 +7904,7 @@ def main():
         test_install_command,
         test_install_workspace_and_archive,
         test_rust_library_metadata_artifacts,
+        test_cfg_include_dependency,
         test_host_build_dependencies,
         test_build_scripts,
         test_build_script_cache_and_rerun_directives,
