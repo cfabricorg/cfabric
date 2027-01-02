@@ -120,6 +120,7 @@ static const char *rs_cfg_arch(void) {
 static const char *rs_cfg_os(void) {
     if (g_cf.target_arch == ARCH_WASM) return "unknown";
     switch (g_cf.target_os) {
+    case CF_OS_NONE: return "none";
     case CF_OS_DARWIN: return "macos";
     case CF_OS_WINDOWS: return "windows";
     case CF_OS_LINUX: return "linux";
@@ -133,7 +134,7 @@ static int rs_cfg_builtin_match(const char *key, size_t klen,
                                 const char *value, size_t vlen,
                                 int has_value) {
     const char *os = rs_cfg_os();
-    const char *family = !os ? "unix" : !strcmp(os, "windows") ? "windows" :
+    const char *family = g_cf.target_os == CF_OS_NONE ? "" : !os ? "unix" : !strcmp(os, "windows") ? "windows" :
                          g_cf.target_arch == ARCH_WASM ? "wasm" : "unix";
     const char *arch = rs_cfg_arch();
     const char *vendor = os && !strcmp(os, "macos") ? "apple" : "unknown";
@@ -155,6 +156,8 @@ static int rs_cfg_builtin_match(const char *key, size_t klen,
             return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64;
         return 0;
     }
+    if (g_cf.target_os == CF_OS_NONE && rs_cfg_value_eq(key, klen, "panic"))
+        return rs_cfg_value_eq(value, vlen, "abort");
     if (rs_cfg_value_eq(key, klen, "target_os"))
         return os && rs_cfg_value_eq(value, vlen, os);
     if (rs_cfg_value_eq(key, klen, "target_family"))
@@ -168,6 +171,12 @@ static int rs_cfg_builtin_match(const char *key, size_t klen,
     if (rs_cfg_value_eq(key, klen, "target_endian"))
         return rs_cfg_value_eq(value, vlen, endian);
     if (rs_cfg_value_eq(key, klen, "target_feature")) {
+        if (cf_rv32_integer())
+            return rs_cfg_value_eq(value, vlen, "m") || rs_cfg_value_eq(value, vlen, "c") ||
+                   rs_cfg_value_eq(value, vlen, "zca") ||
+                   (g_cf.target_cpu == CF_CPU_RV32IMAC &&
+                    (rs_cfg_value_eq(value, vlen, "a") || rs_cfg_value_eq(value, vlen, "zaamo") ||
+                     rs_cfg_value_eq(value, vlen, "zalrsc")));
         if (arch && strcmp(arch, "aarch64") == 0)
             return rs_cfg_value_eq(value, vlen, "neon") ||
                    rs_cfg_value_eq(value, vlen, "fp") ||
@@ -181,6 +190,10 @@ static int rs_cfg_builtin_match(const char *key, size_t klen,
     if ((rs_cfg_value_eq(key, klen, "target_has_atomic")) ||
         (rs_cfg_value_eq(key, klen, "target_has_atomic_load_store")) ||
         (rs_cfg_value_eq(key, klen, "target_has_atomic_equal_alignment"))) {
+        if (cf_rv32_integer())
+            return g_cf.target_cpu == CF_CPU_RV32IMAC &&
+                   (rs_cfg_value_eq(value, vlen, "ptr") || rs_cfg_value_eq(value, vlen, "8") ||
+                    rs_cfg_value_eq(value, vlen, "16") || rs_cfg_value_eq(value, vlen, "32"));
         if (!(g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64))
             return 0;
         if (rs_cfg_value_eq(value, vlen, "ptr")) return 1;

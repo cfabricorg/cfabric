@@ -91,6 +91,17 @@ static uint8_t   s_fp_saved_regs[12];
 /* ---- base encoders ------------------------------------------------------- */
 
 static void emit32(uint32_t insn) {
+    if (cf_rv32_integer()) {
+        switch (insn & 0x7fu) {
+        case 0x07: case 0x27: case 0x43: case 0x47: case 0x4b: case 0x4f: case 0x53:
+            cf_die(0, "RV32IMC/IMAC: floating-point lowering requires F/D extensions");
+            break;
+        case 0x2f:
+            if (g_cf.target_cpu == CF_CPU_RV32IMC)
+                cf_die(0, "RV32IMC: atomic instruction requires the A extension");
+            break;
+        }
+    }
     if (s_off + 4u > s_cap) cf_die(0, "RV32 JIT buffer overflow");
     memcpy(s_buf + s_off, &insn, 4);
     s_off += 4u;

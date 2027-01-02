@@ -257,6 +257,8 @@
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
  * a codegen gate, not a different ABI. */
+#define CF_CPU_RV32IMC   5
+#define CF_CPU_RV32IMAC  6
 #define CF_CPU_DEFAULT    0
 #define CF_CPU_X86_I386   1
 #define CF_CPU_X86_I686   2
@@ -288,6 +290,7 @@ enum CfTargetOs {
     CF_OS_DOS,
     CF_OS_ZOS,       /* z/OS UNIX System Services (ELF64, OS linkage) */
     CF_OS_SOLANA,
+    CF_OS_NONE,
 };
 
 #if defined(__APPLE__)
@@ -1511,6 +1514,11 @@ extern CFState g_cf;
 #define CF_PGO_TABLE(n) (n)
 #endif
 #include "debug_lines.h"
+
+static inline bool cf_rv32_integer(void) {
+    return g_cf.target_arch == ARCH_RV32 &&
+           (g_cf.target_cpu == CF_CPU_RV32IMC || g_cf.target_cpu == CF_CPU_RV32IMAC);
+}
 
 typedef enum {
     CF_UNIT_RESET = 0,

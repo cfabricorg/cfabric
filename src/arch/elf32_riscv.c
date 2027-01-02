@@ -335,7 +335,7 @@ bool cf_elf32_rv_write(FILE *out) {
     eh.e_ident[6] = 1;
     eh.e_type = 1;
     eh.e_machine = 243; /* EM_RISCV */
-    eh.e_flags = 0x00000004u; /* EF_RISCV_FLOAT_ABI_DOUBLE */
+    eh.e_flags = cf_rv32_integer() ? 0u : 4u; /* ILP32 vs ILP32D */
     if (g_cf.cli_flags & CLI_DENSITY)
         eh.e_flags |= 0x00000001u; /* EF_RISCV_RVC */
     eh.e_version = 1;

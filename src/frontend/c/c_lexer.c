@@ -3227,6 +3227,19 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
     } else if (g_cf.target_arch == ARCH_BPF) {
         DEFINE_MACRO("__bpf__", "1");
         DEFINE_MACRO("__BPF__", "1");
+    } else if (g_cf.target_arch == ARCH_RV32) {
+        DEFINE_MACRO("__riscv", "1");
+        DEFINE_MACRO("__riscv_xlen", "32");
+        DEFINE_MACRO("__riscv_mul", "1");
+        DEFINE_MACRO("__riscv_div", "1");
+        DEFINE_MACRO("__ILP32__", "1");
+        DEFINE_MACRO("__SIZEOF_POINTER__", "4");
+        DEFINE_MACRO("__SIZEOF_LONG__", "4");
+        if (cf_rv32_integer()) {
+            DEFINE_MACRO("__riscv_float_abi_soft", "1");
+            DEFINE_MACRO("__riscv_compressed", "1");
+        }
+        if (g_cf.target_cpu != CF_CPU_RV32IMC) DEFINE_MACRO("__riscv_atomic", "1");
     } else if (g_cf.target_arch == ARCH_RV64) {
         DEFINE_MACRO("__riscv", "1");
         DEFINE_MACRO("__riscv_xlen", "64");

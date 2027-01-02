@@ -118,8 +118,10 @@ static uint32_t emit_boot_stub(uint8_t *buf, uint32_t cap,
         uint32_t w = e_b((int32_t)main_lbl - (int32_t)b_main, X_ZERO, X_T0, 0);
         memcpy(buf + b_main, &w, 4);
     }
-    stub_li(buf, &p, X_T1, 0x6000u);
-    put32(buf, &p, e_i(0x300, X_T1, 2, X_ZERO, 0x73));          /* csrs mstatus, t1 */
+    if (!cf_rv32_integer()) {
+        stub_li(buf, &p, X_T1, 0x6000u);
+        put32(buf, &p, e_i(0x300, X_T1, 2, X_ZERO, 0x73)); /* csrs mstatus, t1 */
+    }
     stub_li(buf, &p, X_SP, BM_RV32_STACK_TOP);
     put32(buf, &p, 0x0FF0000Fu);                                /* fence */
 
@@ -187,7 +189,7 @@ void cf_bm_rv32_write_elf(const char *out_path, const uint8_t *code, uint32_t co
     eh.e_version   = 1;
     eh.e_entry     = BM_RV32_BASE;
     eh.e_phoff     = sizeof(Elf32Ehdr);
-    eh.e_flags     = 0x00000004u; /* EF_RISCV_FLOAT_ABI_DOUBLE */
+    eh.e_flags     = cf_rv32_integer() ? 0u : 4u; /* ILP32 vs ILP32D */
     if (g_cf.cli_flags & CLI_DENSITY)
         eh.e_flags |= 0x00000001u; /* EF_RISCV_RVC */
     eh.e_ehsize    = sizeof(Elf32Ehdr);

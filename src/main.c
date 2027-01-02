@@ -380,6 +380,7 @@ static void print_usage(void) {
         "  --arch=pdp11            Digital PDP-11 raw image (DL11 console, 01000)\n"
         "  --arch=arm32            ARM 32-bit (ARMv7-A A32, AAPCS); requires --bare-metal\n"
         "  --arch=loongarch64      LA64 LP64D (QEMU virt ELF64, -c or --target=loongarch64-linux)\n"
+        "  --target=riscv32im{c,ac}-unknown-none-elf  Integer ILP32 objects or QEMU virt ELF\n"
         "  --arch=rv32             RISC-V 32-bit (RV32IMAFD, ILP32); requires --bare-metal\n"
         "  --arch=ppc32            PowerPC 32-bit (big-endian ILP32); requires --bare-metal\n"
         "  --arch=mips32           MIPS32 (big-endian O32); requires --bare-metal\n"
@@ -1328,6 +1329,7 @@ static const char *target_os_name(int os) {
     case CF_OS_DRAGONFLY: return "dragonfly";
     case CF_OS_DOS: return "dos";
     case CF_OS_SOLANA: return "solana";
+    case CF_OS_NONE: return "none";
     case CF_OS_ZOS: return "zos";
     default: return "unknown";
     }
@@ -1434,6 +1436,15 @@ static void select_arch(int arch, int cpu) {
 }
 
 static void apply_target_triple(const char *triple) {
+    if (!strcmp(triple, "riscv32imc-unknown-none-elf") ||
+        !strcmp(triple, "riscv32imac-unknown-none-elf")) {
+        g_cf.target_arch = ARCH_RV32;
+        g_cf.target_cpu = !strcmp(triple, "riscv32imc-unknown-none-elf")
+                        ? CF_CPU_RV32IMC : CF_CPU_RV32IMAC;
+        g_cf.target_os = CF_OS_NONE;
+        g_cf.cli_flags |= CLI_BARE_METAL;
+        return;
+    }
     char copy[192];
     if (strlen(triple) >= sizeof(copy)) cf_die(0, "target triple is too long");
     strcpy(copy, triple);
@@ -6098,7 +6109,8 @@ static int run_cli(int argc, char **argv) {
         g_cf.cli_flags &= ~CLI_HOSTED_OBJ;
     }
     if (print_target) {
-        printf("target=%s-%s\n", cf_mips_le() ? "mipsel" : target_arch_name(g_cf.target_arch),
+        if (target_triple && g_cf.target_os == CF_OS_NONE) printf("target=%s\n", target_triple);
+        else printf("target=%s-%s\n", cf_mips_le() ? "mipsel" : target_arch_name(g_cf.target_arch),
                g_cf.target_arch == ARCH_LOONGARCH64 && !g_cf.la_linux ? "bare" : target_os_name(g_cf.target_os));
         free(native_inputs);
         return 0;
