@@ -5178,9 +5178,20 @@ static int update_check_cache_from_status(const CfPkgPackageGraph *graph,
     free(data);
     return status;}
 
+static int collect_build_script_cfgs(unsigned depth, const char *workspace,
+                                     const CfPkgPackageGraph *graph, char root_checksum[65],
+                                     const CfPkgProfile *profile,
+                                     const CfPkgTarget *target,
+                                     const char *target_dir,
+                                     const char *cfabric_path, const char *cfabric_id,
+                                     ScriptCfgList *out, ScriptEnvList *env_out,
+                                     char *error, size_t error_size);
+
 /* A build script is a separate host binary. Borrow the package metadata,
  * but never link its target library or activate target-only dependencies. */
-static int compile_host_script(const CfPkgPackageNode *node, const char *workspace,
+static int compile_host_script(unsigned depth, const CfPkgProfile *profile,
+                               const char *compiler_id, const CfPkgPackageNode *node,
+                               const char *workspace,
                                const char *compiler, char *script, char *binary,
                                const char *cache_dir) {
     const CfPkgManifest *m = node->manifest;
@@ -5188,7 +5199,13 @@ static int compile_host_script(const CfPkgPackageNode *node, const char *workspa
         char *args[] = {(char *)compiler, "-o", binary, script, NULL};
         return cfpkg_run_process(args);
     }
+    if (depth >= 12) {
+        errorf("build dependency cycle or excessive nesting at '%s'", m->name);
+        return 1;
+    }
     CfPkgManifest host = *m;
+    host.build_disabled = 1;
+    host.build_dependency_count = 0;
     host.has_lib = 0;
     host.dependencies = m->build_dependencies;
     host.dependency_count = m->build_dependency_count;
@@ -5199,10 +5216,26 @@ static int compile_host_script(const CfPkgPackageNode *node, const char *workspa
     pkg.manifest = &host;
     const char *source = m->build_script_path ? m->build_script_path : "build.rs";
     int status = build_package_graph(&pkg, 0, 0, "build_script_build", source, NULL, 0);
+    ScriptCfgList cfgs = {0};
+    ScriptEnvList envs = {0};
+    char checksum[65] = {0};
+    char detail[512] = {0};
+    if (!status && collect_build_script_cfgs(depth + 1, workspace, &pkg.graph, checksum,
+                                             profile, &k_host_target, cache_dir, compiler,
+                                             compiler_id, &cfgs, &envs, detail, sizeof(detail))) {
+        errorf("host dependencies of '%s': %s", m->name, detail);
+        status = 1;
+    }
     if (!status) {
         char *path = join_path(cache_dir, "host-crates.txt");
         CfPkgBuildRequest request = {0};
-        char detail[512] = {0};
+        request.extra_cfgs = (const char *const *)cfgs.items;
+        request.extra_cfg_crates = (const char *const *)cfgs.crates;
+        request.extra_cfg_count = cfgs.count;
+        request.env_names = (const char *const *)envs.names;
+        request.env_values = (const char *const *)envs.values;
+        request.env_crates = (const char *const *)envs.crates;
+        request.env_count = envs.count;
         if (!path || cfpkg_rust_write_crate_graph(&pkg.graph, &request, NULL, path,
                                                    detail, sizeof(detail))) {
             errorf("cannot write host graph: %s", path ? detail : "out of memory");
@@ -5214,11 +5247,14 @@ static int compile_host_script(const CfPkgPackageNode *node, const char *workspa
         }
         free(path);
     }
+    script_cfg_list_free(&cfgs);
+    script_env_list_free(&envs);
     reset_package_graph(&pkg);
     return status;
 }
 
-static int collect_build_script_cfgs(const char *workspace, const CfPkgPackageGraph *graph, char root_checksum[65],
+static int collect_build_script_cfgs(unsigned depth, const char *workspace,
+                                     const CfPkgPackageGraph *graph, char root_checksum[65],
                                      const CfPkgProfile *profile,
                                      const CfPkgTarget *target,
                                      const char *target_dir,
@@ -5519,7 +5555,8 @@ static int collect_build_script_cfgs(const char *workspace, const CfPkgPackageGr
         unsetenv("CFABRIC_AS_RUSTC");
         if (need_compile) {
             unlink(bin_path);
-            int rc = compile_host_script(node, workspace, cfabric_path, script_abs,
+            int rc = compile_host_script(depth, profile, cfabric_id, node, workspace,
+                                         cfabric_path, script_abs,
                                          bin_path, cache_dir);
             if (rc != 0 || !cfpkg_is_regular_file(bin_path)) {
                 restore_build_script_env(&saved_env);
@@ -6377,7 +6414,7 @@ static int do_build(LoadedPackage *pkg,
     memset(&build_cfgs, 0, sizeof(build_cfgs));
     ScriptEnvList build_envs;
     memset(&build_envs, 0, sizeof(build_envs));
-    if (collect_build_script_cfgs(pkg->workspace_root ? pkg->workspace_root : pkg->root,
+    if (collect_build_script_cfgs(0, pkg->workspace_root ? pkg->workspace_root : pkg->root,
                                   graph, pkg->root_checksum, profile, target, target_dir,
                                   cfabric_path, cfabric_id, &build_cfgs, &build_envs,
                                   error, sizeof(error)) != 0) {

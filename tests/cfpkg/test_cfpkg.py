@@ -4706,7 +4706,9 @@ def test_host_build_dependencies():
         tmp = Path(tmp)
         app = tmp / "app"
         helper = tmp / "helper"
-        write_lib(helper, "helper", '#[cfg(feature="generate")] pub fn value() -> i32 { 42 }\n',
+        (helper / "src").mkdir(parents=True)
+        (helper / "build.rs").write_text('fn main() { println!("cargo:rustc-cfg=host_ready"); }\n')
+        write_lib(helper, "helper", '#[cfg(all(host_ready, feature="generate"))] pub fn value() -> i32 { 42 }\n',
                   deps='\n[features]\ngenerate = []\n')
         write_app(app, "app", '#[cfg(generated)] fn main() -> i32 { 0 }\n',
                   deps='\n[build-dependencies]\nhelper = { path = "../helper", features = ["generate"] }\n')
