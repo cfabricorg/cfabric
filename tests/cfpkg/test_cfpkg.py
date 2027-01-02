@@ -1942,6 +1942,15 @@ def test_cargo_toolchain():
             res = run([cmd, "--release", "--lib", "--features", "a,b"], cwd=tmp / "src", env=env)
             assert res.returncode == 0, res.stderr
             assert res.stdout.splitlines() == [cmd, *common, "--release", "--lib", "--features", "a,b"]
+        triple = "riscv32imac-unknown-none-elf"
+        for cmd in ("build", "check"):
+            res = run([cmd, "--target", triple, "--release"], cwd=tmp, env=env)
+            assert res.returncode == 0, res.stderr
+            assert res.stdout.splitlines() == [cmd, *common, "--target", triple, "--release"]
+        res = run(["test", "--target", triple], cwd=tmp, env=env)
+        assert res.returncode != 0 and not res.stdout
+        res = run(["test", "--target", triple, "--no-run"], cwd=tmp, env=env)
+        assert res.stdout.splitlines() == ["test", *common, "--target", triple, "--no-run"]
         res = run(["test"], cwd=tmp, env=dict(env, EXIT_STATUS="17"))
         assert res.returncode == 17 and res.stdout.splitlines() == ["test", *common]
         res = run(["build", "--cfabric", str(CFABRIC)], cwd=tmp, env=env)

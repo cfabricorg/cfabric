@@ -353,7 +353,7 @@ Common build options:
 
 | Package language | Default provider | Alternatives |
 | :--- | :--- | :--- |
-| Rust (`language = "rust"`) | CFabric Rust provider over the resolved crate graph | `toolchain = "cargo"` on the host; `CFABRIC_RUST_SRC` external source tree |
+| Rust (`language = "rust"`) | CFabric Rust provider over the resolved crate graph | `toolchain = "cargo"` for host or cross builds; `CFABRIC_RUST_SRC` external source tree |
 | Python (`language = "python"`) | CFabric Python provider and package graph | — |
 | C (`language = "c"`) | CFabric generic C provider (single-source and C dependency trees) | `toolchain = "cc"` native graph; `make`, `configure`, `meson`, or `cmake` external adapters |
 | Other registered frontends | Generic CFabric provider using the scaffold/extension from `tools/cfpkg/languages.def` | Target-specific flags or backends where supported |
@@ -599,7 +599,9 @@ the local Cargo manifest, its own dependency graph, build scripts, profiles
 and lockfile. A plain `cfpkg test` includes Cargo integration tests and
 doctests. Use `--lib` to restrict the run to library unit tests.
 This setting applies to the selected root, not to dependencies compiled as
-part of a CFabric graph. It does not support `cfpkg install` or cross targets.
+part of a CFabric graph. For cross-compilation, pass a Rust target triple to `build`, `check` or
+`test --no-run`. Cargo delegates code generation to rustc. Running tests
+and programs requires the host target. This mode does not support `cfpkg install`.
 
 ### C packages using external build tools
 

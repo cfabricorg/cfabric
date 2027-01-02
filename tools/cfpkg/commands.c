@@ -7862,8 +7862,9 @@ static int cargo_command(const LoadedPackage *pkg, CmdKind kind,
         errorf("package.toolchain = 'cargo' requires a local Cargo.toml");
         return 1;
     }
-    if (strcmp(opts->target, "host")) {
-        errorf("the Cargo toolchain only supports --target host");
+    int cross = strcmp(opts->target, "host") != 0;
+    if (cross && (kind == CMD_RUN || (kind == CMD_TEST && !opts->test_no_run))) {
+        errorf("the Cargo toolchain requires --target host to run programs or tests");
         return 2;
     }
     if (kind == CMD_RUN && (opts->lib_requested || !pkg->manifest->bin_count)) {
@@ -7890,6 +7891,10 @@ static int cargo_command(const LoadedPackage *pkg, CmdKind kind,
     args[n++] = pkg->manifest->name;
     args[n++] = "--target-dir";
     args[n++] = dir;
+    if (cross) {
+        args[n++] = "--target";
+        args[n++] = (char *)opts->target;
+    }
     if (opts->release) args[n++] = "--release";
     if (opts->profile) {
         args[n++] = "--profile";
