@@ -119,6 +119,32 @@ def differential_cases():
         }
     """
 
+    out["pair_candidate_bits"] = r"""
+        #include <stdio.h>
+        #include <stdint.h>
+        int main(void) {
+            unsigned char p[66] = {0}, q[67] = {0};
+            for (int i = 0; i < 64; i++) {
+                int j = (i * 19) % 64;
+                p[j+1] = i % 2 ? 'R' : 'r';
+                q[j+2] = i % 3 ? '[' : '{';
+                uint64_t exact = 0, folded = 0;
+        #if defined(__CFABRIC__) && defined(__aarch64__)
+                exact = __builtin_cf_pair_mask64(p+1, q+2, 'r', '[');
+                folded = __builtin_cf_pair_mask64(p+1, q+2, 'R', '[', 223, 255);
+        #else
+                for (int k = 0; k < 64; k++) {
+                    if (q[k+2] != '[') continue;
+                    if (p[k+1] == 'r') exact |= 1ULL << k;
+                    if ((p[k+1] & 223) == 'R') folded |= 1ULL << k;
+                }
+        #endif
+                printf("%llu %llu\n", (unsigned long long)exact, (unsigned long long)folded);
+            }
+            return 0;
+        }
+    """
+
     out["loop_pair_broadcasts"] = r"""
         #include <stdio.h>
         static int first64(const unsigned char *p) {

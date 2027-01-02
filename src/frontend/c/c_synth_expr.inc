@@ -3354,10 +3354,11 @@ static ExprVal synth_scan_mask64(uint32_t line, enum ByteScan mode) {
     return (ExprVal){emit_node(OP_AND, FLAG_PURE, 0, both, centers, WIRE_NONE, 0), make_type(TY_U64)};
 }
 
-/* Return the first matching lane or the input width. PAIR_LINES64
+/* Return the first matching lane or the input width. PAIR_BITS64
+ * returns all lanes for a byte pair with optional per-byte masks. PAIR_LINES64
  * returns all matching lanes and stores the first stream's LF mask.
  * Both pointers must address the full 16 or 64 readable bytes. */
-enum PairSearch { PAIR_FIRST16, PAIR_FIRST64, PAIR_MASKED64, PAIR_LINES64, PAIR_MASKED_LINES64, PAIR_CHOICES64 };
+enum PairSearch { PAIR_FIRST16, PAIR_FIRST64, PAIR_MASKED64, PAIR_BITS64, PAIR_LINES64, PAIR_MASKED_LINES64, PAIR_CHOICES64 };
 static ExprVal synth_pair_search(uint32_t line, enum PairSearch mode) {
     bool bulk = mode != PAIR_FIRST16;
     bool masked = mode == PAIR_MASKED64 || mode == PAIR_MASKED_LINES64;
@@ -3373,7 +3374,8 @@ static ExprVal synth_pair_search(uint32_t line, enum PairSearch mode) {
         cf_die((int)line, "byte pair search expects two pointers");
     /* Put the output before a variable-length list of pairs. */
     uint16_t dest = choices ? synth_mask_output(line) : WIRE_NONE;
-    unsigned limit = !lines || choices ? 8 : masked ? 4 : 2;
+    bool bits_only = mode == PAIR_BITS64;
+    unsigned limit = bits_only ? 4 : !lines || choices ? 8 : masked ? 4 : 2;
     uint16_t bytes[8];
     unsigned n = 0;
     do {
@@ -3385,6 +3387,10 @@ static ExprVal synth_pair_search(uint32_t line, enum PairSearch mode) {
         bytes[n++] = ty_is_float(x.type) ? coerce_wire(x.wire, x.type, make_type(TY_U8)) : x.wire;
         bytes[n++] = ty_is_float(y.type) ? coerce_wire(y.wire, y.type, make_type(TY_U8)) : y.wire;
     } while (n < limit && peek_kind() == TOK_COMMA);
+    if (bits_only) {
+        if (!arm || g_cf.no_simd) cf_die((int)line, "pair mask requires ARM64 SIMD");
+        masked = n == 4;
+    }
     uint16_t newline = WIRE_NONE, lf[4];
     if (lines) {
         if (!arm || g_cf.no_simd) cf_die((int)line, "pair line mask requires ARM64 SIMD");
@@ -3412,7 +3418,7 @@ static ExprVal synth_pair_search(uint32_t line, enum PairSearch mode) {
         uint16_t weights = synth_arm_lane_weights();
         if (lines) synth_store_mask(dest, lf, weights);
         uint16_t bits = synth_arm_byte_mask(masks, weights);
-        if (lines) return (ExprVal){bits, make_type(TY_U64)};
+        if (lines || bits_only) return (ExprVal){bits, make_type(TY_U64)};
         uint16_t lane = emit_node(OP_CTZ, FLAG_PURE | FLAG_NONNEG, 0, bits, WIRE_NONE, WIRE_NONE, 0);
         return (ExprVal){lane, cf_int_type(false)};
     }
@@ -3953,6 +3959,8 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         return synth_pair_search(line, PAIR_FIRST16);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_first_pair64")))
         return synth_pair_search(line, PAIR_FIRST64);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_pair_mask64")))
+        return synth_pair_search(line, PAIR_BITS64);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_masked_pair64")))
         return synth_pair_search(line, PAIR_MASKED64);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_choices_lines64")))
