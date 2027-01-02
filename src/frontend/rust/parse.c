@@ -3412,6 +3412,20 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
     return parse_type_full_ex(p, out_struct_id, out_elem_type, out_elem_sid,
                               out_arr_len, NULL);
 }
+/* Higher-ranked lifetime binders have no runtime representation.
+ * Parse the binder before the trait path in dyn for<'a> Fn(&'a T). */
+static void parse_dyn_binder(RsParser *p) {
+    if (!match(p, RS_TOK_FOR)) return;
+    expect(p, RS_TOK_LT);
+    do {
+        expect(p, RS_TOK_LABEL);
+        if (match(p, RS_TOK_COLON)) {
+            do { expect(p, RS_TOK_LABEL); } while (match(p, RS_TOK_PLUS));
+        }
+    } while (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_GT);
+    expect(p, RS_TOK_GT);
+}
+
 static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                                      RsTypeKind *out_elem_type, int *out_elem_sid,
                                      size_t *out_arr_len,
@@ -3718,6 +3732,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
     if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
         memcmp(cur(p)->text, "dyn", 3) == 0) {
         advance(p);
+        parse_dyn_binder(p);
         RsTok tname = expect(p, RS_TOK_ID);
         MgPath dpath;
         memset(&dpath, 0, sizeof(dpath));
@@ -4174,7 +4189,10 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         }
         if ((cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
              memcmp(cur(p)->text, "dyn", 3) == 0) || bare_fn_trait) {
-            if (!bare_fn_trait) advance(p);
+            if (!bare_fn_trait) {
+                advance(p);
+                parse_dyn_binder(p);
+            }
             RsTok tname = bare_fn_trait ? *cur(p) : expect(p, RS_TOK_ID);
             if (bare_fn_trait) advance(p);
             MgPath dpath;

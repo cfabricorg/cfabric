@@ -585,6 +585,12 @@ fn main() {
 # ---------------------------------------------------------------------------
 # Chapter 13: Iterators and Closures
 # ---------------------------------------------------------------------------
+case("ch10_dyn_lifetime_binder", "Ch10", """
+type Action = Box<dyn for<'a> FnOnce(&'a str)>;
+fn accept(_f: &dyn for<'a, 'b> Fn(&'a str, &'b str)) {}
+fn main() {}
+""")
+
 case("ch10_impl_trait_slice", "Ch10", """
 fn accept(_xs: &[impl AsRef<str>]) {}
 fn main() {}
